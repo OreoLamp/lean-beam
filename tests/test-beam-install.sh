@@ -59,6 +59,7 @@ export CLAUDE_HOME="$tmp_root/claude"
 export PI_CODING_AGENT_DIR="$tmp_root/pi-agent"
 export OPENCODE_CONFIG_DIR="$tmp_root/opencode"
 export VIBE_HOME="$tmp_root/vibe"
+export BEAM_AGY_HOME="$tmp_root/agy-home"
 export BEAM_INSTALL_ROOT="$tmp_root/install-root"
 
 mkdir -p "$HOME" "$BEAM_INSTALL_ROOT"
@@ -225,6 +226,39 @@ path_without_elan() {
   for dir in $PATH; do
     [ -n "$dir" ] || dir="."
     if [ -x "$dir/elan" ]; then
+      continue
+    fi
+    filtered+=("$dir")
+  done
+  IFS="$old_ifs"
+  (
+    IFS=':'
+    printf '%s' "${filtered[*]}"
+  )
+}
+
+path_without_agy() {
+  local old_ifs="$IFS"
+  local dir=""
+  local filtered=()
+  local shadow_idx=0
+  local shadow_dir=""
+  local entry=""
+  IFS=':'
+  for dir in $PATH; do
+    [ -n "$dir" ] || dir="."
+    if [ -x "$dir/agy" ]; then
+      if [ -x "$dir/elan" ] || [ -x "$dir/python3" ] || [ -x "$dir/bash" ] || [ -x "$dir/sh" ]; then
+        shadow_dir="$tmp_root/no-agy-bin-$shadow_idx"
+        shadow_idx=$((shadow_idx + 1))
+        mkdir -p "$shadow_dir"
+        for entry in "$dir"/*; do
+          [ -e "$entry" ] || continue
+          [ "$(basename "$entry")" = "agy" ] && continue
+          ln -s "$entry" "$shadow_dir/$(basename "$entry")"
+        done
+        filtered+=("$shadow_dir")
+      fi
       continue
     fi
     filtered+=("$dir")
@@ -617,6 +651,34 @@ assert_not_exists "$interactive_vibe_custom_runtime"
 assert_not_exists "$interactive_vibe_custom_home"
 remove_tmp_file "$interactive_vibe_transcript"
 
+interactive_agy_home="$tmp_root/interactive-agy-home"
+interactive_agy_install_root="$tmp_root/interactive-agy-install-root"
+interactive_agy_custom_home="$tmp_root/interactive-agy-sandbox"
+interactive_agy_custom_bin="$tmp_root/interactive-agy-bin"
+interactive_agy_custom_runtime="$tmp_root/interactive-agy-runtime"
+interactive_agy_transcript="$tmp_root/install-interactive-agy-transcript"
+mkdir -p "$interactive_agy_home"
+if BEAM_TEST_MCP_STUB_LOG="$interactive_mcp_stub_log" PATH="$interactive_mcp_stub_bin:$PATH" \
+    beam_install_run_interactive_from_source \
+      "$interactive_agy_transcript" "$interactive_agy_home" "$interactive_agy_install_root" \
+      $'\n\n6\nchange\n'"$interactive_agy_custom_bin"$'\n'"$interactive_agy_custom_runtime"$'\n'"$interactive_agy_custom_home"$'\nN\n'; then
+  echo "expected interactive Antigravity MCP install to stop when write permission is denied" >&2
+  cat "$interactive_agy_transcript" >&2
+  exit 1
+fi
+assert_contains "$interactive_agy_transcript" 'Write Locations'
+assert_contains "$interactive_agy_transcript" 'Change Locations'
+assert_contains_literal "$interactive_agy_transcript" "Command directory [$interactive_agy_home/.local/bin]"
+assert_contains_literal "$interactive_agy_transcript" "Runtime install root [$interactive_agy_install_root]"
+assert_contains_literal "$interactive_agy_transcript" "Antigravity home [$BEAM_AGY_HOME]"
+assert_contains_literal "$interactive_agy_transcript" "Antigravity home: $interactive_agy_custom_home"
+assert_contains_literal "$interactive_agy_transcript" "Antigravity config: $interactive_agy_custom_home/.gemini/config/mcp_config.json"
+assert_contains "$interactive_agy_transcript" 'cancelled before: Write Locations'
+assert_not_exists "$interactive_agy_custom_bin"
+assert_not_exists "$interactive_agy_custom_runtime"
+assert_not_exists "$interactive_agy_custom_home"
+remove_tmp_file "$interactive_agy_transcript"
+
 printf '[%s] installer admission and interactive plans finished in %ss\n' \
   "$BEAM_TEST_SUITE" "$(( $(date +%s) - install_admission_start ))"
 
@@ -931,10 +993,11 @@ assert_not_exists "$CLAUDE_HOME"
 assert_not_exists "$PI_CODING_AGENT_DIR"
 assert_not_exists "$OPENCODE_CONFIG_DIR"
 assert_not_exists "$VIBE_HOME"
+assert_not_exists "$BEAM_AGY_HOME"
 
 run_step "install Lean skills" run_install_from_source --toolchain "$toolchain" --all-skills
 
-for skills_home in "$CODEX_HOME/skills" "$CLAUDE_HOME/skills" "$PI_CODING_AGENT_DIR/skills" "$OPENCODE_CONFIG_DIR/skills" "$VIBE_HOME/skills"; do
+for skills_home in "$CODEX_HOME/skills" "$CLAUDE_HOME/skills" "$PI_CODING_AGENT_DIR/skills" "$OPENCODE_CONFIG_DIR/skills" "$VIBE_HOME/skills" "$BEAM_AGY_HOME/.gemini/config/skills"; do
   assert_file "$skills_home/lean-beam/SKILL.md"
   assert_file "$skills_home/lean-beam/.lean-beam-skill"
   assert_not_exists "$skills_home/rocq-beam"
@@ -972,6 +1035,16 @@ assert_contains_literal "$VIBE_HOME/config.toml" 'transport = "stdio"'
 assert_contains_literal "$VIBE_HOME/config.toml" "command = [\"$installed_mcp\"]"
 assert_contains_literal "$VIBE_HOME/config.toml" 'args = []'
 assert_contains_literal "$VIBE_HOME/config.toml" 'tool_timeout_sec = 600'
+assert_contains_literal "$mcp_stub_log" "agy|mcp|add|lean-beam|--|$installed_mcp|HOME=$BEAM_AGY_HOME"
+assert_file "$BEAM_AGY_HOME/.gemini/config/mcp_config.json"
+python3 - "$BEAM_AGY_HOME/.gemini/config/mcp_config.json" "$installed_mcp" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    config = json.load(f)
+server = config["mcpServers"]["lean-beam"]
+assert server["command"] == sys.argv[2], server
+assert server["disabled"] is False, server
+PY
 
 run_step "inspect installed client configuration" \
   python3 tests/test-client-doctor-installed.py "$installed_lean_beam" "$tmp_root"
@@ -1125,6 +1198,207 @@ fi
 assert_contains "$inline_vibe_err" "inline mcp_servers entries"
 assert_contains_literal "$inline_vibe_home/config.toml" 'name = "other-server"'
 remove_tmp_file "$inline_vibe_err"
+
+custom_agy_home="$tmp_root/agy-sandbox"
+custom_agy_mcp_stub_log="$tmp_root/mcp-stubs-custom-agy.log"
+run_step "register Antigravity MCP with custom home" \
+  beam_install_run_with_mcp_stubs "$mcp_stub_bin" "$custom_agy_mcp_stub_log" \
+    --toolchain "$toolchain" --agy-mcp --agy-home "$custom_agy_home"
+assert_contains_literal "$custom_agy_mcp_stub_log" \
+  "agy|mcp|add|lean-beam|--|$installed_mcp|HOME=$custom_agy_home"
+assert_file "$custom_agy_home/.gemini/config/mcp_config.json"
+
+relative_agy_home_err="$(mktemp "$tmp_root/agy-relative-home-XXXXXX")"
+if beam_install_run_with_mcp_stubs "$mcp_stub_bin" "$tmp_root/mcp-stubs-relative-agy.log" \
+    --toolchain "$toolchain" --agy-mcp --agy-home relative-agy-home \
+    2>"$relative_agy_home_err"; then
+  echo "expected --agy-home to reject relative paths" >&2
+  remove_tmp_file "$relative_agy_home_err"
+  exit 1
+fi
+assert_contains "$relative_agy_home_err" "Antigravity home must be an absolute path"
+remove_tmp_file "$relative_agy_home_err"
+
+symlink_agy_home="$tmp_root/agy-symlink"
+symlink_agy_dir="$symlink_agy_home/.gemini/config"
+symlink_agy_target="$tmp_root/agy-symlink-target.json"
+symlink_agy_err="$tmp_root/agy-symlink.err"
+symlink_agy_stub_log="$tmp_root/mcp-stubs-symlink-agy.log"
+mkdir -p "$symlink_agy_dir"
+printf '{"sentinel":"preserve"}\n' >"$symlink_agy_target"
+ln -s "$symlink_agy_target" "$symlink_agy_dir/mcp_config.json"
+if beam_install_run_with_mcp_stubs "$mcp_stub_bin" "$symlink_agy_stub_log" \
+    --toolchain "$toolchain" --agy-mcp --agy-home "$symlink_agy_home" \
+    2>"$symlink_agy_err"; then
+  echo "expected Antigravity MCP registration to reject a symlinked config" >&2
+  exit 1
+fi
+assert_contains "$symlink_agy_err" "refusing to edit symlinked Antigravity MCP config"
+assert_contains_literal "$symlink_agy_target" '"sentinel":"preserve"'
+assert_not_exists "$symlink_agy_stub_log"
+
+path_no_agy="$(path_without_agy)"
+if PATH="$path_no_agy" command -v agy >/dev/null 2>&1; then
+  echo "failed to construct a PATH without agy for direct Antigravity MCP tests" >&2
+  exit 1
+fi
+
+direct_agy_home="$tmp_root/agy-direct"
+preseed_elan_home "$HOME/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"}
+run_step "register Antigravity MCP directly without agy CLI" \
+  env PATH="$path_no_agy" bash "$source_checkout/scripts/install-beam.sh" --dont-ask \
+    --toolchain "$toolchain" --agy-mcp --agy-home "$direct_agy_home" > /dev/null
+assert_file "$direct_agy_home/.gemini/config/mcp_config.json"
+python3 - "$direct_agy_home/.gemini/config/mcp_config.json" "$installed_mcp" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    config = json.load(f)
+assert config["mcpServers"]["lean-beam"] == {
+    "command": sys.argv[2],
+    "disabled": False,
+}, config
+PY
+
+cat >"$direct_agy_home/.gemini/config/mcp_config.json" <<'EOF'
+{
+  "custom": 1,
+  "mcpServers": {
+    "other": {
+      "command": "/bin/echo"
+    },
+    "lean-beam": {
+      "command": "/old",
+      "disabled": true
+    }
+  }
+}
+EOF
+run_step "re-register Antigravity MCP directly preserving existing entries" \
+  env PATH="$path_no_agy" bash "$source_checkout/scripts/install-beam.sh" --dont-ask \
+    --toolchain "$toolchain" --agy-mcp --agy-home "$direct_agy_home" > /dev/null
+python3 - "$direct_agy_home/.gemini/config/mcp_config.json" "$installed_mcp" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    config = json.load(f)
+assert config["custom"] == 1, config
+assert config["mcpServers"]["other"] == {"command": "/bin/echo"}, config
+assert config["mcpServers"]["lean-beam"] == {
+    "command": sys.argv[2],
+    "disabled": False,
+}, config
+PY
+
+empty_agy_home="$tmp_root/agy-empty"
+mkdir -p "$empty_agy_home/.gemini/config"
+: >"$empty_agy_home/.gemini/config/mcp_config.json"
+run_step "register Antigravity MCP when mcp_config.json is 0-byte empty" \
+  env PATH="$path_no_agy" bash "$source_checkout/scripts/install-beam.sh" --dont-ask \
+    --toolchain "$toolchain" --agy-mcp --agy-home "$empty_agy_home" > /dev/null
+python3 - "$empty_agy_home/.gemini/config/mcp_config.json" "$installed_mcp" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    config = json.load(f)
+assert config == {
+    "mcpServers": {
+        "lean-beam": {
+            "command": sys.argv[2],
+            "disabled": False,
+        }
+    }
+}, config
+PY
+
+bom_agy_home="$tmp_root/agy-bom"
+mkdir -p "$bom_agy_home/.gemini/config"
+python3 - "$bom_agy_home/.gemini/config/mcp_config.json" <<'PY'
+from pathlib import Path
+import sys
+Path(sys.argv[1]).write_bytes(b'\xef\xbb\xbf{"mcpServers": {"other": {"command": "/bin/echo"}}}\n')
+PY
+run_step "register Antigravity MCP when mcp_config.json has UTF-8 BOM" \
+  env PATH="$path_no_agy" bash "$source_checkout/scripts/install-beam.sh" --dont-ask \
+    --toolchain "$toolchain" --agy-mcp --agy-home "$bom_agy_home" > /dev/null
+python3 - "$bom_agy_home/.gemini/config/mcp_config.json" "$installed_mcp" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    config = json.load(f)
+assert config == {
+    "mcpServers": {
+        "other": {"command": "/bin/echo"},
+        "lean-beam": {
+            "command": sys.argv[2],
+            "disabled": False,
+        },
+    }
+}, config
+PY
+
+bad_json_agy_home="$tmp_root/agy-bad-json"
+bad_json_agy_err="$tmp_root/agy-bad-json.err"
+mkdir -p "$bad_json_agy_home/.gemini/config"
+printf '{not json\n' >"$bad_json_agy_home/.gemini/config/mcp_config.json"
+if (
+  cd "$source_checkout"
+  PATH="$path_no_agy" bash scripts/install-beam.sh --dont-ask --toolchain "$toolchain" \
+    --agy-mcp --agy-home "$bad_json_agy_home" >/dev/null 2>"$bad_json_agy_err"
+); then
+  echo "expected direct Antigravity MCP registration to refuse malformed JSON" >&2
+  exit 1
+fi
+assert_contains "$bad_json_agy_err" "refusing to edit invalid Antigravity MCP config"
+assert_contains_literal "$bad_json_agy_home/.gemini/config/mcp_config.json" '{not json'
+remove_tmp_file "$bad_json_agy_err"
+
+bad_servers_agy_home="$tmp_root/agy-bad-servers"
+bad_servers_agy_err="$tmp_root/agy-bad-servers.err"
+mkdir -p "$bad_servers_agy_home/.gemini/config"
+printf '{"mcpServers": []}\n' >"$bad_servers_agy_home/.gemini/config/mcp_config.json"
+if (
+  cd "$source_checkout"
+  PATH="$path_no_agy" bash scripts/install-beam.sh --dont-ask --toolchain "$toolchain" \
+    --agy-mcp --agy-home "$bad_servers_agy_home" >/dev/null 2>"$bad_servers_agy_err"
+); then
+  echo "expected direct Antigravity MCP registration to refuse non-object mcpServers" >&2
+  exit 1
+fi
+assert_contains "$bad_servers_agy_err" "refusing to edit invalid Antigravity MCP config"
+assert_contains_literal "$bad_servers_agy_home/.gemini/config/mcp_config.json" '{"mcpServers": []}'
+remove_tmp_file "$bad_servers_agy_err"
+
+null_servers_agy_home="$tmp_root/agy-null-servers"
+null_servers_agy_err="$tmp_root/agy-null-servers.err"
+mkdir -p "$null_servers_agy_home/.gemini/config"
+printf '{"mcpServers": null}\n' >"$null_servers_agy_home/.gemini/config/mcp_config.json"
+if (
+  cd "$source_checkout"
+  PATH="$path_no_agy" bash scripts/install-beam.sh --dont-ask --toolchain "$toolchain" \
+    --agy-mcp --agy-home "$null_servers_agy_home" >/dev/null 2>"$null_servers_agy_err"
+); then
+  echo "expected direct Antigravity MCP registration to refuse null mcpServers" >&2
+  exit 1
+fi
+assert_contains "$null_servers_agy_err" "refusing to edit invalid Antigravity MCP config"
+assert_contains_literal "$null_servers_agy_home/.gemini/config/mcp_config.json" '{"mcpServers": null}'
+remove_tmp_file "$null_servers_agy_err"
+
+direct_symlink_agy_home="$tmp_root/agy-direct-symlink"
+direct_symlink_agy_dir="$direct_symlink_agy_home/.gemini/config"
+direct_symlink_agy_target="$tmp_root/agy-direct-symlink-target.json"
+direct_symlink_agy_err="$tmp_root/agy-direct-symlink.err"
+mkdir -p "$direct_symlink_agy_dir"
+printf '{"sentinel":"preserve"}\n' >"$direct_symlink_agy_target"
+ln -s "$direct_symlink_agy_target" "$direct_symlink_agy_dir/mcp_config.json"
+if (
+  cd "$source_checkout"
+  PATH="$path_no_agy" bash scripts/install-beam.sh --dont-ask --toolchain "$toolchain" \
+    --agy-mcp --agy-home "$direct_symlink_agy_home" >/dev/null 2>"$direct_symlink_agy_err"
+); then
+  echo "expected direct Antigravity MCP registration to reject a symlinked config" >&2
+  exit 1
+fi
+assert_contains "$direct_symlink_agy_err" "refusing to edit symlinked Antigravity MCP config"
+assert_contains_literal "$direct_symlink_agy_target" '"sentinel":"preserve"'
+remove_tmp_file "$direct_symlink_agy_err"
 
 opencode_mcp_transcript="$tmp_root/opencode-mcp-manual-transcript"
 preseed_elan_home "$HOME/.elan" "$toolchain"

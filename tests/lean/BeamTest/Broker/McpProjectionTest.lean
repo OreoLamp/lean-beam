@@ -83,30 +83,63 @@ private def requireSameOperationSurface
   for op in actual do
     require s!"{label}: unexpected operation {repr op}" (expected.contains op)
 
+private def testOutputOperation : Beam.Mcp.ToolName → Beam.Output.Operation
+  | .leanOperation .runAt
+  | .leanOperation .runAtHandle => .broker .runAt
+  | .leanOperation .runWith
+  | .leanOperation .runWithLinear => .broker .runWith
+  | .leanOperation .todo => .broker .todo
+  | .leanOperation .search => .broker .search
+  | .leanOperation .codeActionResolve => .broker .codeActionResolve
+  | .leanOperation .sync => .broker .syncFile
+  | .leanOperation .refresh => .broker .refreshFile
+  | .leanOperation .save => .broker .saveOlean
+  | .leanOperation .closeSave => .closeSave
+  | .leanOperation .update => .broker .updateFile
+  | .leanOperation .close => .broker .close
+  | .leanOperation .hover => .broker .hover
+  | .leanOperation .signatureHelp => .broker .signatureHelp
+  | .leanOperation .definition => .broker .definition
+  | .leanOperation .references => .broker .references
+  | .leanOperation .documentSymbols => .broker .documentSymbols
+  | .leanOperation .workspaceSymbols => .broker .workspaceSymbols
+  | .leanOperation .goals => .broker .goals
+  | .leanOperation .release => .broker .release
+  | .beamVersion | .leanDropWorkspace => .opaque
+
+private def normalizeBrokerResponse
+    (tool : Beam.Mcp.ToolName)
+    (resp : Beam.Broker.Response)
+    (workspaceRoot? : Option System.FilePath := none) : Except Beam.Output.OutputError Json :=
+  Beam.Output.projectResponse (testOutputOperation tool) resp workspaceRoot?
+
 private def checkToolNames : IO Unit := do
   let cases : Array (String × Beam.Mcp.ToolName) := #[
     ("beam_version", .beamVersion),
-    ("beam_stats", .beamStats),
-    ("beam_feedback_report", .beamFeedbackReport),
     ("lean_drop_workspace", .leanDropWorkspace),
+    ("lean_sync", .leanOperation .sync),
     ("lean_run_at", .leanOperation .runAt),
-    ("lean_hover", .leanOperation .hover),
-    ("lean_signature_help", .leanOperation .signatureHelp),
-    ("lean_definition", .leanOperation .definition),
-    ("lean_references", .leanOperation .references),
-    ("lean_document_symbols", .leanOperation .documentSymbols),
-    ("lean_workspace_symbols", .leanOperation .workspaceSymbols),
     ("lean_goals", .leanOperation .goals),
     ("lean_todo", .leanOperation .todo),
     ("lean_search", .leanOperation .search),
-    ("lean_code_action_resolve", .leanOperation .codeActionResolve),
-    ("lean_refresh", .leanOperation .refresh),
-    ("lean_close_save", .leanOperation .closeSave)
+    ("lean_hover", .leanOperation .hover),
+    ("lean_definition", .leanOperation .definition),
+    ("lean_references", .leanOperation .references),
+    ("lean_save", .leanOperation .save),
+    ("lean_close", .leanOperation .close)
   ]
   for (key, expected) in cases do
     let decoded ← expectOk s!"decode {key}" <|
       fromJson? (α := Beam.Mcp.ToolName) (Json.str key)
     require s!"decode {key}: wrong tool" (decoded == expected)
+
+  for removed in #["beam_stats", "beam_feedback_report", "lean_update", "lean_refresh",
+      "lean_close_save", "lean_run_at_handle", "lean_run_with", "lean_run_with_linear",
+      "lean_release", "lean_signature_help", "lean_document_symbols", "lean_workspace_symbols",
+      "lean_code_action_resolve"] do
+    match fromJson? (α := Beam.Mcp.ToolName) (Json.str removed) with
+    | .ok tool => throw <| IO.userError s!"removed tool {removed} still decoded as {repr tool}"
+    | .error _ => pure ()
 
   match fromJson? (α := Beam.Mcp.ToolName) (Json.str Beam.LSP.RunAt.method) with
   | .ok tool =>
@@ -133,11 +166,11 @@ private def checkToolDescriptors : IO Unit := do
     let decoded ← expectOk s!"decode generated tool key {tool.key}" <|
       fromJson? (α := Beam.Mcp.ToolName) (Json.str tool.key)
     require s!"generated tool key should decode back to {repr tool}" (decoded == tool)
-  require "Lean operation tool names track shared operation surface"
-    (Beam.Mcp.ToolName.leanOperationTools.size == Beam.Lean.Operation.all.size)
-  require "tool names are server tools, cache eviction, plus shared Lean operations"
-    (Beam.Mcp.toolNames.size == Beam.Lean.Operation.all.size + 4)
-  for op in Beam.Lean.Operation.all do
+  require "Lean operation tool names track curated MCP operation surface"
+    (Beam.Mcp.ToolName.leanOperationTools.size == Beam.Mcp.mcpLeanOperations.size)
+  require "tool names are beam_version, cache eviction, plus curated Lean MCP operations (12 total)"
+    (Beam.Mcp.toolNames.size == 12)
+  for op in Beam.Mcp.mcpLeanOperations do
     let projectedTool : Beam.Mcp.ToolName := .leanOperation op
     require s!"Lean operation {repr op} should derive MCP key from operation key"
       (projectedTool.key == "lean_" ++ op.key)
@@ -149,61 +182,14 @@ private def checkToolDescriptors : IO Unit := do
       tool == .leanOperation op)
     require s!"Lean operation {repr op} should have exactly one MCP tool"
       (matchingTools.size == 1)
-  -- Bound discovery text independently of how a client selects or caches tools. Shared guidance
-  -- belongs in the server instructions; raising this budget needs a reason.
+  -- Bound discovery text independently of how a client selects or caches tools.
   let descriptionChars := Beam.Mcp.toolDescriptors.foldl (· + ·.description.length) 0
-  require s!"MCP tool descriptions total {descriptionChars} characters, over their 4500 budget"
-    (descriptionChars ≤ 4500)
+  require s!"MCP tool descriptions total {descriptionChars} characters, over their 3000 budget"
+    (descriptionChars ≤ 3000)
   let some versionDesc := Beam.Mcp.toolDescriptors.find? (·.name == .beamVersion)
     | throw <| IO.userError "beam version descriptor is missing"
   let versionSchemaProperties ← requireObjVal "beam version schema" "properties" versionDesc.inputSchema
   require "beam version schema should have no input properties" (versionSchemaProperties == Json.mkObj [])
-  let some statsDesc := Beam.Mcp.toolDescriptors.find? (·.name == .beamStats)
-    | throw <| IO.userError "beam stats descriptor is missing"
-  let statsSchemaProperties ← requireObjVal "beam stats schema" "properties" statsDesc.inputSchema
-  require "beam stats schema should have no input properties" (statsSchemaProperties == Json.mkObj [])
-  let some feedbackDesc := Beam.Mcp.toolDescriptors.find? (·.name == .beamFeedbackReport)
-    | throw <| IO.userError "beam feedback report descriptor is missing"
-  require "beam feedback report description states the no-upload contract"
-    (feedbackDesc.description.startsWith "Beam does not upload or submit feedback.")
-  require "beam feedback report description warns before public posting"
-    (feedbackDesc.description.contains "review it before posting")
-  require "beam feedback report description explains retained confidential narrative"
-    (feedbackDesc.description.contains "retain caller-authored narrative")
-  let feedbackSchemaProperties ←
-    requireObjVal "beam feedback report schema" "properties" feedbackDesc.inputSchema
-  let expectedFeedbackProperties :=
-    Beam.Feedback.inputFields ++ #["workspace", "include_collected"]
-  let .obj feedbackFields := feedbackSchemaProperties
-    | throw <| IO.userError "beam feedback report schema properties must be an object"
-  let actualFeedbackProperties :=
-    (Std.TreeMap.Raw.toList feedbackFields).map (fun (field, _) => field) |>.toArray
-  require "beam feedback report schema and runtime decoder should expose the same field count"
-    (actualFeedbackProperties.size == expectedFeedbackProperties.size)
-  for field in expectedFeedbackProperties do
-    require s!"beam feedback report schema is missing runtime field {field}"
-      (actualFeedbackProperties.contains field)
-  for field in actualFeedbackProperties do
-    require s!"beam feedback report schema exposes unsupported runtime field {field}"
-      (expectedFeedbackProperties.contains field)
-  let confidentialSchema ←
-    requireObjVal "beam feedback report schema properties" "confidential" feedbackSchemaProperties
-  let confidentialDescription ← expectOk "beam feedback report confidential schema description" <|
-    confidentialSchema.getObjValAs? String "description"
-  require "beam feedback report confidential schema explains retained caller narrative"
-    (confidentialDescription.contains "retains other caller-authored narrative" &&
-      confidentialDescription.contains "without scanning it for arbitrary secrets")
-  require "beam feedback report confidential schema names every omitted caller payload"
-    (confidentialDescription.contains "request" && confidentialDescription.contains "response" &&
-      confidentialDescription.contains "evidence" &&
-      confidentialDescription.contains "echoed workspace descriptor")
-  let includeCollectedSchema ←
-    requireObjVal "beam feedback report schema properties" "include_collected" feedbackSchemaProperties
-  let includeCollectedDescription ←
-    expectOk "beam feedback report include_collected schema description" <|
-      includeCollectedSchema.getObjValAs? String "description"
-  require "beam feedback report include_collected schema explains confidential restriction"
-    (includeCollectedDescription.contains "only the restricted runtime identity")
   let some dropDesc := Beam.Mcp.toolDescriptors.find? (·.name == .leanDropWorkspace)
     | throw <| IO.userError "drop workspace descriptor is missing"
   let dropSchemaProperties ← requireObjVal "drop workspace schema" "properties" dropDesc.inputSchema
@@ -346,7 +332,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     fromJson? (α := Beam.Mcp.ReferencesInput) referencesJson
   require "decoded references include declaration" (decodedReferences.includeDeclaration? == some false)
 
-  let documentSymbolsInput : Beam.Mcp.DocumentSymbolsInput := {
+  let documentSymbolsInput : Beam.Lean.DocumentSymbolsInput := {
     path := "Demo.lean"
     version? := some 13
   }
@@ -360,7 +346,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
   require "document-symbols path" (documentSymbols.path == "Demo.lean")
   require "document-symbols version" (documentSymbols.version? == some 13)
 
-  let workspaceSymbolsInput : Beam.Mcp.WorkspaceSymbolsInput := {
+  let workspaceSymbolsInput : Beam.Lean.WorkspaceSymbolsInput := {
     query := "Demo"
   }
   let workspaceSymbolsReq ← expectOk "workspace-symbols tool request" <|
@@ -510,7 +496,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     kind? := some "quickfix"
     data? := some <| Json.mkObj [("marker", toJson "resolve-data")]
   }
-  let codeActionResolveInput : Beam.Mcp.CodeActionResolveInput := {
+  let codeActionResolveInput : Beam.Lean.CodeActionResolveInput := {
     path := "Demo.lean"
     version := 15
     codeAction
@@ -530,7 +516,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
   requireFieldAbsent "code-action-resolve input json" "codeAction" codeActionResolveJson
   requireFieldAbsent "code-action-resolve input json" "root" codeActionResolveJson
 
-  let runWithInput : Beam.Mcp.RunWithInput := {
+  let runWithInput : Beam.Lean.RunWithInput := {
     path := "Demo.lean"
     handle := sampleBrokerHandle
     text := "simp"
@@ -557,8 +543,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
 
   let syncInput : Beam.Mcp.SyncInput := {
     path := "Demo.lean",
-    diagnosticScope? := some .all,
-    diagnosticsInResult? := some true
+    diagnostics? := some .all
   }
   let syncReq ← expectOk "sync tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .sync workspaceId (inWorkspace <| toJson syncInput)
@@ -578,8 +563,13 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | _ => none
   require "sync refresh=true dispatches refreshFile" (syncRefreshReq.op == .refreshFile)
   require "sync refresh=true keeps diagnosticScope" (syncRefresh.diagnosticScope? == some .all)
+  let refreshInput : Beam.Mcp.SyncInput := {
+    path := "Demo.lean",
+    diagnosticScope? := some .all,
+    diagnosticsInResult? := some true
+  }
   let refreshReq ← expectOk "refresh tool request" <|
-    Beam.Mcp.leanOperationToBrokerRequest .refresh workspaceId (inWorkspace <| toJson syncInput)
+    Beam.Mcp.leanOperationToBrokerRequest .refresh workspaceId (inWorkspace <| toJson refreshInput)
   let refresh ← expectRequestPayload "refresh tool request" refreshReq fun
     | .refreshFile request => some request
     | _ => none
@@ -597,14 +587,14 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | _ => none
   require "save op" (saveReq.op == .saveOlean)
   require "save diagnostic scope" (save.diagnosticScope? == some .all)
-  let saveCloseInput : Beam.Mcp.SaveInput := { saveInput with close? := some true }
-  let saveCloseReq ← expectOk "save with close=true tool request" <|
-    Beam.Mcp.leanOperationToBrokerRequest .save workspaceId (inWorkspace <| toJson saveCloseInput)
-  let saveClose ← expectRequestPayload "save with close=true tool request" saveCloseReq fun
+  let closeWithSaveInput : Beam.Mcp.CloseInput := { path := "Demo.lean", save? := some true }
+  let closeWithSaveReq ← expectOk "close with save=true tool request" <|
+    Beam.Mcp.leanOperationToBrokerRequest .close workspaceId (inWorkspace <| toJson closeWithSaveInput)
+  let closeWithSave ← expectRequestPayload "close with save=true tool request" closeWithSaveReq fun
     | .close request => some request
     | _ => none
-  require "save with close=true dispatches close" (saveCloseReq.op == .close)
-  require "save with close=true requests artifact save" (saveClose.saveArtifacts? == some true)
+  require "close with save=true dispatches close" (closeWithSaveReq.op == .close)
+  require "close with save=true requests artifact save" (closeWithSave.saveArtifacts? == some true)
   let closeSavePayload : Beam.Broker.CloseSaveResult := {
     saved := {
       module := "Demo"
@@ -621,10 +611,10 @@ private def checkBrokerRequestAdapters : IO Unit := do
       }
     }
   }
-  let normalizedSaveClose ← expectToolOk "normalize save close=true via request operation" <|
-    Beam.Mcp.normalizeBrokerResponseForRequest saveCloseReq (.leanOperation .save)
+  let normalizedCloseSave ← expectToolOk "normalize close save=true via request operation" <|
+    Beam.Mcp.normalizeBrokerResponseForRequest closeWithSaveReq (.leanOperation .close)
       (Beam.Broker.Response.success (toJson closeSavePayload))
-  requireJsonBool "save close=true result preserves closed" "closed" true normalizedSaveClose
+  requireJsonBool "close save=true result preserves closed" "closed" true normalizedCloseSave
   let closeSaveReq ← expectOk "close-save tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .closeSave workspaceId
       (inWorkspace <| toJson saveInput)
@@ -635,23 +625,21 @@ private def checkBrokerRequestAdapters : IO Unit := do
   require "close-save requests artifact save" (closeSave.saveArtifacts? == some true)
   require "close-save diagnostic scope" (closeSave.diagnosticScope? == some .all)
   let syncJson := toJson syncInput
-  requireJsonString "sync input json" "diagnostic_scope" "all" syncJson
-  requireJsonBool "sync input json" "diagnostics_in_result" true syncJson
+  requireJsonString "sync input json" "diagnostics" "all" syncJson
   requireFieldAbsent "sync input json" "diagnosticScope" syncJson
   requireFieldAbsent "sync input json" "diagnosticsInResult" syncJson
   requireFieldAbsent "sync input json" "root" syncJson
   let decodedSync ← expectOk "decode sync input" <| fromJson? (α := Beam.Mcp.SyncInput) syncJson
-  require "decoded sync diagnostic scope" (decodedSync.diagnosticScope? == some .all)
-  require "decoded sync diagnostics in result" (decodedSync.diagnosticsInResult? == some true)
+  require "decoded sync diagnostics" (decodedSync.diagnostics? == some .all)
   let saveJson := toJson saveInput
   requireFieldAbsent "save input json" "diagnostics_in_result" saveJson
   let decodedSave ← expectOk "decode save input" <| fromJson? (α := Beam.Mcp.SaveInput) saveJson
   require "decoded save diagnostic scope" (decodedSave.diagnosticScope? == some .all)
   match Beam.Mcp.leanOperationToBrokerRequest .save workspaceId (inWorkspace syncJson) with
-  | .ok _ => throw <| IO.userError "save tool accepted sync-only diagnostics_in_result"
+  | .ok _ => throw <| IO.userError "save tool accepted sync-only diagnostics"
   | .error err =>
-      require "save tool rejection identifies diagnostics_in_result"
-        (err.contains "diagnostics_in_result")
+      require "save tool rejection identifies diagnostics"
+        (err.contains "diagnostics")
 
 private def checkPublicInputDiagnostics : IO Unit := do
   let position := Json.mkObj [
@@ -699,7 +687,7 @@ private def checkRunAtNormalization : IO Unit := do
     ("traces", toJson (#[] : Array String))
   ]
   let normalizedFailure ← expectToolOk "normalize semantic failure" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt)
+    normalizeBrokerResponse (.leanOperation .runAt)
       (Beam.Broker.Response.success semanticFailure)
   requireJsonBool "semantic failure result" "success" false normalizedFailure
   requireFieldAbsent "semantic failure result" "next_handle" normalizedFailure
@@ -708,7 +696,13 @@ private def checkRunAtNormalization : IO Unit := do
   requireFieldAbsent "semantic failure result" "handle" normalizedFailure
   requireFieldAbsent "semantic failure result" "proofState" normalizedFailure
 
-  let openGoal : Beam.LSP.Lib.ProofState := { goals := #[{ target := "True" }] }
+  let openGoal : Beam.LSP.Lib.ProofState := {
+    goals := #[{
+      userName? := some "main"
+      hyps := #[{ names := #["h"], type := "Nat" }]
+      target := "True"
+    }]
+  }
   let successfulGoalProbe := Json.mkObj [
     ("success", toJson true),
     ("messages", toJson (#[] : Array Beam.LSP.RunAt.Message)),
@@ -716,17 +710,18 @@ private def checkRunAtNormalization : IO Unit := do
     ("proofState", toJson openGoal)
   ]
   let normalizedGoal ← expectToolOk "normalize successful runAt with an open goal" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt)
+    normalizeBrokerResponse (.leanOperation .runAt)
       (Beam.Broker.Response.success successfulGoalProbe)
   requireJsonBool "successful runAt with an open goal" "success" true normalizedGoal
+  requireFieldAbsent "successful runAt omits empty messages" "messages" normalizedGoal
+  requireFieldAbsent "successful runAt omits empty traces" "traces" normalizedGoal
   let proofState ← requireObjVal "successful runAt with an open goal" "proof_state" normalizedGoal
-  let goals ← IO.ofExcept <| proofState.getObjValAs? (Array Json) "goals"
-  require "successful runAt retains its open goal" (goals.size == 1)
-  let some goal := goals[0]? | throw <| IO.userError "successful runAt goal missing"
-  requireJsonString "successful runAt goal" "target" "True" goal
+  let goals ← IO.ofExcept <| proofState.getObjValAs? (Array String) "goals"
+  require "successful runAt renders compact Lean-native goal string"
+    (goals == #["case main\nh : Nat\n⊢ True"])
 
   discard <| expectToolError "malformed runAt result without required success" "invalidResult" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt)
+    normalizeBrokerResponse (.leanOperation .runAt)
       (Beam.Broker.Response.success <| Json.mkObj [])
 
   let successWithHandle := Json.mkObj [
@@ -736,7 +731,7 @@ private def checkRunAtNormalization : IO Unit := do
     ("handle", toJson sampleBrokerHandle)
   ]
   let normalizedHandle ← expectToolOk "normalize handle result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAtHandle) <|
+    normalizeBrokerResponse (.leanOperation .runAtHandle) <|
       ((Beam.Broker.Response.success successWithHandle).withFileProgress
         { updates := 2, done := true })
   let nextHandle ← requireObjVal "handle result" "next_handle" normalizedHandle
@@ -744,10 +739,15 @@ private def checkRunAtNormalization : IO Unit := do
   let rawHandle ← requireObjVal "next handle" "raw" nextHandle
   requireJsonString "next handle raw" "value" "raw-handle" rawHandle
   requireFieldAbsent "handle result" "file_progress" normalizedHandle
-  let handleProgress ← requireObjVal "handle result" "document_progress" normalizedHandle
-  requireJsonBool "handle document progress" "done" true handleProgress
+  requireFieldAbsent "completed handle result omits done document_progress" "document_progress" normalizedHandle
   requireFieldAbsent "handle result" "client_request_id" normalizedHandle
   requireFieldAbsent "handle result" "handle" normalizedHandle
+  let incompleteHandle ← expectToolOk "normalize incomplete handle result" <|
+    normalizeBrokerResponse (.leanOperation .runAtHandle) <|
+      ((Beam.Broker.Response.success successWithHandle).withFileProgress
+        { updates := 1, done := false })
+  let incompleteProgress ← requireObjVal "incomplete handle result" "document_progress" incompleteHandle
+  requireJsonBool "incomplete handle document progress" "done" false incompleteProgress
 
 private def sampleSyncResult : Beam.Broker.SyncFileResult := {
   path := "Demo.lean"
@@ -780,7 +780,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
   }
   let syncResponse := (Beam.Broker.Response.success <| toJson sampleSyncResult).withFileProgress progress
   let mcpSyncPublic ← expectToolOk "MCP sync result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) syncResponse
+    normalizeBrokerResponse (.leanOperation .sync) syncResponse
   let workspaceRoot := System.FilePath.mk "/repo"
   let mcpSyncResult := Beam.Workspace.addWorkspaceDescriptor workspaceRoot mcpSyncPublic
   let mcpSyncEnvelope := Beam.Mcp.callToolResult mcpSyncResult
@@ -796,18 +796,17 @@ private def checkCrossSurfaceResultParity : IO Unit := do
   requireJsonBool "CLI sync envelope" "ok" true cliSyncEnvelope
   requireJsonString "CLI sync envelope" "client_request_id" "parity-request" cliSyncEnvelope
   let cliSync ← requireObjVal "CLI sync envelope" "result" cliSyncEnvelope
-  let mcpStructured ← requireObjVal "MCP sync envelope" "structuredContent" mcpSyncEnvelope
+  requireFieldAbsent "MCP sync envelope omits duplicate structuredContent" "structuredContent" mcpSyncEnvelope
+  let mcpText ← IO.ofExcept <| mcpTextContent.getObjValAs? String "text"
+  let parsedMcpText ← IO.ofExcept <| Json.parse mcpText
   require "CLI and MCP complete envelopes contain the same public sync result"
-    (cliSync == mcpStructured)
+    (cliSync == parsedMcpText)
   let cliWorkspace ← requireObjVal "CLI sync result" "workspace" cliSync
   requireJsonString "CLI sync workspace" "root" "/repo" cliWorkspace
   requireFieldAbsent "CLI sync result" "client_request_id" cliSync
-  requireFieldAbsent "MCP structured sync result" "client_request_id" mcpStructured
-  let mcpText ← IO.ofExcept <| mcpTextContent.getObjValAs? String "text"
-  let parsedMcpText ← IO.ofExcept <| Json.parse mcpText
-  require "MCP text content parses to its structured result" (parsedMcpText == mcpStructured)
+  requireFieldAbsent "MCP sync result" "client_request_id" parsedMcpText
   require "MCP text content follows the ordered compact JSON presentation"
-    (mcpText == Beam.orderedJsonCompact mcpStructured)
+    (mcpText == Beam.orderedJsonCompact mcpSyncResult)
   let orderedProbe := Json.mkObj [
     ("traces", Json.arr #[]), ("messages", Json.arr #[]), ("success", toJson true)
   ]
@@ -822,9 +821,8 @@ private def checkCrossSurfaceResultParity : IO Unit := do
     (orderedText != orderedProbe.compress)
   let orderedParsed ← IO.ofExcept <| Json.parse orderedText
   require "ordered MCP text preserves its JSON value" (orderedParsed == orderedProbe)
-  let cliProgress ← requireObjVal "CLI sync result" "document_progress" cliSync
-  let mcpProgress ← requireObjVal "MCP sync result" "document_progress" mcpStructured
-  require "both surfaces preserve the same document progress" (cliProgress == mcpProgress)
+  requireFieldAbsent "CLI completed sync omits done document_progress" "document_progress" cliSync
+  requireFieldAbsent "MCP completed sync omits done document_progress" "document_progress" parsedMcpText
   let readiness ← requireObjVal "shared sync result" "readiness" cliSync
   requireFieldAbsent "shared readiness" "saveReady" readiness
   requireFieldAbsent "shared readiness" "blockingErrorCount" readiness
@@ -852,7 +850,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
   }
   let saveResponse := (Beam.Broker.Response.success <| toJson sampleSave).withFileProgress progress
   let mcpSave ← expectToolOk "MCP save result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) saveResponse
+    normalizeBrokerResponse (.leanOperation .save) saveResponse
   let cliSaveEnvelope ← expectToolOk "CLI save result" <|
     (Beam.Cli.prepareOperationResponse (.broker .saveOlean) saveResponse).map (·.json)
   let cliSave ← requireObjVal "CLI save envelope" "result" cliSaveEnvelope
@@ -863,7 +861,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
   let closeSaveResponse := (Beam.Broker.Response.success <|
     toJson ({ saved := sampleSave } : Beam.Broker.CloseSaveResult)).withFileProgress progress
   let mcpCloseSave ← expectToolOk "MCP close-save result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .closeSave) closeSaveResponse
+    normalizeBrokerResponse (.leanOperation .closeSave) closeSaveResponse
   let cliCloseSaveEnvelope ← expectToolOk "CLI close-save result" <|
     (Beam.Cli.prepareOperationResponse .closeSave closeSaveResponse).map (·.json)
   let cliCloseSave ← requireObjVal "CLI close-save envelope" "result" cliCloseSaveEnvelope
@@ -876,7 +874,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
     ("traces", toJson (#[] : Array String))
   ]
   let mcpFailure ← expectToolOk "MCP semantic failure" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) semanticFailure
+    normalizeBrokerResponse (.leanOperation .runAt) semanticFailure
   let cliFailureEnvelope ← expectToolOk "CLI semantic failure" <|
     (Beam.Cli.prepareOperationResponse (.broker .runAt) semanticFailure).map (·.json)
   let cliFailure ← requireObjVal "CLI semantic failure envelope" "result" cliFailureEnvelope
@@ -902,7 +900,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
   }
   let profiledResponse := Beam.Broker.Response.success <| toJson profiledResult
   let mcpProfile ← expectToolOk "MCP profiled failure" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) profiledResponse
+    normalizeBrokerResponse (.leanOperation .runAt) profiledResponse
   let cliProfileEnvelope ← expectToolOk "CLI profiled failure" <|
     (Beam.Cli.prepareOperationResponse (.broker .runAt) profiledResponse).map (·.json)
   let cliProfile ← requireObjVal "CLI profiled envelope" "result" cliProfileEnvelope
@@ -960,7 +958,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
     profile? := some { elapsedNs := 0 }
   } : Beam.LSP.RunAt.Result)
   let projectedEmpty ← expectToolOk "empty profiling evidence" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) emptyProfile
+    normalizeBrokerResponse (.leanOperation .runAt) emptyProfile
   let emptyEvidence ← requireObjVal "empty profile" "profile" projectedEmpty
   require "known empty spans retained" ((← requireObjVal "empty profile" "spans" emptyEvidence) == Json.arr #[])
   let emptySummary ← requireObjVal "empty profile" "summary" emptyEvidence
@@ -975,7 +973,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
       { thread := 0, parent? := some 0, category := "small", tag := "", startNs := 1_000_000, stopNs := 2_000_000 }] }
   } : Beam.LSP.RunAt.Result)
   let smallPublic ← expectToolOk "chain with no substantial descendant" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) smallChild
+    normalizeBrokerResponse (.leanOperation .runAt) smallChild
   let smallProfile ← requireObjVal "small child profile" "profile" smallPublic
   let smallSummary ← requireObjVal "small child profile" "summary" smallProfile
   let smallTop ← IO.ofExcept <| smallSummary.getObjValAs? (Array Json) "top_spans"
@@ -991,7 +989,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
     profile? := some { elapsedNs := 20_000_000, spans := manySpans }
   } : Beam.LSP.RunAt.Result)
   let manyPublic ← expectToolOk "more retained spans than top entries" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) manyResponse
+    normalizeBrokerResponse (.leanOperation .runAt) manyResponse
   let manyProfile ← requireObjVal "many spans" "profile" manyPublic
   let manySummary ← requireObjVal "many spans" "summary" manyProfile
   let manyTop ← IO.ofExcept <| manySummary.getObjValAs? (Array Json) "top_spans"
@@ -1011,23 +1009,24 @@ private def checkCrossSurfaceResultParity : IO Unit := do
     readiness := { saveReady := true, reason := "ok" }
   } : Beam.Broker.SyncFileResult)
   let mcpEmpty ← expectToolOk "MCP empty sync" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) emptySync
+    normalizeBrokerResponse (.leanOperation .sync) emptySync
   let cliEmptyEnvelope ← expectToolOk "CLI empty sync" <|
     (Beam.Cli.prepareOperationResponse (.broker .syncFile) emptySync).map (·.json)
   let cliEmpty ← requireObjVal "CLI empty sync envelope" "result" cliEmptyEnvelope
   require "empty sync result parity" (cliEmpty == mcpEmpty)
   let emptyReadiness ← requireObjVal "empty sync result" "readiness" cliEmpty
-  let blockingDiagnostics ← IO.ofExcept <| emptyReadiness.getObjValAs? (Array Json) "blocking_diagnostics"
-  let blockingMessages ← IO.ofExcept <| emptyReadiness.getObjValAs? (Array Json) "blocking_messages"
-  require "known-empty readiness arrays remain present" (blockingDiagnostics.isEmpty && blockingMessages.isEmpty)
+  requireJsonBool "empty sync readiness" "save_ready" true emptyReadiness
+  requireFieldAbsent "empty sync omits ok reason" "reason" emptyReadiness
+  requireFieldAbsent "empty sync omits zero blocking_error_count" "blocking_error_count" emptyReadiness
+  requireFieldAbsent "empty sync omits empty blocking_diagnostics" "blocking_diagnostics" emptyReadiness
+  requireFieldAbsent "empty sync omits empty blocking_messages" "blocking_messages" emptyReadiness
+  requireFieldAbsent "empty sync omits zero-count diagnostics" "diagnostics" cliEmpty
 
-  let diagnostics ← requireObjVal "empty sync result" "diagnostics" cliEmpty
-  requireFieldAbsent "empty sync without replay" "items" diagnostics
-
+  let incompleteProgress : Beam.Broker.SyncFileProgress := { updates := 1, done := false }
   let arrayResponse := (Beam.Broker.Response.success <| Json.arr #[toJson (7 : Nat)])
-    |>.withFileProgress progress
+    |>.withFileProgress incompleteProgress
   let mcpArray ← expectToolOk "MCP array result with progress" <|
-    Beam.Mcp.normalizeBrokerResponse .beamVersion arrayResponse
+    normalizeBrokerResponse .beamVersion arrayResponse
   let cliArrayEnvelope ← expectToolOk "CLI array result with progress" <|
     (Beam.Cli.prepareOperationResponse .opaque arrayResponse).map (·.json)
   let cliArray ← requireObjVal "CLI array response" "result" cliArrayEnvelope
@@ -1038,7 +1037,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
 
   let arrayWithoutProgress := Beam.Broker.Response.success <| Json.arr #[toJson (8 : Nat)]
   let mcpPlainArray ← expectToolOk "MCP array result without progress" <|
-    Beam.Mcp.normalizeBrokerResponse .beamVersion arrayWithoutProgress
+    normalizeBrokerResponse .beamVersion arrayWithoutProgress
   let cliPlainArrayEnvelope ← expectToolOk "CLI array result without progress" <|
     (Beam.Cli.prepareOperationResponse .opaque arrayWithoutProgress).map (·.json)
   let cliPlainArray ← requireObjVal "CLI array response without progress" "result" cliPlainArrayEnvelope
@@ -1058,7 +1057,7 @@ private def checkProfileWireRoundTrip : IO Unit := do
     let result : Beam.LSP.RunAt.Result := {success := true, profile? := some profile}
     let response := Beam.Broker.Response.success (toJson result)
     let json ← expectToolOk "profile wire round trip" <|
-      Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) response
+      normalizeBrokerResponse (.leanOperation .runAt) response
     return (profile, ← requireObjVal "public result" "profile" json)
 
   -- The same stop falls exactly halfway between 49.9 and 50.0 ms. Reconstructing it
@@ -1137,7 +1136,7 @@ private def checkProfileLabelOmission : IO Unit := do
             label? := some "grind" }] }
       } : Beam.LSP.RunAt.Result)
       let mcp ← expectToolOk "MCP profile label omission" <|
-        Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) response
+        normalizeBrokerResponse (.leanOperation .runAt) response
       let cliEnvelope ← expectToolOk "CLI profile label omission" <|
         (Beam.Cli.prepareOperationResponse (.broker .runAt) response).map (·.json)
       let cli ← requireObjVal "CLI label omission envelope" "result" cliEnvelope
@@ -1179,7 +1178,7 @@ private def checkProjectionFailureEvidence : IO Unit := do
   for (operation, tool, receipt) in cases do
     let response := (Beam.Broker.Response.success receipt).withFileProgress { updates := 2, done := true }
     let mcpError ← expectToolError "MCP projection receipt evidence" "invalidResult" <|
-      Beam.Mcp.normalizeBrokerResponse tool response
+      normalizeBrokerResponse tool response
     let cliOutputError ← expectToolError "CLI projection receipt evidence" "invalidResult" <|
       (Beam.Cli.prepareOperationResponse operation response).map (·.json)
     let cliFailure := Beam.Cli.operationOutputFailure response cliOutputError
@@ -1212,7 +1211,7 @@ private def checkExplicitResultScope : IO Unit := do
   ]
   let localStats := workspaceStatsEntry.setObjVal! "uptimeMs" (toJson (1 : Nat))
   let projected ← expectToolOk "global stats projection" <|
-    Beam.Mcp.normalizeBrokerResponse .beamStats (.success globalStats)
+    Beam.Output.projectResponse .globalStats (.success globalStats)
   let identity ← requireObjVal "global stats" "daemon_identity" projected
   requireJsonString "stats identity" "daemon_id" "test" identity
   discard <| expectToolOk "workspace stats projection" <|
@@ -1287,7 +1286,7 @@ private def checkCrossSurfaceErrorParity : IO Unit := do
           pure <| Beam.Cli.operationOutputFailure response error (some "error-parity-request")
     let some outputError := cliFailure.publicError?
       | throw <| IO.userError "prepared operation failure lost its public projection"
-    let mcpError ← match Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) response with
+    let mcpError ← match normalizeBrokerResponse (.leanOperation .sync) response with
       | .ok _ => throw <| IO.userError "MCP broker error unexpectedly projected as success"
       | .error error => pure error
     require "MCP retains shared typed error code" (mcpError.code == outputError.code)
@@ -1303,8 +1302,7 @@ private def checkCrossSurfaceErrorParity : IO Unit := do
     require "CLI and MCP share error code/message/data/progress presentation"
       (cliError == outputError.json)
     let mcpErrorEnvelope := Beam.Mcp.callToolErrorResult outputError
-    let mcpStructured ← requireObjVal "MCP tool error envelope" "structuredContent" mcpErrorEnvelope
-    require "CLI and MCP expose identical decoded error objects" (cliError == mcpStructured)
+    requireFieldAbsent "MCP tool error envelope omits duplicate structuredContent" "structuredContent" mcpErrorEnvelope
     requireJsonBool "MCP tool error envelope" "isError" true mcpErrorEnvelope
     let mcpContent ← IO.ofExcept <| mcpErrorEnvelope.getObjValAs? (Array Json) "content"
     require "MCP error has one content block" (mcpContent.size == 1)
@@ -1312,9 +1310,9 @@ private def checkCrossSurfaceErrorParity : IO Unit := do
       | throw <| IO.userError "MCP error content block missing"
     let text ← IO.ofExcept <| mcpErrorText.getObjValAs? String "text"
     let parsed ← IO.ofExcept <| Json.parse text
-    require "MCP error text parses to its structured error" (parsed == mcpStructured)
+    require "CLI and MCP expose identical decoded error objects" (cliError == parsed)
     require "MCP error text follows ordered compact JSON"
-      (text == Beam.orderedJsonCompact mcpStructured)
+      (text == Beam.orderedJsonCompact outputError.json)
 
 private def sampleSaveResult : Beam.Broker.SaveOleanResult := {
   module := "Demo"
@@ -1412,7 +1410,7 @@ private def checkBrokerFailureCodeCompleteness : IO Unit := do
   for code in Beam.Broker.BrokerFailureCode.all do
     let (tool, failure) := representativeBrokerFailure code
     let output ← expectToolError s!"broker failure code {code.name}" code.name <|
-      Beam.Mcp.normalizeBrokerResponse tool (.errorResult failure)
+      normalizeBrokerResponse tool (.errorResult failure)
     require s!"{code.name}: error message changed" (output.message == failure.error.message)
     require s!"{code.name}: error data presence changed"
       (output.data?.isSome == failure.error.data?.isSome)
@@ -1452,7 +1450,7 @@ private def checkSaveImportsChangedProjection : IO Unit := do
     error := { code := "saveImportsChanged", message := "imports changed after sync", data? := some raw }
   }
   let output ← expectToolError "save imports changed projection" "saveImportsChanged" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) (.errorResult failure)
+    normalizeBrokerResponse (.leanOperation .save) (.errorResult failure)
   let data := output.data?.getD Json.null
   let sync ← requireObjVal "save imports changed" "sync" data
   let expectedSync ← expectToolOk "project expected sync result" <|
@@ -1476,7 +1474,7 @@ private def checkSaveImportsChangedProjection : IO Unit := do
     error := { code := "saveImportsChanged", message := "imports changed", data? := some malformedRaw }
   }
   let malformed ← expectToolError "save imports changed path mismatch" "saveImportsChanged" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) (.errorResult malformedFailure)
+    normalizeBrokerResponse (.leanOperation .save) (.errorResult malformedFailure)
   requireProjectionFallback "save imports changed path mismatch" malformed.data? malformedRaw
 
 private def checkErrorProjectionFallbacks : IO Unit := do
@@ -1485,7 +1483,7 @@ private def checkErrorProjectionFallbacks : IO Unit := do
     ("acceptedVersion", toJson (4 : Nat))
   ]
   let malformedVersionError ← expectToolError "malformed typed data fallback" "contentModified" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) <|
+    normalizeBrokerResponse (.leanOperation .sync) <|
       Beam.Broker.errorResponseFor .contentModified "stale" (some malformedVersion)
   requireProjectionFallback "malformed typed data" malformedVersionError.data? malformedVersion
 
@@ -1494,27 +1492,27 @@ private def checkErrorProjectionFallbacks : IO Unit := do
     ("acceptedVersion", toJson (4 : Nat)), ("unexpectedField", toJson true)
   ]
   let extraVersionError ← expectToolError "extra typed data field fallback" "contentModified" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) <|
+    normalizeBrokerResponse (.leanOperation .sync) <|
       Beam.Broker.errorResponseFor .contentModified "stale" (some extraVersion)
   requireProjectionFallback "extra typed data field" extraVersionError.data? extraVersion
 
   let syncWithExtra := (Beam.Broker.syncResultErrorData sampleSyncResult)
     |>.setObjVal! "hintCount" (toJson (2 : Nat))
   let syncExtraError ← expectToolError "sync error with extra field fallback" "invalidParams" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       Beam.Broker.errorResponseFor .invalidParams "save rejected" (some syncWithExtra)
   requireProjectionFallback "sync error extra field" syncExtraError.data? syncWithExtra
 
   let unknownBackendData := Json.mkObj [("backendCamel", Json.mkObj [("nestedCamel", toJson true)])]
   let unknownCodeError ← expectToolError "unknown error data fallback" "externalError" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) <|
+    normalizeBrokerResponse (.leanOperation .runAt) <|
       Beam.Broker.Response.errorResult {
         error := { code := "externalError", message := "backend failure", data? := some unknownBackendData }
       }
   requireOpaqueErrorData "unknown backend error data" unknownCodeError.data? unknownBackendData
 
   let nullError ← expectToolError "explicit null error data" "invalidParams" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) <|
+    normalizeBrokerResponse (.leanOperation .runAt) <|
       Beam.Broker.errorResponseFor .invalidParams "bad params" (some Json.null)
   require "explicit null error data remains null" (nullError.data? == some Json.null)
 
@@ -1692,7 +1690,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
   let versionData := Beam.Broker.documentVersionMismatchErrorData 3 4
     (currentVersion? := some 4) (uri? := some "file:///repo/Demo.lean")
   let versionError ← expectToolError "version mismatch projection" "contentModified" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) <|
+    normalizeBrokerResponse (.leanOperation .sync) <|
       Beam.Broker.errorResponseFor .contentModified "stale" (some versionData)
   let versionProjected := versionError.data?.getD Json.null
   requirePublicSnakeCaseAt "version mismatch" #[] versionProjected
@@ -1705,7 +1703,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     ("reason", toJson "documentChanged"), ("uri", toJson "file:///repo/Demo.lean")
   ]
   let changedError ← expectToolError "document changed projection" "contentModified" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) <|
+    normalizeBrokerResponse (.leanOperation .runAt) <|
       Beam.Broker.errorResponseFor .contentModified "changed" (some changedData)
   let changed ← IO.ofExcept <| (changedError.data?.getD Json.null).getObjVal? "reason"
   require "document changed without version stays projectable" (changed == toJson "documentChanged")
@@ -1716,7 +1714,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     ("uri", toJson "file:///repo/Demo.lean")
   ]
   let hashError ← expectToolError "hash mismatch projection" "contentModified" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       Beam.Broker.errorResponseFor .contentModified "hash changed" (some hashData)
   let hashProjected := hashError.data?.getD Json.null
   requirePublicSnakeCaseAt "hash mismatch" #[] hashProjected
@@ -1730,7 +1728,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
   ]
   let staleData := Beam.Broker.staleSyncErrorData "Demo.lean" hints
   let staleError ← expectToolError "stale dependency projection" "syncBarrierIncomplete" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) <|
+    normalizeBrokerResponse (.leanOperation .sync) <|
       Beam.Broker.errorResponseFor .syncBarrierIncomplete "barrier incomplete" (some staleData)
   let staleProjected := staleError.data?.getD Json.null
   requirePublicSnakeCaseAt "stale dependency" #[] staleProjected
@@ -1748,7 +1746,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     { module := "Saved", path := "Saved.lean", needsSave := false }
   ]
   let noStaleError ← expectToolError "saved dependency projection" "syncBarrierIncomplete" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) <|
+    normalizeBrokerResponse (.leanOperation .sync) <|
       Beam.Broker.errorResponseFor .syncBarrierIncomplete "barrier incomplete" (some noStaleDeps)
   let noStaleProjected := noStaleError.data?.getD Json.null
   let noStalePlan ← IO.ofExcept <| noStaleProjected.getObjValAs? (Array String) "recovery_plan"
@@ -1759,7 +1757,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     Beam.Output.projectResult (.broker .syncFile) (toJson sampleSyncResult)
   let syncErrorData := Beam.Broker.syncResultErrorData sampleSyncResult
   let invalidParamsSyncError ← expectToolError "invalidParams sync error projection" "invalidParams" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       Beam.Broker.errorResponseFor .invalidParams "save rejected" (some syncErrorData)
   let invalidParamsData := invalidParamsSyncError.data?.getD Json.null
   requirePublicSnakeCaseAt "invalidParams embedded sync" #[] invalidParamsData
@@ -1772,7 +1770,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     |>.setObjVal! "reason" (toJson batchOnlyReason)
     |>.setObjVal! "path" (toJson sampleSyncResult.path)
   let batchOnlyError ← expectToolError "batch-only setup with sync receipt" "saveUnsupportedSetup" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       Beam.Broker.errorResponseFor .saveUnsupportedSetup "unsupported save" (some batchOnlyData)
   let batchOnlyPublic := batchOnlyError.data?.getD Json.null
   let batchOnlySync ← requireObjVal "batch-only setup" "sync" batchOnlyPublic
@@ -1786,7 +1784,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     |>.setObjVal! "reason" (toJson Beam.LSP.Save.saveReadinessDeferredCompilationReason)
     |>.setObjVal! "path" (toJson sampleSyncResult.path)
   let syncError ← expectToolError "embedded sync error projection" "saveUnsupportedSetup" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       Beam.Broker.errorResponseFor .saveUnsupportedSetup "unsupported save" (some deferredSyncErrorData)
   let projectedSync ← IO.ofExcept <| (syncError.data?.getD Json.null).getObjVal? "sync"
   requirePublicSnakeCaseAt "deferred compilation sync" #[] (syncError.data?.getD Json.null)
@@ -1801,7 +1799,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     error := { code := "rpcNeedsReconnect", message := "close notification failed", data? := some saveData }
   }
   let saveError ← expectToolError "committed save error projection" "rpcNeedsReconnect" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .closeSave) (.errorResult saveFailure)
+    normalizeBrokerResponse (.leanOperation .closeSave) (.errorResult saveFailure)
   let saveErrorData := saveError.data?.getD Json.null
   requirePublicSnakeCaseAt "committed save failure" #[] saveErrorData
   let saved ← IO.ofExcept <| saveErrorData.getObjVal? "saved"
@@ -1816,7 +1814,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     error := { code := "workerCrashed", message := "worker exited", data? := some workerData }
   }
   let workerError ← expectToolError "worker recovery projection" "workerCrashed" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) (.errorResult workerFailure)
+    normalizeBrokerResponse (.leanOperation .sync) (.errorResult workerFailure)
   let workerProjected := workerError.data?.getD Json.null
   requirePublicSnakeCaseAt "worker recovery" #[] workerProjected
   let recovery ← requireObjVal "worker recovery" "recovery" workerProjected
@@ -1841,7 +1839,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     ("operationResponse", toJson operationResponse)
   ]
   let cleanupError ← expectToolError "helper cleanup failure projection" "internalError" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       Beam.Broker.errorResponseFor .internalError "cleanup failed" (some cleanupData)
   let cleanupProjected := cleanupError.data?.getD Json.null
   requirePublicSnakeCaseAt "helper cleanup" #[] cleanupProjected
@@ -1855,7 +1853,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
 
   let helperWrapper := Json.mkObj [("helperError", toJson helperErrorValue)]
   let helperWrapperError ← expectToolError "helper error wrapper projection" "internalError" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       Beam.Broker.errorResponseFor .internalError "helper failed" (some helperWrapper)
   let helperProjected := helperWrapperError.data?.getD Json.null
   requirePublicSnakeCaseAt "helper wrapper" #[] helperProjected
@@ -1867,12 +1865,12 @@ private def checkTypedErrorDataProjection : IO Unit := do
     ("acceptedVersion", toJson (4 : Nat)), ("backendCamel", toJson "keep")
   ]
   let malformedError ← expectToolError "malformed known error data remains evidence" "contentModified" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) <|
+    normalizeBrokerResponse (.leanOperation .sync) <|
       Beam.Broker.errorResponseFor .contentModified "stale" (some malformedData)
   requireProjectionFallback "malformed known error data" malformedError.data? malformedData
   let opaqueData := Json.mkObj [("backendCamel", Json.mkObj [("nestedCamel", toJson true)])]
   let opaqueError ← expectToolError "unknown backend error data remains opaque" "internalError" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) <|
+    normalizeBrokerResponse (.leanOperation .runAt) <|
       Beam.Broker.errorResponseFor .internalError "backend failure" (some opaqueData)
   requireOpaqueErrorData "unknown nested backend JSON" opaqueError.data? opaqueData
 
@@ -1881,7 +1879,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     error := { code := "externalError", message := "backend-defined error", data? := some externalData }
   }
   let externalError ← expectToolError "unknown error code does not infer a sync wrapper" "externalError" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) (.errorResult externalFailure)
+    normalizeBrokerResponse (.leanOperation .save) (.errorResult externalFailure)
   requireOpaqueErrorData "unknown code preserves sync-shaped backend data"
     externalError.data? externalData
   let externalControlFailure : Beam.Broker.ResponseFailure := {
@@ -2010,7 +2008,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
   let cliDeliveryData ← requireObjVal "delivery failure CLI" "data" cliDeliveryError
   requireJsonBool "delivery failure CLI" "operation_may_have_completed" true cliDeliveryData
   let mcpDeliveryError ← expectToolError "delivery failure MCP" "internalError" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) deliveryFailure.toResponse
+    normalizeBrokerResponse (.leanOperation .runAt) deliveryFailure.toResponse
   requireJsonBool "delivery failure MCP" "operation_may_have_completed" true
     (mcpDeliveryError.data?.getD Json.null)
   for malformed in #[
@@ -2019,7 +2017,7 @@ private def checkTypedErrorDataProjection : IO Unit := do
     ] do
     let failure := { deliveryFailure with error := { deliveryFailure.error with data? := some malformed } }
     let error ← expectToolError "malformed delivery outcome" "internalError" <|
-      Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) failure.toResponse
+      normalizeBrokerResponse (.leanOperation .runAt) failure.toResponse
     requireProjectionFallback "malformed delivery outcome" error.data? malformed
 
   let malformedControl := controlData.setObjVal! "argument" <| Json.mkObj [
@@ -2034,10 +2032,10 @@ private def checkTypedErrorDataProjection : IO Unit := do
 
 private def checkSyncAndSaveNormalization : IO Unit := do
   let normalizedSync ← expectToolOk "normalize sync result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .sync) <|
+    normalizeBrokerResponse (.leanOperation .sync) <|
       (Beam.Broker.Response.success <| toJson sampleSyncResult).withFileProgress {
         updates := 4
-        done := true
+        done := false
         rangeStartLine? := some 1
         rangeEndLine? := some 20
       }
@@ -2046,11 +2044,13 @@ private def checkSyncAndSaveNormalization : IO Unit := do
   let diagnostics ← requireObjVal "sync result" "diagnostics" normalizedSync
   let counts ← requireObjVal "sync diagnostics" "counts" diagnostics
   requireJsonInt "sync diagnostic counts" "error" 1 counts
+  requireFieldAbsent "sync diagnostic counts omits zero information" "information" counts
   let items ← IO.ofExcept <| diagnostics.getObjValAs? (Array Json) "items"
   let some item := items[0]?
     | throw <| IO.userError "sync diagnostic items should contain the warning"
   requireJsonString "sync diagnostic item" "severity" "warning" item
-  requireJsonBool "sync diagnostic item" "completion_blocking" false item
+  requireFieldAbsent "sync diagnostic item omits false completion_blocking" "completion_blocking" item
+  requireFieldAbsent "sync diagnostic item omits redundant uri" "uri" item
   requireFieldAbsent "sync diagnostic item" "completionBlocking" item
   let readiness ← requireObjVal "sync result" "readiness" normalizedSync
   requireJsonBool "sync readiness" "save_ready" false readiness
@@ -2058,11 +2058,59 @@ private def checkSyncAndSaveNormalization : IO Unit := do
   requireJsonInt "sync readiness" "blocking_error_count" 1 readiness
   discard <| requireObjVal "sync readiness" "blocking_messages" readiness
   let progress ← requireObjVal "sync result" "document_progress" normalizedSync
-  requireJsonBool "sync document progress" "done" true progress
+  requireJsonBool "sync document progress" "done" false progress
   requireJsonInt "sync document progress" "range_start_line" 1 progress
   requireJsonInt "sync document progress" "range_end_line" 20 progress
   requireFieldAbsent "sync result" "file_progress" normalizedSync
   requireFieldAbsent "sync result" "syncSummary" normalizedSync
+
+  let dupRange : Lean.Lsp.Range := { start := { line := 3, character := 0 }, «end» := { line := 3, character := 5 } }
+  let dedupSyncResult : Beam.Broker.SyncFileResult := {
+    path := "Demo.lean"
+    version := 8
+    diagnostics := {
+      counts := { error := 1, warning := 1 }
+      items? := some #[
+        { path := "Demo.lean", uri := "file:///repo/Demo.lean", severity? := some .error,
+          range := dupRange, message := "type mismatch" },
+        { path := "Demo.lean", uri := "file:///repo/Demo.lean", severity? := some .warning,
+          range := { start := { line := 5, character := 0 }, «end» := { line := 5, character := 2 } },
+          message := "unused variable" }
+      ]
+    }
+    readiness := {
+      saveReady := false
+      reason := "documentErrors"
+      blockingErrorCount := 1
+      blockingDiagnostics := #[{ range := dupRange, severity? := some .error, message := "type mismatch" }]
+    }
+  }
+  let dedupSync ← expectToolOk "sync deduplicates blocking diagnostics from items" <|
+    normalizeBrokerResponse (.leanOperation .sync) (Beam.Broker.Response.success <| toJson dedupSyncResult)
+  let dedupDiag ← requireObjVal "dedup sync" "diagnostics" dedupSync
+  let dedupItems ← IO.ofExcept <| dedupDiag.getObjValAs? (Array Json) "items"
+  require "sync items omits duplicate already in blocking_diagnostics" (dedupItems.size == 1)
+  requireJsonString "sync items keeps non-duplicate warning" "message" "unused variable" dedupItems[0]!
+
+  let hoverProjected ← expectToolOk "hover flattens MarkupContent" <|
+    normalizeBrokerResponse (.leanOperation .hover) <|
+      Beam.Broker.Response.success <| Json.mkObj [
+        ("contents", Json.mkObj [("kind", toJson "markdown"), ("value", toJson "```lean\nNat\n```")])
+      ]
+  requireJsonString "hover flattened contents" "contents" "```lean\nNat\n```" hoverProjected
+
+  let defProjected ← expectToolOk "definition normalizes file:// URI to workspace-relative path" <|
+    normalizeBrokerResponse (.leanOperation .definition)
+      (Beam.Broker.Response.success <| Json.arr #[
+        Json.mkObj [
+          ("uri", toJson "file:///repo/Sub/Foo.lean"),
+          ("range", toJson dupRange)
+        ]
+      ])
+      (some (System.FilePath.mk "/repo"))
+  let defLocs ← IO.ofExcept <| defProjected.getObjValAs? (Array Json) "locations"
+  require "definition returns normalized location array" (defLocs.size == 1)
+  requireJsonString "definition normalizes path" "path" "Sub/Foo.lean" defLocs[0]!
 
   let rawSave := Json.mkObj [
     ("path", toJson "Demo.lean"),
@@ -2078,7 +2126,7 @@ private def checkSyncAndSaveNormalization : IO Unit := do
     ("sync", toJson sampleSyncResult)
   ]
   let normalizedSave ← expectToolOk "normalize save result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <|
+    normalizeBrokerResponse (.leanOperation .save) <|
       (Beam.Broker.Response.success rawSave).withFileProgress { updates := 4, done := true }
   requireJsonString "save result" "source_hash" "abc" normalizedSave
   requireJsonString "save result" "olean_server" "/tmp/Demo.olean.server" normalizedSave
@@ -2087,10 +2135,10 @@ private def checkSyncAndSaveNormalization : IO Unit := do
   requireFieldAbsent "save result" "sourceHash" normalizedSave
   let saveSync ← requireObjVal "save result" "sync" normalizedSave
   discard <| requireObjVal "save sync result" "readiness" saveSync
-  discard <| requireObjVal "save result" "document_progress" normalizedSave
+  requireFieldAbsent "save result omits done document_progress" "document_progress" normalizedSave
 
   let normalizedCloseSave ← expectToolOk "normalize close-save result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .closeSave) <| Beam.Broker.Response.success <|
+    normalizeBrokerResponse (.leanOperation .closeSave) <| Beam.Broker.Response.success <|
       Json.mkObj [
         ("closed", toJson true),
         ("saved", rawSave)
@@ -2104,7 +2152,7 @@ private def checkSyncAndSaveNormalization : IO Unit := do
   let staleData := toJson ({ saved := savedCheckpoint, currentVersion? := some 7 } :
     Beam.Broker.SaveFinalizationStaleData)
   let stale ← expectToolError "normalize committed stale close" "contentModified" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .closeSave) <|
+    normalizeBrokerResponse (.leanOperation .closeSave) <|
       Beam.Broker.errorResponseFor .contentModified "document reopened" (some staleData)
   let staleDataProjected := stale.data?.getD Json.null
   let staleSaved ← requireObjVal "stale close" "saved" staleDataProjected
@@ -2113,10 +2161,10 @@ private def checkSyncAndSaveNormalization : IO Unit := do
   requireFieldAbsent "stale close" "currentVersion" staleDataProjected
 
   discard <| expectToolError "save result with undeclared field" "invalidResult" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .save) <| Beam.Broker.Response.success <|
+    normalizeBrokerResponse (.leanOperation .save) <| Beam.Broker.Response.success <|
       rawSave.setObjVal! "extra" (toJson true)
   discard <| expectToolError "close-save result with undeclared field" "invalidResult" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .closeSave) <| Beam.Broker.Response.success <|
+    normalizeBrokerResponse (.leanOperation .closeSave) <| Beam.Broker.Response.success <|
       Json.mkObj [
         ("closed", toJson true),
         ("saved", rawSave),
@@ -2125,7 +2173,7 @@ private def checkSyncAndSaveNormalization : IO Unit := do
 
 private def checkTransportErrorNormalization : IO Unit := do
   let err ← expectToolError "normalize transport error" "invalidParams" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .runAt) <|
+    normalizeBrokerResponse (.leanOperation .runAt) <|
       Beam.Broker.errorResponseFor .invalidParams "bad position"
   require "transport error message" (err.message == "bad position")
 
@@ -2158,7 +2206,7 @@ private def checkTodoNormalization : IO Unit := do
     ])
   ]
   let normalized ← expectToolOk "normalize todo result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .todo)
+    normalizeBrokerResponse (.leanOperation .todo)
       (Beam.Broker.Response.success rawTodo)
   let items ← requireObjVal "todo result" "items" normalized
   let item ←
@@ -2201,7 +2249,7 @@ private def checkCodeActionResolveNormalization : IO Unit := do
     ])
   ]
   let normalized ← expectToolOk "normalize code_action_resolve result" <|
-    Beam.Mcp.normalizeBrokerResponse (.leanOperation .codeActionResolve)
+    normalizeBrokerResponse (.leanOperation .codeActionResolve)
       (Beam.Broker.Response.success rawResult)
   discard <| requireObjVal "code_action_resolve result" "code_action" normalized
   requireFieldAbsent "code_action_resolve result" "codeAction" normalized

@@ -56,7 +56,11 @@ private def callTool
 private def successfulResult (label : String) (response : Json) : IO Json := do
   let result ← requireObjVal label "result" response
   requireJsonBool label "isError" false result
-  requireObjVal label "structuredContent" result
+  requireFieldAbsent label "structuredContent" result
+  let content ← IO.ofExcept <| (result.getObjValAs? (Array Json) "content").mapError IO.userError
+  let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
+  let text ← IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
+  IO.ofExcept <| (Json.parse text).mapError IO.userError
 
 def run : IO Unit := do
   let base := System.FilePath.mk s!"/tmp/beam-mcp-drop-failure-{← IO.monoNanosNow}"

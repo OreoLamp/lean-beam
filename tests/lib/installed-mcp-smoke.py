@@ -48,9 +48,12 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
             if modern:
                 stdio.require_modern_result_envelope(sync, "lean_sync")
             stdio.require(sync.get("isError") is False, f"expected lean_sync success: {sync}")
-            structured = sync.get("structuredContent")
-            stdio.require(isinstance(structured, dict), f"lean_sync missing structuredContent: {sync}")
-            stdio.require_document_progress_range(structured, "installed lean_sync")
+            stdio.require("structuredContent" not in sync, f"lean_sync should omit duplicate structuredContent: {sync}")
+            structured = json.loads(sync["content"][0]["text"])
+            stdio.require(isinstance(structured, dict) and isinstance(structured.get("version"), int),
+                          f"lean_sync missing version payload: {sync}")
+            if "document_progress" in structured:
+                stdio.require_document_progress_range(structured, "installed lean_sync")
 
             # Check the normal tool error path, rather than a separate CLI path preflight.
             missing = "__beam_mcp_smoke_missing__.lean"
@@ -62,8 +65,8 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
             if modern:
                 stdio.require_modern_result_envelope(failure, "missing-file lean_sync")
             stdio.require(failure.get("isError") is True, f"missing file was accepted: {failure}")
-            error = failure.get("structuredContent")
-            stdio.require(isinstance(error, dict), f"missing-file error missing structuredContent: {failure}")
+            error = json.loads(failure["content"][0]["text"])
+            stdio.require(isinstance(error, dict), f"missing-file error missing JSON payload: {failure}")
             stdio.require(error.get("code") == "invalidParams", f"unexpected missing-file error code: {failure}")
             stdio.require(missing in error.get("message", ""), f"missing-file error omitted path: {failure}")
             for path in unsupported_sources:
@@ -75,7 +78,7 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
                     stdio.require_modern_result_envelope(failure, "unsupported-source lean_sync")
                 stdio.require(failure.get("isError") is True,
                               f"unsupported source was accepted: {failure}")
-                error = failure.get("structuredContent")
+                error = json.loads(failure["content"][0]["text"])
                 stdio.require(isinstance(error, dict) and error.get("code") == "invalidParams",
                               f"unexpected unsupported-source error code: {failure}")
             client.close_input()
@@ -89,7 +92,10 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
         raise
     stderr = "\n".join(client.stderr_lines)
     stdio.require(code == 0, f"lean-beam-mcp exited with code {code}\n{stderr}")
-    return structured["document_progress"]
+    progress = structured.get("document_progress")
+    if progress is None:
+        return {"updates": 0, "done": True}
+    return {"updates": progress["updates"], "done": progress["done"]}
 
 
 def main():

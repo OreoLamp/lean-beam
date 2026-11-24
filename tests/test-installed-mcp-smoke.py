@@ -95,9 +95,10 @@ for line in sys.stdin:
         assert arguments["workspace"]["root"] == os.getcwd()
         if arguments["path"] == "__beam_mcp_smoke_missing__.lean":
             result = complete({
-                "isError": mode != "missing-accepted", "structuredContent": {
+                "isError": mode != "missing-accepted",
+                "content": [{"type": "text", "text": json.dumps({
                     "code": "workerExited" if mode == "missing-wrong-code" else "invalidParams",
-                    "message": "missing " + arguments["path"]}})
+                    "message": "missing " + arguments["path"]})}]})
             if mode == "missing-invalid-result-type":
                 result["resultType"] = "incomplete"
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
@@ -105,19 +106,24 @@ for line in sys.stdin:
         source = Path(arguments["path"])
         if source.parent.name.startswith("beam-input-smoke-"):
             assert source.exists() and source.name in ("notes.txt", "Directory.lean")
-            result = complete({"isError": True, "structuredContent": {
-                "code": "invalidParams", "message": "unsupported source " + str(source)}})
+            result = complete({"isError": True, "content": [{"type": "text", "text": json.dumps({
+                "code": "invalidParams", "message": "unsupported source " + str(source)})}]})
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
             continue
         assert arguments["path"] == "PositionEmptyLine.lean"
         notice = {"jsonrpc": "2.0", "method": "notifications/message",
                   "params": {"level": "notice", "logger": "beam.status",
                              "data": {"message": "lean_sync is still working."}}}
+        payload = {"version": 1}
+        if mode == "null-progress":
+            payload["document_progress"] = None
+        elif mode == "invalid-progress":
+            payload["document_progress"] = {"updates": "zero", "done": False}
+        elif mode == "in-progress":
+            payload["document_progress"] = {"updates": 0, "done": False}
         response = {"jsonrpc": "2.0", "id": 3 if mode.startswith("wrong-id") else 2,
                     "result": complete({"isError": "false" if mode == "string-is-error" else False,
-                        "structuredContent": {"document_progress": None if mode == "null-progress" else {
-                            "updates": "zero" if mode == "invalid-progress" else 0,
-                            "done": mode != "in-progress"}}})}
+                        "content": [{"type": "text", "text": json.dumps(payload)}]})}
         if mode == "invalid-jsonrpc":
             response["jsonrpc"] = "1.0"
         if mode == "invalid-result-type":

@@ -226,24 +226,16 @@ private def requireToolDescription (tools : Array Json) (name : String) : IO Str
 
 private def readOnlyToolNames : Array String := #[
   "beam_version",
-  "beam_stats",
   "lean_run_at",
   "lean_hover",
-  "lean_signature_help",
   "lean_definition",
   "lean_references",
-  "lean_document_symbols",
-  "lean_workspace_symbols",
   "lean_goals",
   "lean_todo",
-  "lean_search",
-  "lean_code_action_resolve"
+  "lean_search"
 ]
 
-private def additiveToolNames : Array String := #[
-  "lean_run_at_handle",
-  "lean_run_with"
-]
+private def additiveToolNames : Array String := #[]
 
 private def idempotentToolNames : Array String := #[
   "lean_drop_workspace",
@@ -309,14 +301,11 @@ private def checkToolInputParameterUniqueness (tools : Array Json) : IO Unit := 
     for alias in forbiddenAliases do
       require s!"{name} exposes ambiguous or obsolete top-level parameter '{alias}'"
         (!propertyNames.contains alias)
-    let workspaceBound := name == "beam_feedback_report" || name == "lean_drop_workspace" ||
-      name.startsWith "lean_"
+    let workspaceBound := name == "lean_drop_workspace" || name.startsWith "lean_"
     require s!"{name} workspace selector requirement is inconsistent"
       (required.contains "workspace" == workspaceBound)
-    let handleBound := name == "lean_run_with" || name == "lean_run_with_linear" ||
-      name == "lean_release"
-    require s!"{name} handle parameter ownership is inconsistent"
-      (propertyNames.contains "handle" == handleBound)
+    require s!"{name} must not expose removed handle parameter"
+      (!propertyNames.contains "handle")
 
 private def requireSchemaRequiredFields
     (label : String)
@@ -334,36 +323,23 @@ private def checkToolDescriptionContracts (tools : Array Json) : IO Unit := do
     let description ← IO.ofExcept <| tool.getObjValAs? String "description"
     require "tool descriptions should not repeat transport-wide progress guidance"
       (!description.contains "progressToken")
-  for toolName in #["lean_run_at", "lean_run_at_handle", "lean_run_with", "lean_run_with_linear"] do
-    let description ← requireToolDescription tools toolName
-    require s!"{toolName} description should explain speculative file behavior"
-      (description.contains "not persisted as source" &&
-        description.contains "first edit and save the Lean file" &&
-        description.contains "then call lean_sync")
-    require s!"{toolName} description should state the speculative IO boundary"
-      (description.contains "not an OS sandbox" && description.contains "may perform IO")
-  let runAtHandleDescription ← requireToolDescription tools "lean_run_at_handle"
-  require "lean_run_at_handle description should not promise a handle unconditionally"
-    (runAtHandleDescription.contains "successful result may include next_handle")
+  let runAtDescription ← requireToolDescription tools "lean_run_at"
+  require "lean_run_at description should explain speculative file behavior"
+    (runAtDescription.contains "not persisted as source" &&
+      runAtDescription.contains "first edit and save the Lean file" &&
+      runAtDescription.contains "then call lean_sync")
+  require "lean_run_at description should state the speculative IO boundary"
+    (runAtDescription.contains "not an OS sandbox" && runAtDescription.contains "may perform IO")
   let syncDescription ← requireToolDescription tools "lean_sync"
   require "lean_sync description should distinguish saved source from speculative probes"
     (syncDescription.contains "Read the current on-disk Lean source" &&
-      syncDescription.contains "never applies or recovers speculative text")
-  for toolName in #["lean_update", "lean_refresh"] do
-    let description ← requireToolDescription tools toolName
-    require s!"{toolName} description should state that it reads source from disk"
-      (description.contains "current on-disk Lean source")
-  for toolName in #["lean_save", "lean_close_save"] do
-    let description ← requireToolDescription tools toolName
-    require s!"{toolName} description should distinguish build artifacts from source"
-      (description.contains "Lean/Lake build artifacts")
-  let resolveDescription ← requireToolDescription tools "lean_code_action_resolve"
-  require "lean_code_action_resolve description should leave edits to the client"
-    (resolveDescription.contains "LSP WorkspaceEdit" &&
-      resolveDescription.contains "client must apply it")
-  let feedbackReportDescription ← requireToolDescription tools "beam_feedback_report"
-  require "beam_feedback_report description should state the no-upload contract"
-    (feedbackReportDescription.startsWith "Beam does not upload or submit feedback.")
+      syncDescription.contains "Never applies speculative text")
+  let saveDescription ← requireToolDescription tools "lean_save"
+  require "lean_save description should distinguish build artifacts from source"
+    (saveDescription.contains "Lean/Lake build artifacts")
+  let closeDescription ← requireToolDescription tools "lean_close"
+  require "lean_close description should document optional save=true"
+    (closeDescription.contains "save=true")
 
 private def checkToolsListShape : IO Unit := do
   let result := Beam.Mcp.toolsListResult
@@ -372,38 +348,28 @@ private def checkToolsListShape : IO Unit := do
   require "tools/list is non-empty" (!tools.isEmpty)
   checkToolInputParameterUniqueness tools
   checkToolAnnotationMatrix tools
-  require "tools/list must not expose obsolete tool beam_feedback"
-    (!(tools.any fun tool =>
-      (tool.getObjValAs? String "name").toOption == some "beam_feedback"))
+  for removed in #["beam_feedback", "beam_feedback_report", "beam_stats", "lean_update",
+      "lean_refresh", "lean_close_save", "lean_run_at_handle", "lean_run_with",
+      "lean_run_with_linear", "lean_release", "lean_signature_help", "lean_document_symbols",
+      "lean_workspace_symbols", "lean_code_action_resolve"] do
+    require s!"tools/list must not expose removed tool {removed}"
+      (!(tools.any fun tool => (tool.getObjValAs? String "name").toOption == some removed))
 
   let schemaCases : Array (String × Array String) := #[
     ("beam_version", #[]),
-    ("beam_stats", #[]),
-    ("beam_feedback_report", Beam.Feedback.requiredInputFields.push "workspace"),
     ("lean_drop_workspace", #["workspace"]),
+    ("lean_sync", #["path", "workspace"]),
     ("lean_run_at", #["path", "line", "character", "text", "workspace"]),
-    ("lean_run_at_handle", #["path", "line", "character", "text", "workspace"]),
-    ("lean_hover", #["path", "line", "character", "workspace"]),
-    ("lean_signature_help", #["path", "line", "character", "workspace"]),
-    ("lean_definition", #["path", "line", "character", "workspace"]),
-    ("lean_references", #["path", "line", "character", "workspace"]),
-    ("lean_document_symbols", #["path", "workspace"]),
-    ("lean_workspace_symbols", #["query", "workspace"]),
     ("lean_goals", #["path", "line", "character", "workspace"]),
     ("lean_todo", #["path", "workspace"]),
     ("lean_search", #["path", "workspace"]),
-    ("lean_code_action_resolve", #["path", "version", "code_action", "workspace"]),
-    ("lean_run_with", #["path", "handle", "text", "workspace"]),
-    ("lean_run_with_linear", #["path", "handle", "text", "workspace"]),
-    ("lean_release", #["path", "handle", "workspace"]),
-    ("lean_update", #["path", "workspace"]),
-    ("lean_sync", #["path", "workspace"]),
-    ("lean_refresh", #["path", "workspace"]),
+    ("lean_hover", #["path", "line", "character", "workspace"]),
+    ("lean_definition", #["path", "line", "character", "workspace"]),
+    ("lean_references", #["path", "line", "character", "workspace"]),
     ("lean_save", #["path", "workspace"]),
-    ("lean_close_save", #["path", "workspace"]),
     ("lean_close", #["path", "workspace"])
   ]
-  require "tools/list should expose only cache management and curated Lean tools"
+  require "tools/list should expose exactly the 12 curated MCP tools"
     (tools.size == schemaCases.size)
   for (toolName, requiredFields) in schemaCases do
     let tool ← requireTool tools toolName
@@ -416,43 +382,27 @@ private def checkToolsListShape : IO Unit := do
   let workspaceSchema ← requireObjVal "lean_sync input schema" "workspace" syncProperties
   let workspaceProperties ← requireObjVal "workspace descriptor schema" "properties" workspaceSchema
   requireFieldPresent "workspace descriptor schema" "root" workspaceProperties
-  requireFieldPresent "lean_sync input schema" "diagnostic_scope" syncProperties
-  requireFieldPresent "lean_sync input schema" "diagnostics_in_result" syncProperties
-  let diagnosticScopeSchema ← requireObjVal "lean_sync input schema" "diagnostic_scope" syncProperties
-  let diagnosticScopeEnum ← requireObjVal "lean_sync diagnostic_scope schema" "enum"
-    diagnosticScopeSchema
-  require "lean_sync diagnostic_scope enum should expose errors/all"
-    (diagnosticScopeEnum == toJson (#[("errors" : String), "all"] : Array String))
+  requireFieldPresent "lean_sync input schema" "diagnostics" syncProperties
+  requireFieldPresent "lean_sync input schema" "refresh" syncProperties
+  requireFieldAbsent "lean_sync input schema" "diagnostic_scope" syncProperties
+  requireFieldAbsent "lean_sync input schema" "diagnostics_in_result" syncProperties
+  let diagnosticsSchema ← requireObjVal "lean_sync input schema" "diagnostics" syncProperties
+  let diagnosticsEnum ← requireObjVal "lean_sync diagnostics schema" "enum" diagnosticsSchema
+  require "lean_sync diagnostics enum should expose errors/all"
+    (diagnosticsEnum == toJson (#[("errors" : String), "all"] : Array String))
   let referencesTool ← requireTool tools "lean_references"
   let referencesSchema ← requireClosedInputSchema "lean_references input schema" referencesTool
   let referencesProperties ← requireObjVal "lean_references input schema" "properties" referencesSchema
   requireFieldPresent "lean_references input schema" "include_declaration" referencesProperties
-  let refreshTool ← requireTool tools "lean_refresh"
-  let refreshSchema ← requireClosedInputSchema "lean_refresh input schema" refreshTool
-  let refreshProperties ← requireObjVal "lean_refresh input schema" "properties" refreshSchema
-  requireFieldPresent "lean_refresh input schema" "diagnostic_scope" refreshProperties
-  requireFieldPresent "lean_refresh input schema" "diagnostics_in_result" refreshProperties
   let saveTool ← requireTool tools "lean_save"
   let saveSchema ← requireClosedInputSchema "lean_save input schema" saveTool
   let saveProperties ← requireObjVal "lean_save input schema" "properties" saveSchema
   requireFieldPresent "lean_save input schema" "diagnostic_scope" saveProperties
-  requireFieldAbsent "lean_save input schema" "diagnostics_in_result" saveProperties
-  let closeSaveTool ← requireTool tools "lean_close_save"
-  let closeSaveSchema ← requireClosedInputSchema "lean_close_save input schema" closeSaveTool
-  let closeSaveProperties ← requireObjVal "lean_close_save input schema" "properties" closeSaveSchema
-  requireFieldPresent "lean_close_save input schema" "diagnostic_scope" closeSaveProperties
-  requireFieldAbsent "lean_close_save input schema" "diagnostics_in_result" closeSaveProperties
-  let feedbackTool ← requireTool tools "beam_feedback_report"
-  let feedbackSchema ← requireClosedInputSchema "beam_feedback_report input schema" feedbackTool
-  let feedbackProperties ← requireObjVal "beam_feedback_report input schema" "properties" feedbackSchema
-  let bundleSchema ← requireObjVal "beam_feedback_report input schema" "bundle" feedbackProperties
-  let bundleEnum ← requireObjVal "beam_feedback_report bundle schema" "enum" bundleSchema
-  require "beam_feedback_report bundle enum should expose none/dir/zip"
-    (bundleEnum == toJson (#["none", "dir", "zip"] : Array String))
-  requireFieldPresent "beam_feedback_report input schema" "kind" feedbackProperties
-  requireFieldPresent "beam_feedback_report input schema" "severity" feedbackProperties
-  requireFieldPresent "beam_feedback_report input schema" "confidential" feedbackProperties
-  requireFieldPresent "beam_feedback_report input schema" "include_collected" feedbackProperties
+  requireFieldAbsent "lean_save input schema" "close" saveProperties
+  let closeTool ← requireTool tools "lean_close"
+  let closeSchema ← requireClosedInputSchema "lean_close input schema" closeTool
+  let closeProperties ← requireObjVal "lean_close input schema" "properties" closeSchema
+  requireFieldPresent "lean_close input schema" "save" closeProperties
 
   let rawExposed := tools.any fun tool =>
     (tool.getObjValAs? String "name").toOption == some Beam.LSP.RunAt.method ||
@@ -745,10 +695,17 @@ private def expectRpcErrorCode (label : String) (expected : Int) (resp : Json) :
   requireJsonInt label "code" expected err
   pure err
 
+private def requireToolPayload (label : String) (result : Json) : IO Json := do
+  requireFieldAbsent label "structuredContent" result
+  let content ← IO.ofExcept <| (result.getObjValAs? (Array Json) "content").mapError IO.userError
+  let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
+  let text ← IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
+  IO.ofExcept <| (Json.parse text).mapError IO.userError
+
 private def expectToolErrorCode (label expectedCode : String) (resp : Json) : IO Json := do
   let result ← requireObjVal s!"{label} response" "result" resp
   requireJsonBool s!"{label} result" "isError" true result
-  let structured ← requireObjVal s!"{label} result" "structuredContent" result
+  let structured ← requireToolPayload s!"{label} result" result
   requireJsonString s!"{label} structured error" "code" expectedCode structured
   pure structured
 
@@ -758,7 +715,7 @@ private def requireRuntimeActiveResult
     (response : Json) : IO Unit := do
   let result ← requireObjVal s!"{label} response" "result" response
   requireJsonBool s!"{label} result" "isError" false result
-  let structured ← requireObjVal s!"{label} result" "structuredContent" result
+  let structured ← requireToolPayload s!"{label} result" result
   requireJsonBool s!"{label} structured" "runtime_active" expected structured
 
 private def requireLegacyRuntimeActive
@@ -784,53 +741,13 @@ private def requireModernRuntimeActive
   ]
   requireRuntimeActiveResult label expected response
 
-private def legacyStatsWorkspaces
-    (state : Beam.Mcp.Server.ServerState)
-    (opts : Beam.Mcp.Server.Options)
-    (notifications : Beam.Mcp.Server.NotificationSink)
-    (label : String)
-    (id : Nat) : IO Json := do
-  let response ← handleRpcRequestWithNotifications state opts notifications label id "tools/call" <|
-    some <| toolCallParams "beam_stats"
-  let result ← requireObjVal s!"{label} response" "result" response
-  requireJsonBool s!"{label} result" "isError" false result
-  let structured ← requireObjVal s!"{label} result" "structuredContent" result
-  requireObjVal s!"{label} structured" "workspaces" structured
-
 private def requireModernResultEnvelope (label : String) (result : Json) : IO Unit := do
   requireJsonString label "resultType" "complete" result
   let resultMeta ← requireObjVal label "_meta" result
   let serverInfo ← requireObjVal label "io.modelcontextprotocol/serverInfo" resultMeta
   requireJsonString label "name" Beam.Mcp.serverName serverInfo
 
-private def requireConfidentialFeedbackResult
-    (label secret : String)
-    (result : Json) : IO Unit := do
-  requireJsonBool s!"{label} result" "isError" false result
-  let structured ← requireObjVal s!"{label} result" "structuredContent" result
-  require s!"{label} omits caller payloads" (!structured.compress.contains secret)
-  requireFieldAbsent s!"{label} structured" "workspace" structured
-  let markdown ← IO.ofExcept <| structured.getObjValAs? String "markdown"
-  require s!"{label} carries a visible warning"
-    (markdown.contains "do not post this report publicly")
-  let metadata ← requireObjVal s!"{label} structured" "metadata" structured
-  requireJsonBool s!"{label} metadata" "confidential" true metadata
-  requireJsonNull s!"{label} metadata" "active_root" metadata
-  let collected ← requireObjVal s!"{label} structured" "collected" structured
-  let identity ← requireObjVal s!"{label} collected" "identity" collected
-  requireJsonString s!"{label} identity" "name" Beam.Version.mcpServerName identity
-  requireJsonString s!"{label} identity" "version" Beam.Version.projectVersion identity
-  requireJsonString s!"{label} identity" "mcp_protocol"
-    Beam.Version.mcpProtocolVersion identity
-  requireJsonBool s!"{label} identity" "runtime_active" false identity
-  requireFieldAbsent s!"{label} identity" "beam_home" identity
-  requireFieldAbsent s!"{label} identity" "source_commit" identity
-  requireFieldAbsent s!"{label} identity" "active_root" identity
-  requireFieldAbsent s!"{label} collected" "daemon" collected
-  requireFieldAbsent s!"{label} collected" "openFiles" collected
-
 private def checkModernProtocol : IO Unit := do
-  let root ← IO.currentDir
   let state ← Beam.Mcp.Server.ServerState.create
   let opts : Beam.Mcp.Server.Options := {}
 
@@ -862,8 +779,8 @@ private def checkModernProtocol : IO Unit := do
   let modernTools ← requireJsonArray "modern tools/list result tools" modernToolsJson
   let hasModernTool (name : String) : Bool :=
     modernTools.any fun tool => (tool.getObjValAs? String "name").toOption == some name
-  require "modern tools/list exposes beam_feedback_report" (hasModernTool "beam_feedback_report")
-  require "modern tools/list omits obsolete beam_feedback" (!hasModernTool "beam_feedback")
+  require "modern tools/list exposes lean_search" (hasModernTool "lean_search")
+  require "modern tools/list omits removed beam_feedback_report" (!hasModernTool "beam_feedback_report")
   match ← state.protocolState with
   | .modern => pure ()
   | other => throw <| IO.userError s!"modern tools/list did not select modern protocol state: {repr other}"
@@ -876,29 +793,6 @@ private def checkModernProtocol : IO Unit := do
   let callResult ← requireObjVal "modern beam_version response" "result" callResp
   requireModernResultEnvelope "modern beam_version result" callResult
   requireJsonBool "modern beam_version result" "isError" false callResult
-
-  let confidentialSecret := "PRIVATE_MODERN_MCP_CODE_b136"
-  let feedbackResp ← handleRpcRequest state opts "modern confidential beam_feedback_report" 1021
-    "tools/call" <| some <| modernParams [
-      ("name", toJson "beam_feedback_report"),
-      ("arguments", withWorkspace root <| Json.mkObj [
-        ("title", toJson "Modern MCP confidential feedback fixture"),
-        ("summary", toJson "Feedback report from a private workspace."),
-        ("reproduction", toJson "Call beam_feedback_report through stateless MCP."),
-        ("expected", toJson "A confidential report card is returned."),
-        ("actual", toJson "A confidential report card is returned."),
-        ("request", Json.mkObj [("source", toJson confidentialSecret)]),
-        ("confidential", toJson true),
-        ("include_collected", toJson true)
-      ])
-    ]
-  let feedbackResult ← requireObjVal "modern confidential beam_feedback_report response" "result"
-    feedbackResp
-  requireModernResultEnvelope "modern confidential beam_feedback_report result" feedbackResult
-  requireConfidentialFeedbackResult "modern confidential beam_feedback_report" confidentialSecret
-    feedbackResult
-  requireModernRuntimeActive state opts
-    "modern beam_feedback_report should not create a broker runtime" 1022 false
 
   let preservedMetaResult := Beam.Mcp.modernResult <| Json.mkObj [
     ("_meta", Json.mkObj [("example.test/value", toJson "preserved")])
@@ -1114,111 +1008,18 @@ private def checkServerBasics : IO Unit := do
     some <| toolCallParams "beam_version"
   let versionResult ← requireObjVal "beam version response" "result" versionResp
   requireJsonBool "beam version result" "isError" false versionResult
-  let versionStructured ← requireObjVal "beam version result" "structuredContent" versionResult
+  let versionStructured ← requireToolPayload "beam version result" versionResult
   requireJsonString "beam version structured" "name" Beam.Mcp.serverName versionStructured
   requireJsonString "beam version structured" "version" Beam.Mcp.serverVersion versionStructured
   requireJsonString "beam version structured" "mcp_protocol" Beam.Mcp.protocolVersion versionStructured
   requireJsonBool "beam version structured" "runtime_active" false versionStructured
 
-  let statsResp ← handleRpcRequest state opts "beam stats without runtime" 20 "tools/call" <|
-    some <| toolCallParams "beam_stats"
-  let statsResult ← requireObjVal "beam stats without runtime response" "result" statsResp
-  requireJsonBool "beam stats without runtime result" "isError" false statsResult
-  let statsStructured ← requireObjVal
-    "beam stats without runtime result" "structuredContent" statsResult
-  let uptimeMs ← IO.ofExcept <| statsStructured.getObjValAs? Nat "uptime_ms"
-  require "beam stats without runtime should report zero uptime" (uptimeMs == 0)
-  let emptyWorkspaces ← requireObjVal
-    "beam stats without runtime structured result" "workspaces" statsStructured
-  require "beam stats without runtime should return an empty workspace object"
-    (emptyWorkspaces == Json.mkObj [])
-
-  let feedbackResp ← handleRpcRequest state opts "beam feedback" 22 "tools/call" <|
-    some <| toolCallParams "beam_feedback_report" <|
-      withWorkspace root <| Json.mkObj [
-        ("title", toJson "MCP feedback fixture"),
-        ("kind", toJson "bug"),
-        ("severity", toJson "medium"),
-        ("summary", toJson "Feedback report from protocol test."),
-        ("reproduction", toJson "Call beam_feedback_report through tools/call."),
-        ("expected", toJson "A structured report card is returned."),
-        ("actual", toJson "A structured report card is returned.")
-      ]
-  let feedbackResult ← requireObjVal "beam feedback response" "result" feedbackResp
-  requireJsonBool "beam feedback result" "isError" false feedbackResult
-  let feedbackStructured ← requireObjVal "beam feedback result" "structuredContent" feedbackResult
-  let feedbackMarkdown ← IO.ofExcept <| feedbackStructured.getObjValAs? String "markdown"
-  require "beam feedback markdown contains title" (feedbackMarkdown.contains "# MCP feedback fixture")
-  require "beam feedback markdown warns before public posting"
-    (feedbackMarkdown.contains "Review before posting publicly")
-  require "beam feedback markdown states that feedback is not submitted automatically"
-    (feedbackMarkdown.contains "Beam does not submit feedback automatically")
-  require "beam feedback compact markdown contains runtime summary"
-    (feedbackMarkdown.contains "## Beam Runtime")
-  require "beam feedback compact markdown omits full debug context"
-    (!feedbackMarkdown.contains "## Beam Debug Context")
-  let feedbackMetadata ← requireObjVal "beam feedback structured" "metadata" feedbackStructured
-  requireJsonString "beam feedback metadata" "kind" "bug" feedbackMetadata
-  requireJsonString "beam feedback metadata" "severity" "medium" feedbackMetadata
-  requireFieldPresent "beam feedback compact structured" "workspace" feedbackStructured
-  requireFieldAbsent "beam feedback compact structured" "collected" feedbackStructured
-  requireFieldPresent "beam feedback compact structured" "collection_warnings" feedbackStructured
-
-  let feedbackFullResp ← handleRpcRequest state opts "beam feedback include_collected" 23 "tools/call" <|
-    some <| toolCallParams "beam_feedback_report" <|
-      withWorkspace root <| Json.mkObj [
-        ("title", toJson "MCP feedback fixture full"),
-        ("kind", toJson "bug"),
-        ("severity", toJson "medium"),
-        ("summary", toJson "Feedback report from protocol test."),
-        ("reproduction", toJson "Call beam_feedback_report through tools/call."),
-        ("expected", toJson "A structured report card is returned."),
-        ("actual", toJson "A structured report card is returned."),
-        ("include_collected", toJson true)
-      ]
-  let feedbackFullResult ← requireObjVal "beam feedback include_collected response" "result" feedbackFullResp
-  requireJsonBool "beam feedback include_collected result" "isError" false feedbackFullResult
-  let feedbackFullStructured ← requireObjVal "beam feedback include_collected result" "structuredContent" feedbackFullResult
-  let feedbackFullMarkdown ← IO.ofExcept <| feedbackFullStructured.getObjValAs? String "markdown"
-  require "beam feedback include_collected markdown contains full debug context"
-    (feedbackFullMarkdown.contains "## Beam Debug Context")
-  let feedbackCollected ← requireObjVal "beam feedback include_collected structured" "collected" feedbackFullStructured
-  discard <| requireObjVal "beam feedback collected" "identity" feedbackCollected
-  discard <| requireObjVal "beam feedback collected" "daemon" feedbackCollected
-
-  let confidentialSecret := "PRIVATE_MCP_CODE_91bc"
-  let feedbackConfidentialResp ←
-    handleRpcRequest state opts "beam feedback confidential" 25 "tools/call" <|
-      some <| toolCallParams "beam_feedback_report" <|
-        withWorkspace root <| Json.mkObj [
-          ("title", toJson "MCP confidential feedback fixture"),
-          ("summary", toJson "Feedback report from a private workspace."),
-          ("reproduction", toJson "Call beam_feedback_report through tools/call."),
-          ("expected", toJson "A confidential report card is returned."),
-          ("actual", toJson "A confidential report card is returned."),
-          ("request", Json.mkObj [("source", toJson confidentialSecret)]),
-          ("confidential", toJson true),
-          ("include_collected", toJson true)
-        ]
-  let feedbackConfidentialResult ←
-    requireObjVal "beam feedback confidential response" "result" feedbackConfidentialResp
-  requireConfidentialFeedbackResult "beam feedback confidential" confidentialSecret
-    feedbackConfidentialResult
-
-  requireLegacyRuntimeActive state opts
-    "beam_feedback_report should not create a broker runtime" 26 false
-
   let uncachedDropResp ← handleRpcRequest state opts "drop uncached workspace" 24 "tools/call" <|
     some <| toolCallParams "lean_drop_workspace" <| withWorkspace root (Json.mkObj [])
   let uncachedDropResult ← requireObjVal "drop uncached workspace response" "result" uncachedDropResp
   requireJsonBool "drop uncached workspace result" "isError" false uncachedDropResult
-  let uncachedDropStructured ←
-    requireObjVal "drop uncached workspace result" "structuredContent" uncachedDropResult
-  let uncachedDropWorkspace ←
-    requireObjVal "drop uncached workspace structured result" "workspace" uncachedDropStructured
-  let canonicalRoot ← Beam.resolveExistingPath root
-  requireJsonString "drop uncached workspace descriptor" "root" canonicalRoot.toString
-    uncachedDropWorkspace
+  let uncachedDropStructured ← requireToolPayload "drop uncached workspace result" uncachedDropResult
+  requireFieldAbsent "drop uncached workspace omits echoed workspace" "workspace" uncachedDropStructured
   requireJsonBool "drop uncached workspace structured result" "dropped" false uncachedDropStructured
   requireJsonBool "drop uncached workspace structured result" "invalidated_handles" false
     uncachedDropStructured
@@ -1268,50 +1069,12 @@ private def checkServerBasics : IO Unit := do
     "tools/call" <| some <| toolCallParams "lean_sync" <|
       withWorkspace root <| Json.mkObj [
         ("path", toJson "Demo.lean"),
-        ("diagnostic_scope", toJson true)
+        ("diagnostics", toJson true)
       ]
-  let booleanScope ← expectToolErrorCode "boolean diagnostic_scope" "invalidInput" booleanScopeResp
+  let booleanScope ← expectToolErrorCode "boolean diagnostics" "invalidInput" booleanScopeResp
   let booleanScopeMessage ← IO.ofExcept <| booleanScope.getObjValAs? String "message"
-  require "boolean diagnostic_scope error should name accepted values"
+  require "boolean diagnostics error should name accepted values"
     (booleanScopeMessage.contains "errors" && booleanScopeMessage.contains "all")
-
-  let misspelledConfidentialResp ←
-    handleRpcRequest state opts "misspelled confidential feedback field rejection" 34
-      "tools/call" <| some <| toolCallParams "beam_feedback_report" <|
-        withWorkspace root <| Json.mkObj [
-          ("title", toJson "Misspelled confidential feedback field"),
-          ("summary", toJson "Reject a misspelled privacy control."),
-          ("reproduction", toJson "Pass confidental instead of confidential."),
-          ("expected", toJson "A typed invalidInput error."),
-          ("actual", toJson "Regression coverage."),
-          ("confidental", toJson true)
-        ]
-  let misspelledConfidential ← expectToolErrorCode "misspelled confidential feedback field"
-    "invalidInput" misspelledConfidentialResp
-  let misspelledConfidentialMessage ← IO.ofExcept <|
-    misspelledConfidential.getObjValAs? String "message"
-  require "misspelled confidential feedback field should fail closed"
-    (misspelledConfidentialMessage.contains "confidental" &&
-      misspelledConfidentialMessage.contains "undeclared input fields")
-
-  let nestedExtraResp ← handleRpcRequest state opts "nested feedback field rejection" 33
-      "tools/call" <| some <| toolCallParams "beam_feedback_report" <|
-        withWorkspace root <| Json.mkObj [
-          ("title", toJson "Nested feedback field"),
-          ("summary", toJson "Reject nested fields omitted from the schema."),
-          ("reproduction", toJson "Pass an undeclared evidence field."),
-          ("expected", toJson "A typed invalidInput error."),
-          ("actual", toJson "Regression coverage."),
-          ("evidence", Json.arr #[Json.mkObj [
-            ("name", toJson "trace.json"),
-            ("content", Json.mkObj []),
-            ("workspace_id", toJson "legacy")
-          ]])
-        ]
-  let nestedExtra ← expectToolErrorCode "nested feedback field" "invalidInput" nestedExtraResp
-  let nestedExtraMessage ← IO.ofExcept <| nestedExtra.getObjValAs? String "message"
-  require "nested feedback error should identify the undeclared field"
-    (nestedExtraMessage.contains "workspace_id" && nestedExtraMessage.contains "undeclared fields")
 
   let relativeWorkspaceResp ← handleRpcRequest state opts "relative workspace rejection" 32
       "tools/call" <| some <| toolCallParams "lean_run_at" <| Json.mkObj [
@@ -1432,17 +1195,12 @@ private def callLeanSync
     (root : System.FilePath)
     (id : Nat)
     (path : String)
-    (diagnosticScope : Beam.Broker.DiagnosticScope := .all)
-    (diagnosticsInResult : Bool := false) : IO Json := do
+    (diagnostics? : Option Beam.Broker.DiagnosticScope := none) : IO Json := do
   let arguments := withWorkspace root <| Json.mkObj <|
-    [
-      ("path", toJson path),
-      ("diagnostic_scope", toJson diagnosticScope)
-    ] ++
-    if diagnosticsInResult then
-      [("diagnostics_in_result", toJson true)]
-    else
-      []
+    [("path", toJson path)] ++
+    match diagnostics? with
+    | some scope => [("diagnostics", toJson scope)]
+    | none => []
   handleRpcRequestWithNotifications state opts notifications s!"lean_sync {path}" id "tools/call" <|
     some <| toolCallParams "lean_sync" arguments
 
@@ -1523,7 +1281,7 @@ private def checkRuntimeAdmissionPolicy : IO Unit := do
         throw <| IO.userError "external admission held the server-wide runtime mutex"
       let dropped ← IO.ofExcept dropTask.get
       let result ← requireObjVal "drop during admission" "result" dropped
-      let structured ← requireObjVal "drop during admission result" "structuredContent" result
+      let structured ← requireToolPayload "drop during admission result" result
       requireJsonBool "drop during admission" "dropped" true structured
       syncOk rootA 10
       release.resolve ()
@@ -1579,7 +1337,7 @@ private def checkDocumentAdmission : IO Unit := do
           withWorkspace root <| Json.mkObj (("path", toJson outside.toString) :: fields)
       let result ← requireObjVal "external document response" "result" response
       requireJsonBool "external document result" "isError" true result
-      let error ← requireObjVal "external document result" "structuredContent" result
+      let error ← requireToolPayload "external document result" result
       requireJsonString "external document failure" "code" "invalidParams" error
       requireJsonString "external document failure" "message"
         s!"document '{canonicalOutside}' resolves outside workspace root '{canonicalRoot}'; select a workspace containing the document"
@@ -1595,22 +1353,28 @@ private def checkDocumentAdmission : IO Unit := do
         id := id + 1
         let result ← requireObjVal "source input response" "result" response
         requireJsonBool "source input result" "isError" true result
-        let error ← requireObjVal "source input result" "structuredContent" result
+        let error ← requireToolPayload "source input result" result
         requireJsonString "source input failure" "code" "invalidParams" error
     let close ← handleRpcRequestWithNotifications state opts notifications
       "unknown source close" id "tools/call" <| some <| toolCallParams "lean_close" <|
         withWorkspace root <| Json.mkObj [("path", toJson "Missing.lean")]
     let closeResult ← requireObjVal "unknown source close" "result" close
-    let closed ← requireObjVal "unknown source close" "structuredContent" closeResult
+    let closed ← requireToolPayload "unknown source close" closeResult
     requireJsonBool "unknown source close" "closed" false closed
+    let some runtime ← state.runtime?
+      | throw <| IO.userError "expected MCP runtime after workspace setup"
+    let statsResp ← runtime.dispatchRequest Beam.Broker.Request.stats
+    let statsPayload ← match statsResp with
+      | .successResult payload .. => pure payload
+      | .errorResult failure => throw <| IO.userError failure.error.message
     let workspaceId := (Beam.Workspace.Descriptor.ofRoot canonicalRoot).cacheKey
-    let workspaces ← legacyStatsWorkspaces state opts notifications "external document stats" 4
+    let workspaces ← requireObjVal "external document stats" "workspaces" statsPayload
     let stats ← requireObjVal "external document stats" workspaceId workspaces
     let session ← requireObjVal "external document stats" "session" stats
     requireJsonBool "external document session" "active" false session
     let metrics ← requireObjVal "external document stats" "metrics" stats
     require "MCP rejection starts no backend session"
-      ((← IO.ofExcept <| metrics.getObjValAs? Nat "session_starts") == 0)
+      ((← IO.ofExcept <| metrics.getObjValAs? Nat "sessionStarts") == 0)
   finally
     try state.closeRuntime
     finally IO.FS.removeDirAll base
@@ -1631,11 +1395,10 @@ private def checkIdempotentLifecycleTools : IO Unit := do
     requireJsonBool "lifecycle lean_sync result" "isError" false syncResult
     let canonicalRoot ← Beam.resolveExistingPath root
     let workspaceId := (Beam.Workspace.Descriptor.ofRoot canonicalRoot).cacheKey
-    let workspaces ← legacyStatsWorkspaces state opts notifications
-      "lifecycle stats after sync" 3
-    let workspaceStats ← requireObjVal
-      "lifecycle stats after sync workspaces" workspaceId workspaces
-    requireJsonString "lifecycle stats workspace" "root" canonicalRoot.toString workspaceStats
+    let some runtime ← state.runtime?
+      | throw <| IO.userError "expected active runtime after sync"
+    require "lifecycle runtime tracks synced workspace"
+      ((← runtime.workspaceRoot? workspaceId) == some canonicalRoot)
 
     for (id, label, closed) in #[(4, "first", true), (5, "repeated", false)] do
       let closeResp ← handleRpcRequestWithNotifications state opts notifications
@@ -1645,8 +1408,7 @@ private def checkIdempotentLifecycleTools : IO Unit := do
           ]
       let closeResult ← requireObjVal s!"{label} lean_close response" "result" closeResp
       requireJsonBool s!"{label} lean_close result" "isError" false closeResult
-      let closeStructured ←
-        requireObjVal s!"{label} lean_close result" "structuredContent" closeResult
+      let closeStructured ← requireToolPayload s!"{label} lean_close result" closeResult
       requireJsonBool s!"{label} lean_close structured result" "closed" closed closeStructured
 
     let firstDropResp ← handleRpcRequestWithNotifications state opts notifications
@@ -1654,14 +1416,12 @@ private def checkIdempotentLifecycleTools : IO Unit := do
         some <| toolCallParams "lean_drop_workspace" <| withWorkspace root (Json.mkObj [])
     let firstDropResult ← requireObjVal "first lean_drop_workspace response" "result" firstDropResp
     requireJsonBool "first lean_drop_workspace result" "isError" false firstDropResult
-    let firstDropStructured ←
-      requireObjVal "first lean_drop_workspace result" "structuredContent" firstDropResult
+    let firstDropStructured ← requireToolPayload "first lean_drop_workspace result" firstDropResult
     requireJsonBool "first lean_drop_workspace structured result" "dropped" true firstDropStructured
     requireJsonBool "first lean_drop_workspace structured result" "invalidated_handles" true
       firstDropStructured
-    let workspaces ← legacyStatsWorkspaces state opts notifications
-      "lifecycle stats after drop" 7
-    requireFieldAbsent "lifecycle stats after drop workspaces" workspaceId workspaces
+    require "lifecycle runtime removed dropped workspace"
+      ((← runtime.workspaceRoot? workspaceId).isNone)
 
     let repeatedDropResp ← handleRpcRequestWithNotifications state opts notifications
       "repeated lean drop workspace" 8 "tools/call" <|
@@ -1670,7 +1430,7 @@ private def checkIdempotentLifecycleTools : IO Unit := do
       requireObjVal "repeated lean_drop_workspace response" "result" repeatedDropResp
     requireJsonBool "repeated lean_drop_workspace result" "isError" false repeatedDropResult
     let repeatedDropStructured ←
-      requireObjVal "repeated lean_drop_workspace result" "structuredContent" repeatedDropResult
+      requireToolPayload "repeated lean_drop_workspace result" repeatedDropResult
     requireJsonBool "repeated lean_drop_workspace structured result" "dropped" false
       repeatedDropStructured
     requireJsonBool "repeated lean_drop_workspace structured result" "invalidated_handles" false
@@ -1695,7 +1455,6 @@ private def checkDiagnosticLogForwarding : IO Unit := do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture root
-    let expectedRoot ← Beam.resolveExistingPath root
     let opts ← mcpOptionsWithPlugin
     let notificationsRef ← IO.mkRef #[]
     let notifications : Beam.Mcp.Server.NotificationSink := {
@@ -1706,17 +1465,16 @@ private def checkDiagnosticLogForwarding : IO Unit := do
 
     writeSaveWarningFile root "-- mcp diagnostic log default"
     let defaultSyncResp ← callLeanSync state opts notifications root 2 "SaveSmoke/B.lean"
-      (diagnosticScope := .errors)
-      (diagnosticsInResult := true)
+      (diagnostics? := some .errors)
     let defaultSyncResult ← requireObjVal "default lean_sync response" "result" defaultSyncResp
     requireJsonBool "default lean_sync result" "isError" false defaultSyncResult
-    let defaultStructured ←
-      requireObjVal "default lean_sync result" "structuredContent" defaultSyncResult
-    let defaultDiagnostics ←
-      requireDiagnosticsArray "default lean_sync structured result" defaultStructured
-    requireNoDiagnosticSeverity "default lean_sync diagnostics_in_result" defaultDiagnostics "warning"
+    let defaultStructured ← requireToolPayload "default lean_sync result" defaultSyncResult
+    requireFieldAbsent "default lean_sync omits echoed workspace" "workspace" defaultStructured
+    requireFieldAbsent "default lean_sync omits done document_progress" "document_progress" defaultStructured
+    let defaultDiagObj ← requireObjVal "default lean_sync result" "diagnostics" defaultStructured
+    requireFieldAbsent "default lean_sync diagnostics omits items" "items" defaultDiagObj
     expectNoDiagnosticLog
-      "default lean_sync with diagnostic_scope=errors"
+      "default lean_sync with diagnostics=errors"
       (← notificationsRef.get)
       "warning"
       "SaveSmoke/B.lean"
@@ -1724,17 +1482,16 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     notificationsRef.set #[]
     writeSaveWarningFile root "-- mcp diagnostic log full"
     let syncResp ← callLeanSync state opts notifications root 3 "SaveSmoke/B.lean"
-      (diagnosticScope := .all)
-      (diagnosticsInResult := true)
+      (diagnostics? := some .all)
     let syncResult ← requireObjVal "lean_sync response" "result" syncResp
     requireJsonBool "lean_sync result" "isError" false syncResult
-    let syncStructured ← requireObjVal "lean_sync result" "structuredContent" syncResult
+    let syncStructured ← requireToolPayload "lean_sync result" syncResult
     let replyDiagnostics ← requireDiagnosticsArray "lean_sync structured result" syncStructured
     if replyDiagnostics.isEmpty then
       throw <| IO.userError
-        s!"expected lean_sync diagnostics_in_result to replay diagnostics, got {syncStructured.compress}"
+        s!"expected lean_sync diagnostics=all to include warning diagnostics, got {syncStructured.compress}"
     requireDiagnosticSeverityForPath
-      "lean_sync diagnostics_in_result"
+      "lean_sync diagnostics=all"
       replyDiagnostics
       "warning"
       "SaveSmoke/B.lean"
@@ -1742,10 +1499,9 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     let params ← requireObjVal "warning log notification" "params" warningLog
     let data ← requireObjVal "warning log params" "data" params
     discard <| requireObjVal "warning log data" "range" data
-    discard <| requireObjVal "warning log data" "uri" data
-    discard <| requireObjVal "warning log data" "version" data
-    requireJsonBool "warning log data" "completion_blocking" false data
-    requireFieldAbsent "warning log data" "save_blocking" data
+    requireFieldAbsent "warning log data omits uri" "uri" data
+    requireFieldAbsent "warning log data omits false completion_blocking" "completion_blocking" data
+    requireFieldAbsent "warning log data omits save_blocking" "save_blocking" data
     let message ← IO.ofExcept <| data.getObjValAs? String "message"
     require "warning log should preserve diagnostic message" (!message.isEmpty)
 
@@ -1758,61 +1514,42 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     let suppressedResp ← callLeanSync state opts notifications root 5 "SaveSmoke/B.lean"
     let suppressedResult ← requireObjVal "suppressed lean_sync response" "result" suppressedResp
     requireJsonBool "suppressed lean_sync result" "isError" false suppressedResult
-    let suppressedStructured ← requireObjVal "suppressed lean_sync result" "structuredContent" suppressedResult
+    let suppressedStructured ← requireToolPayload "suppressed lean_sync result" suppressedResult
     let suppressedDiagnostics ←
       requireObjVal "suppressed lean_sync result" "diagnostics" suppressedStructured
     requireFieldAbsent "suppressed lean_sync diagnostics" "items" suppressedDiagnostics
     expectNoDiagnosticLogs "warning-only after error log level" (← notificationsRef.get)
 
-    let statsResp ← handleRpcRequestWithNotifications state opts notifications "beam stats" 40
-      "tools/call" <| some <| toolCallParams "beam_stats"
-    let statsResult ← requireObjVal "beam stats response" "result" statsResp
-    requireJsonBool "beam stats result" "isError" false statsResult
-    let statsStructured ← requireObjVal "beam stats result" "structuredContent" statsResult
-    let workspaces ← requireObjVal "beam stats structured" "workspaces" statsStructured
-    let workspaceKey := (Beam.Workspace.Descriptor.ofRoot expectedRoot).cacheKey
-    let workspaceStats ← requireObjVal "beam stats workspaces" workspaceKey workspaces
-    requireJsonString "beam stats workspace" "root" expectedRoot.toString workspaceStats
-    discard <| requireObjVal "beam stats workspace" "session" workspaceStats
-    requireFieldAbsent "beam stats workspace" "sessions" workspaceStats
-    requireFieldAbsent "beam stats workspace" "byBackend" workspaceStats
-    let metrics ← requireObjVal "beam stats workspace" "metrics" workspaceStats
-    let ops ← requireObjVal "beam stats metrics" "ops" metrics
-    let syncStats ← requireObjVal "beam stats ops" "sync_file" ops
-    let syncCount ← IO.ofExcept <| syncStats.getObjValAs? Nat "count"
-    require "beam stats should include prior sync_file calls" (syncCount >= 1)
-
-    let refreshResp ← handleRpcRequestWithNotifications state opts notifications "lean refresh" 41
-      "tools/call" <| some <| toolCallParams "lean_refresh" <|
+    let refreshResp ← handleRpcRequestWithNotifications state opts notifications "lean sync refresh" 41
+      "tools/call" <| some <| toolCallParams "lean_sync" <|
         withWorkspace root <| Json.mkObj [
           ("path", toJson "SaveSmoke/B.lean"),
-          ("diagnostics_in_result", toJson true)
+          ("refresh", toJson true),
+          ("diagnostics", toJson "all")
         ]
-    let refreshResult ← requireObjVal "lean_refresh response" "result" refreshResp
-    requireJsonBool "lean_refresh result" "isError" false refreshResult
-    let refreshStructured ← requireObjVal "lean_refresh result" "structuredContent" refreshResult
+    let refreshResult ← requireObjVal "lean_sync refresh response" "result" refreshResp
+    requireJsonBool "lean_sync refresh result" "isError" false refreshResult
+    let refreshStructured ← requireToolPayload "lean_sync refresh result" refreshResult
     discard <| IO.ofExcept <| refreshStructured.getObjValAs? Nat "version"
-    discard <| requireObjVal "lean_refresh structured result" "readiness" refreshStructured
-    let refreshDiagnostics ← requireObjVal "lean_refresh structured result" "diagnostics" refreshStructured
-    discard <| requireObjVal "lean_refresh diagnostics" "counts" refreshDiagnostics
-    let refreshWorkspace ← requireObjVal "lean_refresh structured result" "workspace" refreshStructured
-    requireJsonString "lean_refresh workspace" "root" expectedRoot.toString refreshWorkspace
+    discard <| requireObjVal "lean_sync refresh structured result" "readiness" refreshStructured
+    let refreshDiagnostics ← requireObjVal "lean_sync refresh structured result" "diagnostics" refreshStructured
+    discard <| requireObjVal "lean_sync refresh diagnostics" "counts" refreshDiagnostics
+    requireFieldAbsent "lean_sync refresh omits echoed workspace" "workspace" refreshStructured
 
-    let closeSaveResp ← handleRpcRequestWithNotifications state opts notifications "lean close-save" 42
-      "tools/call" <| some <| toolCallParams "lean_close_save" <|
+    let closeSaveResp ← handleRpcRequestWithNotifications state opts notifications "lean close save" 42
+      "tools/call" <| some <| toolCallParams "lean_close" <|
         withWorkspace root <| Json.mkObj [
-          ("path", toJson "SaveSmoke/B.lean")
+          ("path", toJson "SaveSmoke/B.lean"),
+          ("save", toJson true)
         ]
-    let closeSaveResult ← requireObjVal "lean_close_save response" "result" closeSaveResp
-    requireJsonBool "lean_close_save result" "isError" false closeSaveResult
-    let closeSaveStructured ← requireObjVal "lean_close_save result" "structuredContent" closeSaveResult
-    requireJsonBool "lean_close_save structured result" "closed" true closeSaveStructured
-    let saved ← requireObjVal "lean_close_save structured result" "saved" closeSaveStructured
+    let closeSaveResult ← requireObjVal "lean_close save response" "result" closeSaveResp
+    requireJsonBool "lean_close save result" "isError" false closeSaveResult
+    let closeSaveStructured ← requireToolPayload "lean_close save result" closeSaveResult
+    requireJsonBool "lean_close save structured result" "closed" true closeSaveStructured
+    let saved ← requireObjVal "lean_close save structured result" "saved" closeSaveStructured
     discard <| IO.ofExcept <| saved.getObjValAs? Nat "version"
-    discard <| requireObjVal "lean_close_save saved result" "sync" saved
-    let closeSaveWorkspace ←
-      requireObjVal "lean_close_save structured result" "workspace" closeSaveStructured
-    requireJsonString "lean_close_save workspace" "root" expectedRoot.toString closeSaveWorkspace
+    discard <| requireObjVal "lean_close save saved result" "sync" saved
+    requireFieldAbsent "lean_close save omits echoed workspace" "workspace" closeSaveStructured
 
     notificationsRef.set #[]
     IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := \"broken\"\n"
@@ -1822,7 +1559,7 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     let errorLog ← requireDiagnosticLog (← notificationsRef.get) "error" "error" "SaveSmoke/B.lean"
     let errorParams ← requireObjVal "error log notification" "params" errorLog
     let errorData ← requireObjVal "error log params" "data" errorParams
-    requireJsonBool "error log data" "completion_blocking" false errorData
+    requireFieldAbsent "error log data omits false completion_blocking" "completion_blocking" errorData
     requireFieldAbsent "error log data" "save_blocking" errorData
   finally
     state.closeRuntime

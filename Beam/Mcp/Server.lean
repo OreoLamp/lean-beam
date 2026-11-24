@@ -5,8 +5,6 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Broker.Server
-import Beam.Feedback
-import Beam.Feedback.Broker
 import Beam.Daemon.Debug
 import Beam.Lean.Workspace
 import Beam.Mcp.Protocol
@@ -67,7 +65,7 @@ def ServerState.create : IO ServerState := do
 def ServerState.protocolState (state : ServerState) : IO ProtocolState :=
   state.protocol.atomically get
 
-private def ServerState.runtime? (state : ServerState) : IO (Option Beam.Broker.ServerRuntime) :=
+def ServerState.runtime? (state : ServerState) : IO (Option Beam.Broker.ServerRuntime) :=
   state.runtime.atomically do return (← get).owned?.map (·.broker)
 
 /-- Permanently close admission, detach the runtime, and share its exact cleanup outcome. -/
@@ -595,28 +593,11 @@ private def resolveWorkspaceForDrop
   let descriptor := Beam.Workspace.Descriptor.ofRoot root
   pure <| .ok { descriptor, root, workspaceId := descriptor.cacheKey }
 
-private def handleBeamStats
-    (state : ServerState) : IO Json := do
-  let runtime ←
-    match ← state.runtime? with
-    | some runtime => pure runtime
-    | none =>
-        return callToolResult <| Json.mkObj [
-          ("uptime_ms", toJson (0 : Nat)),
-          ("workspaces", Json.mkObj [])
-        ]
-  let brokerResp ← runtime.dispatchRequest Beam.Broker.Request.stats
-  match normalizeBrokerResponse .beamStats brokerResp with
-  | .error err =>
-      pure <| callToolErrorResult err
-  | .ok result => pure <| callToolResult result
-
 private def handleDropWorkspace
     (state : ServerState)
     (workspace : ResolvedWorkspace) : IO (Except RpcError Json) := do
   let resultJson (dropped invalidatedHandles : Bool) (reason? : Option String := none) : Json :=
     Json.mkObj <| [
-      ("workspace", toJson workspace.descriptor),
       ("dropped", toJson dropped),
       ("invalidated_handles", toJson invalidatedHandles)
     ] ++ match reason? with
@@ -674,119 +655,6 @@ private def handleBeamVersion
   let identity ← serverIdentity opts none (some (← state.runtime?).isSome)
   pure <| callToolResult identity.asJson
 
-private def collectFeedbackRuntimePayload
-    (runtime? : Option Beam.Broker.ServerRuntime)
-    (workspaceId : Beam.Broker.WorkspaceId)
-    (warnings : Array String) : IO (Json × Json × Array String) := do
-  match runtime? with
-  | none =>
-      pure (Json.null, Json.null, warnings.push "no active MCP Lean runtime was available for stats/open-files")
-  | some runtime =>
-      let statsResp ← runtime.dispatchRequest {
-        payload := .stats
-        workspaceId? := some workspaceId
-      }
-      let (stats, warnings) := Beam.Feedback.responsePayloadOrWarning "stats" statsResp warnings
-      let openResp ← runtime.dispatchRequest {
-        payload := .openDocs
-        workspaceId? := some workspaceId
-      }
-      let (openDocs, warnings) := Beam.Feedback.responsePayloadOrWarning "open-files" openResp warnings
-      pure (stats, openDocs, warnings)
-
-private def feedbackAllowedRoots
-    (root : System.FilePath) : IO (Array System.FilePath) := do
-  let control ← Beam.Daemon.controlDir root
-  pure #[root, control]
-
-private def confidentialServerIdentity (runtimeActive : Bool) : Beam.Version.Identity := {
-  name := Beam.Version.mcpServerName
-  mcpProtocol? := some Beam.Version.mcpProtocolVersion
-  runtimeActive? := some runtimeActive
-}
-
-private def feedbackIncludeCollected (arguments : Json) : Except String Bool := do
-  match arguments.getObjVal? "include_collected" with
-  | .ok value =>
-      match fromJson? (α := Bool) value with
-      | .ok includeCollected => pure includeCollected
-      | .error err => throw s!"invalid 'include_collected': {err}"
-  | .error _ => pure false
-
-/-- Project schema-validated MCP arguments onto the transport-independent feedback input. -/
-private def feedbackCoreInputArguments (arguments : Json) : Json :=
-  match arguments with
-  | .obj fields =>
-      Json.mkObj <| (Std.TreeMap.Raw.toList fields).filter fun (field, _) =>
-        Beam.Feedback.inputFields.contains field
-  | other => other
-
-private def handleBeamFeedback
-    (opts : Options)
-    (descriptor : Beam.Workspace.Descriptor)
-    (workspaceId : Beam.Broker.WorkspaceId)
-    (root : System.FilePath)
-    (runtime? : Option Beam.Broker.ServerRuntime)
-    (arguments : Json)
-    (progress? : Option ProgressEmitter) : IO Json := do
-  let input ←
-    match fromJson? (α := Beam.Feedback.Input) (feedbackCoreInputArguments arguments) with
-    | .ok input => pure input
-    | .error err =>
-        return callToolErrorResult <| OutputError.invalidInput err
-  let includeCollected ←
-    match feedbackIncludeCollected arguments with
-    | .ok includeCollected => pure includeCollected
-    | .error err =>
-        return callToolErrorResult <| OutputError.invalidInput err
-  emitProgress? progress? <|
-    if input.confidential then
-      "preparing confidential beam_feedback_report"
-    else
-      "collecting beam_feedback_report context"
-  let generatedAt ← Beam.utcTimestamp
-  let collection ←
-    if input.confidential then
-      let identity := confidentialServerIdentity runtime?.isSome
-      pure {
-        generatedAt
-        data := Json.mkObj [("identity", identity.asJson)]
-      }
-    else do
-      let identity ← serverIdentity opts (some root) (some runtime?.isSome)
-      let daemon ← Beam.Daemon.daemonDebugContextJson root
-      let (stats, openDocs, warnings') ←
-        collectFeedbackRuntimePayload runtime? workspaceId #[]
-      pure {
-        generatedAt
-        activeRoot? := some root.toString
-        data := Json.mkObj [
-          ("identity", identity.asJson),
-          ("stats", stats),
-          ("openFiles", openDocs),
-          ("daemon", daemon)
-        ]
-        warnings := warnings'
-      }
-  let allowedRoots ←
-    if Beam.Feedback.Internal.needsEvidenceRoots input then
-      feedbackAllowedRoots root
-    else
-      pure #[]
-  try
-    let result ← Beam.Feedback.buildResult input collection {
-      root? := some root
-      allowedRoots
-    }
-    let markdown ← Beam.Feedback.renderMcpMarkdown input collection includeCollected
-    let result := Beam.Feedback.resultMcpJson result markdown includeCollected
-    let result :=
-      if input.confidential then result
-      else result.setObjVal! "workspace" (toJson descriptor)
-    pure <| callToolResult result
-  catch e =>
-    pure <| callToolErrorResult <| OutputError.invalidInput e.toString
-
 private def brokerRequestForTool
     (workspaceId : Beam.Broker.WorkspaceId)
     (params : CallToolParams)
@@ -836,10 +704,6 @@ def Internal.handleToolCall
     let result ← handleBeamVersion state opts
     Internal.traceMcp s!"tools/call version complete id={req.id.label} tool={params.name.key}"
     return .ok result
-  if params.name == .beamStats then
-    let result ← handleBeamStats state
-    Internal.traceMcp s!"tools/call stats complete id={req.id.label} tool={params.name.key}"
-    return .ok result
   let workspace ←
     match ← resolveWorkspace params.arguments with
     | .ok workspace => pure workspace
@@ -847,23 +711,6 @@ def Internal.handleToolCall
         return .ok <| callToolErrorResult err
   Internal.traceMcp
     s!"tools/call workspace resolved id={req.id.label} root={workspace.root}"
-  if params.name == .beamFeedbackReport then
-    let reporter ← CallReporter.create notifier req.id params progress?
-    try
-      let selectedRuntime? ←
-        match ← state.runtime? with
-        | none => pure none
-        | some runtime =>
-            if (← runtime.workspaceRoot? workspace.workspaceId) == some workspace.root then
-              pure (some runtime)
-            else
-              pure none
-      let result ← handleBeamFeedback opts workspace.descriptor workspace.workspaceId
-        workspace.root selectedRuntime? params.arguments progress?
-      Internal.traceMcp s!"tools/call feedback complete id={req.id.label} tool={params.name.key}"
-      return .ok result
-    finally
-      reporter.finish
   let brokerReq ←
     match brokerRequestForTool workspace.workspaceId params brokerClientRequestId with
     | .ok brokerReq => pure brokerReq
@@ -909,10 +756,9 @@ def Internal.handleToolCall
       (output? := output?)
     Internal.traceMcp
       s!"tools/call broker returned id={req.id.label} tool={params.name.key} ok={brokerResp.ok}"
-    match normalizeBrokerResponseForRequest brokerReq params.name brokerResp with
+    match normalizeBrokerResponseForRequest brokerReq params.name brokerResp (some root) with
     | .ok result =>
         Internal.traceMcp s!"tools/call response ready id={req.id.label} tool={params.name.key}"
-        let result := Beam.Workspace.addWorkspaceDescriptor root result
         pure <| .ok <| callToolResult result
     | .error err =>
         Internal.traceMcp s!"tools/call tool error id={req.id.label} tool={params.name.key}"

@@ -352,9 +352,9 @@ def through_cli(base, compiler, cli, dependency=None):
                             assert error["code"] == "internalError", error
                             assert "exceeds 16777216 bytes" in error["message"], error
                     synced = invoke("sync", "Main.lean")
-                    assert synced["result"]["document_progress"]["done"] is True, synced
+                    assert "document_progress" not in synced["result"], synced
                     assert synced["result"]["readiness"]["save_ready"] is True, synced
-                    assert synced["result"]["readiness"]["blocking_error_count"] == 0, synced
+                    assert synced["result"]["readiness"].get("blocking_error_count", 0) == 0, synced
                     stopping = invoke("stop")["result"]
                     assert stopping["state"] == "stopping" and stopping["changed"] is True, stopping
                     assert "warning" not in stopping, stopping
@@ -446,7 +446,7 @@ def through_mcp(base, compiler, server):
                     client.notify("notifications/cancelled", {"requestId": request})
                     dropped = invoke("tools/call", {"name": "lean_drop_workspace", "arguments": {
                         "workspace": {"root": str(root)}}})
-                    assert dropped["result"]["structuredContent"]["dropped"] is True, dropped
+                    assert json.loads(dropped["result"]["content"][0]["text"])["dropped"] is True, dropped
                     # Suppressed cancelled requests never become a later broker operation.
                     assert not client.response_ready(request), client._diagnostic_context()
                 client.close_input()

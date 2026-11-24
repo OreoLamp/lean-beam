@@ -88,24 +88,24 @@ private def runAtMessageJson (message : Beam.LSP.RunAt.Message) : Json := Json.m
   ("text", toJson message.text)
 ]
 
-private def goalHypJson (hyp : Beam.LSP.Lib.GoalHyp) : Json := Json.mkObj <|
-  [("names", toJson hyp.names), ("type", toJson hyp.type)] ++
+private def renderGoalHyp (hyp : Beam.LSP.Lib.GoalHyp) : String :=
+  let lhs := String.intercalate " " hyp.names.toList
+  let base := if lhs.isEmpty then hyp.type else s!"{lhs} : {hyp.type}"
   match hyp.value? with
-  | some value => [("value", toJson value)]
-  | none => []
+  | some value => s!"{base} := {value}"
+  | none => base
 
-private def goalJson (goal : Beam.LSP.Lib.Goal) : Json := Json.mkObj <|
-  (match goal.userName? with
-  | some name => [("user_name", toJson name)]
-  | none => []) ++
-  [
-    ("goal_prefix", toJson goal.goalPrefix),
-    ("target", toJson goal.target),
-    ("hyps", Json.arr <| goal.hyps.map goalHypJson)
-  ]
+private def renderGoal (goal : Beam.LSP.Lib.Goal) : String :=
+  let header :=
+    match goal.userName? with
+    | some name => if name.isEmpty then [] else [s!"case {name}"]
+    | none => []
+  let hyps := goal.hyps.toList.map renderGoalHyp
+  let target := s!"{goal.goalPrefix}{goal.target}"
+  String.intercalate "\n" (header ++ hyps ++ [target])
 
 private def proofStateJson (proofState : Beam.LSP.Lib.ProofState) : Json := Json.mkObj [
-  ("goals", Json.arr <| proofState.goals.map goalJson)
+  ("goals", Json.arr <| proofState.goals.map (toJson ∘ renderGoal))
 ]
 
 private structure RunAtBrokerResult where
@@ -186,11 +186,9 @@ private def profileJson (profile : Beam.LSP.RunAt.Profile.Result) : Json := Id.r
   ]
 
 private def runAtResultJson (result : RunAtBrokerResult) : Json := Json.mkObj <|
-  [
-    ("success", toJson result.success),
-    ("messages", Json.arr <| result.messages.map runAtMessageJson),
-    ("traces", toJson result.traces)
-  ] ++
+  [("success", toJson result.success)] ++
+  (if result.messages.isEmpty then [] else [("messages", Json.arr <| result.messages.map runAtMessageJson)]) ++
+  (if result.traces.isEmpty then [] else [("traces", toJson result.traces)]) ++
   (match result.proofState? with
   | some proofState => [("proof_state", proofStateJson proofState)]
   | none => []) ++
@@ -208,53 +206,74 @@ private def diagnosticSeverityName : Option Lean.Lsp.DiagnosticSeverity → Stri
   | some .hint => "hint"
   | none => "unknown"
 
-/-- Project a broker diagnostic onto the transport-neutral diagnostic representation. -/
+/-- Project a broker diagnostic onto the compact transport-neutral diagnostic representation. -/
 def diagnosticJson (diagnostic : Beam.Broker.StreamDiagnostic) : Json := Json.mkObj <|
   [
     ("path", toJson diagnostic.path),
-    ("uri", toJson diagnostic.uri),
     ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
     ("range", toJson diagnostic.range),
-    ("message", toJson diagnostic.message),
-    ("completion_blocking", toJson diagnostic.completionBlocking)
+    ("message", toJson diagnostic.message)
   ] ++
+  (if diagnostic.completionBlocking then [("completion_blocking", toJson true)] else []) ++
   (match diagnostic.saveBlocking? with
-  | some saveBlocking => [("save_blocking", toJson saveBlocking)]
-  | none => []) ++
-  (match diagnostic.version? with
-  | some version => [("version", toJson version)]
-  | none => [])
+  | some true => [("save_blocking", toJson true)]
+  | _ => [])
 
-private def blockingDiagnosticJson (diagnostic : Beam.Broker.SyncBlockingDiagnostic) : Json := Json.mkObj [
-  ("range", toJson diagnostic.range),
-  ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
-  ("message", toJson diagnostic.message),
-  ("save_blocking", toJson diagnostic.saveBlocking),
-  ("completion_blocking", toJson diagnostic.completionBlocking)
-]
+private def blockingDiagnosticJson (diagnostic : Beam.Broker.SyncBlockingDiagnostic) : Json := Json.mkObj <|
+  [
+    ("range", toJson diagnostic.range),
+    ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
+    ("message", toJson diagnostic.message)
+  ] ++
+  (if diagnostic.completionBlocking then [("completion_blocking", toJson true)] else [])
 
-private def blockingMessageJson (message : Beam.Broker.SyncBlockingCommandMessage) : Json := Json.mkObj [
-  ("message", toJson message.message),
-  ("save_blocking", toJson message.saveBlocking),
-  ("completion_blocking", toJson message.completionBlocking)
-]
+private def blockingMessageJson (message : Beam.Broker.SyncBlockingCommandMessage) : Json := Json.mkObj <|
+  [("message", toJson message.message)] ++
+  (if message.completionBlocking then [("completion_blocking", toJson true)] else [])
+
+private def nonZeroCountField (name : String) (count : Nat) : List (String × Json) :=
+  if count == 0 then [] else [(name, toJson count)]
+
+private def diagnosticCountsJson? (counts : Beam.Broker.SyncDiagnosticCounts) : Option Json :=
+  let fields :=
+    nonZeroCountField "error" counts.error ++
+    nonZeroCountField "warning" counts.warning ++
+    nonZeroCountField "information" counts.information ++
+    nonZeroCountField "hint" counts.hint ++
+    nonZeroCountField "unknown" counts.unknown ++
+    nonZeroCountField "total" counts.total
+  if fields.isEmpty then none else some (Json.mkObj fields)
 
 private def syncResultJson (result : Beam.Broker.SyncFileResult) : Json :=
-  let diagnosticFields := match result.diagnostics.items? with
-    | some items => [("items", Json.arr <| items.map diagnosticJson)]
-    | none => []
-  Json.mkObj [
-    ("path", toJson result.path),
-    ("version", toJson result.version),
-    ("diagnostics", Json.mkObj <| [("counts", toJson result.diagnostics.counts)] ++ diagnosticFields),
-    ("readiness", Json.mkObj [
-      ("save_ready", toJson result.readiness.saveReady),
-      ("reason", toJson result.readiness.reason),
-      ("blocking_error_count", toJson result.readiness.blockingErrorCount),
-      ("blocking_diagnostics", Json.arr <| result.readiness.blockingDiagnostics.map blockingDiagnosticJson),
-      ("blocking_messages", Json.arr <| result.readiness.blockingMessages.map blockingMessageJson)
-    ])
-  ]
+  let isBlockingDuplicate (item : Beam.Broker.StreamDiagnostic) : Bool :=
+    result.readiness.blockingDiagnostics.any fun bd =>
+      bd.range == item.range && bd.message == item.message
+  let dedupedItems :=
+    match result.diagnostics.items? with
+    | some items => items.filter (!isBlockingDuplicate ·)
+    | none => #[]
+  let diagnosticFields :=
+    (match diagnosticCountsJson? result.diagnostics.counts with
+    | some counts => [("counts", counts)]
+    | none => []) ++
+    (if dedupedItems.isEmpty then [] else [("items", Json.arr <| dedupedItems.map diagnosticJson)])
+  let readinessFields :=
+    [("save_ready", toJson result.readiness.saveReady)] ++
+    (if result.readiness.saveReady && result.readiness.reason == "ok" then []
+      else [("reason", toJson result.readiness.reason)]) ++
+    (if result.readiness.blockingErrorCount == 0 then []
+      else [("blocking_error_count", toJson result.readiness.blockingErrorCount)]) ++
+    (if result.readiness.blockingDiagnostics.isEmpty then []
+      else [("blocking_diagnostics", Json.arr <| result.readiness.blockingDiagnostics.map blockingDiagnosticJson)]) ++
+    (if result.readiness.blockingMessages.isEmpty then []
+      else [("blocking_messages", Json.arr <| result.readiness.blockingMessages.map blockingMessageJson)])
+  Json.mkObj <|
+    [
+      ("path", toJson result.path),
+      ("version", toJson result.version)
+    ] ++
+    (if diagnosticFields.isEmpty then [] else [("diagnostics", Json.mkObj diagnosticFields)]) ++
+    [("readiness", Json.mkObj readinessFields)]
 
 private def saveResultJson (result : Beam.Broker.SaveOleanResult) : Json := Json.mkObj <|
   [
@@ -682,6 +701,32 @@ def OutputError.fromControlFailure (failure : Beam.Broker.ResponseFailure) : Out
     documentProgress? := failure.fileProgress?
   }
 
+private def textEditJson (edit : Lean.Lsp.TextEdit) : Json := Json.mkObj [
+  ("range", toJson edit.range),
+  ("new_text", toJson edit.newText)
+]
+
+private def workspaceEditTextEdits (edit : Lean.Lsp.WorkspaceEdit) : Array Lean.Lsp.TextEdit := Id.run do
+  let mut edits : Array Lean.Lsp.TextEdit := #[]
+  if let some changes := edit.changes? then
+    for (_, batch) in changes.toList do
+      let batch : Array Lean.Lsp.TextEdit := batch
+      edits := edits ++ batch
+  if let some docChanges := edit.documentChanges? then
+    for change in docChanges do
+      match change with
+      | .edit docEdit =>
+          let batch : Array Lean.Lsp.TextEdit := docEdit.edits
+          edits := edits ++ batch
+      | _ => pure ()
+  return edits
+
+private def compactCodeActionJson (action : Lean.Lsp.CodeAction) : Json :=
+  let edits := (action.edit?.map workspaceEditTextEdits).getD #[]
+  Json.mkObj <|
+    [("title", toJson action.title)] ++
+    (if edits.isEmpty then [] else [("edits", Json.arr <| edits.map textEditJson)])
+
 private def todoItemJson (item : Beam.LSP.Todo.TodoItem) : Json := Json.mkObj <|
   [
     ("kind", toJson item.kind),
@@ -697,7 +742,7 @@ private def todoItemJson (item : Beam.LSP.Todo.TodoItem) : Json := Json.mkObj <|
   | some severity => [("severity", toJson <| diagnosticSeverityName (some severity))]
   | none => []) ++
   (match item.codeAction? with
-  | some codeAction => [("code_action", toJson codeAction)]
+  | some codeAction => [("code_action", compactCodeActionJson codeAction)]
   | none => []) ++
   (match item.proofState? with
   | some proofState => [("proof_state", proofStateJson proofState)]
@@ -722,11 +767,12 @@ private def searchHitJson (hit : Beam.LSP.Search.SearchHit) : Json := Json.mkObj
   | some d => [("doc", toJson d)]
   | none => [])
 
-private def searchResultJson (result : Beam.LSP.Search.Result) : Json := Json.mkObj [
-  ("hits", Json.arr <| result.hits.map searchHitJson),
-  ("total_matches", toJson result.totalMatches),
-  ("truncated", toJson result.truncated)
-]
+private def searchResultJson (result : Beam.LSP.Search.Result) : Json := Json.mkObj <|
+  [
+    ("hits", Json.arr <| result.hits.map searchHitJson),
+    ("total_matches", toJson result.totalMatches)
+  ] ++
+  (if result.truncated then [("truncated", toJson true)] else [])
 
 /--
 Map only the Beam-owned fields in its stats result. Nested operation names and arbitrary values are
@@ -917,8 +963,62 @@ private def decodeResult [FromJson α] (op : String) (json : Json) (present : α
   | .ok result => pure <| present result
   | .error error => throw <| OutputError.invalidResult s!"{op} result is invalid: {error}"
 
+private def normalizeLspUri (workspaceRoot? : Option System.FilePath) (uri : String) : String :=
+  match System.Uri.fileUriToPath? uri with
+  | some path =>
+      match workspaceRoot? with
+      | some root => Beam.pathRelativeToRootOrSelf root path
+      | none => path.toString
+  | none => uri
+
+private def normalizeLocationJson (workspaceRoot? : Option System.FilePath) (loc : Json) : Json :=
+  match loc.getObjValAs? String "uri", loc.getObjVal? "range" with
+  | .ok uri, .ok range =>
+      Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", range)]
+  | _, _ =>
+      match loc.getObjValAs? String "targetUri", loc.getObjVal? "targetSelectionRange" with
+      | .ok uri, .ok range =>
+          Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", range)]
+      | _, _ =>
+          match loc.getObjValAs? String "targetUri", loc.getObjVal? "targetRange" with
+          | .ok uri, .ok range =>
+              Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", range)]
+          | _, _ => loc
+
+private def normalizeLocationsResult (workspaceRoot? : Option System.FilePath) (json : Json) : Json :=
+  match json with
+  | .null => Json.mkObj [("locations", Json.arr #[])]
+  | .arr locs => Json.mkObj [("locations", Json.arr <| locs.map (normalizeLocationJson workspaceRoot?))]
+  | .obj _ => Json.mkObj [("locations", Json.arr #[normalizeLocationJson workspaceRoot? json])]
+  | other => other
+
+private def normalizeHoverResult (json : Json) : Json :=
+  match json with
+  | .null => Json.mkObj []
+  | .obj _ =>
+      let contentsJson :=
+        match json.getObjVal? "contents" with
+        | .ok (.obj c) =>
+            match c.get? "value" with
+            | some v => v
+            | none => .obj c
+        | .ok v => v
+        | .error _ => Json.null
+      let rangeFields :=
+        match json.getObjVal? "range" with
+        | .ok range => [("range", range)]
+        | .error _ => []
+      if contentsJson == Json.null then
+        Json.mkObj rangeFields
+      else
+        Json.mkObj <| [("contents", contentsJson)] ++ rangeFields
+  | other => other
+
 /-- Project one broker result into the shared CLI and MCP field names. -/
-def projectResult (operation : Operation) (json : Json) : Except OutputError Json := do
+def projectResult
+    (operation : Operation)
+    (json : Json)
+    (workspaceRoot? : Option System.FilePath := none) : Except OutputError Json := do
   match operation with
   | .opaque => pure json
   | .globalStats => globalStatsResultJson json
@@ -945,21 +1045,29 @@ def projectResult (operation : Operation) (json : Json) : Except OutputError Jso
         decodeResult "save" json saveResultJson
     | .goals =>
         decodeResult "goals" json proofStateJson
+    | .hover =>
+        pure <| normalizeHoverResult json
+    | .definition | .references =>
+        pure <| normalizeLocationsResult workspaceRoot? json
     | .stats | .openDocs => throw <| OutputError.invalidResult "result operation requires explicit workspace scope"
-    | .ensure | .cancel | .updateFile | .close | .hover | .signatureHelp | .definition
-    | .references | .documentSymbols | .workspaceSymbols | .release | .initWorkspace
+    | .ensure | .cancel | .updateFile | .close | .signatureHelp
+    | .documentSymbols | .workspaceSymbols | .release | .initWorkspace
     | .listWorkspaces | .dropWorkspace | .shutdown => pure json
 
 /--
-Project a typed broker response into the shared result shape. Diagnostic progress belongs to the
-operation response and is preserved at this boundary for both CLI and MCP, including failures.
+Project a typed broker response into the shared result shape. Incomplete diagnostic progress is
+preserved at this boundary for both CLI and MCP; completed progress (`done = true`) is omitted to
+save tokens.
 -/
-def projectResponse (operation : Operation) (response : Beam.Broker.Response) :
+def projectResponse
+    (operation : Operation)
+    (response : Beam.Broker.Response)
+    (workspaceRoot? : Option System.FilePath := none) :
     Except OutputError Json := do
   match response with
   | .errorResult failure => throw <| OutputError.fromOperationFailure operation failure
   | .successResult result progress? documentVersion? =>
-      let projected ← match projectResult operation result with
+      let projected ← match projectResult operation result workspaceRoot? with
         | .ok projected => pure projected
         | .error error =>
             -- The operation may have committed before its public projection failed. Retain the
@@ -967,8 +1075,7 @@ def projectResponse (operation : Operation) (response : Beam.Broker.Response) :
             throw { error with
               data? := some <| Json.mkObj [("observed_response", toJson response)]
               documentProgress? := progress? }
-      -- MCP structured results are objects. Keep the same shape on both surfaces, independent
-      -- of whether this request happened to observe document progress.
+      -- Keep a uniform object shape on both surfaces.
       let projected := match projected with
         | .obj _ => projected
         | other => Json.mkObj [("value", other)]
@@ -986,7 +1093,8 @@ def projectResponse (operation : Operation) (response : Beam.Broker.Response) :
         | none => pure projected
       match progress? with
       | some progress =>
-          pure <| projected.setObjVal! "document_progress" (Beam.Output.documentProgressJson progress)
+          if progress.done then pure projected
+          else pure <| projected.setObjVal! "document_progress" (Beam.Output.documentProgressJson progress)
       | none => pure projected
 
 end Beam.Output

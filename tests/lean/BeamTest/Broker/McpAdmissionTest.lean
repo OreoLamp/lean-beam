@@ -16,9 +16,8 @@ private def checkClassification : IO Unit := do
   require "drop is workspace control"
     (classify "tools/call" (some .leanDropWorkspace) == .workspaceControl)
   require "beam_version is observation" (classify "tools/call" (some .beamVersion) == .observation)
-  require "beam_stats is observation" (classify "tools/call" (some .beamStats) == .observation)
   require "ping is observation" (classify "ping" none == .observation)
-  require "feedback is ordinary" (classify "tools/call" (some .beamFeedbackReport) == .ordinary)
+  require "lean_sync is ordinary" (classify "tools/call" (some (.leanOperation .sync)) == .ordinary)
   require "an unparsed tool call is ordinary" (classify "tools/call" none == .ordinary)
   require "tools/list is ordinary" (classify "tools/list" none == .ordinary)
   require "a drop name outside tools/call is ordinary"

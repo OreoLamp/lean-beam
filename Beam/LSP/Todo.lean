@@ -912,6 +912,29 @@ private partial def keepSelectableRunAtPositions (entries : List TodoEntry) (acc
             keepSelectableRunAtPositions rest (acc.push item)
       | _, _ => keepSelectableRunAtPositions rest (acc.push item)
 
+/-- Resolve up to `budget` lazy code actions (`edit? = none`, `data? = some _`) in-band so callers
+without a separate resolve tool still receive concrete text edits. Errors keep the original action. -/
+private def resolveLazyCodeActions
+    (actions : List Lsp.CodeAction)
+    (budget : Nat)
+    (acc : Array Lsp.CodeAction) : RequestM (RequestTask (Array Lsp.CodeAction)) := do
+  match actions with
+  | [] => return .pure acc
+  | action :: rest =>
+      if budget > 0 && action.edit?.isNone && action.data?.isSome then
+        let resolvedTask ←
+          try
+            Lean.Server.handleCodeActionResolve action
+          catch _ =>
+            pure (RequestTask.pure action)
+        let safeTask : ServerTask Lsp.CodeAction := resolvedTask.mapCheap fun
+          | .ok resolved => resolved
+          | .error _ => action
+        RequestM.bindTaskCostly safeTask fun resolved =>
+          resolveLazyCodeActions rest (budget - 1) (acc.push resolved)
+      else
+        resolveLazyCodeActions rest budget (acc.push action)
+
 def handleTodo (p : TodoParams) : RequestM (RequestTask TodoResult) := do
   requireDocumentVersion p.textDocument
   -- Lean runs code-action providers on the one command at the range end, so a whole-document
@@ -957,9 +980,12 @@ def handleTodo (p : TodoParams) : RequestM (RequestTask TodoResult) := do
         pure <| RequestTask.pure #[]
     RequestM.bindRequestTaskCostly codeActionTask fun codeActions => do
       checkRequestCancelled
-      let entries ← todoEntries doc p range snaps.toArray codeActions
-      let itemsTask ← keepSelectableRunAtPositions entries.toList #[]
-      RequestM.bindRequestTaskCostly itemsTask fun items =>
-        return .pure { version := doc.meta.version, range, items }
+      let resolvedTask ← resolveLazyCodeActions codeActions.toList 5 #[]
+      RequestM.bindRequestTaskCostly resolvedTask fun resolvedActions => do
+        checkRequestCancelled
+        let entries ← todoEntries doc p range snaps.toArray resolvedActions
+        let itemsTask ← keepSelectableRunAtPositions entries.toList #[]
+        RequestM.bindRequestTaskCostly itemsTask fun items =>
+          return .pure { version := doc.meta.version, range, items }
 
 end Beam.LSP.Todo

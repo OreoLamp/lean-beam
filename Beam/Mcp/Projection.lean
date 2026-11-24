@@ -6,7 +6,6 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Lean.Operation
 import Beam.Output
-import Beam.Feedback
 import Beam.JsonSchema
 import Beam.Mcp.Json
 import Beam.Version
@@ -28,8 +27,6 @@ such as `$/lean/runAt` are not accepted here.
 -/
 inductive ToolName where
   | beamVersion
-  | beamStats
-  | beamFeedbackReport
   | leanDropWorkspace
   | leanOperation (operation : Beam.Lean.Operation)
   deriving BEq, Repr
@@ -37,22 +34,32 @@ inductive ToolName where
 private def leanOperationToolKey (operation : Beam.Lean.Operation) : String :=
   "lean_" ++ operation.key
 
+/-- Curated Lean operations exposed over MCP (10 Lean tools + `beam_version` + `lean_drop_workspace`). -/
+def mcpLeanOperations : Array Beam.Lean.Operation := #[
+  .sync,
+  .runAt,
+  .goals,
+  .todo,
+  .search,
+  .hover,
+  .definition,
+  .references,
+  .save,
+  .close
+]
+
 def ToolName.leanOperationTools : Array ToolName :=
-  Beam.Lean.Operation.all.map ToolName.leanOperation
+  mcpLeanOperations.map ToolName.leanOperation
 
 def ToolName.all : Array ToolName :=
   #[
     .beamVersion,
-    .beamStats,
-    .beamFeedbackReport,
     .leanDropWorkspace
   ] ++ ToolName.leanOperationTools
 
 def ToolName.key (tool : ToolName) : String :=
   match tool with
   | .beamVersion => "beam_version"
-  | .beamStats => "beam_stats"
-  | .beamFeedbackReport => "beam_feedback_report"
   | .leanDropWorkspace => "lean_drop_workspace"
   | .leanOperation operation => leanOperationToolKey operation
 
@@ -98,34 +105,20 @@ def ToolEffectAnnotations.toJson? (annotations : ToolEffectAnnotations) : Option
 
 /--
 Advisory MCP classification of each tool's Beam-managed effects. Speculative execution is not an OS
-sandbox for user-supplied Lean code.
+sandbox for user-supplied Lean code, and versionless read-only queries implicitly sync on-disk text.
 -/
 def ToolName.annotations : ToolName → ToolEffectAnnotations
   | .beamVersion
-  | .beamStats
   | .leanOperation .runAt
   | .leanOperation .hover
-  | .leanOperation .signatureHelp
   | .leanOperation .definition
   | .leanOperation .references
-  | .leanOperation .documentSymbols
-  | .leanOperation .workspaceSymbols
   | .leanOperation .goals
   | .leanOperation .todo
-  | .leanOperation .search
-  | .leanOperation .codeActionResolve => { readOnlyHint := true }
-  | .leanOperation .runAtHandle
-  | .leanOperation .runWith => { destructiveHint := false }
+  | .leanOperation .search => { readOnlyHint := true }
   | .leanDropWorkspace
   | .leanOperation .close => { idempotentHint := true }
-  | .beamFeedbackReport
-  | .leanOperation .runWithLinear
-  | .leanOperation .release
-  | .leanOperation .update
-  | .leanOperation .sync
-  | .leanOperation .refresh
-  | .leanOperation .save
-  | .leanOperation .closeSave => {}
+  | .leanOperation _ => {}
 
 def leanOperationToBrokerRequest
     (operation : Beam.Lean.Operation)
@@ -141,58 +134,20 @@ def leanOperationToBrokerRequest
 def beamVersionDescription : String :=
   "Return the running Lean Beam MCP server identity for bug reports and refresh checks."
 
-def beamStatsDescription : String :=
-  "Return process-wide debug Beam broker runtime statistics for lazily cached workspaces."
-
 /-- Rules shared by every tool, stated once instead of in each tool description. -/
 def serverInstructions : String :=
   String.intercalate " " [
     "Use an explicit local workspace descriptor on every workspace-bound Beam tool call.",
     Beam.Lean.sourceFileInvariant,
-    "Edit and save files with your own tools, then call lean_update or lean_sync before version-bound queries.",
+    "Edit and save files with your own tools, then call lean_sync to check readiness; omit version on read queries to sync automatically, or pass version during multi-step positional work to guard against concurrent edits.",
     "For detailed live updates, clients can pass `tools/call` `_meta.progressToken`; without one,",
     "Beam emits at most one `beam.status` notice when setup or a slow call is detected and the",
     "request's logging policy admits notice-level events."
   ]
 
-def beamFeedbackReportDescription : String :=
-  String.intercalate " " [
-    "Beam does not upload or submit feedback. This tool creates and returns a pasteable feedback report for one explicit workspace.",
-    "Non-confidential output may contain project context and caller payloads, so review it before posting.",
-    "Set confidential for non-public workspaces; confidential results retain caller-authored narrative",
-    "except for HOME-path redaction and do not scan it for other secrets; never post them publicly.",
-    "A local evidence bundle is optional."
-  ]
-
 open Beam.JsonSchema in
 def emptyInputSchema : Json :=
   inputObject [] #[]
-
-private def anyJsonSchema (description : String) : Json :=
-  Json.mkObj [
-    ("description", toJson description)
-  ]
-
-private def arraySchema (description : String) (items : Json) : Json :=
-  Json.mkObj [
-    ("type", toJson "array"),
-    ("description", toJson description),
-    ("items", items)
-  ]
-
-private def evidenceInputSchema : Json :=
-  Json.mkObj [
-    ("type", toJson "object"),
-    ("description", toJson "Optional inline or file evidence to copy into a feedback bundle."),
-    ("properties", Json.mkObj [
-      ("name", Beam.JsonSchema.string "Simple evidence filename, without path separators."),
-      ("content", anyJsonSchema "Inline JSON or text evidence to write into the bundle."),
-      ("path", Beam.JsonSchema.string
-        "Path to a local evidence file under the known root or selected Beam session directory.")
-    ]),
-    ("required", toJson (#[("name" : String)] : Array String)),
-    ("additionalProperties", toJson false)
-  ]
 
 private def workspaceDescriptorSchema : Json :=
   Json.mkObj [
@@ -205,33 +160,9 @@ private def workspaceDescriptorSchema : Json :=
     ("additionalProperties", toJson false)
   ]
 
-open Beam.JsonSchema in
-def feedbackReportInputSchema : Json :=
-  inputObject [
-    ("workspace", workspaceDescriptorSchema),
-    ("title", string "Short report title."),
-    ("summary", string "What went wrong or what feedback should be reviewed."),
-    ("reproduction", string "Concrete steps or commands needed to reproduce the behavior."),
-    ("expected", string "Expected behavior."),
-    ("actual", string "Observed behavior."),
-    ("kind", enumString "Optional triage category." Beam.Feedback.reportKindKeys),
-    ("severity", enumString "Optional triage severity." Beam.Feedback.reportSeverityKeys),
-    ("impact", string "Optional user impact."),
-    ("workaround", string "Optional workaround."),
-    ("tags", arraySchema "Optional short labels for routing the report." (string "Feedback tag.")),
-    ("client_request_id", string "Optional caller-side correlation id."),
-    ("request", object "Optional request payload relevant to the report."),
-    ("response", object "Optional response payload relevant to the report."),
-    ("evidence", arraySchema "Optional evidence entries to include in a bundle." evidenceInputSchema),
-    ("bundle", enumString "Optional evidence bundle mode. Defaults to none." Beam.Feedback.bundleModeKeys),
-    ("redact", bool "Whether to redact the user's home directory from the rendered report. Defaults to true."),
-    ("confidential", bool "Set true for a non-public workspace. Forces HOME-path redaction; omits automatically collected project debug context, caller-supplied request, response, evidence, and the echoed workspace descriptor; retains other caller-authored narrative without scanning it for arbitrary secrets; and marks the report as confidential. Defaults to false."),
-    ("include_collected", bool "When true, include collected Beam debug context inline in the MCP result. In confidential mode, include only the restricted runtime identity. Defaults to false.")
-  ] (Beam.Feedback.requiredInputFields.push "workspace")
-
 def dropWorkspaceDescription : String :=
   String.intercalate " " [
-    "Evict one local Lean workspace cache and invalidate its retained proof handles.",
+    "Evict one local Lean workspace cache.",
     "A later request recreates it lazily."
   ]
 
@@ -256,21 +187,12 @@ structure ToolDescriptor where
 def toolNames : Array ToolName :=
   ToolName.all
 
-private def leanOperationProjectionGuidance : Beam.Lean.Operation → List String
-  | .codeActionResolve =>
-      ["Pass the CodeAction payload returned by lean_todo."]
-  | _ => []
-
 def ToolName.descriptor (tool : ToolName) : ToolDescriptor :=
   let (description, inputSchema) :=
     match tool with
     | .beamVersion => (beamVersionDescription, emptyInputSchema)
-    | .beamStats => (beamStatsDescription, emptyInputSchema)
-    | .beamFeedbackReport => (beamFeedbackReportDescription, feedbackReportInputSchema)
     | .leanOperation op =>
-        (String.intercalate " " <|
-          [op.description (syncOperation := "lean_sync")] ++
-          leanOperationProjectionGuidance op, schemaWithWorkspace op.inputSchema)
+        (op.description (syncOperation := "lean_sync"), schemaWithWorkspace op.inputSchema)
     | .leanDropWorkspace => (dropWorkspaceDescription, dropWorkspaceInputSchema)
   { name := tool, description, inputSchema, annotations := tool.annotations }
 
@@ -284,60 +206,24 @@ def ToolName.validateInputFields (tool : ToolName) (input : Json) : Except Strin
 abbrev RunAtInput := Beam.Lean.RunAtInput
 abbrev PositionInput := Beam.Lean.PositionInput
 abbrev ReferencesInput := Beam.Lean.ReferencesInput
-abbrev DocumentSymbolsInput := Beam.Lean.DocumentSymbolsInput
-abbrev WorkspaceSymbolsInput := Beam.Lean.WorkspaceSymbolsInput
 abbrev GoalsInput := Beam.Lean.GoalsInput
 abbrev TodoInput := Beam.Lean.TodoInput
 abbrev SearchInput := Beam.Lean.SearchInput
-abbrev CodeActionResolveInput := Beam.Lean.CodeActionResolveInput
-abbrev RunWithInput := Beam.Lean.RunWithInput
-abbrev ReleaseInput := Beam.Lean.ReleaseInput
 abbrev PathInput := Beam.Lean.PathInput
 abbrev SyncInput := Beam.Lean.SyncInput
 abbrev SaveInput := Beam.Lean.SaveInput
+abbrev CloseInput := Beam.Lean.CloseInput
 
-/-- Map the MCP tool selector to the shared transport-neutral output operation. -/
-def ToolName.outputOperation : ToolName → Beam.Output.Operation
-  | .beamStats => .globalStats
-  | .leanOperation .runAt
-  | .leanOperation .runAtHandle => .broker .runAt
-  | .leanOperation .runWith
-  | .leanOperation .runWithLinear => .broker .runWith
-  | .leanOperation .todo => .broker .todo
-  | .leanOperation .search => .broker .search
-  | .leanOperation .codeActionResolve => .broker .codeActionResolve
-  | .leanOperation .sync => .broker .syncFile
-  | .leanOperation .refresh => .broker .refreshFile
-  | .leanOperation .save => .broker .saveOlean
-  | .leanOperation .closeSave => .closeSave
-  | .leanOperation .update => .broker .updateFile
-  | .leanOperation .close => .broker .close
-  | .leanOperation .hover => .broker .hover
-  | .leanOperation .signatureHelp => .broker .signatureHelp
-  | .leanOperation .definition => .broker .definition
-  | .leanOperation .references => .broker .references
-  | .leanOperation .documentSymbols => .broker .documentSymbols
-  | .leanOperation .workspaceSymbols => .broker .workspaceSymbols
-  | .leanOperation .goals => .broker .goals
-  | .leanOperation .release => .broker .release
-  | .beamVersion
-  | .beamFeedbackReport
-  | .leanDropWorkspace => .opaque
-
-/-- Project a broker response into the common CLI and MCP result contract. -/
-def normalizeBrokerResponse (tool : ToolName) (resp : Beam.Broker.Response) :
-    Except Beam.Output.OutputError Json :=
-  Beam.Output.projectResponse tool.outputOperation resp
-
-/-- Project a broker response using the dispatched broker operation when a tool supports multiple modes. -/
+/-- Project a broker response using the dispatched broker operation. -/
 def normalizeBrokerResponseForRequest
     (req : Beam.Broker.Request)
     (tool : ToolName)
-    (resp : Beam.Broker.Response) : Except Beam.Output.OutputError Json :=
+    (resp : Beam.Broker.Response)
+    (workspaceRoot? : Option System.FilePath := none) : Except Beam.Output.OutputError Json :=
   let outputOp :=
     match tool with
     | .leanOperation _ => Beam.Output.Operation.ofRequest req
-    | _ => tool.outputOperation
-  Beam.Output.projectResponse outputOp resp
+    | .beamVersion | .leanDropWorkspace => .opaque
+  Beam.Output.projectResponse outputOp resp workspaceRoot?
 
 end Beam.Mcp

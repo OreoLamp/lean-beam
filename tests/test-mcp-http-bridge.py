@@ -149,11 +149,22 @@ def expect_http_rpc_error(response, expected_status, code):
     require(error.get("code") == code, f"expected JSON-RPC error code {code}, got {body}")
 
 
+def tool_payload(result):
+    require("structuredContent" not in result, f"unexpected duplicate structuredContent: {result}")
+    content = result.get("content")
+    require(isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict),
+            f"tool result missing content[0]: {result}")
+    text = content[0].get("text")
+    require(isinstance(text, str), f"tool result content[0] missing text: {result}")
+    payload = json.loads(text)
+    require(isinstance(payload, dict), f"tool result payload is not an object: {result}")
+    return payload
+
+
 def expect_tool_error(response, code):
     result = expect_result(response)
     require(result.get("isError") is True, f"expected MCP tool error result, got {result}")
-    structured = result.get("structuredContent")
-    require(isinstance(structured, dict), f"tool error missing structuredContent: {result}")
+    structured = tool_payload(result)
     require(structured.get("code") == code, f"expected tool error code {code}, got {structured}")
 
 
@@ -330,8 +341,8 @@ def main():
             names = {tool.get("name") for tool in tools}
             require("beam_version" in names, f"tools/list missing beam_version: {tools}")
             require("lean_sync" in names, f"tools/list missing lean_sync: {tools}")
-            require("beam_feedback_report" in names, f"tools/list missing beam_feedback_report: {tools}")
-            require("beam_feedback" not in names, f"tools/list exposed obsolete beam_feedback: {tools}")
+            require("lean_search" in names, f"tools/list missing lean_search: {tools}")
+            require("beam_feedback_report" not in names, f"tools/list exposed removed beam_feedback_report: {tools}")
             require("lean_run_at" in names, f"tools/list missing lean_run_at: {tools}")
             require("$/lean/runAt" not in names, f"tools/list exposed raw LSP method: {tools}")
 
@@ -380,11 +391,10 @@ def main():
                 timeout=args.timeout,
             ))
             require(sync.get("isError") is not True, f"lean_sync returned tool error: {sync}")
-            structured = sync.get("structuredContent")
-            require(isinstance(structured, dict), f"sync missing structuredContent: {sync}")
+            structured = tool_payload(sync)
             version = structured.get("version")
             require(isinstance(version, int), f"sync missing version: {sync}")
-            require_document_progress_range(structured, "lean_sync")
+            require("document_progress" not in structured, f"completed sync should omit done document_progress: {sync}")
 
             probe = expect_result(http_json(
                 url,
@@ -422,18 +432,17 @@ def main():
                         "name": "lean_sync",
                         "arguments": {
                             "path": "SaveSmoke/B.lean",
-                            "diagnostic_scope": "all",
+                            "diagnostics": "all",
                             "workspace": workspace,
                         },
                     },
                 },
                 timeout=args.timeout,
             ))
-            warning_structured = warning_sync.get("structuredContent")
-            warning_readiness = warning_structured.get("readiness", {}) if isinstance(warning_structured, dict) else {}
+            warning_structured = tool_payload(warning_sync)
+            warning_readiness = warning_structured.get("readiness", {})
             require(
-                isinstance(warning_structured, dict)
-                and "saveReady" not in warning_structured
+                "saveReady" not in warning_structured
                 and warning_readiness.get("save_ready") is True,
                 f"warning-only sync should return the response after diagnostic notifications: {warning_sync}",
             )

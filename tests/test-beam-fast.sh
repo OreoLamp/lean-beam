@@ -403,13 +403,21 @@ init = request({
 })
 proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
 proc.stdin.flush()
+def payload(resp):
+    result = resp.get("result", {})
+    if "structuredContent" in result:
+        print(f"expected MCP response to omit duplicate structuredContent: {resp}", file=sys.stderr)
+        proc.kill()
+        sys.exit(1)
+    return json.loads(result["content"][0]["text"])
+
 tools = request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 server_version = request({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "beam_version", "arguments": {}}})
-update = request({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lean_update", "arguments": {"path": "TodoSmoke.lean", "workspace": workspace}}})
-update_content = update.get("result", {}).get("structuredContent", {})
-version = update_content.get("version")
+synced = request({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lean_sync", "arguments": {"path": "TodoSmoke.lean", "workspace": workspace}}})
+synced_content = payload(synced)
+version = synced_content.get("version")
 if not isinstance(version, int):
-    print(f"expected lean_update MCP smoke to return a document version: {update}", file=sys.stderr)
+    print(f"expected lean_sync MCP smoke to return a document version: {synced}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 todo = request({
@@ -430,65 +438,47 @@ todo = request({
         },
     },
 })
-raw_tool = request({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "$/lean/runAt", "arguments": {}}})
-feedback = request({
+search = request({
     "jsonrpc": "2.0",
     "id": 8,
     "method": "tools/call",
     "params": {
-        "name": "beam_feedback_report",
+        "name": "lean_search",
         "arguments": {
+            "path": "TodoSmoke.lean",
+            "query": "Nat.add_comm",
+            "limit": 5,
             "workspace": workspace,
-            "title": "MCP feedback fixture",
-            "kind": "bug",
-            "severity": "medium",
-            "summary": "Smoke report.",
-            "reproduction": "Call beam_feedback_report through tools/call.",
-            "expected": "A report card is returned.",
-            "actual": "A report card is returned.",
         },
     },
 })
-feedback_full = request({
-    "jsonrpc": "2.0",
-    "id": 9,
-    "method": "tools/call",
-    "params": {
-        "name": "beam_feedback_report",
-        "arguments": {
-            "workspace": workspace,
-            "title": "MCP feedback fixture full",
-            "kind": "bug",
-            "severity": "medium",
-            "summary": "Smoke report with inline collection.",
-            "reproduction": "Call beam_feedback_report through tools/call.",
-            "expected": "A report card is returned with collected context.",
-            "actual": "A report card is returned with collected context.",
-            "include_collected": True,
-        },
-    },
-})
+raw_tool = request({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "$/lean/runAt", "arguments": {}}})
 if init.get("result", {}).get("protocolVersion") != "2025-11-25":
     print("MCP initialize did not negotiate the expected protocol version", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
 tool_names = {tool.get("name") for tool in tools.get("result", {}).get("tools", [])}
-if (
-    "beam_version" not in tool_names
-    or "beam_feedback_report" not in tool_names
-    or "lean_update" not in tool_names
-    or "lean_run_at" not in tool_names
-    or "lean_todo" not in tool_names
-    or "lean_code_action_resolve" not in tool_names
-    or "$/lean/runAt" in tool_names
-    or "lean_request_at" in tool_names
-):
+expected_tools = {
+    "beam_version",
+    "lean_drop_workspace",
+    "lean_sync",
+    "lean_run_at",
+    "lean_goals",
+    "lean_todo",
+    "lean_search",
+    "lean_hover",
+    "lean_definition",
+    "lean_references",
+    "lean_save",
+    "lean_close",
+}
+if tool_names != expected_tools:
     print(f"unexpected MCP tool list: {sorted(tool_names)}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
-server_version_content = server_version.get("result", {}).get("structuredContent", {})
+server_version_content = payload(server_version)
 if not server_version_content.get("wrapper", "").endswith("/bin/lean-beam-mcp"):
     print(f"expected wrapper-launched MCP beam_version to report wrapper path: {server_version}", file=sys.stderr)
     proc.kill()
@@ -503,11 +493,11 @@ if "source_branch" in server_version_content or "source_dirty" in server_version
     proc.kill()
     sys.exit(1)
 if server_version_content.get("runtime_active") is not False:
-    print(f"expected pre-update MCP beam_version to report runtime_active=false: {server_version}", file=sys.stderr)
+    print(f"expected pre-sync MCP beam_version to report runtime_active=false: {server_version}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
-todo_content = todo.get("result", {}).get("structuredContent", {})
+todo_content = payload(todo)
 todo_items = todo_content.get("items", [])
 if len(todo_items) != 1 or todo_items[0].get("kind") != "sorry":
     print(f"expected lean_todo MCP smoke to return one sorry item: {todo}", file=sys.stderr)
@@ -519,46 +509,10 @@ if todo_items[0].get("run_at_position") != {"line": 13, "character": 2}:
     proc.kill()
     sys.exit(1)
 
-feedback_content = feedback.get("result", {}).get("structuredContent", {})
-if "# MCP feedback fixture" not in feedback_content.get("markdown", ""):
-    print(f"expected beam_feedback_report MCP smoke to return a report card: {feedback}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-if "## Beam Runtime" not in feedback_content.get("markdown", ""):
-    print(f"expected compact beam_feedback_report MCP smoke to include runtime summary: {feedback}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-if "## Beam Debug Context" in feedback_content.get("markdown", ""):
-    print(f"expected compact beam_feedback_report MCP smoke to omit full debug context: {feedback}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-feedback_metadata = feedback_content.get("metadata", {})
-if feedback_metadata.get("kind") != "bug" or feedback_metadata.get("severity") != "medium":
-    print(f"expected beam_feedback_report MCP smoke metadata to include kind/severity: {feedback}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-if "collected" in feedback_content:
-    print(f"expected compact beam_feedback_report MCP smoke to omit collected context: {feedback}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-if "collection_warnings" not in feedback_content:
-    print(f"expected compact beam_feedback_report MCP smoke to include collection warnings: {feedback}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-feedback_full_content = feedback_full.get("result", {}).get("structuredContent", {})
-if "## Beam Debug Context" not in feedback_full_content.get("markdown", ""):
-    print(f"expected beam_feedback_report include_collected MCP smoke to include debug markdown: {feedback_full}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-if "daemon" not in feedback_full_content.get("collected", {}):
-    print(f"expected beam_feedback_report include_collected MCP smoke to include daemon context: {feedback_full}", file=sys.stderr)
+search_content = payload(search)
+search_hits = search_content.get("hits", [])
+if not any(hit.get("name") == "Nat.add_comm" for hit in search_hits):
+    print(f"expected lean_search MCP smoke to find Nat.add_comm: {search}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 

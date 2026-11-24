@@ -43,9 +43,13 @@ def sync(client, modern, project):
     })
 
 
+def payload(response):
+    return json.loads(response["result"]["content"][0]["text"])
+
+
 def version(response):
     assert response.get("result", {}).get("isError") is False, response
-    value = response["result"]["structuredContent"]["version"]
+    value = payload(response)["version"]
     assert isinstance(value, int), response
     return value
 
@@ -99,7 +103,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         assert "Beam installation generation changed" in identity["error"]["message"], identity
                         assert "restart" in identity["error"]["message"], identity
                         dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
-                        assert dropped["result"]["structuredContent"]["dropped"] is True, dropped
+                        assert payload(dropped)["dropped"] is True, dropped
                         recreated = sync(client, modern, project)
                         assert recreated.get("error", {}).get("code") == -32600, recreated
                         assert "generation changed" in recreated["error"]["message"], recreated
@@ -114,7 +118,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     request = client.modern_request if modern else client.request
                     assert "result" in request("tools/list")
                     dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
-                    assert dropped["result"]["structuredContent"]["dropped"] is True, dropped
+                    assert payload(dropped)["dropped"] is True, dropped
                     client.close_input()
                     assert client.wait_for_exit_after_eof(30) == 0
                 finally:
@@ -131,22 +135,20 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     (project / "Main.lean").write_text('def answer : Nat := 44\n')
                     retained = version(sync(client, modern, project))
                     assert retained > first
-                    minted = tool(client, modern, "lean_run_at_handle", {
+                    probed = tool(client, modern, "lean_run_at", {
                         "path": "Main.lean", "version": retained, "line": 1, "character": 0,
-                        "text": "def aliasWitness : Nat := 7", "workspace": {"root": str(project)},
+                        "text": "#check answer", "workspace": {"root": str(project)},
                     })
-                    assert minted.get("result", {}).get("isError") is False, minted
-                    minted = minted["result"]["structuredContent"]
-                    assert minted.get("success") is True, minted
-                    handle = minted["next_handle"]
+                    assert probed.get("result", {}).get("isError") is False, probed
+                    assert payload(probed).get("success") is True, probed
                     selector_file.write_text(matching_selectors[1] + "\n")
                     assert version(sync(client, modern, project)) == retained
-                    continued = tool(client, modern, "lean_run_with", {
-                        "path": "Main.lean", "handle": handle, "text": "#check aliasWitness",
-                        "workspace": {"root": str(project)},
+                    continued = tool(client, modern, "lean_run_at", {
+                        "path": "Main.lean", "version": retained, "line": 1, "character": 0,
+                        "text": "#check answer", "workspace": {"root": str(project)},
                     })
                     assert continued.get("result", {}).get("isError") is False, continued
-                    assert continued["result"]["structuredContent"].get("success") is True, continued
+                    assert payload(continued).get("success") is True, continued
                 finally:
                     client.close()
     print("bundled MCP legacy/modern admission, isolation, aliases, generation, and cleanup passed")

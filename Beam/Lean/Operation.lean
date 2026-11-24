@@ -102,19 +102,19 @@ private def operationDescription (syncOperation : String) : Operation → String
   | .references => "Find Lean references for the symbol at a file position."
   | .documentSymbols => "List Lean document symbols for one synced file."
   | .workspaceSymbols => "Search Lean workspace symbols by query string."
-  | .goals => "Inspect Lean goals before or after a file position."
-  | .todo => "Inspect agent-actionable Lean todo items in a file, or in an optional range. Sorry, hole, and incomplete-proof items carry the goal that run_at sees at their run_at_position; run_at_position is omitted when no source position selects that goal. Code actions use one command snapshot selected by the range end; prefer a point inside the relevant syntax or a range within one command. An empty code-action result does not establish whole-range or whole-file completeness."
-  | .search => "Search imported and local Lean declarations in a file's environment by name, module prefix, or kind."
+  | .goals => "Inspect Lean goals before or after a file position. Defaults to before; mode is ignored on term placeholders (sorry, _, ?x)."
+  | .todo => "Inspect agent-actionable Lean todo items (sorry, holes, incomplete proofs, diagnostics, and resolved code actions) in a file or optional range. Code actions use the command at the range end."
+  | .search => "Search imported and local Lean declarations in a file's elaborated environment by name, module prefix, or kind. Waits for the file to finish elaborating."
   | .codeActionResolve => "Resolve and return a Lean code action payload from the todo result. If it contains an LSP WorkspaceEdit, the client must apply it."
   | .runWith => s!"Speculatively continue from a stored handle without consuming it. The continuation is not persisted as source. To keep a result, first edit and save the Lean file so it contains the complete accepted source, then call {syncOperation}."
   | .runWithLinear => s!"Speculatively continue from a stored handle and consume it on success or failure. The continuation is not persisted as source. To keep a result, first edit and save the Lean file so it contains the complete accepted source, then call {syncOperation}."
   | .release => "Release a stored Lean follow-up handle."
   | .update => "Read the current on-disk Lean source into the broker's LSP mirror and return its document version without waiting for diagnostics."
-  | .sync => "Read the current on-disk Lean source into the broker's LSP mirror, wait for diagnostics and readiness, and return its document version. This never applies or recovers speculative text."
+  | .sync => "Read the current on-disk Lean source into the broker's LSP mirror, wait for diagnostics and readiness, and return its document version. Set refresh=true to reload upstream checkpoints, and diagnostics='all' to include warnings/info. Never applies speculative text."
   | .refresh => "Refresh the tracked document from the current on-disk Lean source and wait for fresh diagnostics."
   | .save => "Read and synchronize the current on-disk Lean source, then write Lean/Lake build artifacts as a zero-build development checkpoint when possible."
   | .closeSave => "Read and synchronize the current on-disk Lean source, write the same Lean/Lake build artifacts when possible, and close the tracked LSP document."
-  | .close => "Close the tracked LSP document."
+  | .close => "Close the tracked LSP document. Set save=true to write Lean/Lake build artifacts before closing."
 
 /-- Transport-wide rule; MCP states it once in its server instructions. -/
 def sourceFileInvariant : String :=
@@ -204,13 +204,18 @@ private def diagnosticsInResultField : String × Json :=
   ("diagnostics_in_result", Beam.JsonSchema.bool
     "When true, include selected current diagnostics in the final sync result; diagnostic_scope controls the severity filter.")
 
+private def syncDiagnosticsField : String × Json :=
+  ("diagnostics", Beam.JsonSchema.enumString
+    "Diagnostic scope to return. Defaults to errors (reported in readiness); set 'all' to also include non-blocking warnings/info in diagnostics.items."
+    #["errors", "all"])
+
 private def refreshField : String × Json :=
   ("refresh", Beam.JsonSchema.bool
     "When true, reopen the tracked document from disk so reloaded upstream checkpoints take effect.")
 
-private def closeAfterSaveField : String × Json :=
-  ("close", Beam.JsonSchema.bool
-    "When true, reserve and close the tracked document after saving its checkpoint.")
+private def saveBeforeCloseField : String × Json :=
+  ("save", Beam.JsonSchema.bool
+    "When true, synchronize and write Lean/Lake build artifacts before closing the tracked document.")
 
 private def searchQueryField : String × Json :=
   ("query", Beam.JsonSchema.string
@@ -281,12 +286,14 @@ def Operation.inputSchema : Operation → Json
       inputObject [pathField, releaseHandleField] #["path", "handle"]
   | .update =>
       inputObject [pathField] #["path"]
-  | .sync | .refresh =>
-      inputObject [pathField, syncDiagnosticScopeField, diagnosticsInResultField, refreshField] #["path"]
+  | .sync =>
+      inputObject [pathField, syncDiagnosticsField, refreshField] #["path"]
+  | .refresh =>
+      inputObject [pathField, syncDiagnosticScopeField, diagnosticsInResultField] #["path"]
   | .save | .closeSave =>
-      inputObject [pathField, saveDiagnosticScopeField, closeAfterSaveField] #["path"]
+      inputObject [pathField, saveDiagnosticScopeField] #["path"]
   | .close =>
-      inputObject [("path", string "Document path to close, including a deleted source.")] #["path"]
+      inputObject [("path", string "Document path to close, including a deleted source."), saveBeforeCloseField] #["path"]
 
 /-- Reject fields outside the closed schema owned by one Lean operation. -/
 def Operation.validateInputFields (operation : Operation) (input : Json) : Except String Unit :=
@@ -644,9 +651,10 @@ instance : FromJson PathInput where
       path := ← inputField j "path" "string expected"
     }
 
-/-- Input for sync/refresh operations with optional diagnostic scope and final replay control. -/
+/-- Input for sync/refresh operations with optional diagnostic scope and refresh control. -/
 structure SyncInput where
   path : String
+  diagnostics? : Option Beam.Broker.DiagnosticScope := none
   diagnosticScope? : Option Beam.Broker.DiagnosticScope := none
   diagnosticsInResult? : Option Bool := none
   refresh? : Option Bool := none
@@ -655,6 +663,7 @@ instance : ToJson SyncInput where
   toJson input :=
     Json.mkObj <|
       [("path", toJson input.path)] ++
+      optionalJsonField "diagnostics" input.diagnostics? ++
       optionalJsonField "diagnostic_scope" input.diagnosticScope? ++
       optionalJsonField "diagnostics_in_result" input.diagnosticsInResult? ++
       optionalJsonField "refresh" input.refresh?
@@ -662,30 +671,45 @@ instance : ToJson SyncInput where
 instance : FromJson SyncInput where
   fromJson? j := do
     let path ← inputField (α := String) j "path" "string expected"
+    let diagnostics? ← optionalInputField? (α := Beam.Broker.DiagnosticScope) j "diagnostics" "'errors' or 'all' expected"
     let diagnosticScope? ← optionalField? (α := Beam.Broker.DiagnosticScope) j "diagnostic_scope"
     let diagnosticsInResult? ← optionalField? (α := Bool) j "diagnostics_in_result"
     let refresh? ← optionalField? (α := Bool) j "refresh"
-    pure { path, diagnosticScope?, diagnosticsInResult?, refresh? }
+    pure { path, diagnostics?, diagnosticScope?, diagnosticsInResult?, refresh? }
 
 /-- Input for save/close-save operations with optional live diagnostic scope. -/
 structure SaveInput where
   path : String
   diagnosticScope? : Option Beam.Broker.DiagnosticScope := none
-  close? : Option Bool := none
 
 instance : ToJson SaveInput where
   toJson input :=
     Json.mkObj <|
       [("path", toJson input.path)] ++
-      optionalJsonField "diagnostic_scope" input.diagnosticScope? ++
-      optionalJsonField "close" input.close?
+      optionalJsonField "diagnostic_scope" input.diagnosticScope?
 
 instance : FromJson SaveInput where
   fromJson? j := do
     let path ← inputField (α := String) j "path" "string expected"
     let diagnosticScope? ← optionalField? (α := Beam.Broker.DiagnosticScope) j "diagnostic_scope"
-    let close? ← optionalField? (α := Bool) j "close"
-    pure { path, diagnosticScope?, close? }
+    pure { path, diagnosticScope? }
+
+/-- Input for closing a tracked document, optionally saving build artifacts first. -/
+structure CloseInput where
+  path : String
+  save? : Option Bool := none
+
+instance : ToJson CloseInput where
+  toJson input :=
+    Json.mkObj <|
+      [("path", toJson input.path)] ++
+      optionalJsonField "save" input.save?
+
+instance : FromJson CloseInput where
+  fromJson? j := do
+    let path ← inputField (α := String) j "path" "string expected"
+    let save? ← optionalField? (α := Bool) j "save"
+    pure { path, save? }
 
 def RunAtInput.toBrokerRequest
     (input : RunAtInput)
@@ -832,10 +856,15 @@ def PathInput.toUpdateBrokerRequest (input : PathInput) : Beam.Broker.Request :=
 }
 
 def SyncInput.toSyncBrokerRequest (input : SyncInput) : Beam.Broker.Request :=
+  let (diagnosticScope?, diagnosticsInResult?) :=
+    match input.diagnostics? with
+    | some .all => (some .all, some true)
+    | some .errors => (some .errors, input.diagnosticsInResult?)
+    | none => (input.diagnosticScope?, input.diagnosticsInResult?)
   let payload : Beam.Broker.SyncFileRequest := {
     path := input.path
-    diagnosticScope? := input.diagnosticScope?
-    diagnosticsInResult? := input.diagnosticsInResult?
+    diagnosticScope?
+    diagnosticsInResult?
   }
   { payload := if input.refresh?.getD false then .refreshFile payload else .syncFile payload }
 
@@ -847,24 +876,25 @@ def SyncInput.toRefreshBrokerRequest (input : SyncInput) : Beam.Broker.Request :
   }
 }
 
-def SaveInput.toSaveBrokerRequest (input : SaveInput) : Beam.Broker.Request :=
-  if input.close?.getD false then
-    { payload := .close {
-        path := input.path
-        saveArtifacts? := some true
-        diagnosticScope? := input.diagnosticScope?
-      } }
-  else
-    { payload := .saveOlean {
-        path := input.path
-        diagnosticScope? := input.diagnosticScope?
-      } }
+def SaveInput.toSaveBrokerRequest (input : SaveInput) : Beam.Broker.Request := {
+  payload := .saveOlean {
+    path := input.path
+    diagnosticScope? := input.diagnosticScope?
+  }
+}
 
 def SaveInput.toCloseSaveBrokerRequest (input : SaveInput) : Beam.Broker.Request := {
   payload := .close {
     path := input.path
     saveArtifacts? := some true
     diagnosticScope? := input.diagnosticScope?
+  }
+}
+
+def CloseInput.toBrokerRequest (input : CloseInput) : Beam.Broker.Request := {
+  payload := .close {
+    path := input.path
+    saveArtifacts? := if input.save?.getD false then some true else none
   }
 }
 
@@ -914,6 +944,6 @@ def Operation.toBrokerRequest
   | .closeSave =>
       pure <| (← fromJson? (α := SaveInput) input).toCloseSaveBrokerRequest
   | .close =>
-      pure <| (← fromJson? (α := PathInput) input).toCloseBrokerRequest
+      pure <| (← fromJson? (α := CloseInput) input).toBrokerRequest
 
 end Beam.Lean

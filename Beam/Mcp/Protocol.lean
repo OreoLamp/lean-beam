@@ -618,7 +618,6 @@ private def textContent (text : String) : Json :=
 def callToolResult (structured : Json) (isError : Bool := false) : Json :=
   Json.mkObj [
     ("content", Json.arr #[textContent <| Beam.orderedJsonCompact structured]),
-    ("structuredContent", structured),
     ("isError", toJson isError)
   ]
 

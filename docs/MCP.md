@@ -70,7 +70,7 @@ The current local descriptor is:
 }
 ```
 
-`workspace` is required on `beam_feedback_report`, `lean_drop_workspace`, and every Lean operation.
+`workspace` is required on `lean_drop_workspace` and every Lean operation.
 The root must be an absolute path to an existing Lean/Lake project. Beam resolves it to a canonical
 path and derives a private, deterministic broker cache key from that path. Canonical aliases
 therefore share one runtime; clients do not choose process-local workspace ids. For this local
@@ -220,7 +220,7 @@ admission until it settles; cancellation alone never frees capacity. Admission i
   1–1024; see [Runtime Setup](#runtime-setup))
 - `lean_drop_workspace` uses the ordinary pool while it has room, and otherwise a fixed reserve
   of 2
-- `beam_version`, `beam_stats`, and `ping` use the ordinary pool while it has room, and otherwise
+- `beam_version` and `ping` use the ordinary pool while it has room, and otherwise
   a separate fixed reserve of 2, so queued drops cannot starve them
 
 At most `N + 4` requests are therefore admitted at once, where `N` is the ordinary limit. A request
@@ -321,47 +321,33 @@ request dispatcher and runtime teardown boundary.
 
 ## Public Tools
 
-`tools/list` contains:
+`tools/list` contains 12 tools:
 
-- process utilities: `beam_version`, `beam_stats`
-- workspace-bound feedback report: `beam_feedback_report`
+- process utility: `beam_version`
 - cache eviction: `lean_drop_workspace`
-- curated Lean operations projected from `Beam.Lean.Operation`
+- 10 curated Lean operations projected from `Beam.Lean.Operation`: `lean_sync`, `lean_run_at`,
+  `lean_goals`, `lean_todo`, `lean_search`, `lean_hover`, `lean_definition`, `lean_references`,
+  `lean_save`, and `lean_close`
 
-The Lean operations include update/sync/refresh/save/close operations, runAt and explicit follow-up
-handle operations, hover and navigation, document/workspace symbols, goals, todo discovery, and
-code-action resolution. Raw LSP methods and generic broker escape hatches are intentionally absent.
+Raw LSP methods, generic broker escape hatches, and pre-stable handle continuations are
+intentionally absent from MCP (handle continuations remain on the CLI).
 
-The [proof-probe limitations](STATUS.md#operational-notes) also apply to `lean_run_at`,
-`lean_run_at_handle`, `lean_run_with`, and `lean_run_with_linear`: introducing a local `let rec` in a
-tactic returns `success=false`, the original proof state, and no successor handle, even when the
-recursion is valid. Save the complete enclosing declaration and call `lean_sync` to validate it;
-use the returned version and fresh handles after the edit. Complete command probes use Lean's
-normal termination checks. The skill's
-[local recursion workflow](../skills/lean-beam/references/lean-run-at-semantics.md#5-introducing-local-recursion-in-a-tactic-probe)
-also explains why this boundary exists and how linear handle consumption applies on failure.
+The [proof-probe limitations](STATUS.md#operational-notes) apply to `lean_run_at`: introducing a
+local `let rec` in a tactic returns `success=false` and the original proof state, even when the
+recursion is valid. Save the complete enclosing declaration and call `lean_sync` to validate it.
+Complete command probes use Lean's normal termination checks.
 
-Twelve observational tools advertise MCP `annotations.readOnlyHint = true`:
+Eight observational tools advertise MCP `annotations.readOnlyHint = true`:
 
-- process inspection: `beam_version`, `beam_stats`
+- process inspection: `beam_version`
 - stateless speculation: `lean_run_at`
-- document inspection: `lean_hover`, `lean_signature_help`, `lean_definition`, `lean_references`,
-  `lean_document_symbols`, `lean_workspace_symbols`, `lean_goals`, and `lean_todo`
-- payload resolution without edit application: `lean_code_action_resolve`
+- document inspection: `lean_hover`, `lean_definition`, `lean_references`, `lean_goals`,
+  `lean_todo`, and `lean_search`
 
 The annotation means the tool does not intentionally retain or update Beam semantic state and does
-not write Beam-managed artifacts. Incidental cache warming can affect debug statistics, but it is
-implementation bookkeeping rather than a project-semantic update. The hint is advisory and is not
-an OS sandbox: user-supplied Lean commands and project metaprogramming may perform IO. The generated
-descriptions for speculative tools state that boundary directly. Other tools omit the hint. In
-particular, the feedback tool has an optional evidence-bundle mode that writes local files, so one
-static read-only annotation cannot describe every call.
-
-Two non-read-only tools advertise `annotations.destructiveHint = false` because their
-Beam-managed effects are only additive:
-
-- `lean_run_at_handle` may retain a fresh follow-up handle
-- `lean_run_with` may retain a fresh continuation handle without consuming its parent
+not write Beam-managed artifacts (versionless read queries still implicitly sync on-disk text). The
+hint is advisory and is not an OS sandbox: user-supplied Lean commands and project metaprogramming
+may perform IO. The generated description for `lean_run_at` states that boundary directly.
 
 Two destructive lifecycle tools advertise `annotations.idempotentHint = true` because repeating
 them has no additional Beam-managed effect:
@@ -372,12 +358,11 @@ them has no additional Beam-managed effect:
 
 These hints do not make the tools read-only, approval-free, or safe to parallelize with dependent
 operations. Idempotence describes the resulting environment, not identical repeated responses.
-All other non-read-only tools retain the protocol defaults: potentially destructive and not
-idempotent. This includes `beam_feedback_report`, whose optional evidence-bundle mode writes local
-files subject to the concurrent-writer limitation in the [feedback output contract](FEEDBACK.md#output).
+`lean_sync` and `lean_save` retain the protocol defaults: potentially destructive and not
+idempotent.
 
-`beam_version` returns the running server identity in `structuredContent`. Its `mcp_protocol` field
-is the server's preferred revision, not mutable negotiated state for the current request. Installed
+`beam_version` returns the running server identity as JSON in `content[0].text`. Its `mcp_protocol`
+field is the server's preferred revision, not mutable negotiated state for the current request. Installed
 identities retain the concrete installation generation and source revision accepted by the process.
 Changing a launcher's `current` link affects future launches, without retargeting existing servers.
 Replacing or corrupting a running server's own installation makes identity reporting fail; the
@@ -385,29 +370,26 @@ server cannot adopt the replacement generation. Protocol discovery and workspace
 available. Restart clients after selecting a new installation, and stop clients before pruning
 their original installation. See the [installed-runtime recovery guidance](SETUP.md#prune-old-installed-state).
 
-Direct MCP clients should call `lean_update` or `lean_sync` before snapshot-bound operations and
-pass the returned `version` for the same descriptor and path. `lean_workspace_symbols` is
-workspace-scoped but has no document version. `lean_run_with`, `lean_run_with_linear`, and
-`lean_release` take an opaque handle returned by a previous handle operation. The supplied workspace
-descriptor must resolve to the same private runtime identity carried by that handle. `lean_goals`
-also requires `mode: "before"` or `mode: "after"`.
+Read/probe tools (`lean_run_at`, `lean_goals`, `lean_hover`, `lean_definition`, `lean_references`,
+`lean_todo`, `lean_search`) accept an optional `version`. Omitting `version` automatically syncs
+the current on-disk file and returns its `version`; passing `version` from `lean_sync` (or an
+earlier query) guards multi-step positional work against concurrent edits. `lean_goals` defaults
+`mode` to `"before"` (and ignores `mode` on term placeholders `sorry`, `_`, `?x`).
 
 Beam's source-file invariant is that Beam never applies source edits to `.lean` files on disk; the
-client applies source edits. `lean_update`, `lean_sync`, and `lean_refresh` read the current saved
-source from disk into Beam's LSP mirror. `lean_save` and `lean_close_save` additionally write
-Lean/Lake build artifacts, never source. `lean_code_action_resolve` only returns a resolved action;
-the client must apply any LSP `WorkspaceEdit` it contains.
+client applies source edits. `lean_sync` reads the current saved source from disk into Beam's LSP
+mirror (set `refresh: true` to reopen and reload upstream checkpoints, and `diagnostics: "all"` to
+include non-blocking warnings/info in `diagnostics.items`). `lean_save` additionally writes
+Lean/Lake build artifacts, never source.
 
-`lean_run_at`, `lean_run_at_handle`, `lean_run_with`, and `lean_run_with_linear` are speculative.
-They test supplied text against a selected document snapshot or follow-up handle without persisting
-that text as source. Do not call `lean_sync` as a way to commit a successful probe. To keep a result,
-first edit and save the Lean file with the client's normal file-editing tool. Then call `lean_update`
-before another snapshot-bound operation, or call `lean_sync` when a diagnostics/readiness barrier is
-needed. Both commands read the current on-disk file; neither applies or recovers speculative text.
+`lean_run_at` is speculative: it tests supplied text against a document snapshot without persisting
+that text as source. Do not call `lean_sync` as a way to commit a successful probe. To keep a
+result, first edit and save the Lean file with the client's normal file-editing tool, then call
+`lean_sync` when a diagnostics/readiness barrier is needed.
 
 ### Speculative profiling
 
-Use optional `profile: true` on the four speculative execution tools to compare proof candidates
+Use optional `profile: true` on `lean_run_at` to compare proof candidates
 and inspect elaboration costs. To include kernel checking and expression sharing, submit the complete
 declaration at its first doc comment or attribute, or at the declaration keyword if neither is present.
 Tactic-only probes do not measure those later declaration phases. The result includes
@@ -559,18 +541,19 @@ inside the relevant tactic, hole, or diagnostic, or use a range wholly within on
 can further restrict which actions apply, so an empty code-action result does not establish that
 the whole range or file has no actions.
 
-`lean_code_action_resolve` takes a `code_action` payload previously returned by `lean_todo`. Clients
-apply any returned LSP `WorkspaceEdit` themselves, then call `lean_update` or `lean_sync` again so
-Beam observes the edited file and reports the new version. Use `lean_sync` instead of `lean_update`
-when the client also needs the diagnostics/readiness barrier.
+`lean_todo` resolves up to 5 lazy code actions in-band and projects them to compact
+`{ "title", "edits": [{ "range", "new_text" }] }` objects (cross-file edits include a
+workspace-relative `path`, non-text file operations are preserved in `resource_ops`, and unresolved
+lazy actions are marked `"resolved": false`). Clients apply any edits themselves, then call
+`lean_sync` so Beam observes the edited file and reports the new version.
 
-`lean_save` and `lean_close_save` create development checkpoints from the accepted Lean server
+`lean_save` creates development checkpoints from the accepted Lean server
 snapshot, including structured Lake options, dynamic libraries, and plugins already applied by the
 file worker. Modules with batch-only `moreLeanArgs` fail with `saveUnsupportedSetup`; move shared
 `-D` settings to `leanOptions`, or use `lake build` when the arguments are intentionally batch-only,
 after dropping the workspace and confirming cleanup.
 If an import changed on disk after the file worker loaded it, saving fails with `saveImportsChanged`;
-call `lean_refresh` so the worker reloads its imports, then save again.
+call `lean_sync` with `refresh: true` so the worker reloads its imports, then save again.
 Successful checkpoints are normally sufficient for the local development loop, but MCP clients
 should describe them as checkpoint success rather than batch-build or CI success. CI must separately
 run `lake build` from clean artifacts. If no successful clean CI result is available, perform the
@@ -581,26 +564,10 @@ empty goals, and checkpoint success do not independently confirm a theorem. Foll
 [trust and proof confirmation](../skills/lean-beam/references/trust-and-validation.md) when that
 stronger acceptance is required.
 
-## Process-Wide Utilities And Feedback
+## Process-Wide Utility
 
-`beam_version` and `beam_stats` are process-wide and accept no workspace descriptor. `beam_stats`
-reports all currently cached broker workspaces for debugging; callers must not use it to establish
-context for a later operation.
-
-Each entry in the `workspaces` result from `beam_stats` has a `session` object describing its
-current Lean server session and a `metrics` object containing workspace operation counters.
-Workspace identity and root appear on the enclosing entry. An inactive session has `active: false`;
-an active session also has `epoch` and `open_doc_count`.
-The counters include earlier Lean sessions of that workspace, so a session restart increments
-`session_restarts` without resetting the request counters. Resetting the workspace, or dropping and
-recreating it, starts fresh counters. Recreating the broker process also starts fresh counters.
-
-`beam_feedback_report` requires a descriptor to validate its local workspace target. Beam does not
-upload or submit the report; the tool returns it to the MCP caller and can optionally write a local
-evidence bundle. Non-confidential mode collects project context for that workspace without starting
-a Lean runtime solely for feedback; if the descriptor is already cached, its in-process stats and
-open files are included. Another workspace's state is not included. Confidential mode does not
-collect that project-derived context and does not echo the workspace descriptor in its result.
+`beam_version` is process-wide and accepts no workspace descriptor. It reports the running server
+identity, supported MCP protocol revision, binary path, and whether the broker runtime is active.
 
 ## Protocol Errors
 
@@ -660,7 +627,7 @@ cleanup and may then recreate the same descriptor. A call the client has cancell
 the drop, even if it has not settled: it keeps its execution admission until it does, and the
 drop's backend shutdown can be what stops it. To evict a workspace whose earlier call is stuck,
 cancel that call; this also releases a drop that is already waiting. A queued drop keeps its
-admission until its fence clears, even if cancelled. `beam_version` and `beam_stats` never wait
+admission until its fence clears, even if cancelled. `beam_version` never waits
 for the fence. These fences never wait for stdout. Responses may arrive out
 of execution order, including responses to workspace control operations.
 Registration or a progress notification alone does not grant execution ownership.
@@ -684,7 +651,7 @@ places this metadata outside each tool's `arguments`, the server instructions (r
 description. The instructions also state the transport-wide workspace-descriptor and source-edit
 rules.
 
-When a broker-backed Lean operation, `beam_feedback_report`, or `lean_drop_workspace` has no
+When a broker-backed Lean operation or `lean_drop_workspace` has no
 progress token, fast calls remain quiet. If Lake setup is observed or the call is still pending
 after two seconds, Beam emits at most one `notifications/message` event at level `notice` with
 logger `beam.status`. Its data contains the exact JSON-RPC `requestId`, tool, state, optional path,
@@ -701,25 +668,20 @@ update per request and removes obsolete progress when accepting the final respon
 may therefore return without a progress notification; clients must use the final result for its
 outcome. Beam does not produce separate generic `starting`, `preparing`, and `running` updates,
 and it offers at most one terminal `done=true` file-progress event. Operation results include
-`document_progress` when processing metadata is available, including for `lean_run_at`. That
-metadata can start with default values before a notification. Barrier calls
-may reuse the latest observation available when the response is constructed, so it may be newer
-than the last throttled notification. Progress can be partial; clients must not treat it as the
+`document_progress` only when processing is still incomplete (`done: false`); completed progress
+is omitted to save tokens. Progress can be partial; clients must not treat it as the
 operation's final success verdict.
-The full `structuredContent` object is also serialized in `content[0].text`, as the
-[MCP 2025-11-25 compatibility guidance](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
-recommends. Those are two representations of one result; clients should render one rather than
-presenting them as two messages.
+MCP tool results serialize the compact JSON payload once in `content[0].text` and omit duplicate
+`structuredContent`.
 
 Incremental Lean diagnostics are separate `notifications/message` events with logger
 `lean.diagnostic`. Modern requests receive these logs only when that request includes
-`_meta["io.modelcontextprotocol/logLevel"]`; legacy clients use global `logging/setLevel`. Clients
-that cannot collect interleaved notifications can pass `diagnostics_in_result: true` to
-`lean_sync` or `lean_refresh`. Set `diagnostic_scope: "all"` when live logs or final items should
-include warnings, information, and hints rather than only errors. Asking for final replay can
-intentionally repeat diagnostics already seen live; it is an alternate delivery path for clients
-that cannot consume interleaved events. Silent editor-only Lean messages, such as
-`Goals accomplished!`, are removed at reception and are never made visible by `diagnostic_scope`.
+`_meta["io.modelcontextprotocol/logLevel"]`; legacy clients use global `logging/setLevel`.
+`lean_sync` reports blocking errors in `readiness.blocking_diagnostics` by default; pass
+`diagnostics: "all"` to widen live logs and also include non-blocking warnings, information, and
+hints in `diagnostics.items` (deduplicated against `readiness.blocking_diagnostics`). Silent
+editor-only Lean messages, such as `Goals accomplished!`, are removed at reception and are never
+made visible by `diagnostics: "all"`.
 
 Raw Lake helper output covers configuration evaluation, dependency cloning, and save helpers;
 dependency module builds use the existing diagnostic channel. It is separate from Lean diagnostics
@@ -750,12 +712,11 @@ committed checkpoints, see [Interpreting operation outcomes](SYNC_AND_DIAGNOSTIC
 and its open-goal and retained-receipt examples.
 
 Beam operation results share one normalized field shape across transports. MCP returns that object
-as `structuredContent`; the CLI returns it as the value of `result` inside its
-`{ "ok": true, "result": ... }` envelope. Workspace-bound operation results include the same
-`workspace: {"root": ...}` descriptor on both surfaces. Both
-use snake_case for Beam-owned operation fields, including readiness and `document_progress`. The
-CLI emits compact JSON by default; `--pretty` changes whitespace only. Standard Lean/LSP values
-embedded in results keep their protocol-defined field names. Broker error codes and typed
+as compact JSON in `content[0].text` (without duplicate `structuredContent` and without echoing
+the caller's `workspace` descriptor); the CLI returns it as the value of `result` inside its
+`{ "ok": true, "result": ... }` envelope. Both
+use snake_case for Beam-owned operation fields, including readiness and incomplete `document_progress`. The
+CLI emits compact JSON by default; `--pretty` changes whitespace only. Broker error codes and typed
 error data remain structured. Beam-owned error fields use snake_case, including typed nested sync
 and save results. Beam-owned wrapper keys for opaque backend evidence also use snake_case, while the
 evidence contents keep their original shape. Data with no known typed projection is retained under
@@ -765,59 +726,41 @@ all original evidence. Such a response does not provide normalized recovery fiel
 evidence and report the schema mismatch rather than blindly retrying. The original error code and
 message remain unchanged. If a completed broker response cannot be projected
 into the public schema, `invalidResult` retains that original response under
-`structuredContent.data.observed_response` in an MCP tool failure. Inspect that receipt before
+`data.observed_response` in an MCP tool failure. Inspect that receipt before
 repeating an operation that may have committed; a projection failure does not undo it.
 
-Known-empty arrays are emitted as `[]`. Optional fields are omitted when a value is unavailable,
-not applicable, or not requested. For example, `diagnostics.items` is absent unless replay was
-requested, and a failed probe with no successor handle omits `next_handle`. This distinguishes an
-empty collection from an absent optional value without creating configurable result schemas.
-Structured operation results are always JSON objects. If an operation's underlying value is an
-array, scalar, or `null`, MCP places that value under `value` in `structuredContent`, and the CLI
-places it under `value` inside the `result` object. This wrapper is present even when no
-`document_progress` is present.
+Empty arrays, zero diagnostic counters, `"reason": "ok"` on `save_ready: true`, `"truncated": false`,
+`"completion_blocking": false`, and completed `document_progress` (`done: true`) are omitted to
+keep tool results compact. Structured operation results are always JSON objects. If an operation's
+underlying value is an array, scalar, or `null` (outside specialized normalizers such as `hover`,
+`definition`, and `references`), Beam places it under `value`.
 
-For an array-valued document-symbol query, the decoded shapes are
-`{ "ok": true, "result": { "value": [ ... ] } }` on the CLI and
-`structuredContent: { "value": [ ... ] }` on MCP.
-
-Broker failures use the same structured `code`, `message`, optional `data`, and available
+Broker failures use the same structured `code`, `message`, optional `data`, and incomplete
 `document_progress` fields on both surfaces. The CLI keeps them in `{ "ok": false, "error": ... }`;
-MCP returns the error object as `structuredContent` with `isError: true`, inside the MCP transport
-response. Beam-owned error fields in `data` use the same snake_case projection as successful typed
-results, including nested `sync` and `saved` values. Opaque backend evidence under wrapper keys such
-as `observed_response`, `operation_response`, and `original_data` preserves its supplied JSON
-contents. An explicit JSON `null` is retained; `data` is omitted when no data was supplied.
+MCP returns the error object as JSON in `content[0].text` with `isError: true`, inside the MCP
+transport response. Beam-owned error fields in `data` use the same snake_case projection as
+successful typed results, including nested `sync` and `saved` values. Opaque backend evidence under
+wrapper keys such as `observed_response`, `operation_response`, and `original_data` preserves its
+supplied JSON contents. An explicit JSON `null` is retained; `data` is omitted when no data was supplied.
 
-The `structuredContent` for a clean `lean_sync` has this semantic shape (counts are always present;
-`diagnostics.items` appears only when requested):
+The JSON payload for a clean `lean_sync` has this compact shape:
 
 ```json
 {
-  "workspace": {"root": "/work/demo"},
   "path": "Main.lean",
   "version": 3,
-  "diagnostics": {
-    "counts": {"error": 0, "warning": 0, "information": 0, "hint": 0, "unknown": 0, "total": 0}
-  },
   "readiness": {
-    "save_ready": true,
-    "reason": "ok",
-    "blocking_error_count": 0,
-    "blocking_diagnostics": [],
-    "blocking_messages": []
-  },
-  "document_progress": {"updates": 12, "done": true, "range_end_line": 80}
+    "save_ready": true
+  }
 }
 ```
 
-`lean_save` returns artifact paths plus `sync` containing that same
-path/version/diagnostics/readiness object. Optional backend artifacts (`olean_server`,
+`lean_save` returns artifact paths plus `sync` containing that same compact
+path/version/readiness object. Optional backend artifacts (`olean_server`,
 `olean_private`, `ir`, `ir_sig`, and `bc`) appear only when Lean produced them:
 
 ```json
 {
-  "workspace": {"root": "/work/demo"},
   "path": "Main.lean",
   "module": "Main",
   "version": 3,
@@ -829,95 +772,66 @@ path/version/diagnostics/readiness object. Optional backend artifacts (`olean_se
   "sync": {
     "path": "Main.lean",
     "version": 3,
-    "diagnostics": {
-      "counts": {"error": 0, "warning": 0, "information": 0, "hint": 0, "unknown": 0, "total": 0}
-    },
     "readiness": {
-      "save_ready": true,
-      "reason": "ok",
-      "blocking_error_count": 0,
-      "blocking_diagnostics": [],
-      "blocking_messages": []
+      "save_ready": true
     }
-  },
-  "document_progress": {"updates": 12, "done": true, "range_end_line": 80}
+  }
 }
 ```
 
-`lean_close_save` returns `{ "closed": true, "saved": <save-result> }`. Once its source is
-accepted, it reserves the document through checkpointing and closure. Competing document tools
-return `contentModified` with `structuredContent.data.reason = "documentClosing"` and
-`isError: true`; coordinate with the close-save caller before retrying. A delayed request invalidated by closure or backend replacement
-uses `documentAdmissionExpired`. Beam-owned fields in the error data use snake_case; opaque backend
-evidence keeps its supplied shape.
-See the [close-save contract](SYNC_AND_DIAGNOSTICS.md) for failure cleanup and checkpoint receipts.
-
-Save and close-save
-answers are closed typed shapes rather than passthrough broker JSON; unexpected artifact fields are
+Save answers are closed typed shapes rather than passthrough broker JSON; unexpected artifact fields are
 rejected before a tool reply is constructed. The CLI `result` for the same operation has the same
-operation fields. A `lean_run_at` result is deliberately smaller; it can include
-`document_progress` when processing metadata is available:
+operation fields. A clean `lean_run_at` result is compact:
 
 ```json
 {
-  "workspace": {"root": "/work/demo"},
   "success": true,
-  "messages": [],
-  "traces": []
+  "version": 3
 }
 ```
 
-When Lean returns a proof state or the operation retains a follow-up handle, the result adds
-`proof_state` or `next_handle` respectively. They are omitted when absent.
+When Lean returns messages, traces, or a proof state (`proof_state.goals` as Lean-native goal
+strings), those fields are included and omitted when empty/absent.
 
 `readiness.blocking_error_count` counts save-blocking evidence and can include a command message that
 has no diagnostic. It may therefore differ from `diagnostics.counts.error`.
 
 ### Display-Control Matrix
 
-MCP display behavior has four independent controls. `_meta.progressToken` belongs beside
-`arguments` in the `tools/call` envelope. `diagnostic_scope` and `diagnostics_in_result` are ordinary
-tool arguments, but only on the tools listed below. Log delivery is session-wide
-`logging/setLevel` for legacy clients and per-request
-`_meta["io.modelcontextprotocol/logLevel"]` for modern clients.
+MCP display behavior has three independent controls. `_meta.progressToken` belongs beside
+`arguments` in the `tools/call` envelope. `diagnostics` (on `lean_sync`) and `diagnostic_scope`
+(on `lean_save`) are ordinary tool arguments. Log delivery is session-wide `logging/setLevel` for
+legacy clients and per-request `_meta["io.modelcontextprotocol/logLevel"]` for modern clients.
 
 | Tool or family | With `_meta.progressToken` | Without a token | Diagnostic arguments | Stable final result |
 | --- | --- | --- | --- | --- |
-| `lean_sync`, `lean_refresh` | Preparation, throttled Lake setup, and file-progress updates. | One `beam.status` on the first setup observation or after two seconds. | `diagnostic_scope`, `diagnostics_in_result` | Path/version, complete diagnostic counts, readiness, `document_progress`, and optional diagnostic items. |
-| `lean_save`, `lean_close_save` | Preparation, throttled Lake setup, and file-progress updates. | One `beam.status` on the first setup observation or after two seconds. | `diagnostic_scope` | Checkpoint result embedding the same sync/readiness result and `document_progress`; no diagnostic replay argument. |
-| `lean_run_at`, `lean_run_at_handle` | Preparation, Lake setup when observed, and file progress when Lean publishes it. | One `beam.status` on the first setup observation or after two seconds. | None | Run result messages, traces, proof state, optional handle, and `document_progress` when available; no full-file diagnostic replay. |
-| `lean_run_with`, `lean_run_with_linear` | Preparation and file progress when Lean publishes it. | One `beam.status` after two seconds. | None | Continuation result, optional next handle, and `document_progress` when available. |
-| `lean_update` | Preparation phase only. | One `beam.status` after two seconds. | None | New document version and changed flag; no readiness barrier. |
-| `lean_hover`, `lean_signature_help`, `lean_definition`, `lean_references`, `lean_document_symbols`, `lean_goals`, `lean_todo`, `lean_code_action_resolve` | Preparation and file progress when Lean publishes it. | One `beam.status` after two seconds. | None | Operation-specific structured result. |
-| `lean_workspace_symbols` | Preparation phase only. | One pathless `beam.status` after two seconds. | None | Workspace-symbol result. |
-| `lean_release`, `lean_close` | Preparation, plus file progress for release when Lean publishes it. | One `beam.status` after two seconds if the normally short call is delayed. | None | Release/close result. |
-| `lean_drop_workspace` | Preparation phase, emitted before waiting behind earlier requests. | One pathless `beam.status` after two seconds while the drop waits for earlier uncancelled requests or eviction. | None | Drop and handle-invalidation result. |
-| `beam_feedback_report` | Collection phase only. | One `beam.status` after two seconds while collection remains pending. | None | Rendered report and optional collected evidence. |
-| `beam_stats` | Quiet; a supplied token is not used. | Quiet. | None | Process statistics. |
+| `lean_sync` | Preparation, throttled Lake setup, and file-progress updates. | One `beam.status` on the first setup observation or after two seconds. | `diagnostics` (`"errors"` \| `"all"`), `refresh` | Path/version, readiness, non-zero diagnostic counts, and non-blocking `diagnostics.items` when `diagnostics: "all"`. |
+| `lean_save` | Preparation, throttled Lake setup, and file-progress updates. | One `beam.status` on the first setup observation or after two seconds. | `diagnostic_scope` | Checkpoint result embedding the same sync/readiness result. |
+| `lean_run_at` | Preparation, Lake setup when observed, and file progress when Lean publishes it. | One `beam.status` on the first setup observation or after two seconds. | None | `success`, `version`, and non-empty `messages`, `traces`, `proof_state`, or `profile`. |
+| `lean_hover`, `lean_definition`, `lean_references`, `lean_goals`, `lean_todo`, `lean_search` | Preparation and file progress when Lean publishes it. | One `beam.status` after two seconds. | None | Compact operation-specific result with `version`. |
+| `lean_close` | Preparation phase. | One `beam.status` after two seconds if delayed. | None | `{ "closed": true \| false }`. |
+| `lean_drop_workspace` | Preparation phase, emitted before waiting behind earlier requests. | One pathless `beam.status` after two seconds while waiting for earlier uncancelled requests or eviction. | None | `{ "dropped": true \| false }` (plus `reason` when absent). |
 | `beam_version` | Quiet; a supplied token is not used. | Quiet. | None | Server identity. |
 
 The no-token `beam.status` cells assume that the active log policy admits `notice`; otherwise those
 calls remain quiet.
 
-For `lean_sync` and `lean_refresh`, the diagnostic argument combinations are:
+For `lean_sync`, the `diagnostics` argument values are:
 
-| `diagnostic_scope` | `diagnostics_in_result` | Live `lean.diagnostic` candidates | Final `diagnostics.items` |
-| --- | --- | --- | --- |
-| omitted or `"errors"` | omitted or `false` | Errors only | Omitted |
-| omitted or `"errors"` | `true` | Errors only | Current errors |
-| `"all"` | omitted or `false` | Errors, warnings, information, and hints | Omitted |
-| `"all"` | `true` | Errors, warnings, information, and hints | Current errors, warnings, information, and hints |
+| `diagnostics` | Live `lean.diagnostic` candidates | Final `diagnostics.items` |
+| --- | --- | --- |
+| omitted or `"errors"` | Errors only | Omitted (blocking errors are in `readiness.blocking_diagnostics`) |
+| `"all"` | Errors, warnings, information, and hints | Non-blocking warnings, information, and hints (deduplicated against `readiness.blocking_diagnostics`) |
 
-`lean_save` and `lean_close_save` support the same `diagnostic_scope` live filter but do not expose
-`diagnostics_in_result`. Diagnostic counts and readiness remain complete regardless of
-these display choices.
+`lean_save` supports `diagnostic_scope` (`"errors"` | `"all"`) for live logging. Diagnostic counts
+and readiness remain complete regardless of these display choices.
 
 The active log level applies after the diagnostic filter and never suppresses
 `notifications/progress` or fields in the final result. The legacy server starts at `debug`, so all
 otherwise-selected log events are enabled until the client changes the level. Modern requests that
 omit their per-request log level receive no log notifications:
 
-| Active minimum log level | `beam.status` notice | With `diagnostic_scope: "all"`, visible Lean diagnostic levels |
+| Active minimum log level | `beam.status` notice | With `diagnostics: "all"`, visible Lean diagnostic levels |
 | --- | --- | --- |
 | Modern level omitted | Hidden | None |
 | `debug` | Shown | Error, warning, information, hint |
@@ -936,12 +850,9 @@ Useful presets are therefore:
 - modern no-token liveness: request log level `notice`
 - detailed progress: add `_meta.progressToken`; progress delivery is independent of diagnostic logs
 - quiet modern detailed progress: add `_meta.progressToken` and omit the per-request log level
-- rich live sync diagnostics: set the request log level to `debug` and add
-  `diagnostic_scope: "all"`; add `_meta.progressToken` separately when detailed progress is also useful
-- rich diagnostics for a client that cannot retain notifications: also add
-  `diagnostics_in_result: true` on `lean_sync` or `lean_refresh`
-- warnings/errors but no automatic status: select log level `warning` and use
-  `diagnostic_scope: "all"` where supported
+- rich sync diagnostics: pass `diagnostics: "all"` on `lean_sync` (with optional log level `debug`
+  for live events and `_meta.progressToken` for detailed progress)
+- warnings/errors but no automatic status: select log level `warning` and pass `diagnostics: "all"`
 
 A no-token liveness event has this shape:
 

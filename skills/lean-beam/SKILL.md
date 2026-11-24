@@ -1,6 +1,6 @@
 ---
 name: lean-beam
-description: Work on external Lean projects through the installed `lean-beam` wrapper, using speculative checks and zero-build module checkpoints instead of repeated inner-loop builds.
+description: Work on external Lean projects through the installed `lean-beam` wrapper or MCP server, using speculative checks and zero-build module checkpoints instead of repeated inner-loop builds.
 ---
 
 # Lean Beam
@@ -8,40 +8,43 @@ description: Work on external Lean projects through the installed `lean-beam` wr
 Beam provides speculative Lean probes in the real module environment and zero-build module
 checkpoints. This skill is Lean-only.
 
-Use the CLI or MCP tools, not raw LSP. Bundled CLI examples need `elan run SELECTOR lean-beam`
-instead of bare `lean-beam`; see [installation](references/setup-and-recovery.md#installation).
-MCP owns its sessions; do not start `lean-beam serve` for MCP calls.
+Use the MCP tools or CLI, not raw LSP. MCP owns its sessions; do not start `lean-beam serve` for
+MCP calls. Bundled CLI examples need `elan run SELECTOR lean-beam` instead of bare `lean-beam`;
+see [installation](references/setup-and-recovery.md#installation).
 
-## Session
+## CLI Session (CLI only)
 
 ```bash
-# keep this owner running
-lean-beam serve
-# when finished: interrupt it, or
-lean-beam --root ROOT stop
+lean-beam serve                 # keep this owner running
+lean-beam --root ROOT stop      # or interrupt it when finished
 ```
 
-- Document commands attach to a live `serve` owner and never start one implicitly. `doctor`, help,
-  and version inspection can run without an owner.
+- CLI document commands attach to a live `serve` owner and never start one implicitly. `doctor`,
+  help, and version inspection run without an owner.
 - In a read-only or sandboxed tree, set `BEAM_SESSION_ROOT` to a writable directory.
-- After configuration changes, stop the original owner, confirm cleanup and an absent session,
-  then start a new `serve`; `refresh` does not restart the server.
+- After configuration changes, stop the owner (CLI) or call `lean_drop_workspace` (MCP), confirm
+  cleanup, then start fresh; `refresh` does not restart the server.
 
 ## The Edit Loop
 
-Error paths below use CLI `error.data`; MCP tool failures use `structuredContent.data` with
-`isError: true`.
+CLI responses put fields in `result` (failures in `error.data`); MCP tool responses return compact
+JSON in `content[0].text` (failures set `isError: true` with `code`, `message`, and optional `data`).
 
 Beam reads saved `.lean` source and never edits it.
 
-1. Edit and save the file.
-2. `lean-beam update Foo.lean` and take `result.version` from its JSON.
-3. Probe with that version (`run-at`, `goals`, `hover`, ...).
-4. `lean-beam sync Foo.lean` when you need diagnostics and readiness (`result.readiness.save_ready`;
-   MCP: `structuredContent.readiness.save_ready`).
-5. Optionally `lean-beam save MyPkg/Sub/Module.lean` to checkpoint a synced workspace module.
+1. Edit and save the `.lean` file with your own tools.
+2. Call `lean_sync` (CLI: `lean-beam sync Foo.lean` or `lean-beam update Foo.lean`) to load the
+   saved file and get `version` and `readiness.save_ready`.
+   - On MCP, read queries (`lean_run_at`, `lean_goals`, `lean_hover`, `lean_definition`,
+     `lean_references`, `lean_todo`, `lean_search`) also accept an omitted `version` to sync
+     on-disk text automatically and return `version`; pass `version` during multi-step positional
+     work to guard against concurrent edits.
+3. Probe with `lean_run_at`, `lean_goals`, `lean_search`, `lean_hover`, `lean_todo`, etc.
+4. Optionally call `lean_save` (CLI: `lean-beam save MyPkg/Sub/Module.lean`) to checkpoint a
+   synced workspace module.
 
 ```bash
+# CLI example
 version="$(lean-beam update Foo.lean | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["version"])')"
 lean-beam goals before Foo.lean "$version" 10 2
 lean-beam run-at Foo.lean "$version" 10 2 "omega"
@@ -50,97 +53,88 @@ lean-beam sync Foo.lean            # errors stream on stderr; add +all-diagnosti
 lean-beam save MyPkg/Sub/Module.lean
 ```
 
-- Use the version from the latest `update`, `sync`, or `refresh` for version-bound commands.
-  Never guess a version.
-- Cancellation is soft: interrupting the client does not prove backend work has stopped. Active
-  preparation may finish before cleanup; cancellation does not undo committed effects. Do not remove
-  temporary files solely because the client exited.
-- Use `refresh` for fresh diagnostics after an upstream dependency changed; it reads before reopening.
-- `save` checkpoints only that module. It does not validate importers, and it records the Lean
-  server's environment, which can differ from batch elaboration.
-- `close-save` reserves the accepted document; coordinate with its caller before overlapping work.
-  A failed or cancelled save can still have committed a checkpoint; inspect its structured error
-  before recovery. See [troubleshooting](references/troubleshooting.md#sync-and-save-failures).
+- Never guess a `version` — use the latest returned by `lean_sync` / `update` or omit it on MCP
+  read queries.
+- Cancellation is soft: interrupting or cancelling does not prove backend work has stopped or undo
+  committed effects. Do not remove temporary files solely because the client exited.
+- After an upstream dependency checkpoint changes, call `lean_sync` with `refresh: true` (CLI:
+  `lean-beam refresh`) so the worker reloads upstream checkpoints.
+- `save` checkpoints only that module. It does not validate importers and records the Lean
+  server's environment, which can differ from batch elaboration. A failed or cancelled save can
+  still have committed a checkpoint; inspect `error.data` / `data` before recovery. See
+  [troubleshooting](references/troubleshooting.md#sync-and-save-failures).
 
-## Choosing A Command
+## Choosing A Tool Or Command
 
-| Need | Command |
-|---|---|
-| Proof state at a tactic | `goals before FILE VERSION LINE CHAR` (or `goals after`) |
-| Try Lean text without editing | `run-at FILE VERSION LINE CHAR TEXT` (or `--stdin`, `--text-file`) |
-| Profiling | `--profile` on run-at/run-with probes (including handle variants; see [details](references/workflow-details.md)) |
-| Continue from an exact speculative state | `run-at-handle`, then `run-with` / `run-with-linear`, `release` |
-| Type and docs at a position | `hover`, `signature-help` |
-| Navigation and symbols | `definition`, `references`, `document-symbols FILE VERSION`, `workspace-symbols QUERY` |
-| Sorries, holes, errors, open goals, code actions | `todo FILE VERSION [SL SC EL EC]` |
-| Fresh diagnostics after a real edit | `sync` (or `refresh`) |
-| Checkpoint one synced module | `save`, `close-save` |
-| Daemon or tracked-file trouble | `open-files`, `doctor`, `stats` |
-| Shell search loops over handles | `lean-beam-search` (standalone helper) |
+| Need | MCP tool | CLI command |
+|---|---|---|
+| Sync file & check readiness | `lean_sync` (`refresh: true`, `diagnostics: "all"`) | `sync`, `refresh`, `update` |
+| Try Lean text without editing | `lean_run_at` (`profile: true`) | `run-at FILE VER LINE CHAR TEXT` (`--stdin`, `--profile`) |
+| Proof state at a tactic | `lean_goals` (`mode: "before" \| "after"`) | `goals before\|after FILE VER LINE CHAR` |
+| Search declarations in scope | `lean_search` (`query`, `module_prefix`, `kind`, `limit`) | — |
+| Sorries, holes, goals, code actions | `lean_todo` (`start_line`/`end_line` or char range) | `todo FILE VER [SL SC EL EC]` |
+| Type and docs at a position | `lean_hover` | `hover`, `signature-help` |
+| Definitions & references | `lean_definition`, `lean_references` (`limit`) | `definition`, `references`, `document-symbols`, `workspace-symbols` |
+| Checkpoint one synced module | `lean_save` | `save`, `close-save` |
+| Close doc / evict workspace | `lean_close`, `lean_drop_workspace` | `close`, `stop` |
+| Diagnostics / handles (CLI) | `beam_version` | `open-files`, `doctor`, `stats`, `run-at-handle`, `run-with`, `release` |
 
-Handles are pre-stable: use them only when exact continuation matters. They are invalidated by
-edits to the same document, close, worker restart, or daemon restart.
-
-Code actions need a range: Lean runs them on the one command at the range end, so query a point
-(`todo FILE VERSION L C L C --kind code_action`). An empty result is not a file-wide verdict.
+- `lean_todo` resolves up to 5 lazy code actions in-band and returns compact `{title, edits}`.
+  Code actions require a range (whole-line `start_line`/`end_line` or 4-field char range) and run
+  on the command at the range end; an empty result does not establish completeness.
+- `lean_references` defaults to `limit: 50` (max 200), sorting the requested file first and
+  reporting `total` and `truncated: true` when cut.
+- CLI handles (`run-at-handle`, `run-with`, `release`, `lean-beam-search`) are pre-stable and
+  invalidated by edits to the same document, close, or server restart.
 
 ## run-at Rules
 
 `run-at` means "try this Lean text here", not "edit the file here".
 
-- Positions are LSP coordinates: line and character are zero-based, characters count UTF-16 code
-  units, and on an empty line only character `0` is valid.
+- Positions are zero-based LSP line and UTF-16 character; on an empty line only character `0` is valid.
 - To replace a tactic, probe at its first character after indentation (its before-state).
-- Each probe is isolated and starts from the version it names, so independent probes can run in
-  parallel. This isolates elaboration state, not external effects: Lean code may perform IO.
-- Command positions accept one command; for several, use handles or edit the file and `sync`.
-- Pass the exact text Lean should parse, including indentation and newlines; prefer `--stdin` for
-  multiline text. Beam does not re-indent.
-- At a tactic position, the text may be a tactic sequence: start each tactic at the same column, or
-  separate them with `;`. Do not start it with `by`; the probe already runs inside the proof.
-- At an unfilled `sorry`, `_`, or `?x` term, run-at starts from its goal; text is still tactics.
-  A goal-bearing `todo` item with both `run_at_position` and `proof_state` selects those goals.
-  Without a position for those goals, edit the source.
+- Probes are isolated in elaboration state and can run in parallel, but are not an OS sandbox:
+  Lean code may perform IO.
+- Command positions accept one command; for several, edit the file and sync.
+- Pass exact indentation and newlines (CLI: prefer `--stdin`). Beam does not re-indent.
+- At a tactic position, do not start with `by` (the probe already runs inside the proof). Multiple
+  tactics must start at the same column or be separated with `;`.
+- At an unfilled `sorry`, `_`, or `?x` term, `run-at` starts from its goal (text is tactics) and
+  `lean_goals` ignores `mode`. A goal-bearing `todo` item with `run_at_position` and `proof_state`
+  selects those goals; without a position, edit the source.
 - `run-at` returns no file diagnostics; use `sync` after a real edit for those.
-- Tactic probes reject new local `let rec` definitions, even valid ones. Save the
-  enclosing declaration and `sync` instead, or probe one complete declaration at a command position.
+- Tactic probes reject new local `let rec` definitions, even valid ones. Save the enclosing
+  declaration and `sync` instead, or probe one complete declaration at a command position.
 
-Prefer small probes at the real source position. Scratch files reload imports and lose context;
-use them only for context-free syntax checks.
+Prefer small probes at the real source position over scratch files.
 
 ## Output Contract
 
-- Check the exit status first. Completed broker operations print one JSON object on stdout.
-- A successful transport does not mean a successful Lean probe: inspect `result.success` for wrapper
-  probes. For MCP probes, require `isError` to be absent or false and `structuredContent.success` true.
-- stderr is for humans: progress and streamed diagnostics. Never parse it. Selector, setup, or
-  transport failures may print only to stderr.
-- `sync` failures carry structured `error.data`; save failures with document errors put the
-  blocking verdict in `error.data.sync`.
-- For setup, transport, or document-state errors, stalled calls, or unexpected approval, read
-  [troubleshooting](references/troubleshooting.md) before retrying or resetting a session.
-  Use the returned Lean messages to diagnose a completed probe with `success: false`.
+- A successful transport does not mean a successful Lean probe: check `success: true` (CLI:
+  `result.success`; MCP: `isError` absent/false and JSON `success: true`).
+- Compact output omissions: `document_progress` is omitted once elaboration is done; empty arrays
+  and zero diagnostic counts are omitted; `goals` returns Lean-native goal strings; empty `hover`
+  returns `{"contents": null, "version": N}`.
+- CLI stderr is for humans (progress and streamed diagnostics); never parse it.
+- `sync` failures carry structured `data`; save failures with document errors put the blocking
+  verdict in `data.sync`.
+- For setup, transport, or document-state errors, read [troubleshooting](references/troubleshooting.md)
+  before retrying or resetting a session. Use returned Lean messages to diagnose `success: false`.
 
 ## When To Stop Probing
 
-Before `lake build`, stop affected CLI owners and drop any affected MCP workspaces;
-confirm cleanup, then recreate them afterward.
+Before `lake build`, stop affected CLI owners and call `lean_drop_workspace` for affected MCP
+workspaces; confirm cleanup, then recreate them afterward.
 
-- The probe result should become real source: edit, save, `update`/`sync`.
+- The probe result should become real source: edit, save, `sync`.
 - Probes stop clarifying the problem: change approach rather than repeating variants.
-- On `syncBarrierIncomplete`, follow [sync barrier recovery](references/troubleshooting.md#sync-barrier-recovery)
-  before continuing.
-- After dependency checkpoints, refresh importers you use; a save alone does not reload them.
+- On `syncBarrierIncomplete`, follow [sync barrier recovery](references/troubleshooting.md#sync-barrier-recovery).
+- After dependency checkpoints, refresh importers (`lean_sync` with `refresh: true`); saving alone
+  does not reload them.
 
-For batch evidence, prefer clean CI `lake build`. The
-[local fallback](references/workflow-details.md#before-a-local-batch-build) requires confirmation of
-cleanup from the original owner or supervisor before cleaning/building; otherwise stop and
-coordinate. Do not repeat after every checkpoint.
-
-Beam is a non-adversarial development tool. Checkpoint readiness can include `sorry` warnings; it
-is not proof acceptance. For independent confirmation, use the separate
-[trust and proof confirmation workflow](references/trust-and-validation.md), including a trusted
-challenge and external checkers. Do not add it to every inner-loop operation.
+For batch evidence, prefer clean CI `lake build` (see [local fallback](references/workflow-details.md#before-a-local-batch-build)).
+Checkpoint readiness can include `sorry` warnings and is not proof acceptance; for independent
+confirmation, see [trust and validation](references/trust-and-validation.md).
 
 ## References
 

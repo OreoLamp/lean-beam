@@ -19,11 +19,12 @@ envelope:
 
 | Value | CLI | MCP tool result |
 | --- | --- | --- |
-| Successful operation fields | `result` | `structuredContent`, with `isError` absent or false |
-| Broker failure fields | `error` with `ok: false` | `structuredContent`, with `isError: true` |
-| Failure details or committed checkpoint receipt | `error.data` | `structuredContent.data` |
+| Successful operation fields | `result` | JSON in `content[0].text`, with `isError` absent or false |
+| Broker failure fields | `error` with `ok: false` | JSON in `content[0].text`, with `isError: true` |
+| Failure details or committed checkpoint receipt | `error.data` | `data` in `content[0].text` JSON |
 
-Thus `error.data.saved` below means `structuredContent.data.saved` for an MCP tool failure.
+Thus `error.data.saved` below means `data.saved` in the parsed `content[0].text` JSON for an MCP
+tool failure.
 Check the error code and any retained receipt before retrying an operation that may have committed.
 JSON-RPC transport errors use their protocol-level `error` envelope; they are distinct from MCP
 tool failures. Neither a successful transport nor an empty goal list alone establishes proof acceptance.
@@ -57,10 +58,10 @@ unknown or already closed document. Both outcomes invalidate earlier source-read
 that identity; a fresh request may intentionally reopen it.
 
 The returned document `version` is the snapshot token for broker, MCP, and wrapper callers.
-Position- or range-bound operations reject missing or stale versions; clients can obtain the
-version from `lean-beam update`, the internal broker `update_file` operation, or MCP `lean_update`.
-`lean-beam sync`, the internal broker `sync_file` operation, and MCP `lean_sync` also return the
-current version when the caller needs the diagnostics/readiness barrier.
+Position- or range-bound operations on the CLI require an explicit version from `lean-beam update`
+or `lean-beam sync`. On MCP, `version` is optional on read/probe tools (omitting it syncs the
+current on-disk source automatically and returns `version`), or callers can pass `version` from
+`lean_sync` during multi-step positional work to guard against concurrent edits.
 
 Each captured source snapshot carries three internal hash representations for two text identities:
 the saved source text and the document text accepted by Lean after CRLF line endings become LF.
@@ -96,8 +97,8 @@ The message distinguishes the requested version from the accepted version. It me
 change on disk only when the request observed one relative to the tracked source.
 Position queries use zero-based LSP lines and UTF-16 character units. Positions beyond the accepted
 document's line or character bounds return `invalidParams`; valid end-of-line and end-of-file
-positions remain valid. A valid hover query with no information has the underlying LSP value
-`null`; the public CLI result is `result.value: null`, and MCP returns `structuredContent.value: null`.
+positions remain valid. A valid hover query with no information has the underlying LSP value `null`; both the CLI `result`
+and MCP JSON payload return `{"contents": null, "version": N}`.
 
 `references` waits until Lean has finished elaborating the whole requested version, because Lean
 publishes a file's reference index only for a finished elaboration. The result then describes that
@@ -228,7 +229,7 @@ listed under `error.data.changed_imports`. A module whose trace cannot be locate
 a worker whose imports Beam did not record when they loaded, also refuses, with the modules under
 `error.data.unresolved_imports` when known. The rejection preserves the sync verdict under
 `error.data.sync` and leaves prior artifacts and the Lake trace unchanged; a rejected `close-save`
-also leaves the document open. Run `lean-beam refresh FILE` (MCP: `lean_refresh`) so the worker
+also leaves the document open. Run `lean-beam refresh FILE` (MCP: `lean_sync` with `refresh: true`) so the worker
 reloads its imports, then save again.
 
 This check is a temporary, conservative safeguard
@@ -383,7 +384,7 @@ Their transport types differ by surface.
 | Progress | Request-scoped operation movement, not diagnostics and not final readiness. | MCP `notifications/progress`; internal broker `fileProgress` events; CLI progress text. |
 | Status | Best-effort notice that a no-token MCP request is doing setup or remains pending. | MCP `notifications/message` with logger `beam.status`. |
 | Streamed diagnostics | Lean-published events observed while a request is pending. | MCP `notifications/message` with logger `lean.diagnostic`; internal broker `diagnostic` events; CLI stderr diagnostics. |
-| Current result | Stable synced-state verdict for one document version. | CLI `result` and MCP `structuredContent` share `diagnostics`, `readiness`, and `document_progress`; the internal broker response remains private. |
+| Current result | Stable synced-state verdict for one document version. | CLI `result` and MCP `content[0].text` JSON share `diagnostics`, `readiness`, and incomplete `document_progress` (omitted when `done: true`); the internal broker response remains private. |
 
 Wrapper stderr is the human-facing surface. Machine consumers of an owned wrapper session should
 check exit status, then parse final stdout JSON when present. Use MCP for structured live events and
@@ -437,12 +438,11 @@ both protocol eras. Events include path, URI, version, range, severity, message 
 `completion_blocking=true` when a diagnostic is known to block file completion. They are
 request-scoped observations; save-blocking evidence is attached to the final sync/save verdict.
 
-MCP clients that cannot conveniently collect interleaved notifications can call `lean_sync` or
-`lean_refresh` with `diagnostics_in_result: true` to replay diagnostics in the final structured
-result. By default replay and streaming use an error-only diagnostic filter. Final replay
-intentionally duplicates any matching diagnostics already consumed live. For synced-file requests,
-`diagnostic_scope: "all"` widens streamed and replayed diagnostic output to warnings, information,
-and hints.
+MCP clients that cannot conveniently collect interleaved notifications receive blocking errors in
+`readiness.blocking_diagnostics` by default, and can call `lean_sync` with `diagnostics: "all"` to
+also include non-blocking warnings, information, and hints in `diagnostics.items` (deduplicated
+against `readiness.blocking_diagnostics`). By default streaming uses an error-only diagnostic
+filter; `diagnostics: "all"` widens both live `lean.diagnostic` logs and final `diagnostics.items`.
 
 Beam omits Lean's silent messages, such as `Goals accomplished!`, from diagnostic streams, final
 diagnostic items or counts, `lean_todo`, and `runAt` messages. This rule is independent of
@@ -464,11 +464,10 @@ defines the exact combinations. `runAt` does not stream ordinary file diagnostic
 `diagnostics.counts` still summarizes the complete user-facing current diagnostic state.
 When a first sync on a fresh or dependency-heavy Lake workspace is slow, clients should keep a
 progress token attached. Clients that also need warning and information detail should independently
-enable diagnostic logging and/or request `diagnostic_scope: "all"` plus
-`diagnostics_in_result: true`.
+enable diagnostic logging and/or pass `diagnostics: "all"` to `lean_sync`.
 Successful `lake setup-file` status diagnostics are transient Lean observations. MCP projects them
 through live `beam.status` or tokened progress, and they usually do not appear in final
-`diagnostics_in_result` replay after Lean clears setup progress. The internal broker stream still
+`diagnostics.items` after Lean clears setup progress. The internal broker stream still
 carries Lean's temporary information-diagnostic envelope, which the wrapper may render on stderr.
 Until Lean exposes a first-class setup/build status signal, the separation is an MCP projection
 rather than an end-to-end typed distinction.
@@ -514,7 +513,7 @@ receipt as separate signals. One does not imply the next.
 
 | Signal | What it establishes | Example and next check |
 | --- | --- | --- |
-| CLI `ok: true` or MCP tool result with `isError: false` | The request returned an operation result. | For `run-at`, inspect `result.success`; for MCP inspect the same field in `structuredContent`. |
+| CLI `ok: true` or MCP tool result with `isError: false` | The request returned an operation result. | For `run-at`, inspect `result.success`; for MCP inspect `success` in the `content[0].text` JSON. |
 | `run-at` `success: true` | The speculative text elaborated and ran without a semantic failure in the selected context. | It can still leave goals. Inspect the returned `proof_state.goals`; an absent proof state does not establish proof completion; the wrapper probe uses [`GoalSmoke.lean`](../tests/save_olean_project/GoalSmoke.lean). |
 | Returned `proof_state.goals: []` | No goals remain in the returned speculative proof state. | Also inspect `success`; this alone is not independent proof validation. |
 | `goals before` or `goals after` | Reports the document snapshot at the selected position. | These queries do not observe speculative changes from `run-at`. The before/after document probe is in [`test-beam-wrapper-probe.sh`](../tests/test-beam-wrapper-probe.sh). |
@@ -523,10 +522,10 @@ receipt as separate signals. One does not imply the next.
 | Error with `error.data.saved` | The operation returned an error and also retained a checkpoint receipt. | Treat the receipt as evidence that the checkpoint committed; an error after commit does not roll it back. [`SaveOwnerTest.lean`](../tests/lean/BeamTest/Broker/SaveOwnerTest.lean) exercises uncertain close delivery after commit, and [`McpProjectionTest.lean`](../tests/lean/BeamTest/Broker/McpProjectionTest.lean) covers the public projection. |
 
 Semantic probe failure is still a returned operation result: CLI can have `ok: true` while
-`result.success` is `false`, and MCP returns `isError: false` with
-`structuredContent.success: false`. CLI request failures use `ok: false` with `error.code` and
-`error.message`. MCP tool failures use `isError: true` with `structuredContent.code` and
-`structuredContent.message`; JSON-RPC transport errors use the protocol's separate `error` envelope.
+`result.success` is `false`, and MCP returns `isError: false` with `success: false` in the
+`content[0].text` JSON. CLI request failures use `ok: false` with `error.code` and
+`error.message`. MCP tool failures use `isError: true` with `code` and `message` in the
+`content[0].text` JSON; JSON-RPC transport errors use the protocol's separate `error` envelope.
 For an invalidated version, synchronize/update and use the newly accepted version before retrying.
 
 ### Successful execution with an open goal
@@ -541,13 +540,13 @@ version substituted for `VERSION`) succeeds without closing the goal. Selected C
   "result": {
     "success": true,
     "proof_state": {
-      "goals": [{"goal_prefix": "⊢ ", "target": "True", "hyps": []}]
+      "goals": ["⊢ True"]
     }
   }
 }
 ```
 
-MCP exposes the same operation fields in `structuredContent`. Continue the proof or try another
+MCP exposes the same operation fields in `content[0].text`. Continue the proof or try another
 probe; do not treat `success: true` as completion. To continue this speculative state, start with
 `run-at-handle` and pass its `next_handle` to `run-with`. A subsequent `goals` query still reads the
 document snapshot. The open-goal shape is also covered by
@@ -585,14 +584,13 @@ result. Actual post-commit failures retain a typed receipt in `error.data.saved`
 ## Readiness
 
 Successful sync responses expose one flat result for the current document version. CLI's `result`
-and MCP's `structuredContent` use the same snake_case names for Beam-owned operation fields; MCP
-also includes the explicit `workspace` descriptor. The CLI keeps its `ok`/`result` transport
-envelope. The internal broker protocol is separate and may keep its own field names. Standard
-Lean/LSP payloads embedded in a result retain their protocol-defined shape.
+and MCP's `content[0].text` JSON use the same snake_case names for Beam-owned operation fields (MCP
+omits echoing the caller's `workspace` descriptor). The CLI keeps its `ok`/`result` transport
+envelope. The internal broker protocol is separate and may keep its own field names.
 
-Known-empty collections are present as empty arrays. Optional fields are omitted when they were not
-requested or do not apply; for example, `diagnostics.items` is absent unless diagnostic replay was
-requested. CLI JSON is compact by default; `--pretty` changes whitespace only. MCP remains compact.
+Empty arrays, zero diagnostic counters, `"reason": "ok"` on `save_ready: true`, and completed
+`document_progress` (`done: true`) are omitted to keep responses compact. CLI JSON is compact by
+default; `--pretty` changes whitespace only. MCP remains compact.
 The machine-facing readiness fields are:
 
 - `readiness.save_ready`
@@ -663,9 +661,10 @@ workspace:
 - **CLI:** use the owning installation, root, and session selection. Pass paths as safely quoted
   arguments; do not evaluate or paste unchecked plan strings as shell code. The strings do not
   escape arbitrary shell-sensitive path characters.
-- **MCP:** call `lean_save` for each path in `save_deps`, then `lean_refresh` for `target_path`,
-  with the same `workspace` on every call. Read these fields from `structuredContent.data` when
-  `isError: true`. A CLI command cannot repair the MCP server's separate workspace state.
+- **MCP:** call `lean_save` for each path in `save_deps`, then `lean_sync` with `refresh: true` for
+  `target_path`, with the same `workspace` on every call. Read these fields from `data` in the
+  `content[0].text` JSON when `isError: true`. A CLI command cannot repair the MCP server's separate
+  workspace state.
 
 Run each step only if the preceding step succeeded. After refresh succeeds, inspect its diagnostics
 and readiness before continuing. The plan does not include an external build.

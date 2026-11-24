@@ -258,7 +258,7 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
   let before ← backendCounters endpoint
   let requestId := some "oversized-hover"
   let messages ← runBrokerStream endpoint {
-    payload := .hover { path := "LargeHover.lean", version, line := 2, character := 8 }
+    payload := .hover { path := "LargeHover.lean", version? := some version, line := 2, character := 8 }
     clientRequestId? := requestId
   }
   expectStreamClientRequestId "oversized hover" messages requestId
@@ -267,7 +267,7 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
   let marker := root / "frame-limit-effect"
   let effectfulMessages ← runBrokerStream endpoint {
     payload := .runAt {
-      path := "FrameLimitControl.lean", version := controlVersion, line := 2, character := 0
+      path := "FrameLimitControl.lean", version? := some controlVersion, line := 2, character := 0
       text := "run_cmd do\n" ++
         s!"  IO.FS.writeFile {repr marker.toString} \"committed\"\n" ++
         "  Lean.logInfo (String.join (List.replicate 4352 (String.ofList (List.replicate 4096 'x'))))"
@@ -282,7 +282,7 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
   -- A fresh elaboration after the failed delivery must still use the existing backend.
   let control ← expectOk (← runClient endpoint {
     payload := .runAt {
-      path := "FrameLimitControl.lean", version := controlVersion, line := 2, character := 0
+      path := "FrameLimitControl.lean", version? := some controlVersion, line := 2, character := 0
       text := "#check Nat"
     }
   })
@@ -442,7 +442,7 @@ def main : IO Unit := do
     let todoMessages ← requireSuccessStream "todo" <| ← runBrokerStream endpoint {
       payload := .todo {
         path := BeamTest.Fixtures.TodoFixture.brokerPath
-        version := todoVersion
+        version? := some todoVersion
         range? := some {
           start := { line := BeamTest.Fixtures.TodoFixture.startLine, character := BeamTest.Fixtures.TodoFixture.startCharacter }
           «end» := { line := BeamTest.Fixtures.TodoFixture.endLine, character := BeamTest.Fixtures.TodoFixture.endCharacter }

@@ -244,7 +244,7 @@ inductive ResponseResultError where
 /-- Decode a broker response while preserving broker failure and malformed-payload distinctions. -/
 def decodeResponseResult [FromJson α] (resp : Response) : Except ResponseResultError α :=
   match resp with
-  | .successResult result _ =>
+  | .successResult result _ _ =>
       (fromJson? result).mapError ResponseResultError.invalidPayload
   | .errorResult failure =>
       .error <| .broker failure

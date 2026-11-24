@@ -14,6 +14,7 @@ import Beam.Workspace.Protocol
 import Beam.LSP.Save
 import Beam.LSP.RunAt
 import Beam.LSP.Lib.Goal
+import Beam.LSP.Search
 import Beam.LSP.Todo
 
 open Lean
@@ -708,6 +709,25 @@ private def todoResultJson (result : Beam.LSP.Todo.TodoResult) : Json := Json.mk
   ("items", Json.arr <| result.items.map todoItemJson)
 ]
 
+private def searchHitJson (hit : Beam.LSP.Search.SearchHit) : Json := Json.mkObj <|
+  [
+    ("name", toJson hit.name),
+    ("kind", toJson hit.kind),
+    ("type", toJson hit.type)
+  ] ++
+  (match hit.module? with
+  | some m => [("module", toJson m)]
+  | none => []) ++
+  (match hit.doc? with
+  | some d => [("doc", toJson d)]
+  | none => [])
+
+private def searchResultJson (result : Beam.LSP.Search.Result) : Json := Json.mkObj [
+  ("hits", Json.arr <| result.hits.map searchHitJson),
+  ("total_matches", toJson result.totalMatches),
+  ("truncated", toJson result.truncated)
+]
+
 /--
 Map only the Beam-owned fields in its stats result. Nested operation names and arbitrary values are
 protocol-owned and kept intact; the structures are decoded above this point by their producer.
@@ -913,6 +933,8 @@ def projectResult (operation : Operation) (json : Json) : Except OutputError Jso
         decodeResult "runAt" json runAtResultJson
     | .todo =>
         decodeResult "todo" json todoResultJson
+    | .search =>
+        decodeResult "search" json searchResultJson
     | .codeActionResolve =>
         decodeResult (α := Beam.Broker.CodeActionResolveResult) "code action resolve" json fun result => Json.mkObj [
           ("version", toJson result.version), ("code_action", toJson result.codeAction)
@@ -936,7 +958,7 @@ def projectResponse (operation : Operation) (response : Beam.Broker.Response) :
     Except OutputError Json := do
   match response with
   | .errorResult failure => throw <| OutputError.fromOperationFailure operation failure
-  | .successResult result progress? =>
+  | .successResult result progress? documentVersion? =>
       let projected ← match projectResult operation result with
         | .ok projected => pure projected
         | .error error =>
@@ -950,6 +972,11 @@ def projectResponse (operation : Operation) (response : Beam.Broker.Response) :
       let projected := match projected with
         | .obj _ => projected
         | other => Json.mkObj [("value", other)]
+      let projected := match documentVersion? with
+        | some version =>
+            if (projected.getObjVal? "version").isOk then projected
+            else projected.setObjVal! "version" (toJson version)
+        | none => projected
       match progress? with
       | some progress =>
           pure <| projected.setObjVal! "document_progress" (Beam.Output.documentProgressJson progress)

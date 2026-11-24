@@ -144,7 +144,7 @@ private def daemonProbeOfResponse (resp : Response) : Except BrokerClientFailure
   match resp with
   | .errorResult _ =>
       .error { cause := .invalidResponse s!"Beam daemon stats probe failed: {(toJson resp).compress}", delivery := .responseReceived resp }
-  | .successResult result _ => do
+  | .successResult result _ _ => do
     let root ←
       match result.getObjValAs? String "root" with
       | .ok root => pure root

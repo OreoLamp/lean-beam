@@ -447,7 +447,7 @@ private def checkBrokerSendInterruption : IO Unit := do
         Beam.Broker.sendRequestWithCallbacksInterruptiblyResult endpoint {
           payload := .runAt {
             path := "Secret.lean"
-            version := 1
+            version? := some 1
             line := 0
             character := 0
             text := if submit then largeText else "#check Nat"
@@ -515,7 +515,7 @@ private def checkWrongGreetingProtectsRequest : IO Unit := do
         (projectDaemonClientForTest endpoint (System.FilePath.mk "/tmp")) {
           payload := .runAt {
             path := "Secret.lean"
-            version := 1
+            version? := some 1
             line := 0
             character := 0
             text := "secret speculative text"
@@ -948,7 +948,7 @@ private def checkLeanOperationRequests : IO Unit := do
 
   let runAtInput : Beam.Lean.RunAtInput := {
     path
-    version := 12
+    version? := some 12
     line := 4
     character := 2
     text := "exact h"
@@ -973,7 +973,7 @@ private def checkLeanOperationRequests : IO Unit := do
 
   let positionInput : Beam.Lean.PositionInput := {
     path
-    version := 13
+    version? := some 13
     line := 7
     character := 3
   }
@@ -988,7 +988,7 @@ private def checkLeanOperationRequests : IO Unit := do
     positionInput.toDefinitionBrokerRequest
   let referencesInput : Beam.Lean.ReferencesInput := {
     path
-    version := 13
+    version? := some 13
     line := 7
     character := 3
     includeDeclaration? := some false
@@ -998,7 +998,7 @@ private def checkLeanOperationRequests : IO Unit := do
     referencesInput.toBrokerRequest
   let documentSymbolsInput : Beam.Lean.DocumentSymbolsInput := {
     path
-    version := 13
+    version? := some 13
   }
   requireRequestJson "document-symbols request should share the Lean operation adapter"
     (Beam.Cli.leanDocumentSymbolsRequest path 13)

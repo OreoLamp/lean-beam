@@ -112,6 +112,7 @@ def ToolName.annotations : ToolName → ToolEffectAnnotations
   | .leanOperation .workspaceSymbols
   | .leanOperation .goals
   | .leanOperation .todo
+  | .leanOperation .search
   | .leanOperation .codeActionResolve => { readOnlyHint := true }
   | .leanOperation .runAtHandle
   | .leanOperation .runWith => { destructiveHint := false }
@@ -287,6 +288,7 @@ abbrev DocumentSymbolsInput := Beam.Lean.DocumentSymbolsInput
 abbrev WorkspaceSymbolsInput := Beam.Lean.WorkspaceSymbolsInput
 abbrev GoalsInput := Beam.Lean.GoalsInput
 abbrev TodoInput := Beam.Lean.TodoInput
+abbrev SearchInput := Beam.Lean.SearchInput
 abbrev CodeActionResolveInput := Beam.Lean.CodeActionResolveInput
 abbrev RunWithInput := Beam.Lean.RunWithInput
 abbrev ReleaseInput := Beam.Lean.ReleaseInput
@@ -302,6 +304,7 @@ def ToolName.outputOperation : ToolName → Beam.Output.Operation
   | .leanOperation .runWith
   | .leanOperation .runWithLinear => .broker .runWith
   | .leanOperation .todo => .broker .todo
+  | .leanOperation .search => .broker .search
   | .leanOperation .codeActionResolve => .broker .codeActionResolve
   | .leanOperation .sync => .broker .syncFile
   | .leanOperation .refresh => .broker .refreshFile
@@ -325,5 +328,16 @@ def ToolName.outputOperation : ToolName → Beam.Output.Operation
 def normalizeBrokerResponse (tool : ToolName) (resp : Beam.Broker.Response) :
     Except Beam.Output.OutputError Json :=
   Beam.Output.projectResponse tool.outputOperation resp
+
+/-- Project a broker response using the dispatched broker operation when a tool supports multiple modes. -/
+def normalizeBrokerResponseForRequest
+    (req : Beam.Broker.Request)
+    (tool : ToolName)
+    (resp : Beam.Broker.Response) : Except Beam.Output.OutputError Json :=
+  let outputOp :=
+    match tool with
+    | .leanOperation _ => Beam.Output.Operation.ofRequest req
+    | _ => tool.outputOperation
+  Beam.Output.projectResponse outputOp resp
 
 end Beam.Mcp

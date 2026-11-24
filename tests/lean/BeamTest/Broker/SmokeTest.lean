@@ -86,7 +86,7 @@ private def runUpdateSmoke
   let runAtResp ← runClient endpoint {
     payload := .runAt {
       path := relPath
-      version := first.version
+      version? := some first.version
       line := 0
       character := 0
       text := "#check Nat"
@@ -112,7 +112,7 @@ private def runUpdateSmoke
   let staleRunAtResp ← runClient endpoint {
     payload := .runAt {
       path := relPath
-      version := first.version
+      version? := some first.version
       line := 0
       character := 0
       text := "#check Nat"
@@ -123,7 +123,7 @@ private def runUpdateSmoke
 
   IO.FS.writeFile path "def updateSmokeVal : Nat := 3\n"
   let observedChange ← runClient endpoint {
-    payload := .hover { path := relPath, version := changed.version, line := 0, character := 0 }
+    payload := .hover { path := relPath, version? := some changed.version, line := 0, character := 0 }
   }
   expectErrCode observedChange "contentModified"
   expectVersionMismatchData "observed disk change" observedChange changed.version (changed.version + 1)
@@ -271,7 +271,7 @@ private def runTodoThenSyncDiagnosticSummarySmoke
   let todoResp ← runClient endpoint {
     payload := .todo {
       path
-      version
+      version? := some version
       range? := some {
         start := { line := 0, character := 0 }
         «end» := { line := 22, character := 0 }
@@ -311,7 +311,7 @@ private def runTodoCodeActionResolveSmoke
   let todoResp ← runClient endpoint {
     payload := .todo {
       path
-      version
+      version? := some version
       range? := some {
         start := { line := BeamTest.Fixtures.TodoFixture.codeActionLine, character := BeamTest.Fixtures.TodoFixture.codeActionStartCharacter }
         «end» := { line := BeamTest.Fixtures.TodoFixture.codeActionLine, character := BeamTest.Fixtures.TodoFixture.codeActionEndCharacter }
@@ -330,7 +330,7 @@ private def runTodoCodeActionResolveSmoke
     | throw <| IO.userError <|
       s!"todo/code_action_resolve composition: expected embedded codeAction, got {(toJson actionItem).compress}"
   let resolveResp ← runClient endpoint {
-    payload := .codeActionResolve { path, version, codeAction := action }
+    payload := .codeActionResolve { path, version? := some version, codeAction := action }
   }
   let resolved : Beam.Broker.CodeActionResolveResult ← IO.ofExcept <| fromJson? (← expectOk resolveResp)
   if resolved.version != version then
@@ -345,7 +345,7 @@ private def runTodoCodeActionResolveSmoke
   discard <| requireFileProgress "code_action_resolve" resolveResp
 
   let staleResp ← runClient endpoint {
-    payload := .codeActionResolve { path, version := 0, codeAction := action }
+    payload := .codeActionResolve { path, version? := some 0, codeAction := action }
   }
   expectErrCode staleResp "contentModified"
   expectVersionMismatchData "stale code_action_resolve" staleResp 0 version
@@ -355,7 +355,7 @@ private def runTodoCodeActionResolveSmoke
   let mismatchedSourceResp ← runClient endpoint {
     payload := .codeActionResolve {
       path := otherPath
-      version := otherVersion
+      version? := some otherVersion
       codeAction := action
     }
   }
@@ -407,7 +407,7 @@ private def runPartialProgressSmoke
   let (partialResp, partialEvents) ← runClientWithProgress endpoint {
     payload := .runAt {
       path
-      version
+      version? := some version
       line := 7
       character := 2
       text := "#check partialProgressAnchor"
@@ -443,7 +443,7 @@ private def runConcurrentSmoke
   let (hoverResp, hoverEvents) ← runClientWithProgress endpoint {
     payload := .hover {
       path := hoverPath
-      version := hoverVersion
+      version? := some hoverVersion
       line := 0
       character := 4
     }
@@ -499,7 +499,7 @@ private def runFreshReferencesSmoke
     let version ← updateVersion endpoint path.toString
     let fresh ← expectOk (← runClient endpoint {
       payload := .references {
-        path := path.toString, version, line := 7, character := 4, includeDeclaration? := some true }
+        path := path.toString, version? := some version, line := 7, character := 4, includeDeclaration? := some true }
     })
     let freshLines ← referenceLines "fresh references" fresh
     unless freshLines.contains 7 && freshLines.contains 11 do
@@ -510,7 +510,7 @@ private def runFreshReferencesSmoke
     let shiftedVersion ← updateVersion endpoint path.toString
     let shifted ← expectOk (← runClient endpoint {
       payload := .references {
-        path := path.toString, version := shiftedVersion, line := 8, character := 4
+        path := path.toString, version? := some shiftedVersion, line := 8, character := 4
         includeDeclaration? := some true }
     })
     let shiftedLines ← referenceLines "shifted references" shifted
@@ -530,7 +530,7 @@ private def runRequestAndGoalsSmoke
   let cmdResp ← runClient endpoint {
     payload := .runAt {
       path := commandPath
-      version := commandVersion
+      version? := some commandVersion
       line := 0
       character := 2
       text := "#check answerA"
@@ -542,7 +542,7 @@ private def runRequestAndGoalsSmoke
   let hoverResp ← runClient endpoint {
     payload := .hover {
       path := commandPath
-      version := commandVersion
+      version? := some commandVersion
       line := 0
       character := 4
     }
@@ -554,7 +554,7 @@ private def runRequestAndGoalsSmoke
   expectStringContains "hover markdown" hoverValue "answerA : Nat"
 
   let staleHover ← runClient endpoint {
-    payload := .hover { path := commandPath, version := 99, line := 0, character := 0 }
+    payload := .hover { path := commandPath, version? := some 99, line := 0, character := 0 }
   }
   expectErrCode staleHover "contentModified"
   expectVersionMismatchData "requested hover version" staleHover 99 commandVersion
@@ -564,17 +564,17 @@ private def runRequestAndGoalsSmoke
   if error.message.contains "source changed on disk" then
     throw <| IO.userError "unchanged source was described as a disk change"
   let position : Beam.Broker.RequestPosition := {
-    path := commandPath, version := commandVersion, line := 50, character := 0 }
+    path := commandPath, version? := some commandVersion, line := 50, character := 0 }
   for payload in #[Beam.Broker.RequestPayload.hover position,
       .signatureHelp position, .definition position,
-      .references { path := commandPath, version := commandVersion, line := 50, character := 0 }] do
+      .references { path := commandPath, version? := some commandVersion, line := 50, character := 0 }] do
     expectErrCode (← runClient endpoint { payload }) "invalidParams"
   let beyondEol ← runClient endpoint {
-    payload := .hover { path := commandPath, version := commandVersion, line := 0, character := 500 }
+    payload := .hover { path := commandPath, version? := some commandVersion, line := 0, character := 500 }
   }
   expectErrCode beyondEol "invalidParams"
   let noHover ← expectOk (← runClient endpoint {
-    payload := .hover { path := commandPath, version := commandVersion, line := 1, character := 0 }
+    payload := .hover { path := commandPath, version? := some commandVersion, line := 1, character := 0 }
   })
   if noHover != Json.null then
     throw <| IO.userError s!"valid EOF with no hover should remain null: {noHover.compress}"
@@ -584,7 +584,7 @@ private def runRequestAndGoalsSmoke
   let signatureHelpResp ← runClient endpoint {
     payload := .signatureHelp {
       path := signaturePath
-      version := signatureVersion
+      version? := some signatureVersion
       line := 4
       character := 12
     }
@@ -596,7 +596,7 @@ private def runRequestAndGoalsSmoke
   let definitionResp ← runClient endpoint {
     payload := .definition {
       path := commandPath
-      version := commandVersion
+      version? := some commandVersion
       line := 0
       character := 4
     }
@@ -608,7 +608,7 @@ private def runRequestAndGoalsSmoke
   let referencesResp ← runClient endpoint {
     payload := .references {
       path := commandPath
-      version := commandVersion
+      version? := some commandVersion
       line := 0
       character := 4
       includeDeclaration? := some true
@@ -619,7 +619,7 @@ private def runRequestAndGoalsSmoke
   expectStringContains "references result" references.compress "CommandA.lean"
 
   let documentSymbolsResp ← runClient endpoint {
-    payload := .documentSymbols { path := commandPath, version := commandVersion }
+    payload := .documentSymbols { path := commandPath, version? := some commandVersion }
   }
   let documentSymbols ← expectOk documentSymbolsResp
   discard <| requireFileProgress "document symbols" documentSymbolsResp
@@ -641,7 +641,7 @@ private def runRequestAndGoalsSmoke
   let goalsPrevResp ← runClient endpoint {
     payload := .goals {
       path := proofPath
-      version := proofVersion
+      version? := some proofVersion
       line := 1
       character := 2
       mode? := some .before
@@ -660,7 +660,7 @@ private def runRequestAndGoalsSmoke
   let goalsAfterResp ← runClient endpoint {
     payload := .goals {
       path := proofPath
-      version := proofVersion
+      version? := some proofVersion
       line := 1
       character := 2
       mode? := some .after
@@ -680,7 +680,7 @@ private def runCancelSmoke
   let slowTask ← IO.asTask (prio := Task.Priority.dedicated) <| runClientWithProgress endpoint {
     payload := .runAt {
       path := slowPath
-      version := slowVersion
+      version? := some slowVersion
       line := 25
       character := 2
       text := "poll_sleep_cmd"
@@ -701,7 +701,7 @@ private def runCancelSmoke
   let postCancelHoverResp ← runClient endpoint {
     payload := .hover {
       path := commandPath
-      version := commandVersion
+      version? := some commandVersion
       line := 0
       character := 4
     }
@@ -719,7 +719,7 @@ private def runWorkerExitSmoke
   let handleSeed ← expectOk <| ← runClient endpoint {
     payload := .runAt {
       path := branchPath
-      version := branchVersion
+      version? := some branchVersion
       line := 0
       character := 27
       text := "constructor"
@@ -744,7 +744,7 @@ private def runWorkerExitSmoke
   let slowTask ← IO.asTask (prio := Task.Priority.dedicated) <| runClientWithProgress endpoint {
     payload := .runAt {
       path := slowPath
-      version := slowVersion
+      version? := some slowVersion
       line := 25
       character := 2
       text := s!"run_elab do\n  IO.FS.writeFile {(toJson startedPath.toString).compress} \"started\"\n  while true do\n    IO.sleep 30\n    Lean.Core.checkInterrupted"
@@ -783,7 +783,7 @@ private def runWorkerExitSmoke
   let restartHoverResp ← runClient endpoint {
     payload := .hover {
       path := commandPath
-      version := commandVersion
+      version? := some commandVersion
       line := 0
       character := 4
     }
@@ -826,7 +826,7 @@ private def runHandleSmoke
   let proofRes ← expectOk <| ← runClient endpoint {
     payload := .runAt {
       path := branchPath
-      version := branchVersion
+      version? := some branchVersion
       line := 0
       character := 27
       text := "constructor"
@@ -975,7 +975,7 @@ private def runWorkspaceLifecycleSmoke
   let proofHandleSeed ← expectOk <| ← runClient endpoint {
     payload := .runAt {
       path := "GoalSmoke.lean"
-      version := update.version
+      version? := some update.version
       line := 1
       character := 2
       text := "trivial"
@@ -1018,7 +1018,7 @@ private def runWorkspaceLifecycleSmoke
   let postResetHandleSeed ← expectOk <| ← runClient endpoint {
     payload := .runAt {
       path := "GoalSmoke.lean"
-      version := updateAfterReset.version
+      version? := some updateAfterReset.version
       line := 1
       character := 2
       text := "trivial"
@@ -1080,6 +1080,142 @@ private def runWorkspaceLifecycleSmoke
   }
   expectErrCode droppedEnsure "invalidParams"
 
+private def runPhase2FeaturesSmoke
+    (endpoint : Beam.Broker.Endpoint)
+    (root : System.FilePath) : IO Unit := do
+  let dir := root / ".tmp" / s!"beam-phase2-smoke-{← IO.monoNanosNow}"
+  IO.FS.createDirAll dir
+  let path := dir / "Phase2Features.lean"
+  let body := String.intercalate "\n" [
+    "def phase2LocalSearchTarget : Nat := 1",
+    "",
+    "theorem phase2TodoLineEnd : True := by sorry",
+    "",
+    "def phase2WarningDecl (unusedParam : Nat) : Nat := 2",
+    "",
+    "def phase2BlockingError : Nat := \"bad\"",
+    ""
+  ]
+  try
+    IO.FS.writeFile path body
+    let syncResp ← runClient endpoint {
+      payload := .syncFile {
+        path := path.toString
+        includeWarnings? := some true
+      }
+    }
+    let syncRes ← requireSyncFileResult "phase2 includeWarnings sync" (← expectOk syncResp)
+    require "phase2 includeWarnings keeps blocking error count"
+      (syncRes.readiness.blockingErrorCount ≥ 1)
+    let some items := syncRes.diagnostics.items?
+      | throw <| IO.userError s!"expected includeWarnings to populate diagnostics.items, got {(toJson syncRes).compress}"
+    require "phase2 includeWarnings returns warning diagnostics"
+      (items.any (·.severity? == some .warning))
+    require "phase2 includeWarnings does not duplicate blocking error diagnostics"
+      (items.all (·.severity? != some .error))
+
+    let searchResp ← runClient endpoint {
+      payload := .search {
+        path := path.toString
+        query := "add_comm"
+        modulePrefix? := some "Init"
+        limit? := some 5
+      }
+    }
+    require "versionless search stamps documentVersion"
+      (searchResp.documentVersion? == some syncRes.version)
+    let searchRes : Beam.LSP.Search.Result ← IO.ofExcept <| fromJson? (← expectOk searchResp)
+    require "search respects limit" (searchRes.hits.size ≤ 5)
+    require "search finds Nat.add_comm"
+      (searchRes.hits.any (·.name == "Nat.add_comm"))
+
+    let localSearchResp ← runClient endpoint {
+      payload := .search {
+        path := path.toString
+        query := "phase2LocalSearchTarget"
+        limit? := some 5
+      }
+    }
+    require "versionless local search stamps documentVersion"
+      (localSearchResp.documentVersion? == some syncRes.version)
+    let localSearchRes : Beam.LSP.Search.Result ← IO.ofExcept <| fromJson? (← expectOk localSearchResp)
+    require "search finds local declaration"
+      (localSearchRes.hits.any (·.name == "phase2LocalSearchTarget"))
+
+    let runAtResp ← runClient endpoint {
+      payload := .runAt {
+        path := path.toString
+        line := 1
+        character := 0
+        text := "#check phase2LocalSearchTarget"
+      }
+    }
+    require "versionless run_at stamps documentVersion"
+      (runAtResp.documentVersion? == some syncRes.version)
+    requireJsonBool "versionless run_at succeeds" "success" true (← expectOk runAtResp)
+
+    let hoverResp ← runClient endpoint {
+      payload := .hover {
+        path := path.toString
+        line := 0
+        character := 4
+      }
+    }
+    require "versionless hover stamps documentVersion"
+      (hoverResp.documentVersion? == some syncRes.version)
+    expectStringContains "versionless hover markdown"
+      (← expectOk hoverResp).compress "phase2LocalSearchTarget"
+
+    let todoResp ← runClient endpoint {
+      payload := .todo {
+        path := path.toString
+        range? := some {
+          start := { line := 2, character := 0 }
+          «end» := { line := 2, character := 0 }
+        }
+        endToLineEnd? := some true
+        kinds? := some #[.sorry]
+      }
+    }
+    require "versionless todo stamps documentVersion"
+      (todoResp.documentVersion? == some syncRes.version)
+    let todoRes : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? (← expectOk todoResp)
+    require "todo endToLineEnd finds sorry at end of line 2"
+      (todoRes.items.any (·.range.start.line == 2))
+
+    let staleResp ← runClient endpoint {
+      payload := .runAt {
+        path := path.toString
+        version? := some 999
+        line := 0
+        character := 0
+        text := "#check Nat"
+      }
+    }
+    expectErrCode staleResp "contentModified"
+    expectVersionMismatchData "explicit stale run_at version" staleResp 999 syncRes.version
+
+    let proofPath := "tests/scenario/docs/SimpleProof.lean"
+    let proofSyncResp ← runClient endpoint { payload := .syncFile { path := proofPath } }
+    let proofSync ← requireSyncFileResult "phase2 goals sync" (← expectOk proofSyncResp)
+    let defaultGoalsResp ← runClient endpoint {
+      payload := .goals {
+        path := proofPath
+        line := 1
+        character := 2
+      }
+    }
+    require "versionless goals stamps documentVersion"
+      (defaultGoalsResp.documentVersion? == some proofSync.version)
+    let defaultGoals ← IO.ofExcept <| (← expectOk defaultGoalsResp).getObjValAs? (Array Json) "goals"
+    require "goals with mode? = none defaults to before" (defaultGoals.size == 1)
+    let defaultTarget ← IO.ofExcept <| defaultGoals[0]!.getObjValAs? String "target"
+    expectStringContains "goals default target" defaultTarget "True"
+
+    discard <| expectOk (← runClient endpoint { payload := .close { path := path.toString } })
+  finally
+    IO.FS.removeDirAll dir
+
 private def runInitialWorkspaceDropDebugPayloadSmoke (endpoint : Beam.Broker.Endpoint) : IO Unit := do
   let drop ← expectOk (← runClient endpoint {
     Beam.Broker.Request.dropWorkspace with
@@ -1121,6 +1257,7 @@ def smokeMain : IO Unit := do
     runWorkerExitSmoke endpoint root
     runHandleSmoke endpoint
     runSaveAndStatsSmoke endpoint
+    runPhase2FeaturesSmoke endpoint root
     runInitialWorkspaceDropDebugPayloadSmoke endpoint
 
     let shutdownResp ← runClient endpoint Beam.Broker.Request.shutdown

@@ -20,7 +20,7 @@ def leanRunAtRequest
     (storeHandle : Bool := false)
     (profile : Bool := false) : Request :=
   ({
-    path, version, line, character, text
+    path, version? := some version, line, character, text
     profile? := if profile then some true else none
   } : Beam.Lean.RunAtInput).toBrokerRequest
     (storeHandle := storeHandle)
@@ -44,19 +44,19 @@ def leanHoverRequest
     (path : String)
     (version : Nat)
     (line character : Nat) : Request :=
-  ({ path, version, line, character } : Beam.Lean.PositionInput).toHoverBrokerRequest
+  ({ path, version? := some version, line, character } : Beam.Lean.PositionInput).toHoverBrokerRequest
 
 def leanSignatureHelpRequest
     (path : String)
     (version : Nat)
     (line character : Nat) : Request :=
-  ({ path, version, line, character } : Beam.Lean.PositionInput).toSignatureHelpBrokerRequest
+  ({ path, version? := some version, line, character } : Beam.Lean.PositionInput).toSignatureHelpBrokerRequest
 
 def leanDefinitionRequest
     (path : String)
     (version : Nat)
     (line character : Nat) : Request :=
-  ({ path, version, line, character } : Beam.Lean.PositionInput).toDefinitionBrokerRequest
+  ({ path, version? := some version, line, character } : Beam.Lean.PositionInput).toDefinitionBrokerRequest
 
 def leanReferencesRequest
     (path : String)
@@ -65,7 +65,7 @@ def leanReferencesRequest
     (includeDeclaration : Bool := true) : Request :=
   ({
     path
-    version
+    version? := some version
     line
     character
     includeDeclaration? := some includeDeclaration
@@ -74,7 +74,7 @@ def leanReferencesRequest
 def leanDocumentSymbolsRequest
     (path : String)
     (version : Nat) : Request :=
-  ({ path, version } : Beam.Lean.DocumentSymbolsInput).toBrokerRequest
+  ({ path, version? := some version } : Beam.Lean.DocumentSymbolsInput).toBrokerRequest
 
 def leanWorkspaceSymbolsRequest
     (query : String) : Request :=
@@ -85,7 +85,7 @@ def leanGoalsRequest
     (version : Nat)
     (line character : Nat)
     (mode : GoalMode) : Request :=
-  ({ path, version, line, character } : Beam.Lean.PositionInput).toGoalsBrokerRequest mode
+  ({ path, version? := some version, line, character } : Beam.Lean.PositionInput).toGoalsBrokerRequest mode
 
 def leanTodoRequest
     (path : String)
@@ -94,7 +94,7 @@ def leanTodoRequest
     (kinds? : Option (Array Beam.LSP.Todo.TodoKind)) : Request :=
   ({
     path
-    version
+    version? := some version
     range?
     kinds?
   } : Beam.Lean.TodoInput).toBrokerRequest

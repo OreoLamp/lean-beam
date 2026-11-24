@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Lean
 import Beam.JsonFields
+import Beam.LSP.Search
 import Beam.LSP.Todo
 import Beam.Workspace.Protocol
 import Beam.WorkspaceOutput.Types
@@ -79,6 +80,7 @@ inductive Op where
   | saveOlean
   | goals
   | todo
+  | search
   | runWith
   | release
   | initWorkspace
@@ -91,7 +93,7 @@ inductive Op where
 def Op.all : Array Op := #[
   .ensure, .openDocs, .cancel, .updateFile, .syncFile, .refreshFile, .close, .runAt,
   .hover, .signatureHelp, .definition, .references, .documentSymbols, .workspaceSymbols,
-  .codeActionResolve, .saveOlean, .goals, .todo, .runWith, .release, .initWorkspace,
+  .codeActionResolve, .saveOlean, .goals, .todo, .search, .runWith, .release, .initWorkspace,
   .listWorkspaces, .dropWorkspace, .stats, .shutdown
 ]
 
@@ -114,6 +116,7 @@ def Op.key : Op → String
   | .saveOlean => "save_olean"
   | .goals => "goals"
   | .todo => "todo"
+  | .search => "search"
   | .runWith => "run_with"
   | .release => "release"
   | .initWorkspace => "init_workspace"
@@ -145,6 +148,7 @@ instance : FromJson Op where
     | .str "save_olean" => .ok .saveOlean
     | .str "goals" => .ok .goals
     | .str "todo" => .ok .todo
+    | .str "search" => .ok .search
     | .str "run_with" => .ok .runWith
     | .str "release" => .ok .release
     | .str "init_workspace" => .ok .initWorkspace
@@ -218,7 +222,7 @@ structure RequestFile where
   path : String
 
 structure RequestVersionedFile extends RequestFile where
-  version : Nat
+  version? : Option Nat := none
 
 structure RequestPosition extends RequestVersionedFile where
   line : Nat
@@ -227,6 +231,7 @@ structure RequestPosition extends RequestVersionedFile where
 structure SyncFileRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
   diagnosticsInResult? : Option Bool := none
+  includeWarnings? : Option Bool := none
 
 structure CloseRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
@@ -255,7 +260,14 @@ structure GoalsRequest extends RequestPosition where
 structure TodoRequest extends RequestVersionedFile where
   /-- The whole document when omitted. -/
   range? : Option Lsp.Range := none
+  endToLineEnd? : Option Bool := none
   kinds? : Option (Array Beam.LSP.Todo.TodoKind) := none
+
+structure SearchRequest extends RequestVersionedFile where
+  query : String := ""
+  modulePrefix? : Option String := none
+  kind? : Option Beam.LSP.Search.DeclKind := none
+  limit? : Option Nat := none
 
 structure RunWithRequest where
   path : String
@@ -293,6 +305,7 @@ inductive RequestPayload where
   | saveOlean (request : SaveOleanRequest)
   | goals (request : GoalsRequest)
   | todo (request : TodoRequest)
+  | search (request : SearchRequest)
   | runWith (request : RunWithRequest)
   | release (request : ReleaseRequest)
   | initWorkspace (request : InitWorkspaceRequest)
@@ -323,6 +336,7 @@ def RequestPayload.documentPath? : RequestPayload → Option String
   | .saveOlean r => some r.path
   | .goals r => some r.path
   | .todo r => some r.path
+  | .search r => some r.path
   | .runWith r => some r.path
   | .release r => some r.path
   | .ensure | .openDocs | .cancel _ | .workspaceSymbols _ | .initWorkspace _
@@ -347,6 +361,7 @@ def RequestPayload.op : RequestPayload → Op
   | .saveOlean _ => .saveOlean
   | .goals _ => .goals
   | .todo _ => .todo
+  | .search _ => .search
   | .runWith _ => .runWith
   | .release _ => .release
   | .initWorkspace _ => .initWorkspace
@@ -392,7 +407,7 @@ def Op.workspaceScope : Op → WorkspaceScope
   | .cancel
   | .ensure | .updateFile | .syncFile | .refreshFile | .close | .runAt | .hover
   | .signatureHelp | .definition | .references | .documentSymbols | .workspaceSymbols
-  | .codeActionResolve | .saveOlean | .goals | .todo | .runWith | .release
+  | .codeActionResolve | .saveOlean | .goals | .todo | .search | .runWith | .release
   | .initWorkspace | .dropWorkspace => .required
 
 /-- Whether an operation participates in active-request tracking and exact cancellation. -/
@@ -400,14 +415,14 @@ def Op.tracksActiveRequest : Op → Bool
   | .cancel | .shutdown => false
   | .ensure | .openDocs | .updateFile | .syncFile | .refreshFile | .close | .runAt | .hover
   | .signatureHelp | .definition | .references | .documentSymbols | .workspaceSymbols
-  | .codeActionResolve | .saveOlean | .goals | .todo | .runWith | .release | .initWorkspace
+  | .codeActionResolve | .saveOlean | .goals | .todo | .search | .runWith | .release | .initWorkspace
   | .listWorkspaces | .dropWorkspace | .stats => true
 
 /-- Whether an operation uses the workspace's Lean session. -/
 def Op.usesSession : Op → Bool
   | .ensure | .updateFile | .syncFile | .refreshFile | .close | .runAt | .hover
   | .signatureHelp | .definition | .references | .documentSymbols | .workspaceSymbols
-  | .codeActionResolve | .saveOlean | .goals | .todo | .runWith | .release => true
+  | .codeActionResolve | .saveOlean | .goals | .todo | .search | .runWith | .release => true
   | .openDocs | .cancel | .initWorkspace | .listWorkspaces | .dropWorkspace | .stats
   | .shutdown => false
 
@@ -421,7 +436,7 @@ private def Op.requestFields (op : Op) : Array String :=
   | .cancel => #["cancelRequestId"]
   | .updateFile => #["path"]
   | .syncFile | .refreshFile =>
-      #["path", "diagnosticScope", "diagnosticsInResult"]
+      #["path", "diagnosticScope", "diagnosticsInResult", "includeWarnings"]
   | .close => #["path", "diagnosticScope", "saveArtifacts"]
   | .runAt =>
       #["path", "version", "line", "character", "text", "storeHandle", "profile"]
@@ -435,7 +450,9 @@ private def Op.requestFields (op : Op) : Array String :=
   | .saveOlean => #["path", "diagnosticScope"]
   | .goals => #["path", "version", "line", "character", "mode"]
   | .todo =>
-      #["path", "version", "range", "kinds"]
+      #["path", "version", "range", "endToLineEnd", "kinds"]
+  | .search =>
+      #["path", "version", "query", "modulePrefix", "kind", "limit"]
   | .runWith =>
       #["path", "text", "storeHandle", "linear", "profile", "handle"]
   | .release => #["path", "handle"]
@@ -453,7 +470,7 @@ private def RequestFile.jsonFields (request : RequestFile) : List (String × Jso
 
 private def RequestVersionedFile.jsonFields
     (request : RequestVersionedFile) : List (String × Json) :=
-  request.toRequestFile.jsonFields ++ [("version", toJson request.version)]
+  request.toRequestFile.jsonFields ++ optionalJsonField "version" request.version?
 
 private def RequestPosition.jsonFields (request : RequestPosition) : List (String × Json) :=
   request.toRequestVersionedFile.jsonFields ++ [
@@ -469,7 +486,8 @@ private def RequestPayload.jsonFields : RequestPayload → List (String × Json)
   | .syncFile request | .refreshFile request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
-      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult?
+      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult? ++
+      optionalJsonField "includeWarnings" request.includeWarnings?
   | .close request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
@@ -498,7 +516,14 @@ private def RequestPayload.jsonFields : RequestPayload → List (String × Json)
   | .todo request =>
       request.toRequestVersionedFile.jsonFields ++
       optionalJsonField "range" request.range? ++
+      optionalJsonField "endToLineEnd" request.endToLineEnd? ++
       optionalJsonField "kinds" request.kinds?
+  | .search request =>
+      request.toRequestVersionedFile.jsonFields ++
+      (if request.query.isEmpty then [] else [("query", toJson request.query)]) ++
+      optionalJsonField "modulePrefix" request.modulePrefix? ++
+      optionalJsonField "kind" request.kind? ++
+      optionalJsonField "limit" request.limit?
   | .runWith request =>
       [("path", toJson request.path), ("text", toJson request.text)] ++
       optionalJsonField "storeHandle" request.storeHandle? ++
@@ -564,7 +589,7 @@ private def decodeRequestVersionedFile
   let target ← decodeRequestFile j
   pure {
     toRequestFile := target
-    version := ← requiredField j "version"
+    version? := ← optionalField? (α := Nat) j "version"
   }
 
 private def decodeRequestPosition
@@ -592,6 +617,7 @@ instance : FromJson Request where
             toRequestFile := target
             diagnosticScope? := ← optionalField? (α := DiagnosticScope) j "diagnosticScope"
             diagnosticsInResult? := ← optionalField? (α := Bool) j "diagnosticsInResult"
+            includeWarnings? := ← optionalField? (α := Bool) j "includeWarnings"
           }
           pure <| if op == .syncFile then .syncFile request else .refreshFile request
       | .close => do
@@ -649,7 +675,17 @@ instance : FromJson Request where
           pure <| .todo {
             toRequestVersionedFile := target
             range? := ← optionalField? (α := Lsp.Range) j "range"
+            endToLineEnd? := ← optionalField? (α := Bool) j "endToLineEnd"
             kinds? := ← optionalField? (α := Array Beam.LSP.Todo.TodoKind) j "kinds"
+          }
+      | .search => do
+          let target ← decodeRequestVersionedFile j
+          pure <| .search {
+            toRequestVersionedFile := target
+            query := (← optionalField? (α := String) j "query").getD ""
+            modulePrefix? := ← optionalField? (α := String) j "modulePrefix"
+            kind? := ← optionalField? (α := Beam.LSP.Search.DeclKind) j "kind"
+            limit? := ← optionalField? (α := Nat) j "limit"
           }
       | .runWith => do
           let handle ← requiredField j "handle"
@@ -1084,7 +1120,8 @@ structure ResponseFailure where
 
 /-- A successful broker payload or a typed broker failure. -/
 inductive Response where
-  | successResult (result : Json) (fileProgress? : Option SyncFileProgress)
+  | successResult (result : Json) (fileProgress? : Option SyncFileProgress := none)
+      (documentVersion? : Option Nat := none)
   | errorResult (failure : ResponseFailure)
   deriving Inhabited
 
@@ -1101,34 +1138,44 @@ def Response.error? : Response → Option Error
   | .errorResult failure => some failure.error
 
 def Response.fileProgress? : Response → Option SyncFileProgress
-  | .successResult _ fileProgress? => fileProgress?
+  | .successResult _ fileProgress? _ => fileProgress?
   | .errorResult failure => failure.fileProgress?
+
+def Response.documentVersion? : Response → Option Nat
+  | .successResult _ _ documentVersion? => documentVersion?
+  | .errorResult _ => none
 
 instance : ToJson Response where
   toJson resp :=
     let payloadFields :=
       match resp with
-      | .successResult result _ => [("ok", toJson true), ("result", result)]
+      | .successResult result _ _ => [("ok", toJson true), ("result", result)]
       | .errorResult failure => [("ok", toJson false), ("error", toJson failure.error)]
     Json.mkObj <| payloadFields ++
       (match resp.fileProgress? with
       | some progress => [("fileProgress", toJson progress)]
+      | none => []) ++
+      (match resp.documentVersion? with
+      | some version => [("documentVersion", toJson version)]
       | none => [])
 
 instance : FromJson Response where
   fromJson? j := do
     requireOnlyJsonFields "Beam daemon response"
-      #["ok", "result", "error", "fileProgress"] j
+      #["ok", "result", "error", "fileProgress", "documentVersion"] j
     let result? ← optionalField? (α := Json) j "result"
     let error? ← optionalField? (α := Error) j "error"
     let fileProgress? ← optionalField? (α := SyncFileProgress) j "fileProgress"
+    let documentVersion? ← optionalField? (α := Nat) j "documentVersion"
     let ok ← j.getObjValAs? Bool "ok"
     if ok then
       match result?, error? with
-      | some result, none => pure <| .successResult result fileProgress?
+      | some result, none => pure <| .successResult result fileProgress? documentVersion?
       | _, some _ => throw "invalid Beam daemon response: ok=true must not include 'error'"
       | none, none => throw "invalid Beam daemon response: ok=true must include 'result'"
     else
+      if documentVersion?.isSome then
+        throw "invalid Beam daemon response: ok=false must not include 'documentVersion'"
       match result?, error? with
       | none, some error => pure <| .errorResult { error, fileProgress? }
       | some _, _ => throw "invalid Beam daemon response: ok=false must not include 'result'"
@@ -1259,18 +1306,26 @@ instance : FromJson StreamMessage where
     | .workspaceOutput =>
         pure <| .workspaceOutput clientRequestId? (← decodeStreamPayload kind payload)
 
-def Response.success (result : Json) : Response :=
-  .successResult result none
+def Response.success (result : Json) (documentVersion? : Option Nat := none) : Response :=
+  .successResult result none documentVersion?
 
 def ResponseFailure.toResponse (failure : ResponseFailure) : Response :=
   .errorResult failure
+
+def Response.withDocumentVersion
+    (resp : Response)
+    (documentVersion : Nat) : Response :=
+  match resp with
+  | .successResult result fileProgress? _ =>
+      .successResult result fileProgress? (some documentVersion)
+  | .errorResult failure => .errorResult failure
 
 def Response.withFileProgress
     (resp : Response)
     (fileProgress : SyncFileProgress) : Response :=
   match resp with
-  | .successResult result _ =>
-      .successResult result (some fileProgress)
+  | .successResult result _ documentVersion? =>
+      .successResult result (some fileProgress) documentVersion?
   | .errorResult failure =>
       .errorResult { failure with fileProgress? := some fileProgress }
 

@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.Protocol
 import Beam.JsonSchema
+import Beam.LSP.Search
 import Beam.LSP.Todo
 
 open Lean
@@ -29,6 +30,7 @@ inductive Operation where
   | workspaceSymbols
   | goals
   | todo
+  | search
   | codeActionResolve
   | runWith
   | runWithLinear
@@ -52,6 +54,7 @@ def Operation.all : Array Operation := #[
   .workspaceSymbols,
   .goals,
   .todo,
+  .search,
   .codeActionResolve,
   .runWith,
   .runWithLinear,
@@ -75,6 +78,7 @@ def Operation.key : Operation → String
   | .workspaceSymbols => "workspace_symbols"
   | .goals => "goals"
   | .todo => "todo"
+  | .search => "search"
   | .codeActionResolve => "code_action_resolve"
   | .runWith => "run_with"
   | .runWithLinear => "run_with_linear"
@@ -100,6 +104,7 @@ private def operationDescription (syncOperation : String) : Operation → String
   | .workspaceSymbols => "Search Lean workspace symbols by query string."
   | .goals => "Inspect Lean goals before or after a file position."
   | .todo => "Inspect agent-actionable Lean todo items in a file, or in an optional range. Sorry, hole, and incomplete-proof items carry the goal that run_at sees at their run_at_position; run_at_position is omitted when no source position selects that goal. Code actions use one command snapshot selected by the range end; prefer a point inside the relevant syntax or a range within one command. An empty code-action result does not establish whole-range or whole-file completeness."
+  | .search => "Search imported and local Lean declarations in a file's environment by name, module prefix, or kind."
   | .codeActionResolve => "Resolve and return a Lean code action payload from the todo result. If it contains an LSP WorkspaceEdit, the client must apply it."
   | .runWith => s!"Speculatively continue from a stored handle without consuming it. The continuation is not persisted as source. To keep a result, first edit and save the Lean file so it contains the complete accepted source, then call {syncOperation}."
   | .runWithLinear => s!"Speculatively continue from a stored handle and consume it on success or failure. The continuation is not persisted as source. To keep a result, first edit and save the Lean file so it contains the complete accepted source, then call {syncOperation}."
@@ -134,7 +139,7 @@ private def pathField : String × Json :=
     "Absolute or relative path to a regular .lean source inside the workspace root.")
 
 private def versionField : String × Json :=
-  ("version", Beam.JsonSchema.natural "Document version returned by a successful update or sync operation for this file.")
+  ("version", Beam.JsonSchema.natural "Optional document version from update or sync; omit to use the current on-disk file and return version.")
 
 private def lineField : String × Json :=
   ("line", Beam.JsonSchema.natural "Zero-based LSP line.")
@@ -143,7 +148,7 @@ private def characterField : String × Json :=
   ("character", Beam.JsonSchema.natural "Zero-based UTF-16 LSP character.")
 
 private def rangeStartLineField : String × Json :=
-  ("start_line", Beam.JsonSchema.natural "Zero-based LSP start line. Pass all four range fields, or none for the whole file without code actions.")
+  ("start_line", Beam.JsonSchema.natural "Zero-based LSP start line. Pass start_line and end_line for whole lines, all four range fields for character precision, or none for the whole file without code actions.")
 
 private def rangeStartCharacterField : String × Json :=
   ("start_character", Beam.JsonSchema.natural "Zero-based UTF-16 LSP start character.")
@@ -182,7 +187,7 @@ private def workspaceSymbolQueryField : String × Json :=
   ("query", Beam.JsonSchema.string "Workspace symbol search query.")
 
 private def goalsModeField : String × Json :=
-  ("mode", Beam.JsonSchema.enumString "Whether to inspect goals before or after the file position."
+  ("mode", Beam.JsonSchema.enumString "Whether to inspect goals before or after the file position. Defaults to before."
     #["before", "after"])
 
 private def syncDiagnosticScopeField : String × Json :=
@@ -198,6 +203,39 @@ private def saveDiagnosticScopeField : String × Json :=
 private def diagnosticsInResultField : String × Json :=
   ("diagnostics_in_result", Beam.JsonSchema.bool
     "When true, include selected current diagnostics in the final sync result; diagnostic_scope controls the severity filter.")
+
+private def refreshField : String × Json :=
+  ("refresh", Beam.JsonSchema.bool
+    "When true, reopen the tracked document from disk so reloaded upstream checkpoints take effect.")
+
+private def includeWarningsField : String × Json :=
+  ("include_warnings", Beam.JsonSchema.bool
+    "When true, include non-blocking warnings and info diagnostics in diagnostics.items without duplicating blocking errors.")
+
+private def closeAfterSaveField : String × Json :=
+  ("close", Beam.JsonSchema.bool
+    "When true, reserve and close the tracked document after saving its checkpoint.")
+
+private def searchQueryField : String × Json :=
+  ("query", Beam.JsonSchema.string
+    "Whitespace-separated substrings matched case-insensitively against full declaration names.")
+
+private def searchModulePrefixField : String × Json :=
+  ("module_prefix", Beam.JsonSchema.string
+    "Optional module name prefix filter (for example Init.Data.Nat).")
+
+private def searchKindField : String × Json :=
+  ("kind", Beam.JsonSchema.enumString
+    "Optional declaration kind filter."
+    #["theorem", "def", "inductive", "structure", "class", "abbrev", "opaque", "axiom", "other"])
+
+private def searchLimitField : String × Json :=
+  ("limit", Json.mkObj [
+    ("type", toJson "integer"),
+    ("minimum", toJson (1 : Nat)),
+    ("maximum", toJson (50 : Nat)),
+    ("description", toJson "Maximum hits to return (1..50, default 20).")
+  ])
 
 private def codeActionField : String × Json :=
   ("code_action", Beam.JsonSchema.object
@@ -222,20 +260,23 @@ private def documentFields : List (String × Json) :=
 open Beam.JsonSchema in
 def Operation.inputSchema : Operation → Json
   | .runAt | .runAtHandle =>
-      inputObject (positionFields ++ [runAtTextField, profileField]) #["path", "version", "line", "character", "text"]
+      inputObject (positionFields ++ [runAtTextField, profileField]) #["path", "line", "character", "text"]
   | .hover | .signatureHelp | .definition =>
-      inputObject positionFields #["path", "version", "line", "character"]
+      inputObject positionFields #["path", "line", "character"]
   | .references =>
-      inputObject (positionFields ++ [includeDeclarationField]) #["path", "version", "line", "character"]
+      inputObject (positionFields ++ [includeDeclarationField]) #["path", "line", "character"]
   | .documentSymbols =>
-      inputObject documentFields #["path", "version"]
+      inputObject documentFields #["path"]
   | .workspaceSymbols =>
       inputObject [workspaceSymbolQueryField] #["query"]
   | .goals =>
-      inputObject (positionFields ++ [goalsModeField]) #["path", "version", "line", "character", "mode"]
+      inputObject (positionFields ++ [goalsModeField]) #["path", "line", "character"]
   | .todo =>
       inputObject (rangeFields ++ [kindsField])
-        #["path", "version"]
+        #["path"]
+  | .search =>
+      inputObject [pathField, versionField, searchQueryField, searchModulePrefixField, searchKindField, searchLimitField]
+        #["path"]
   | .codeActionResolve =>
       inputObject (documentFields ++ [codeActionField]) #["path", "version", "code_action"]
   | .runWith | .runWithLinear =>
@@ -245,9 +286,9 @@ def Operation.inputSchema : Operation → Json
   | .update =>
       inputObject [pathField] #["path"]
   | .sync | .refresh =>
-      inputObject [pathField, syncDiagnosticScopeField, diagnosticsInResultField] #["path"]
+      inputObject [pathField, syncDiagnosticScopeField, diagnosticsInResultField, includeWarningsField, refreshField] #["path"]
   | .save | .closeSave =>
-      inputObject [pathField, saveDiagnosticScopeField] #["path"]
+      inputObject [pathField, saveDiagnosticScopeField, closeAfterSaveField] #["path"]
   | .close =>
       inputObject [("path", string "Document path to close, including a deleted source.")] #["path"]
 
@@ -279,6 +320,14 @@ private def optionalField? [FromJson α] (j : Json) (field : String) : Except St
   | .error _ =>
       pure none
 
+private def optionalInputField? [FromJson α] (j : Json) (field expected : String) :
+    Except String (Option α) :=
+  match j.getObjVal? field with
+  | .ok value =>
+      (fromJson? value).mapError fun _ => s!"{field}: {expected}"
+  | .error _ =>
+      .ok none
+
 private def optionalJsonField [ToJson α] (field : String) : Option α → List (String × Json)
   | some value => [(field, toJson value)]
   | none => []
@@ -286,7 +335,7 @@ private def optionalJsonField [ToJson α] (field : String) : Option α → List 
 /-- Input for position-based Lean execution. Coordinates use LSP zero-based line/character units. -/
 structure RunAtInput where
   path : String
-  version : Nat
+  version? : Option Nat := none
   line : Nat
   character : Nat
   text : String
@@ -294,9 +343,9 @@ structure RunAtInput where
 
 instance : ToJson RunAtInput where
   toJson input := Json.mkObj <|
+    [("path", toJson input.path)] ++
+    optionalJsonField "version" input.version? ++
     [
-      ("path", toJson input.path),
-      ("version", toJson input.version),
       ("line", toJson input.line),
       ("character", toJson input.character),
       ("text", toJson input.text)
@@ -306,7 +355,7 @@ instance : FromJson RunAtInput where
   fromJson? j := do
     pure {
       path := ← inputField j "path" "string expected"
-      version := ← inputField j "version" "non-negative integer expected"
+      version? := ← optionalInputField? (α := Nat) j "version" "non-negative integer expected"
       line := ← inputField j "line" "non-negative integer expected"
       character := ← inputField j "character" "non-negative integer expected"
       text := ← inputField j "text" "string expected"
@@ -316,16 +365,21 @@ instance : FromJson RunAtInput where
 /-- Input for position-based Lean inspection operations. -/
 structure PositionInput where
   path : String
-  version : Nat
+  version? : Option Nat := none
   line : Nat
   character : Nat
-  deriving ToJson
+
+instance : ToJson PositionInput where
+  toJson input := Json.mkObj <|
+    [("path", toJson input.path)] ++
+    optionalJsonField "version" input.version? ++
+    [("line", toJson input.line), ("character", toJson input.character)]
 
 instance : FromJson PositionInput where
   fromJson? j := do
     pure {
       path := ← inputField j "path" "string expected"
-      version := ← inputField j "version" "non-negative integer expected"
+      version? := ← optionalInputField? (α := Nat) j "version" "non-negative integer expected"
       line := ← inputField j "line" "non-negative integer expected"
       character := ← inputField j "character" "non-negative integer expected"
     }
@@ -333,7 +387,7 @@ instance : FromJson PositionInput where
 /-- Input for Lean reference queries. -/
 structure ReferencesInput where
   path : String
-  version : Nat
+  version? : Option Nat := none
   line : Nat
   character : Nat
   includeDeclaration? : Option Bool := none
@@ -341,9 +395,9 @@ structure ReferencesInput where
 instance : ToJson ReferencesInput where
   toJson input :=
     Json.mkObj <|
-      [ ("path", toJson input.path)
-      , ("version", toJson input.version)
-      , ("line", toJson input.line)
+      [("path", toJson input.path)] ++
+      optionalJsonField "version" input.version? ++
+      [ ("line", toJson input.line)
       , ("character", toJson input.character)
       ] ++
       match input.includeDeclaration? with
@@ -353,23 +407,26 @@ instance : ToJson ReferencesInput where
 instance : FromJson ReferencesInput where
   fromJson? j := do
     let path ← inputField (α := String) j "path" "string expected"
-    let version ← inputField (α := Nat) j "version" "non-negative integer expected"
+    let version? ← optionalInputField? (α := Nat) j "version" "non-negative integer expected"
     let line ← inputField (α := Nat) j "line" "non-negative integer expected"
     let character ← inputField (α := Nat) j "character" "non-negative integer expected"
     let includeDeclaration? ← optionalField? (α := Bool) j "include_declaration"
-    pure { path, version, line, character, includeDeclaration? }
+    pure { path, version?, line, character, includeDeclaration? }
 
 /-- Input for file-scoped Lean document symbol queries. -/
 structure DocumentSymbolsInput where
   path : String
-  version : Nat
-  deriving ToJson
+  version? : Option Nat := none
+
+instance : ToJson DocumentSymbolsInput where
+  toJson input := Json.mkObj <|
+    [("path", toJson input.path)] ++ optionalJsonField "version" input.version?
 
 instance : FromJson DocumentSymbolsInput where
   fromJson? j := do
     pure {
       path := ← inputField j "path" "string expected"
-      version := ← inputField j "version" "non-negative integer expected"
+      version? := ← optionalInputField? (α := Nat) j "version" "non-negative integer expected"
     }
 
 /-- Input for workspace-wide Lean symbol queries. -/
@@ -408,43 +465,54 @@ instance : FromJson GoalsMode where
 /-- Input for read-only Lean goal inspection at a file position. -/
 structure GoalsInput where
   path : String
-  version : Nat
+  version? : Option Nat := none
   line : Nat
   character : Nat
-  mode : GoalsMode
-  deriving ToJson
+  mode? : Option GoalsMode := none
+
+instance : ToJson GoalsInput where
+  toJson input := Json.mkObj <|
+    [("path", toJson input.path)] ++
+    optionalJsonField "version" input.version? ++
+    [("line", toJson input.line), ("character", toJson input.character)] ++
+    optionalJsonField "mode" input.mode?
 
 instance : FromJson GoalsInput where
   fromJson? j := do
     pure {
       path := ← inputField j "path" "string expected"
-      version := ← inputField j "version" "non-negative integer expected"
+      version? := ← optionalInputField? (α := Nat) j "version" "non-negative integer expected"
       line := ← inputField j "line" "non-negative integer expected"
       character := ← inputField j "character" "non-negative integer expected"
-      mode := ← inputField j "mode" "'before' or 'after' expected"
+      mode? := ← optionalInputField? (α := GoalsMode) j "mode" "'before' or 'after' expected"
     }
 
 /-- Input for Lean todo inspection operations. -/
 structure TodoInput where
   path : String
-  version : Nat
+  version? : Option Nat := none
   /-- The whole document when omitted. -/
   range? : Option Lean.Lsp.Range := none
+  endToLineEnd? : Option Bool := none
   kinds? : Option (Array Beam.LSP.Todo.TodoKind) := none
 
 instance : ToJson TodoInput where
   toJson input :=
     Json.mkObj <|
-      [ ("path", toJson input.path)
-      , ("version", toJson input.version)
-      ] ++
+      [("path", toJson input.path)] ++
+      optionalJsonField "version" input.version? ++
       (match input.range? with
       | some range =>
-          [ ("start_line", toJson range.start.line)
-          , ("start_character", toJson range.start.character)
-          , ("end_line", toJson range.«end».line)
-          , ("end_character", toJson range.«end».character)
-          ]
+          if input.endToLineEnd?.getD false then
+            [ ("start_line", toJson range.start.line)
+            , ("end_line", toJson range.«end».line)
+            ]
+          else
+            [ ("start_line", toJson range.start.line)
+            , ("start_character", toJson range.start.character)
+            , ("end_line", toJson range.«end».line)
+            , ("end_character", toJson range.«end».character)
+            ]
       | none => []) ++
       (match input.kinds? with
       | some kinds => [("kinds", toJson kinds)]
@@ -453,11 +521,22 @@ instance : ToJson TodoInput where
 instance : FromJson TodoInput where
   fromJson? j := do
     let path ← inputField (α := String) j "path" "string expected"
-    let version ← inputField (α := Nat) j "version" "non-negative integer expected"
-    let rangeFields := #["start_line", "start_character", "end_line", "end_character"]
-    let range? ←
-      if rangeFields.all (j.getObjVal? · |>.toOption |>.isNone) then
-        pure none
+    let version? ← optionalInputField? (α := Nat) j "version" "non-negative integer expected"
+    let hasField := fun name => (j.getObjVal? name).toOption.isSome
+    let hasSL := hasField "start_line"
+    let hasSC := hasField "start_character"
+    let hasEL := hasField "end_line"
+    let hasEC := hasField "end_character"
+    let (range?, endToLineEnd?) ←
+      if !hasSL && !hasSC && !hasEL && !hasEC then
+        pure (none, none)
+      else if hasSL && hasEL && !hasSC && !hasEC then
+        let startLine ← inputField (α := Nat) j "start_line" "non-negative integer expected"
+        let endLine ← inputField (α := Nat) j "end_line" "non-negative integer expected"
+        pure (some {
+          start := { line := startLine, character := 0 }
+          «end» := { line := endLine, character := 0 }
+        }, some true)
       else
         let position (line character : String) : Except String Lean.Lsp.Position := do
           pure {
@@ -465,12 +544,45 @@ instance : FromJson TodoInput where
             character := ← inputField j character
               "non-negative integer expected with the other range fields"
           }
-        pure <| some {
+        pure (some {
           start := ← position "start_line" "start_character"
           «end» := ← position "end_line" "end_character"
-        }
+        }, none)
     let kinds? ← optionalField? (α := Array Beam.LSP.Todo.TodoKind) j "kinds"
-    pure { path, version, range?, kinds? }
+    pure { path, version?, range?, endToLineEnd?, kinds? }
+
+/-- Input for Lean declaration search over a file's elaborated environment. -/
+structure SearchInput where
+  path : String
+  version? : Option Nat := none
+  query : String := ""
+  modulePrefix? : Option String := none
+  kind? : Option Beam.LSP.Search.DeclKind := none
+  limit? : Option Nat := none
+
+instance : ToJson SearchInput where
+  toJson input := Json.mkObj <|
+    [("path", toJson input.path)] ++
+    optionalJsonField "version" input.version? ++
+    (if input.query.isEmpty then [] else [("query", toJson input.query)]) ++
+    optionalJsonField "module_prefix" input.modulePrefix? ++
+    optionalJsonField "kind" input.kind? ++
+    optionalJsonField "limit" input.limit?
+
+instance : FromJson SearchInput where
+  fromJson? j := do
+    let path ← inputField j "path" "string expected"
+    let version? ← optionalInputField? (α := Nat) j "version" "non-negative integer expected"
+    let query := ((← optionalField? (α := String) j "query").getD "").trimAscii.toString
+    let modulePrefix? :=
+      (← optionalField? (α := String) j "module_prefix").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+    if query.isEmpty && modulePrefix?.isNone then
+      throw "query: non-empty string expected unless module_prefix is provided"
+    let kind? ← optionalField? (α := Beam.LSP.Search.DeclKind) j "kind"
+    let limit? ← optionalField? (α := Nat) j "limit"
+    if limit? == some 0 then
+      throw "limit: positive integer expected"
+    pure { path, version?, query, modulePrefix?, kind?, limit? }
 
 /-- Input for resolving a Lean code action returned by the todo operation. -/
 structure CodeActionResolveInput where
@@ -546,50 +658,53 @@ structure SyncInput where
   path : String
   diagnosticScope? : Option Beam.Broker.DiagnosticScope := none
   diagnosticsInResult? : Option Bool := none
+  includeWarnings? : Option Bool := none
+  refresh? : Option Bool := none
 
 instance : ToJson SyncInput where
   toJson input :=
     Json.mkObj <|
       [("path", toJson input.path)] ++
-      (match input.diagnosticScope? with
-      | some diagnosticScope => [("diagnostic_scope", toJson diagnosticScope)]
-      | none => []) ++
-      (match input.diagnosticsInResult? with
-      | some diagnosticsInResult => [("diagnostics_in_result", toJson diagnosticsInResult)]
-      | none => [])
+      optionalJsonField "diagnostic_scope" input.diagnosticScope? ++
+      optionalJsonField "diagnostics_in_result" input.diagnosticsInResult? ++
+      optionalJsonField "include_warnings" input.includeWarnings? ++
+      optionalJsonField "refresh" input.refresh?
 
 instance : FromJson SyncInput where
   fromJson? j := do
     let path ← inputField (α := String) j "path" "string expected"
     let diagnosticScope? ← optionalField? (α := Beam.Broker.DiagnosticScope) j "diagnostic_scope"
     let diagnosticsInResult? ← optionalField? (α := Bool) j "diagnostics_in_result"
-    pure { path, diagnosticScope?, diagnosticsInResult? }
+    let includeWarnings? ← optionalField? (α := Bool) j "include_warnings"
+    let refresh? ← optionalField? (α := Bool) j "refresh"
+    pure { path, diagnosticScope?, diagnosticsInResult?, includeWarnings?, refresh? }
 
 /-- Input for save/close-save operations with optional live diagnostic scope. -/
 structure SaveInput where
   path : String
   diagnosticScope? : Option Beam.Broker.DiagnosticScope := none
+  close? : Option Bool := none
 
 instance : ToJson SaveInput where
   toJson input :=
     Json.mkObj <|
       [("path", toJson input.path)] ++
-      match input.diagnosticScope? with
-      | some diagnosticScope => [("diagnostic_scope", toJson diagnosticScope)]
-      | none => []
+      optionalJsonField "diagnostic_scope" input.diagnosticScope? ++
+      optionalJsonField "close" input.close?
 
 instance : FromJson SaveInput where
   fromJson? j := do
     let path ← inputField (α := String) j "path" "string expected"
     let diagnosticScope? ← optionalField? (α := Beam.Broker.DiagnosticScope) j "diagnostic_scope"
-    pure { path, diagnosticScope? }
+    let close? ← optionalField? (α := Bool) j "close"
+    pure { path, diagnosticScope?, close? }
 
 def RunAtInput.toBrokerRequest
     (input : RunAtInput)
     (storeHandle : Bool := false) : Beam.Broker.Request := {
   payload := .runAt {
     path := input.path
-    version := input.version
+    version? := input.version?
     line := input.line
     character := input.character
     text := input.text
@@ -601,7 +716,7 @@ def RunAtInput.toBrokerRequest
 def PositionInput.toHoverBrokerRequest (input : PositionInput) : Beam.Broker.Request := {
   payload := .hover {
     path := input.path
-    version := input.version
+    version? := input.version?
     line := input.line
     character := input.character
   }
@@ -611,7 +726,7 @@ def PositionInput.toSignatureHelpBrokerRequest (input : PositionInput) :
     Beam.Broker.Request := {
   payload := .signatureHelp {
     path := input.path
-    version := input.version
+    version? := input.version?
     line := input.line
     character := input.character
   }
@@ -620,7 +735,7 @@ def PositionInput.toSignatureHelpBrokerRequest (input : PositionInput) :
 def PositionInput.toDefinitionBrokerRequest (input : PositionInput) : Beam.Broker.Request := {
   payload := .definition {
     path := input.path
-    version := input.version
+    version? := input.version?
     line := input.line
     character := input.character
   }
@@ -629,7 +744,7 @@ def PositionInput.toDefinitionBrokerRequest (input : PositionInput) : Beam.Broke
 def ReferencesInput.toBrokerRequest (input : ReferencesInput) : Beam.Broker.Request := {
   payload := .references {
     path := input.path
-    version := input.version
+    version? := input.version?
     line := input.line
     character := input.character
     includeDeclaration? := input.includeDeclaration?
@@ -640,7 +755,7 @@ def DocumentSymbolsInput.toBrokerRequest (input : DocumentSymbolsInput) :
     Beam.Broker.Request := {
   payload := .documentSymbols {
     path := input.path
-    version := input.version
+    version? := input.version?
   }
 }
 
@@ -654,7 +769,7 @@ def PositionInput.toGoalsBrokerRequest
     (mode : Beam.Broker.GoalMode) : Beam.Broker.Request := {
   payload := .goals {
     path := input.path
-    version := input.version
+    version? := input.version?
     line := input.line
     character := input.character
     mode? := some mode
@@ -664,19 +779,31 @@ def PositionInput.toGoalsBrokerRequest
 def GoalsInput.toBrokerRequest (input : GoalsInput) : Beam.Broker.Request := {
   payload := .goals {
     path := input.path
-    version := input.version
+    version? := input.version?
     line := input.line
     character := input.character
-    mode? := some input.mode.toBrokerMode
+    mode? := some ((input.mode?.getD .before).toBrokerMode)
   }
 }
 
 def TodoInput.toBrokerRequest (input : TodoInput) : Beam.Broker.Request := {
   payload := .todo {
     path := input.path
-    version := input.version
+    version? := input.version?
     range? := input.range?
+    endToLineEnd? := input.endToLineEnd?
     kinds? := input.kinds?
+  }
+}
+
+def SearchInput.toBrokerRequest (input : SearchInput) : Beam.Broker.Request := {
+  payload := .search {
+    path := input.path
+    version? := input.version?
+    query := input.query
+    modulePrefix? := input.modulePrefix?
+    kind? := input.kind?
+    limit? := input.limit?
   }
 }
 
@@ -684,7 +811,7 @@ def CodeActionResolveInput.toBrokerRequest
     (input : CodeActionResolveInput) : Beam.Broker.Request := {
   payload := .codeActionResolve {
     path := input.path
-    version := input.version
+    version? := some input.version
     codeAction := input.codeAction
   }
 }
@@ -717,28 +844,36 @@ def PathInput.toUpdateBrokerRequest (input : PathInput) : Beam.Broker.Request :=
   payload := .updateFile { path := input.path }
 }
 
-def SyncInput.toSyncBrokerRequest (input : SyncInput) : Beam.Broker.Request := {
-  payload := .syncFile {
+def SyncInput.toSyncBrokerRequest (input : SyncInput) : Beam.Broker.Request :=
+  let payload : Beam.Broker.SyncFileRequest := {
     path := input.path
     diagnosticScope? := input.diagnosticScope?
     diagnosticsInResult? := input.diagnosticsInResult?
+    includeWarnings? := input.includeWarnings?
   }
-}
+  { payload := if input.refresh?.getD false then .refreshFile payload else .syncFile payload }
 
 def SyncInput.toRefreshBrokerRequest (input : SyncInput) : Beam.Broker.Request := {
   payload := .refreshFile {
     path := input.path
     diagnosticScope? := input.diagnosticScope?
     diagnosticsInResult? := input.diagnosticsInResult?
+    includeWarnings? := input.includeWarnings?
   }
 }
 
-def SaveInput.toSaveBrokerRequest (input : SaveInput) : Beam.Broker.Request := {
-  payload := .saveOlean {
-    path := input.path
-    diagnosticScope? := input.diagnosticScope?
-  }
-}
+def SaveInput.toSaveBrokerRequest (input : SaveInput) : Beam.Broker.Request :=
+  if input.close?.getD false then
+    { payload := .close {
+        path := input.path
+        saveArtifacts? := some true
+        diagnosticScope? := input.diagnosticScope?
+      } }
+  else
+    { payload := .saveOlean {
+        path := input.path
+        diagnosticScope? := input.diagnosticScope?
+      } }
 
 def SaveInput.toCloseSaveBrokerRequest (input : SaveInput) : Beam.Broker.Request := {
   payload := .close {
@@ -773,6 +908,8 @@ def Operation.toBrokerRequest
       pure <| (← fromJson? (α := GoalsInput) input).toBrokerRequest
   | .todo =>
       pure <| (← fromJson? (α := TodoInput) input).toBrokerRequest
+  | .search =>
+      pure <| (← fromJson? (α := SearchInput) input).toBrokerRequest
   | .codeActionResolve =>
       pure <| (← fromJson? (α := CodeActionResolveInput) input).toBrokerRequest
   | .runWith =>

@@ -159,32 +159,35 @@ private def sampleRequest : Op → Request
   | .refreshFile => { payload := .refreshFile { path := "Demo.lean" } }
   | .close => { payload := .close { path := "Demo.lean" } }
   | .runAt => { payload := .runAt {
-      path := "Demo.lean", version := 7, line := 1, character := 2, text := "exact trivial"
+      path := "Demo.lean", version? := some 7, line := 1, character := 2, text := "exact trivial"
     } }
   | .hover => { payload := .hover {
-      path := "Demo.lean", version := 7, line := 1, character := 2
+      path := "Demo.lean", version? := some 7, line := 1, character := 2
     } }
   | .signatureHelp => { payload := .signatureHelp {
-      path := "Demo.lean", version := 7, line := 1, character := 2
+      path := "Demo.lean", version? := some 7, line := 1, character := 2
     } }
   | .definition => { payload := .definition {
-      path := "Demo.lean", version := 7, line := 1, character := 2
+      path := "Demo.lean", version? := some 7, line := 1, character := 2
     } }
   | .references => { payload := .references {
-      path := "Demo.lean", version := 7, line := 1, character := 2
+      path := "Demo.lean", version? := some 7, line := 1, character := 2
     } }
-  | .documentSymbols => { payload := .documentSymbols { path := "Demo.lean", version := 7 } }
+  | .documentSymbols => { payload := .documentSymbols { path := "Demo.lean", version? := some 7 } }
   | .workspaceSymbols => { payload := .workspaceSymbols { query := "Demo" } }
   | .codeActionResolve => { payload := .codeActionResolve {
-      path := "Demo.lean", version := 7, codeAction := { title := "Resolve" }
+      path := "Demo.lean", version? := some 7, codeAction := { title := "Resolve" }
     } }
   | .saveOlean => { payload := .saveOlean { path := "Demo.lean" } }
   | .goals => { payload := .goals {
-      path := "Demo.lean", version := 7, line := 1, character := 2
+      path := "Demo.lean", version? := some 7, line := 1, character := 2
     } }
   | .todo => { payload := .todo {
-      path := "Demo.lean", version := 7,
+      path := "Demo.lean", version? := some 7,
       range? := some { start := { line := 1, character := 2 }, «end» := { line := 3, character := 4 } }
+    } }
+  | .search => { payload := .search {
+      path := "Demo.lean", version? := some 7, query := "Nat.add", modulePrefix? := some "Init", limit? := some 10
     } }
   | .runWith => { payload := .runWith {
       path := "Demo.lean", text := "exact trivial", handle := sampleHandle
@@ -839,13 +842,48 @@ private def checkRequestBoundary : IO Unit := do
       ("text", toJson "split."), ("compact", toJson true), ("ppFormat", toJson "Box")] do
     expectDecodeFailure Request s!"removed Rocq goals field '{field}'" <|
       goalsJson.setObjVal! field value
-  expectDecodeFailure Request "run_at request missing version" <| Json.mkObj [
-    ("op", toJson "run_at"),
-    ("path", toJson "Demo.lean"),
-    ("line", toJson 1),
-    ("character", toJson 2),
-    ("text", toJson "exact trivial")
-  ]
+  let runAtWithoutVersion ← expectOk "run_at request missing version defaults to none" <|
+    fromJson? (α := Request) <| Json.mkObj [
+      ("op", toJson "run_at"),
+      ("path", toJson "Demo.lean"),
+      ("line", toJson 1),
+      ("character", toJson 2),
+      ("text", toJson "exact trivial")
+    ]
+  let .runAt runAtReq := runAtWithoutVersion.payload
+    | throw <| IO.userError "run_at request decoded as another operation"
+  require "run_at missing version decodes to none" runAtReq.version?.isNone
+  let searchReq : Request := {
+    payload := .search {
+      path := "Demo.lean"
+      query := "add_comm"
+      modulePrefix? := some "Nat"
+      kind? := some .«theorem»
+      limit? := some 5
+    }
+  }
+  let decodedSearch ← expectOk "search request round trip" <| fromJson? (α := Request) (toJson searchReq)
+  require "search request round trip matches" (toJson decodedSearch == toJson searchReq)
+  let syncWarningsReq : Request := {
+    payload := .syncFile { path := "Demo.lean", includeWarnings? := some true }
+  }
+  let decodedSync ← expectOk "sync includeWarnings round trip" <|
+    fromJson? (α := Request) (toJson syncWarningsReq)
+  require "sync includeWarnings round trip matches" (toJson decodedSync == toJson syncWarningsReq)
+  let todoLineEndReq : Request := {
+    payload := .todo {
+      path := "Demo.lean"
+      range? := some { start := { line := 1, character := 0 }, «end» := { line := 3, character := 0 } }
+      endToLineEnd? := some true
+    }
+  }
+  let decodedTodo ← expectOk "todo endToLineEnd round trip" <|
+    fromJson? (α := Request) (toJson todoLineEndReq)
+  require "todo endToLineEnd round trip matches" (toJson decodedTodo == toJson todoLineEndReq)
+  let versionedResp := (Response.success (Json.mkObj [("ok", toJson true)])).withDocumentVersion 42
+  let decodedResp ← expectOk "response documentVersion round trip" <|
+    fromJson? (α := Response) (toJson versionedResp)
+  require "response documentVersion preserved" (decodedResp.documentVersion? == some 42)
   expectDecodeFailure Request "run_at request missing text" <| Json.mkObj [
     ("op", toJson "run_at"),
     ("path", toJson "Demo.lean"),
@@ -2466,8 +2504,8 @@ private def documentAdmissionRequests (workspaceId path : String) : Array Reques
     Beam.Cli.leanRunAtRequest path 1 0 0 "#check Nat",
     Beam.Cli.leanHoverRequest path 1 0 0,
     Beam.Cli.leanDocumentSymbolsRequest path 1,
-    { payload := .codeActionResolve { path, version := 1, codeAction := { title := "fixture" } } },
-    { payload := .goals { path, version := 1, line := 0, character := 0 } },
+    { payload := .codeActionResolve { path, version? := some 1, codeAction := { title := "fixture" } } },
+    { payload := .goals { path, version? := some 1, line := 0, character := 0 } },
     Beam.Cli.leanRunWithRequest path handle "skip",
     Beam.Cli.leanReleaseRequest path handle,
     Beam.Cli.leanSaveRequest path .errors,
@@ -3286,7 +3324,7 @@ private def checkCompletedRequestResetIsolation : IO Unit := do
   let documentTask ← IO.asTask (prio := Task.Priority.dedicated) <| runtime.dispatchRequestWithHandle {
     payload := .runAt {
       path := "Demo.lean"
-      version := 1
+      version? := some 1
       line := 0
       character := 0
       text := "rfl"

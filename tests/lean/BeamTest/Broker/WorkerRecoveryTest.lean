@@ -59,14 +59,14 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
     let otherVersion : Nat ← IO.ofExcept <| other.getObjValAs? Nat "version"
     let seed ← result (← call server (.runAt {
-      path := "Other.lean", version := otherVersion, line := 1, character := 2
+      path := "Other.lean", version? := some otherVersion, line := 1, character := 2
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
     let saved : SaveOleanResult ← IO.ofExcept <| fromJson?
       (← result (← call server (.saveOlean { path := "Main.lean" })))
     let mainSeed ← result (← call server (.runAt {
-      path := "Main.lean", version, line := 0, character := 0
+      path := "Main.lean", version? := some version, line := 0, character := 0
       text := "def oldWorkerProbe : Nat := 7", storeHandle? := some true
     }))
     let mainHandle : Handle ← IO.ofExcept <| mainSeed.getObjValAs? Handle "handle"
@@ -112,7 +112,7 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
     let request : RequestPayload := .runAt {
-      path := "Main.lean", version, line := 0, character := 0, text := "#check Nat"
+      path := "Main.lean", version? := some version, line := 0, character := 0, text := "#check Nat"
     }
     let failed ← server.dispatchRequest {
       payload := request, workspaceId? := some workspaceId, clientRequestId? := some "worker-failure"
@@ -221,7 +221,7 @@ private def runRealExit (description : Beam.Runtime.Description) (root : System.
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
     let otherVersion : Nat ← IO.ofExcept <| other.getObjValAs? Nat "version"
     let seed ← result (← call server (.runAt {
-      path := "Other.lean", version := otherVersion, line := 1, character := 2
+      path := "Other.lean", version? := some otherVersion, line := 1, character := 2
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
@@ -231,7 +231,7 @@ private def runRealExit (description : Beam.Runtime.Description) (root : System.
     let before ← doc server uri
     let siblingBefore ← doc server siblingUri
     let failed ← call server (.runAt {
-      path := "Main.lean", version, line := 2, character := 0
+      path := "Main.lean", version? := some version, line := 2, character := 0
       text := "#eval (IO.Process.forceExit 3 : IO Unit)"
     })
     require "real worker exit returns its typed cause"
@@ -246,7 +246,7 @@ private def runRealExit (description : Beam.Runtime.Description) (root : System.
       (DocumentState.basis (← doc server siblingUri) == DocumentState.basis siblingBefore)
     requireJsonBool "new request reaches the restarted worker" "success" true
       (← result (← call server (.runAt {
-        path := "Main.lean", version, line := 2, character := 0, text := "#check Nat"
+        path := "Main.lean", version? := some version, line := 2, character := 0, text := "#check Nat"
       })))
     requireJsonBool "real exit preserves sibling continuation" "success" true
       (← result (← call server (.runWith { path := "Other.lean", handle, text := "trivial" })))
@@ -269,7 +269,7 @@ private def runImporterRecovery (description : Beam.Runtime.Description) (root :
     let sibling ← result (← call server (.syncFile { path := "B.lean" }))
     let siblingVersion : Nat ← IO.ofExcept <| sibling.getObjValAs? Nat "version"
     let seed ← result (← call server (.runAt {
-      path := "B.lean", version := siblingVersion, line := 2, character := 2
+      path := "B.lean", version? := some siblingVersion, line := 2, character := 2
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
@@ -281,7 +281,7 @@ private def runImporterRecovery (description : Beam.Runtime.Description) (root :
     let some history := original.moduleHistory.get? "A"
       | throw <| IO.userError "saved dependency has no module history"
     let failed ← call server (.runAt {
-      path := "A.lean", version := saved.version, line := 0, character := 0
+      path := "A.lean", version? := some saved.version, line := 0, character := 0
       text := "#eval (IO.Process.forceExit 3 : IO Unit)"
     })
     require "dependency worker exit is explicit"
@@ -349,7 +349,7 @@ private def runSaveRecovery (description : Beam.Runtime.Description) (root : Sys
     let sibling ← result (← call server (.syncFile { path := "Other.lean" }))
     let siblingVersion : Nat ← IO.ofExcept <| sibling.getObjValAs? Nat "version"
     let seed ← result (← call server (.runAt {
-      path := "Other.lean", version := siblingVersion, line := 1, character := 2
+      path := "Other.lean", version? := some siblingVersion, line := 1, character := 2
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
@@ -359,7 +359,7 @@ private def runSaveRecovery (description : Beam.Runtime.Description) (root : Sys
     let before ← doc server uri
     let siblingBefore ← doc server siblingUri
     let failed ← call server (.runAt {
-      path := "Main.lean", version := prior.version, line := 2, character := 0
+      path := "Main.lean", version? := some prior.version, line := 2, character := 0
       text := "#eval (IO.Process.forceExit 3 : IO Unit)"
     })
     require "save recovery starts from an observed worker crash"
@@ -462,7 +462,7 @@ private def runLateError (description : Beam.Runtime.Description) (root : System
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
     let request ← IO.asTask (prio := .dedicated) <| call server (.runAt {
-      path := "Main.lean", version := 1, line := 0, character := 0, text := "#check Nat"
+      path := "Main.lean", version? := some 1, line := 0, character := 0, text := "#check Nat"
     })
     try
       waitUntil "late-error request" ((·.isSome) <$> held.get)
@@ -490,7 +490,7 @@ private def runLateError (description : Beam.Runtime.Description) (root : System
         (after.workerError?.isNone && DocumentState.basis after == DocumentState.basis replacement)
       requireJsonBool "replacement remains usable after a late error" "success" true
         (← result (← call server (.runAt {
-          path := "Main.lean", version := after.version, line := 0, character := 0, text := "#check Nat"
+          path := "Main.lean", version? := some after.version, line := 0, character := 0, text := "#check Nat"
         })))
     finally
       if let some pending ← held.get then
@@ -531,7 +531,7 @@ private def runQueuedReply (description : Beam.Runtime.Description) (root : Syst
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
     let payload : RequestPayload := .runAt {
-      path := "Main.lean", version := 1, line := 0, character := 0, text := "#check Nat"
+      path := "Main.lean", version? := some 1, line := 0, character := 0, text := "#check Nat"
     }
     let first ← IO.asTask (prio := .dedicated) <| call server payload
     tasks.modify (·.push first)
@@ -596,7 +596,7 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
     let ordinary ← IO.asTask (prio := .dedicated) <| call server (.runAt {
-      path := "Main.lean", version := saved.version, line := 0, character := 0, text := "#check Nat"
+      path := "Main.lean", version? := some saved.version, line := 0, character := 0, text := "#check Nat"
     })
     tasks.modify (·.push ordinary)
     waitUntil "ordinary request before close-save" ((fun entries => entries.size == 1) <$> held.get)

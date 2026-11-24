@@ -79,6 +79,9 @@ def PositionBounds.validate (bounds : PositionBounds) (position : Lean.Lsp.Posit
   checkPositionBounds position (bounds.lineLengths.size - 1)
     ((bounds.lineLengths[position.line]?).getD 0)
 
+def PositionBounds.lineLength? (bounds : PositionBounds) (line : Nat) : Option Nat :=
+  bounds.lineLengths[line]?
+
 def validatePosition (position : Lean.Lsp.Position) : RequestM Unit := do
   let doc ← RequestM.readDoc
   let text := doc.meta.text

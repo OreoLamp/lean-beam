@@ -60,6 +60,7 @@ private def expectedLeanOperationSurface : Array Beam.Lean.Operation := #[
   .workspaceSymbols,
   .goals,
   .todo,
+  .search,
   .codeActionResolve,
   .runWith,
   .runWithLinear,
@@ -97,6 +98,7 @@ private def checkToolNames : IO Unit := do
     ("lean_workspace_symbols", .leanOperation .workspaceSymbols),
     ("lean_goals", .leanOperation .goals),
     ("lean_todo", .leanOperation .todo),
+    ("lean_search", .leanOperation .search),
     ("lean_code_action_resolve", .leanOperation .codeActionResolve),
     ("lean_refresh", .leanOperation .refresh),
     ("lean_close_save", .leanOperation .closeSave)
@@ -255,7 +257,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
 
   let runAtInput : Beam.Mcp.RunAtInput := {
     path := "Demo.lean"
-    version := 12
+    version? := some 12
     line := 4
     character := 2
     text := "exact h"
@@ -267,7 +269,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | _ => none
   require "runAt op" (runAtReq.op == .runAt)
   require "runAt path" (runAt.path == "Demo.lean")
-  require "runAt version" (runAt.version == 12)
+  require "runAt version" (runAt.version? == some 12)
   require "runAt line" (runAt.line == 4)
   require "runAt character" (runAt.character == 2)
   require "runAt text" (runAt.text == "exact h")
@@ -291,7 +293,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
 
   let positionInput : Beam.Mcp.PositionInput := {
     path := "Demo.lean"
-    version := 13
+    version? := some 13
     line := 7
     character := 3
   }
@@ -301,7 +303,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .hover request => some request
     | _ => none
   require "hover op" (hoverReq.op == .hover)
-  require "hover version" (hover.version == 13)
+  require "hover version" (hover.version? == some 13)
 
   let signatureHelpReq ← expectOk "signature-help tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .signatureHelp workspaceId
@@ -310,7 +312,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .signatureHelp request => some request
     | _ => none
   require "signature-help op" (signatureHelpReq.op == .signatureHelp)
-  require "signature-help version" (signatureHelp.version == 13)
+  require "signature-help version" (signatureHelp.version? == some 13)
 
   let definitionReq ← expectOk "definition tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .definition workspaceId
@@ -319,11 +321,11 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .definition request => some request
     | _ => none
   require "definition op" (definitionReq.op == .definition)
-  require "definition version" (definition.version == 13)
+  require "definition version" (definition.version? == some 13)
 
   let referencesInput : Beam.Mcp.ReferencesInput := {
     path := "Demo.lean"
-    version := 13
+    version? := some 13
     line := 7
     character := 3
     includeDeclaration? := some false
@@ -335,7 +337,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .references request => some request
     | _ => none
   require "references op" (referencesReq.op == .references)
-  require "references version" (references.version == 13)
+  require "references version" (references.version? == some 13)
   require "references include declaration" (references.includeDeclaration? == some false)
   let referencesJson := toJson referencesInput
   requireJsonBool "references input json" "include_declaration" false referencesJson
@@ -346,7 +348,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
 
   let documentSymbolsInput : Beam.Mcp.DocumentSymbolsInput := {
     path := "Demo.lean"
-    version := 13
+    version? := some 13
   }
   let documentSymbolsReq ← expectOk "document-symbols tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .documentSymbols workspaceId
@@ -356,7 +358,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | _ => none
   require "document-symbols op" (documentSymbolsReq.op == .documentSymbols)
   require "document-symbols path" (documentSymbols.path == "Demo.lean")
-  require "document-symbols version" (documentSymbols.version == 13)
+  require "document-symbols version" (documentSymbols.version? == some 13)
 
   let workspaceSymbolsInput : Beam.Mcp.WorkspaceSymbolsInput := {
     query := "Demo"
@@ -372,10 +374,10 @@ private def checkBrokerRequestAdapters : IO Unit := do
 
   let goalsBeforeInput : Beam.Mcp.GoalsInput := {
     path := "Demo.lean"
-    version := 13
+    version? := some 13
     line := 7
     character := 3
-    mode := .before
+    mode? := some .before
   }
   let goalsBeforeReq ← expectOk "goals before tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .goals workspaceId
@@ -388,12 +390,26 @@ private def checkBrokerRequestAdapters : IO Unit := do
   requireJsonString "goals before input json" "mode" "before" (toJson goalsBeforeInput)
   requireJsonString "goals before broker request json" "mode" "before" (toJson goalsBeforeReq)
 
-  let goalsAfterInput : Beam.Mcp.GoalsInput := {
+  let goalsDefaultInput : Beam.Mcp.GoalsInput := {
     path := "Demo.lean"
-    version := 13
     line := 7
     character := 3
-    mode := .after
+  }
+  let goalsDefaultReq ← expectOk "goals default tool request" <|
+    Beam.Mcp.leanOperationToBrokerRequest .goals workspaceId
+      (inWorkspace <| toJson goalsDefaultInput)
+  let goalsDefault ← expectRequestPayload "goals default tool request" goalsDefaultReq fun
+    | .goals request => some request
+    | _ => none
+  require "goals default omits version" goalsDefault.version?.isNone
+  require "goals default mode" (goalsDefault.mode? == some .before)
+
+  let goalsAfterInput : Beam.Mcp.GoalsInput := {
+    path := "Demo.lean"
+    version? := some 13
+    line := 7
+    character := 3
+    mode? := some .after
   }
   let goalsAfterReq ← expectOk "goals after tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .goals workspaceId
@@ -407,7 +423,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
 
   let todoInput : Beam.Mcp.TodoInput := {
     path := "Demo.lean"
-    version := 14
+    version? := some 14
     range? := some { start := { line := 1, character := 0 }, «end» := { line := 8, character := 3 } }
     kinds? := some #[.sorry, .incompleteProof]
   }
@@ -417,14 +433,14 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .todo request => some request
     | _ => none
   require "todo op" (todoReq.op == .todo)
-  require "todo version" (todo.version == 14)
+  require "todo version" (todo.version? == some 14)
   require "todo range" (todo.range? == todoInput.range?)
   require "todo kinds" (todo.kinds? == some #[.sorry, .incompleteProof])
   let todoJson := toJson todoInput
   requireJsonString "todo input json" "path" "Demo.lean" todoJson
   requireFieldAbsent "todo input json" "startLine" todoJson
   requireFieldAbsent "todo input json" "root" todoJson
-  let wholeFileInput : Beam.Mcp.TodoInput := { path := "Demo.lean", version := 14 }
+  let wholeFileInput : Beam.Mcp.TodoInput := { path := "Demo.lean", version? := some 14 }
   requireFieldAbsent "whole-file todo input json" "start_line" (toJson wholeFileInput)
   let wholeFileReq ← expectOk "whole-file todo tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .todo workspaceId (inWorkspace <| toJson wholeFileInput)
@@ -432,9 +448,58 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .todo request => some request
     | _ => none
   require "whole-file todo has no range" wholeFile.range?.isNone
+  let lineRangeJson := Json.mkObj [
+    ("path", toJson "Demo.lean"),
+    ("start_line", toJson (1 : Nat)),
+    ("end_line", toJson (8 : Nat))
+  ]
+  let lineRangeReq ← expectOk "line-only todo tool request" <|
+    Beam.Mcp.leanOperationToBrokerRequest .todo workspaceId (inWorkspace lineRangeJson)
+  let lineRange ← expectRequestPayload "line-only todo tool request" lineRangeReq fun
+    | .todo request => some request
+    | _ => none
+  require "line-only todo omits version" lineRange.version?.isNone
+  require "line-only todo sets endToLineEnd" (lineRange.endToLineEnd? == some true)
+  require "line-only todo sets line bounds"
+    (lineRange.range? == some { start := { line := 1, character := 0 }, «end» := { line := 8, character := 0 } })
   let partialRange := (toJson wholeFileInput).setObjVal! "start_line" (toJson 1)
   match Beam.Mcp.leanOperationToBrokerRequest .todo workspaceId (inWorkspace partialRange) with
   | .ok _ => throw <| IO.userError "todo accepted a partial range"
+  | .error _ => pure ()
+  let missingStartCharRange := lineRangeJson.setObjVal! "start_character" (toJson (2 : Nat))
+  match Beam.Mcp.leanOperationToBrokerRequest .todo workspaceId (inWorkspace missingStartCharRange) with
+  | .ok _ => throw <| IO.userError "todo accepted start_character without end_character"
+  | .error _ => pure ()
+
+  let searchInput : Beam.Mcp.SearchInput := {
+    path := "Demo.lean"
+    query := "add_comm"
+    modulePrefix? := some "Nat"
+    kind? := some .«theorem»
+    limit? := some 5
+  }
+  let searchReq ← expectOk "search tool request" <|
+    Beam.Mcp.leanOperationToBrokerRequest .search workspaceId (inWorkspace <| toJson searchInput)
+  let search ← expectRequestPayload "search tool request" searchReq fun
+    | .search request => some request
+    | _ => none
+  require "search op" (searchReq.op == .search)
+  require "search path" (search.path == "Demo.lean")
+  require "search omits version" search.version?.isNone
+  require "search query" (search.query == "add_comm")
+  require "search modulePrefix" (search.modulePrefix? == some "Nat")
+  require "search kind" (search.kind? == some .«theorem»)
+  require "search limit" (search.limit? == some 5)
+  let searchModuleOnlyReq ← expectOk "search with module_prefix alone" <|
+    Beam.Mcp.leanOperationToBrokerRequest .search workspaceId
+      (inWorkspace <| Json.mkObj [("path", toJson "Demo.lean"), ("module_prefix", toJson "Demo")])
+  let searchModuleOnly ← expectRequestPayload "search module_prefix alone" searchModuleOnlyReq fun
+    | .search request => some request
+    | _ => none
+  require "search module_prefix alone has empty query" (searchModuleOnly.query == "")
+  match Beam.Mcp.leanOperationToBrokerRequest .search workspaceId
+      (inWorkspace <| Json.mkObj [("path", toJson "Demo.lean"), ("query", toJson "   ")]) with
+  | .ok _ => throw <| IO.userError "search accepted blank query without module_prefix"
   | .error _ => pure ()
 
   let codeAction : Lean.Lsp.CodeAction := {
@@ -455,7 +520,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .codeActionResolve request => some request
     | _ => none
   require "code-action-resolve op" (codeActionResolveReq.op == .codeActionResolve)
-  require "code-action-resolve version" (codeActionResolve.version == 15)
+  require "code-action-resolve version" (codeActionResolve.version? == some 15)
   require "code-action-resolve title" (codeActionResolve.codeAction.title == codeAction.title)
   let codeActionResolveJson := toJson codeActionResolveInput
   discard <| requireObjVal "code-action-resolve input json" "code_action" codeActionResolveJson
@@ -490,7 +555,8 @@ private def checkBrokerRequestAdapters : IO Unit := do
   let syncInput : Beam.Mcp.SyncInput := {
     path := "Demo.lean",
     diagnosticScope? := some .all,
-    diagnosticsInResult? := some true
+    diagnosticsInResult? := some true,
+    includeWarnings? := some true
   }
   let syncReq ← expectOk "sync tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .sync workspaceId (inWorkspace <| toJson syncInput)
@@ -500,6 +566,17 @@ private def checkBrokerRequestAdapters : IO Unit := do
   require "sync op" (syncReq.op == .syncFile)
   require "sync diagnostic scope" (sync.diagnosticScope? == some .all)
   require "sync diagnostics in result" (sync.diagnosticsInResult? == some true)
+  require "sync include warnings" (sync.includeWarnings? == some true)
+  let syncRefreshInput : Beam.Mcp.SyncInput := {
+    syncInput with refresh? := some true
+  }
+  let syncRefreshReq ← expectOk "sync with refresh=true tool request" <|
+    Beam.Mcp.leanOperationToBrokerRequest .sync workspaceId (inWorkspace <| toJson syncRefreshInput)
+  let syncRefresh ← expectRequestPayload "sync with refresh=true tool request" syncRefreshReq fun
+    | .refreshFile request => some request
+    | _ => none
+  require "sync refresh=true dispatches refreshFile" (syncRefreshReq.op == .refreshFile)
+  require "sync refresh=true keeps includeWarnings" (syncRefresh.includeWarnings? == some true)
   let refreshReq ← expectOk "refresh tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .refresh workspaceId (inWorkspace <| toJson syncInput)
   let refresh ← expectRequestPayload "refresh tool request" refreshReq fun
@@ -519,6 +596,34 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | _ => none
   require "save op" (saveReq.op == .saveOlean)
   require "save diagnostic scope" (save.diagnosticScope? == some .all)
+  let saveCloseInput : Beam.Mcp.SaveInput := { saveInput with close? := some true }
+  let saveCloseReq ← expectOk "save with close=true tool request" <|
+    Beam.Mcp.leanOperationToBrokerRequest .save workspaceId (inWorkspace <| toJson saveCloseInput)
+  let saveClose ← expectRequestPayload "save with close=true tool request" saveCloseReq fun
+    | .close request => some request
+    | _ => none
+  require "save with close=true dispatches close" (saveCloseReq.op == .close)
+  require "save with close=true requests artifact save" (saveClose.saveArtifacts? == some true)
+  let closeSavePayload : Beam.Broker.CloseSaveResult := {
+    saved := {
+      module := "Demo"
+      sourceHash := "hash"
+      olean := ".lake/build/lib/Demo.olean"
+      ilean := ".lake/build/lib/Demo.ilean"
+      c := ".lake/build/ir/Demo.c"
+      trace := ".lake/build/lib/Demo.trace"
+      sync := {
+        path := "Demo.lean"
+        version := 7
+        diagnostics := { counts := {} }
+        readiness := { saveReady := true, reason := "ok" }
+      }
+    }
+  }
+  let normalizedSaveClose ← expectToolOk "normalize save close=true via request operation" <|
+    Beam.Mcp.normalizeBrokerResponseForRequest saveCloseReq (.leanOperation .save)
+      (Beam.Broker.Response.success (toJson closeSavePayload))
+  requireJsonBool "save close=true result preserves closed" "closed" true normalizedSaveClose
   let closeSaveReq ← expectOk "close-save tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .closeSave workspaceId
       (inWorkspace <| toJson saveInput)
@@ -531,12 +636,14 @@ private def checkBrokerRequestAdapters : IO Unit := do
   let syncJson := toJson syncInput
   requireJsonString "sync input json" "diagnostic_scope" "all" syncJson
   requireJsonBool "sync input json" "diagnostics_in_result" true syncJson
+  requireJsonBool "sync input json" "include_warnings" true syncJson
   requireFieldAbsent "sync input json" "diagnosticScope" syncJson
   requireFieldAbsent "sync input json" "diagnosticsInResult" syncJson
   requireFieldAbsent "sync input json" "root" syncJson
   let decodedSync ← expectOk "decode sync input" <| fromJson? (α := Beam.Mcp.SyncInput) syncJson
   require "decoded sync diagnostic scope" (decodedSync.diagnosticScope? == some .all)
   require "decoded sync diagnostics in result" (decodedSync.diagnosticsInResult? == some true)
+  require "decoded sync include warnings" (decodedSync.includeWarnings? == some true)
   let saveJson := toJson saveInput
   requireFieldAbsent "save input json" "diagnostics_in_result" saveJson
   let decodedSave ← expectOk "decode save input" <| fromJson? (α := Beam.Mcp.SaveInput) saveJson
@@ -555,13 +662,23 @@ private def checkPublicInputDiagnostics : IO Unit := do
   let missingVersion := Json.mkObj [
     ("path", toJson "A.lean"), ("line", toJson (0 : Nat)),
     ("character", toJson (0 : Nat)), ("text", toJson "#check Nat")]
+  let runNoVersionReq ← expectOk "run_at without version succeeds" <|
+    Beam.Lean.Operation.runAt.toBrokerRequest missingVersion
+  match runNoVersionReq.payload with
+  | .runAt r => require "run_at without version has version? = none" r.version?.isNone
+  | _ => throw <| IO.userError "expected run_at payload"
+  for badVersion in #[toJson "1", toJson (-1 : Int)] do
+    match Beam.Lean.Operation.runAt.toBrokerRequest (missingVersion.setObjVal! "version" badVersion) with
+    | .ok _ => throw <| IO.userError s!"run_at accepted invalid version {badVersion.compress}"
+    | .error err =>
+        require s!"run_at invalid version diagnostic names version: {err}"
+          (err.contains "version")
   let badHandle := Json.mkObj [
     ("path", toJson "A.lean"), ("handle", Json.mkObj [("bogus", toJson true)]),
     ("text", toJson "#check Nat")]
   let cases : Array (Beam.Lean.Operation × Json × String) := #[
     (.runAt, Json.mkObj [], "path: required value is missing (string expected)"),
     (.runAt, run.setObjVal! "path" (toJson (3 : Nat)), "path: string expected"),
-    (.runAt, missingVersion, "version: required value is missing (non-negative integer expected)"),
     (.hover, position.setObjVal! "line" (toJson "0"), "line: non-negative integer expected"),
     (.hover, position.setObjVal! "line" (toJson (-1 : Int)), "line: non-negative integer expected"),
     (.definition, position.setObjVal! "character" (toJson false), "character: non-negative integer expected"),

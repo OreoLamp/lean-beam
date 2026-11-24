@@ -909,7 +909,7 @@ def Internal.handleToolCall
       (output? := output?)
     Internal.traceMcp
       s!"tools/call broker returned id={req.id.label} tool={params.name.key} ok={brokerResp.ok}"
-    match normalizeBrokerResponse params.name brokerResp with
+    match normalizeBrokerResponseForRequest brokerReq params.name brokerResp with
     | .ok result =>
         Internal.traceMcp s!"tools/call response ready id={req.id.label} tool={params.name.key}"
         let result := Beam.Workspace.addWorkspaceDescriptor root result

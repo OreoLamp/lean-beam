@@ -147,7 +147,7 @@ private def rejectedClose (description : Beam.Runtime.Description) (root : Syste
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
     let version : Nat ← IO.ofExcept <| other.getObjValAs? Nat "version"
     let seed ← result (← call server (.runAt {
-      path := "Other.lean", version, line := 1, character := 2
+      path := "Other.lean", version? := some version, line := 1, character := 2
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
@@ -198,7 +198,7 @@ private def completionReply (description : Beam.Runtime.Description) (root gate 
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
     let version : Nat ← IO.ofExcept <| other.getObjValAs? Nat "version"
     let seed ← result (← call server (.runAt {
-      path := "Other.lean", version, line := 1, character := 2
+      path := "Other.lean", version? := some version, line := 1, character := 2
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
@@ -365,7 +365,7 @@ private def cancelledPreparation (description : Beam.Runtime.Description)
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
     let version : Nat ← IO.ofExcept <| other.getObjValAs? Nat "version"
     let seed ← result (← call server (.runAt {
-      path := "Other.lean", version, line := 1, character := 2
+      path := "Other.lean", version? := some version, line := 1, character := 2
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
@@ -607,7 +607,7 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
       require "replacement starts uncheckpointed at reused version one"
         (before.version == 1 && before.checkpointedVersion?.isNone)
       let seed ← result (← call target (.runAt {
-        path := "Main.lean", version := before.version, line := 2, character := 2
+        path := "Main.lean", version? := some before.version, line := 2, character := 2
         text := "skip", storeHandle? := some true
       }))
       let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"

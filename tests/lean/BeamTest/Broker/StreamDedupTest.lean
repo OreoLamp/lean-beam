@@ -189,7 +189,7 @@ def checkRunAtStreamsSetupDiagnostics : IO Unit := do
     let resp ← server.dispatchRequest {
       payload := .runAt {
         path := "Tracked.lean"
-        version := 1
+        version? := some 1
         line := 0
         character := 2
         text := "#check tracked"

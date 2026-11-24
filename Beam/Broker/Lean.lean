@@ -14,6 +14,7 @@ import Beam.LSP.Goals
 import Beam.LSP.ImportBasis
 import Beam.LSP.RunAt
 import Beam.LSP.Save
+import Beam.LSP.Search
 import Beam.LSP.Todo
 import Beam.Path
 
@@ -110,9 +111,12 @@ def diagnosticsBarrierMethod : String :=
   "$/beam/waitForDiagnostics"
 
 def goalsMethod (mode? : Option GoalMode := none) : String :=
-  match mode?.getD .after with
+  match mode?.getD .before with
   | .before => Beam.LSP.Goals.prevMethod
   | .after => Beam.LSP.Goals.afterMethod
+
+def searchMethod : String :=
+  Beam.LSP.Search.method
 
 def todoMethod : String :=
   Beam.LSP.Todo.method

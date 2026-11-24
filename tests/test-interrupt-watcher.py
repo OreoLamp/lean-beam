@@ -68,21 +68,11 @@ def projected_save_receipt(source_hash="saved-source"):
         "ir": "Main.ir",
         "ir_sig": "Main.ir.sig",
         "bc": "Main.bc",
+        # The public sync projection omits zero counts, empty arrays, and the default `ok` reason.
         "sync": {
             "path": "Main.lean",
             "version": 1,
-            "diagnostics": {
-                "counts": {"error": 0, "warning": 0, "information": 0,
-                           "hint": 0, "unknown": 0, "total": 0},
-                "items": [],
-            },
-            "readiness": {
-                "save_ready": True,
-                "reason": "ok",
-                "blocking_error_count": 0,
-                "blocking_diagnostics": [],
-                "blocking_messages": [],
-            },
+            "readiness": {"save_ready": True},
         },
     }
 
@@ -318,7 +308,8 @@ class OutputFailureTest(unittest.TestCase):
     def public_response(self, response):
         if response["ok"]:
             result = projected_save_receipt(self.receipt["sourceHash"])
-            if "fileProgress" in response:
+            # Finished progress is omitted from public results; only in-progress state is nested.
+            if "fileProgress" in response and not response["fileProgress"].get("done"):
                 result["document_progress"] = response["fileProgress"]
             result["workspace"] = {"root": "/tmp"}
             public = {"ok": True, "result": result}
@@ -429,7 +420,7 @@ class OutputFailureTest(unittest.TestCase):
         self.assertIn("fixture diagnostic", result.stderr)
 
     def test_success_progress_is_nested_in_projected_result(self):
-        progress = {"updates": 4, "done": True}
+        progress = {"updates": 4, "done": False}
         response = {"ok": True, "result": self.receipt, "fileProgress": progress}
         result = self.exchange("stderr-fails", response)
         self.assertEqual(result.returncode, 0, result.stderr)

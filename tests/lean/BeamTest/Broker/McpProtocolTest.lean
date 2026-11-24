@@ -338,8 +338,8 @@ private def checkToolDescriptionContracts (tools : Array Json) : IO Unit := do
   require "lean_save description should distinguish build artifacts from source"
     (saveDescription.contains "Lean/Lake build artifacts")
   let closeDescription ← requireToolDescription tools "lean_close"
-  require "lean_close description should document optional save=true"
-    (closeDescription.contains "save=true")
+  require "lean_close description should document closing a deleted source"
+    (closeDescription.contains "deleted source" && !closeDescription.contains "save=true")
 
 private def checkToolsListShape : IO Unit := do
   let result := Beam.Mcp.toolsListResult
@@ -402,7 +402,7 @@ private def checkToolsListShape : IO Unit := do
   let closeTool ← requireTool tools "lean_close"
   let closeSchema ← requireClosedInputSchema "lean_close input schema" closeTool
   let closeProperties ← requireObjVal "lean_close input schema" "properties" closeSchema
-  requireFieldPresent "lean_close input schema" "save" closeProperties
+  requireFieldAbsent "lean_close input schema" "save" closeProperties
 
   let rawExposed := tools.any fun tool =>
     (tool.getObjValAs? String "name").toOption == some Beam.LSP.RunAt.method ||
@@ -1021,7 +1021,7 @@ private def checkServerBasics : IO Unit := do
   let uncachedDropStructured ← requireToolPayload "drop uncached workspace result" uncachedDropResult
   requireFieldAbsent "drop uncached workspace omits echoed workspace" "workspace" uncachedDropStructured
   requireJsonBool "drop uncached workspace structured result" "dropped" false uncachedDropStructured
-  requireJsonBool "drop uncached workspace structured result" "invalidated_handles" false
+  requireFieldAbsent "drop uncached workspace omits invalidated_handles" "invalidated_handles"
     uncachedDropStructured
   requireJsonString "drop uncached workspace structured result" "reason" "notFound"
     uncachedDropStructured
@@ -1361,7 +1361,7 @@ private def checkDocumentAdmission : IO Unit := do
     let closeResult ← requireObjVal "unknown source close" "result" close
     let closed ← requireToolPayload "unknown source close" closeResult
     requireJsonBool "unknown source close" "closed" false closed
-    let some runtime ← state.runtime?
+    let some runtime ← Beam.Mcp.Server.Internal.serverRuntime? state
       | throw <| IO.userError "expected MCP runtime after workspace setup"
     let statsResp ← runtime.dispatchRequest Beam.Broker.Request.stats
     let statsPayload ← match statsResp with
@@ -1395,7 +1395,7 @@ private def checkIdempotentLifecycleTools : IO Unit := do
     requireJsonBool "lifecycle lean_sync result" "isError" false syncResult
     let canonicalRoot ← Beam.resolveExistingPath root
     let workspaceId := (Beam.Workspace.Descriptor.ofRoot canonicalRoot).cacheKey
-    let some runtime ← state.runtime?
+    let some runtime ← Beam.Mcp.Server.Internal.serverRuntime? state
       | throw <| IO.userError "expected active runtime after sync"
     require "lifecycle runtime tracks synced workspace"
       ((← runtime.workspaceRoot? workspaceId) == some canonicalRoot)
@@ -1418,7 +1418,7 @@ private def checkIdempotentLifecycleTools : IO Unit := do
     requireJsonBool "first lean_drop_workspace result" "isError" false firstDropResult
     let firstDropStructured ← requireToolPayload "first lean_drop_workspace result" firstDropResult
     requireJsonBool "first lean_drop_workspace structured result" "dropped" true firstDropStructured
-    requireJsonBool "first lean_drop_workspace structured result" "invalidated_handles" true
+    requireFieldAbsent "first lean_drop_workspace omits invalidated_handles" "invalidated_handles"
       firstDropStructured
     require "lifecycle runtime removed dropped workspace"
       ((← runtime.workspaceRoot? workspaceId).isNone)
@@ -1433,7 +1433,7 @@ private def checkIdempotentLifecycleTools : IO Unit := do
       requireToolPayload "repeated lean_drop_workspace result" repeatedDropResult
     requireJsonBool "repeated lean_drop_workspace structured result" "dropped" false
       repeatedDropStructured
-    requireJsonBool "repeated lean_drop_workspace structured result" "invalidated_handles" false
+    requireFieldAbsent "repeated lean_drop_workspace omits invalidated_handles" "invalidated_handles"
       repeatedDropStructured
     requireJsonString "repeated lean_drop_workspace structured result" "reason" "notFound"
       repeatedDropStructured
@@ -1536,20 +1536,26 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     discard <| requireObjVal "lean_sync refresh diagnostics" "counts" refreshDiagnostics
     requireFieldAbsent "lean_sync refresh omits echoed workspace" "workspace" refreshStructured
 
-    let closeSaveResp ← handleRpcRequestWithNotifications state opts notifications "lean close save" 42
+    let saveResp ← handleRpcRequestWithNotifications state opts notifications "lean save" 42
+      "tools/call" <| some <| toolCallParams "lean_save" <|
+        withWorkspace root <| Json.mkObj [
+          ("path", toJson "SaveSmoke/B.lean")
+        ]
+    let saveResult ← requireObjVal "lean_save response" "result" saveResp
+    requireJsonBool "lean_save result" "isError" false saveResult
+    let saved ← requireToolPayload "lean_save result" saveResult
+    discard <| IO.ofExcept <| saved.getObjValAs? Nat "version"
+    discard <| requireObjVal "lean_save result" "sync" saved
+    requireFieldAbsent "lean_save omits echoed workspace" "workspace" saved
+    let closeResp ← handleRpcRequestWithNotifications state opts notifications "lean close" 43
       "tools/call" <| some <| toolCallParams "lean_close" <|
         withWorkspace root <| Json.mkObj [
-          ("path", toJson "SaveSmoke/B.lean"),
-          ("save", toJson true)
+          ("path", toJson "SaveSmoke/B.lean")
         ]
-    let closeSaveResult ← requireObjVal "lean_close save response" "result" closeSaveResp
-    requireJsonBool "lean_close save result" "isError" false closeSaveResult
-    let closeSaveStructured ← requireToolPayload "lean_close save result" closeSaveResult
-    requireJsonBool "lean_close save structured result" "closed" true closeSaveStructured
-    let saved ← requireObjVal "lean_close save structured result" "saved" closeSaveStructured
-    discard <| IO.ofExcept <| saved.getObjValAs? Nat "version"
-    discard <| requireObjVal "lean_close save saved result" "sync" saved
-    requireFieldAbsent "lean_close save omits echoed workspace" "workspace" closeSaveStructured
+    let closeResult ← requireObjVal "lean_close response" "result" closeResp
+    requireJsonBool "lean_close result" "isError" false closeResult
+    let closeStructured ← requireToolPayload "lean_close result" closeResult
+    requireJsonBool "lean_close structured result" "closed" true closeStructured
 
     notificationsRef.set #[]
     IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := \"broken\"\n"

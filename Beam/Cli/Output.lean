@@ -109,7 +109,7 @@ def prepareOperationResponse
     (operation : Beam.Output.Operation) (resp : Response)
     (clientRequestId? : Option String := none)
     (workspaceRoot? : Option System.FilePath := none) : Except Beam.Output.OutputError PreparedResponse := do
-  let result ← Beam.Output.projectResponse operation resp
+  let result ← Beam.Output.projectResponse operation resp workspaceRoot?
   let result := match workspaceRoot? with
     | some root => Beam.Workspace.addWorkspaceDescriptor root result
     | none => result

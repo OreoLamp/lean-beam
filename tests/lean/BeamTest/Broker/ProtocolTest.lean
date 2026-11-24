@@ -10,6 +10,7 @@ import Beam.Broker.Protocol
 import Beam.Broker.Readiness
 import Beam.Broker.Server
 import Beam.Cli.LeanOperation
+import Beam.Lean.Operation
 import Beam.Daemon.Startup
 import Beam.JsonPretty
 import BeamTest.Broker.ClientUtil
@@ -892,7 +893,7 @@ private def checkRequestBoundary : IO Unit := do
   ]
 
 private def checkRunAtProfileInput : IO Unit := do
-  for op in #[Beam.Lean.Operation.runAt, .runAtHandle, .runWith, .runWithLinear] do
+  for op in #[Beam.Lean.Operation.runAt] do
     let schema := op.inputSchema
     let properties ← requireObjVal s!"{op.key} input schema" "properties" schema
     let profileSchema ← requireObjVal s!"{op.key} profile property" "profile" properties
@@ -934,34 +935,6 @@ private def checkRunAtProfileInput : IO Unit := do
   | .error _ => pure ()
   | .ok request =>
       throw <| IO.userError s!"runAt should reject undeclared input fields: {(toJson request).compress}"
-
-  let runWithInput := Json.mkObj [
-    ("path", toJson ("Demo.lean" : String)),
-    ("handle", toJson sampleHandle),
-    ("text", toJson ("exact trivial" : String))
-  ]
-  let defaultRunWith ← expectOk "runWith input without profiling" <|
-    Beam.Lean.Operation.runWith.toBrokerRequest runWithInput
-  match defaultRunWith.payload with
-  | .runWith request =>
-      require "runWith input should default profile to absent" request.profile?.isNone
-      requireFieldAbsent "runWith request should omit absent profile" "profile" (toJson defaultRunWith)
-  | _ => throw <| IO.userError "runWith input decoded to a different broker operation"
-
-  let profiledRunWith ← expectOk "runWith input with profiling" <|
-    Beam.Lean.Operation.runWithLinear.toBrokerRequest
-      (runWithInput.setObjVal! "profile" (toJson true))
-  match profiledRunWith.payload with
-  | .runWith request =>
-      require "linear runWith profile should reach the broker request" (request.profile? == some true)
-      require "linear runWith should retain linear consumption" (request.linear? == some true)
-  | _ => throw <| IO.userError "profiled runWith input decoded to a different broker operation"
-
-  match Beam.Lean.Operation.runWith.toBrokerRequest
-      (runWithInput.setObjVal! "profile" (toJson "true")) with
-  | .error _ => pure ()
-  | .ok request =>
-      throw <| IO.userError s!"runWith should reject a non-boolean profile: {(toJson request).compress}"
 
   let rawRunAt := Json.mkObj [
     ("op", toJson ("run_at" : String)),

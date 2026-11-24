@@ -93,6 +93,8 @@ structure TodoItem where
 
 /-- Typed success payload for `$/lean/todo`. -/
 structure TodoResult where
+  /-- The document these items belong to, spelled as Lean's code-action edits spell it. -/
+  uri : Lean.Lsp.DocumentUri
   version : Nat
   /-- The requested range, or the whole document. -/
   range : Lean.Lsp.Range
@@ -986,6 +988,6 @@ def handleTodo (p : TodoParams) : RequestM (RequestTask TodoResult) := do
         let entries ← todoEntries doc p range snaps.toArray resolvedActions
         let itemsTask ← keepSelectableRunAtPositions entries.toList #[]
         RequestM.bindRequestTaskCostly itemsTask fun items =>
-          return .pure { version := doc.meta.version, range, items }
+          return .pure { uri := doc.meta.uri, version := doc.meta.version, range, items }
 
 end Beam.LSP.Todo

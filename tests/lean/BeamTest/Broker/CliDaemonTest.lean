@@ -946,122 +946,99 @@ private def checkProfileArgumentParsing : IO Unit := do
 private def checkLeanOperationRequests : IO Unit := do
   let path := "Demo.lean"
 
-  let runAtInput : Beam.Lean.RunAtInput := {
-    path
-    version? := some 12
-    line := 4
-    character := 2
-    text := "exact h"
+  -- The CLI builds typed broker requests directly; MCP input adapters are not shared with it.
+  let runAtRequest (storeHandle? profile? : Option Bool) : Beam.Broker.Request := {
+    payload := .runAt {
+      path
+      version? := some 12
+      line := 4
+      character := 2
+      text := "exact h"
+      storeHandle?
+      profile?
+    }
   }
-  requireRequestJson "runAt request should share the Lean operation adapter"
+  requireRequestJson "runAt request carries an explicit version"
     (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h")
-    runAtInput.toBrokerRequest
+    (runAtRequest none none)
   requireFieldAbsent "runAt should omit profiling by default" "profile"
     (toJson <| Beam.Cli.leanRunAtRequest path 12 4 2 "exact h")
-  let profiledRunAtInput := { runAtInput with profile? := some true }
   requireRequestJson "runAt profile selector should reach the broker request"
     (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (profile := true))
-    profiledRunAtInput.toBrokerRequest
-  requireRequestJson "runAt handle request should share the Lean operation adapter"
+    (runAtRequest none (some true))
+  requireRequestJson "runAt handle request should store a handle"
     (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (storeHandle := true))
-    (runAtInput.toBrokerRequest (storeHandle := true))
+    (runAtRequest (some true) none)
   requireRequestJson "runAt handle profile selector should reach the broker request"
     (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (storeHandle := true) (profile := true))
-    (profiledRunAtInput.toBrokerRequest (storeHandle := true))
+    (runAtRequest (some true) (some true))
   expectUsageContains "runAt missing text should fail at the CLI boundary"
     "usage: lean-beam" (Beam.Cli.parseTextArg "run-at Demo.lean 12 4 2" [])
 
-  let positionInput : Beam.Lean.PositionInput := {
+  let position : Beam.Broker.RequestPosition := {
     path
     version? := some 13
     line := 7
     character := 3
   }
-  requireRequestJson "hover request should share the Lean operation adapter"
+  requireRequestJson "hover request carries the position"
     (Beam.Cli.leanHoverRequest path 13 7 3)
-    positionInput.toHoverBrokerRequest
-  requireRequestJson "signature-help request should share the Lean operation adapter"
-    (Beam.Cli.leanSignatureHelpRequest path 13 7 3)
-    positionInput.toSignatureHelpBrokerRequest
-  requireRequestJson "definition request should share the Lean operation adapter"
+    { payload := .hover position }
+  require "signature-help request uses signatureHelp op"
+    ((Beam.Cli.leanSignatureHelpRequest path 13 7 3).op == .signatureHelp)
+  requireRequestJson "definition request carries the position"
     (Beam.Cli.leanDefinitionRequest path 13 7 3)
-    positionInput.toDefinitionBrokerRequest
-  let referencesInput : Beam.Lean.ReferencesInput := {
-    path
-    version? := some 13
-    line := 7
-    character := 3
-    includeDeclaration? := some false
-  }
-  requireRequestJson "references request should share the Lean operation adapter"
+    { payload := .definition position }
+  requireRequestJson "references request carries includeDeclaration and no limit"
     (Beam.Cli.leanReferencesRequest path 13 7 3 false)
-    referencesInput.toBrokerRequest
-  let documentSymbolsInput : Beam.Lean.DocumentSymbolsInput := {
-    path
-    version? := some 13
-  }
-  requireRequestJson "document-symbols request should share the Lean operation adapter"
-    (Beam.Cli.leanDocumentSymbolsRequest path 13)
-    documentSymbolsInput.toBrokerRequest
-  let workspaceSymbolsInput : Beam.Lean.WorkspaceSymbolsInput := {
-    query := "Demo"
-  }
-  requireRequestJson "workspace-symbols request should share the Lean operation adapter"
-    (Beam.Cli.leanWorkspaceSymbolsRequest "Demo")
-    workspaceSymbolsInput.toBrokerRequest
-  requireRequestJson "goals request should share the Lean operation adapter"
+    { payload := .references { toRequestPosition := position, includeDeclaration? := some false } }
+  require "document-symbols request uses documentSymbols op"
+    ((Beam.Cli.leanDocumentSymbolsRequest path 13).op == .documentSymbols)
+  require "workspace-symbols request uses workspaceSymbols op"
+    ((Beam.Cli.leanWorkspaceSymbolsRequest "Demo").op == .workspaceSymbols)
+  requireRequestJson "goals request carries an explicit mode"
     (Beam.Cli.leanGoalsRequest path 13 7 3 .before)
-    (positionInput.toGoalsBrokerRequest .before)
+    { payload := .goals { toRequestPosition := position, mode? := some .before } }
 
-  let runWithInput : Beam.Lean.RunWithInput := {
-    path
-    handle := sampleBrokerHandle
-    text := "simp"
-  }
-  requireRequestJson "runWith request should share the Lean operation adapter"
-    (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp")
-    runWithInput.toBrokerRequest
+  require "runWith request uses runWith op"
+    ((Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp").op == .runWith)
   requireFieldAbsent "runWith should omit profiling by default" "profile"
     (toJson <| Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp")
-  let profiledRunWithInput := { runWithInput with profile? := some true }
-  requireRequestJson "runWith profile selector should reach the broker request"
-    (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (profile := true))
-    profiledRunWithInput.toBrokerRequest
-  requireRequestJson "runWith linear request should share the Lean operation adapter"
-    (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (linear := true))
-    (runWithInput.toBrokerRequest (linear := true))
-  requireRequestJson "runWith linear profile selector should reach the broker request"
-    (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (linear := true) (profile := true))
-    (profiledRunWithInput.toBrokerRequest (linear := true))
+  require "runWith profile selector should reach the broker request"
+    (match (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (profile := true)).payload with
+     | .runWith req => req.profile? == some true && req.linear? == some false
+     | _ => false)
+  require "runWith linear profile selector should reach the broker request"
+    (match (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (linear := true) (profile := true)).payload with
+     | .runWith req => req.profile? == some true && req.linear? == some true
+     | _ => false)
   expectUsageContains "runWith missing text should fail at the CLI boundary"
     "usage: lean-beam" (Beam.Cli.parseTextArg "run-with Demo.lean HANDLE" [])
 
-  requireRequestJson "release request should share the Lean operation adapter"
-    (Beam.Cli.leanReleaseRequest path sampleBrokerHandle)
-    (({ path, handle := sampleBrokerHandle } : Beam.Lean.ReleaseInput).toBrokerRequest)
+  require "release request uses release op"
+    ((Beam.Cli.leanReleaseRequest path sampleBrokerHandle).op == .release)
 
-  let pathInput : Beam.Lean.PathInput := { path }
-  requireRequestJson "update request should share the Lean operation adapter"
-    (Beam.Cli.leanUpdateRequest path)
-    pathInput.toUpdateBrokerRequest
-  requireRequestJson "close request should share the Lean operation adapter"
+  require "update request uses updateFile op"
+    ((Beam.Cli.leanUpdateRequest path).op == .updateFile)
+  requireRequestJson "close request closes without saving"
     (Beam.Cli.leanCloseRequest path)
-    pathInput.toCloseBrokerRequest
+    { payload := .close { path } }
 
-  let syncInput : Beam.Lean.SyncInput := { path, diagnosticScope? := some .all }
-  let saveInput : Beam.Lean.SaveInput := { path, diagnosticScope? := some .all }
-  requireRequestJson "sync request should share the Lean operation adapter"
-    (Beam.Cli.leanSyncRequest path .all)
-    syncInput.toSyncBrokerRequest
-  requireRequestJson "refresh request should share the Lean operation adapter"
-    (Beam.Cli.leanRefreshRequest path .all)
-    syncInput.toRefreshBrokerRequest
-  requireRequestJson "save request should share the Lean operation adapter"
+  require "sync request carries diagnosticScope"
+    (match (Beam.Cli.leanSyncRequest path .all).payload with
+     | .syncFile req => req.path == path && req.diagnosticScope? == some .all
+     | _ => false)
+  require "refresh request carries diagnosticScope"
+    (match (Beam.Cli.leanRefreshRequest path .all).payload with
+     | .refreshFile req => req.path == path && req.diagnosticScope? == some .all
+     | _ => false)
+  requireRequestJson "save request carries diagnosticScope"
     (Beam.Cli.leanSaveRequest path .all)
-    saveInput.toSaveBrokerRequest
-  requireRequestJson "close-save request should share the Lean operation adapter"
-    (Beam.Cli.leanCloseSaveRequest path .all)
-    saveInput.toCloseSaveBrokerRequest
+    { payload := .saveOlean { path, diagnosticScope? := some .all } }
+  require "close-save request requests saveArtifacts"
+    (match (Beam.Cli.leanCloseSaveRequest path .all).payload with
+     | .close req => req.path == path && req.saveArtifacts? == some true && req.diagnosticScope? == some .all
+     | _ => false)
 
   let closeSave := Beam.Cli.leanCloseSaveRequest path .all
   require "close-save should use close broker op" (closeSave.op == .close)

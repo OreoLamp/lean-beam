@@ -96,9 +96,9 @@ def mcp_call(client, case, operation, path):
         "name": "lean_" + operation,
         "arguments": {"workspace": mcp_test.workspace_descriptor(case.root), "path": path},
     })["result"]
-    structured = raw.get("structuredContent")
+    assert "structuredContent" not in raw, raw
+    structured = json.loads(raw["content"][0]["text"])
     assert isinstance(structured, dict), raw
-    assert json.loads(raw["content"][0]["text"]) == structured, raw
     if raw.get("isError"):
         return {"ok": False, "error": structured}
     return {"ok": True, "result": structured}
@@ -159,9 +159,9 @@ def session(case, installation, surface):
                 "arguments": {"workspace": {"root": str(case.root)}},
             })["result"]
             assert not dropped.get("isError"), dropped
-            data = dropped["structuredContent"]
-            assert json.loads(dropped["content"][0]["text"]) == data, dropped
-            assert data["dropped"] and data["invalidated_handles"], data
+            assert "structuredContent" not in dropped, dropped
+            data = json.loads(dropped["content"][0]["text"])
+            assert data["dropped"] is True, data
         finally:
             client.close()
         assert client.proc.returncode == 0, "MCP cleanup must finish normally before Lake runs"

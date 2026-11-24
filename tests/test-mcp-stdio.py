@@ -820,14 +820,6 @@ def workspace_descriptor(root):
     return {"root": str(Path(root).resolve())}
 
 
-def result_workspace_root(structured, label):
-    workspace = structured.get("workspace")
-    require(isinstance(workspace, dict), f"{label}: missing workspace descriptor: {structured}")
-    root = workspace.get("root")
-    require(isinstance(root, str), f"{label}: workspace descriptor has no root: {structured}")
-    return Path(root)
-
-
 def workspace_cache_key(root):
     return f"local:{Path(root).resolve()}"
 
@@ -910,11 +902,10 @@ def drop_workspace(client, root, *, expected_dropped=True):
         structured.get("dropped") is expected_dropped,
         f"drop workspace returned wrong dropped={expected_dropped}: {structured}",
     )
-    if expected_dropped:
-        require(
-            structured.get("invalidated_handles") is True,
-            f"drop workspace should report handle invalidation: {structured}",
-        )
+    require(
+        "invalidated_handles" not in structured,
+        f"drop workspace should omit invalidated_handles on MCP: {structured}",
+    )
     return structured
 
 
@@ -950,28 +941,6 @@ def require_document_progress_range_end(structured, label, range_end):
     require(
         progress.get("range_end_line") == range_end,
         f"{label}: expected document_progress range_end_line={range_end}, got {progress}",
-    )
-
-
-def expect_stale_handle(client, handle, label, *, root=None):
-    arguments = {
-        "path": "PositionEmptyLine.lean",
-        "handle": handle,
-        "text": "def mcpResetAfter : Nat := mcpResetBase + 1",
-    }
-    if root is not None:
-        arguments["workspace"] = workspace_descriptor(root)
-    response = client.request(
-        "tools/call",
-        {
-            "name": "lean_run_with",
-            "arguments": arguments,
-        },
-    )
-    error = expect_tool_error_code(response, "contentModified")
-    require(
-        "stale backend session" in error.get("message", ""),
-        f"{label}: handle should be stale after reset: {error}",
     )
 
 
@@ -2851,8 +2820,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             require(drop_result.get("isError") is not True, f"cancelled cache eviction failed: {drop_result}")
             dropped = tool_payload(drop_result, "cancelled cache eviction")
             require(
-                dropped.get("dropped") is True
-                and dropped.get("invalidated_handles") is True,
+                dropped.get("dropped") is True and "invalidated_handles" not in dropped,
                 f"cancelled cache eviction did not report committed state: {drop_result}",
             )
             recreated_result = expect_result(client.read_response(recreate_id))
@@ -2884,41 +2852,6 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             )
         finally:
             client.close()
-
-
-def run_cross_process_handle_rejection(repo_root, fixture_root, timeout):
-    with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-cross-process-handle-") as tmp:
-        project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
-        first = McpClient(repo_root, project_root, timeout, label="handle-origin-process")
-        handle = None
-        try:
-            first.initialize()
-            update = first.call_tool("lean_update", {"path": "PositionEmptyLine.lean"})
-            version = update.get("version")
-            require(isinstance(version, int), f"cross-process handle update returned no version: {update}")
-            minted = first.call_tool(
-                "lean_run_at_handle",
-                {
-                    "path": "PositionEmptyLine.lean",
-                    "version": version,
-                    "line": 1,
-                    "character": 0,
-                    "text": "def crossProcessHandleBase : Nat := 1",
-                },
-            )
-            require_success("cross-process handle mint", minted)
-            handle = minted.get("next_handle")
-            require(isinstance(handle, dict), f"cross-process handle mint returned no handle: {minted}")
-        finally:
-            first.close()
-
-        second = McpClient(repo_root, project_root, timeout, label="handle-restart-process")
-        try:
-            second.initialize()
-            expect_stale_handle(second, handle, "fresh MCP process")
-        finally:
-            second.close()
 
 
 def initialize_params(capabilities=None, protocol_version=MCP_LEGACY_PROTOCOL_VERSION):
@@ -3506,8 +3439,8 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                     client.send_request(
                         "tools/call",
                         with_modern_metadata({
-                            "name": "lean_close",
-                            "arguments": {"path": "SaveSmoke/B.lean", "save": True},
+                            "name": "lean_save",
+                            "arguments": {"path": "SaveSmoke/B.lean"},
                         }),
                         request_id=save_id,
                     )
@@ -3601,9 +3534,8 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                 if live_drop:
                     saved = expect_result(client.read_response(save_id))
                     require(saved.get("isError") is not True, saved)
-                    closed = tool_payload(saved, "blocked-output close-save")
-                    require(closed.get("closed") is True, closed)
-                    require(closed.get("saved", {}).get("module") == "SaveSmoke.B", closed)
+                    saved_payload = tool_payload(saved, "blocked-output save")
+                    require(saved_payload.get("module") == "SaveSmoke.B", saved_payload)
                     dropped = expect_result(client.read_response(drop_id))
                     require(tool_payload(dropped, "blocked-output drop").get("dropped") is True, dropped)
                     reopened = expect_result(client.read_response(reopened_id))

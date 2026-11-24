@@ -241,6 +241,22 @@ def checkTodoCodeActions : ScenarioM Unit := do
   if action.data?.isNone then
     throw <| IO.userError s!"todo code action fixture: expected resolve data, got {(toJson action).compress}"
 
+  -- Verify lazy code actions (eager.edit? = none, lazy? = some ...) are resolved in-band by $/lean/todo.
+  let lazyReq ← sendTodo doc {
+    startLine := 42
+    startCharacter := 32
+    endLine := 42
+    endCharacter := 33
+    kinds? := some #[.codeAction]
+  }
+  let lazyTodos : Beam.LSP.Todo.TodoResult ← awaitResponseAs lazyReq
+  let lazyItem ← requireTodoKindWithMessage "todo lazy code action fixture"
+    .codeAction "Replace fixture hole lazily with 42" lazyTodos
+  let some lazyAction := lazyItem.codeAction?
+    | throw <| IO.userError s!"todo lazy code action fixture: expected codeAction payload, got {(toJson lazyItem).compress}"
+  if lazyAction.edit?.isNone then
+    throw <| IO.userError s!"todo lazy code action fixture: expected in-band resolved edit, got {(toJson lazyAction).compress}"
+
   closeDoc doc
 
 def checkComplexTodoFalsePositives (doc : DocHandle) : ScenarioM Unit := do

@@ -463,13 +463,11 @@ private def runConcurrentSmoke
       s!"expected concurrent sync_file fileProgress.done = true, got {(toJson concurrentSyncTop).compress}"
 
 private def referenceLines (label : String) (result : Json) : IO (Array Nat) := do
-  let .arr locations := result
-    | throw <| IO.userError s!"{label}: expected a location array, got {result.compress}"
-  locations.mapM fun location =>
-    IO.ofExcept <| do
-      let range ← location.getObjVal? "range"
-      let start ← range.getObjVal? "start"
-      start.getObjValAs? Nat "line"
+  let references : Beam.Broker.ReferencesResult ←
+    match fromJson? result with
+    | .ok references => pure references
+    | .error err => throw <| IO.userError s!"{label}: expected a references result ({err}), got {result.compress}"
+  pure <| references.locations.map (·.range.start.line)
 
 /-- Lean's watchdog answers references from an index that the file worker finalizes after
 reporting the file done. A query right after `update` must still see that version's references. -/

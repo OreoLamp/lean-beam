@@ -65,7 +65,7 @@ def ServerState.create : IO ServerState := do
 def ServerState.protocolState (state : ServerState) : IO ProtocolState :=
   state.protocol.atomically get
 
-def ServerState.runtime? (state : ServerState) : IO (Option Beam.Broker.ServerRuntime) :=
+def Internal.serverRuntime? (state : ServerState) : IO (Option Beam.Broker.ServerRuntime) :=
   state.runtime.atomically do return (← get).owned?.map (·.broker)
 
 /-- Permanently close admission, detach the runtime, and share its exact cleanup outcome. -/
@@ -596,10 +596,9 @@ private def resolveWorkspaceForDrop
 private def handleDropWorkspace
     (state : ServerState)
     (workspace : ResolvedWorkspace) : IO (Except RpcError Json) := do
-  let resultJson (dropped invalidatedHandles : Bool) (reason? : Option String := none) : Json :=
+  let resultJson (dropped : Bool) (reason? : Option String := none) : Json :=
     Json.mkObj <| [
-      ("dropped", toJson dropped),
-      ("invalidated_handles", toJson invalidatedHandles)
+      ("dropped", toJson dropped)
     ] ++ match reason? with
       | some reason => [("reason", toJson reason)]
       | none => []
@@ -614,13 +613,13 @@ private def handleDropWorkspace
     | .error error => return .error error
     | .ok runtime? => pure runtime?
   let some (broker, serial?) := runtime?
-    | return .ok <| callToolResult <| resultJson false false (some "notFound")
+    | return .ok <| callToolResult <| resultJson false (some "notFound")
   try
     -- Detached-session cleanup can block. It must not retain the lock needed to close admission
     -- and detach the runtime, including teardown of every other workspace after EOF.
     match ← broker.dropWorkspace workspace.workspaceId with
     | .ok dropped =>
-        pure <| .ok <| callToolResult <| resultJson dropped.dropped dropped.invalidatedHandles dropped.reason?
+        pure <| .ok <| callToolResult <| resultJson dropped.dropped dropped.reason?
     | .error failure =>
         pure <| .ok <| callToolErrorResult <| OutputError.fromControlFailure failure
   finally
@@ -652,7 +651,7 @@ def Internal.serverVersionText (opts : Options) : IO String := do
 private def handleBeamVersion
     (state : ServerState)
     (opts : Options) : IO Json := do
-  let identity ← serverIdentity opts none (some (← state.runtime?).isSome)
+  let identity ← serverIdentity opts none (some (← Internal.serverRuntime? state).isSome)
   pure <| callToolResult identity.asJson
 
 private def brokerRequestForTool
@@ -756,7 +755,7 @@ def Internal.handleToolCall
       (output? := output?)
     Internal.traceMcp
       s!"tools/call broker returned id={req.id.label} tool={params.name.key} ok={brokerResp.ok}"
-    match normalizeBrokerResponseForRequest brokerReq params.name brokerResp (some root) with
+    match normalizeBrokerResponseForRequest brokerReq brokerResp (some root) with
     | .ok result =>
         Internal.traceMcp s!"tools/call response ready id={req.id.label} tool={params.name.key}"
         pure <| .ok <| callToolResult result

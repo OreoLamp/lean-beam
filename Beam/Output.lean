@@ -88,11 +88,17 @@ private def runAtMessageJson (message : Beam.LSP.RunAt.Message) : Json := Json.m
   ("text", toJson message.text)
 ]
 
+private def indentContinuationLines (s : String) (indent : String := "  ") : String :=
+  match s.splitOn "\n" with
+  | [] => ""
+  | first :: rest => String.intercalate "\n" (first :: rest.map (indent ++ ·))
+
 private def renderGoalHyp (hyp : Beam.LSP.Lib.GoalHyp) : String :=
   let lhs := String.intercalate " " hyp.names.toList
-  let base := if lhs.isEmpty then hyp.type else s!"{lhs} : {hyp.type}"
+  let ty := indentContinuationLines hyp.type
+  let base := if lhs.isEmpty then ty else s!"{lhs} : {ty}"
   match hyp.value? with
-  | some value => s!"{base} := {value}"
+  | some value => s!"{base} := {indentContinuationLines value}"
   | none => base
 
 private def renderGoal (goal : Beam.LSP.Lib.Goal) : String :=
@@ -225,10 +231,12 @@ private def blockingDiagnosticJson (diagnostic : Beam.Broker.SyncBlockingDiagnos
     ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
     ("message", toJson diagnostic.message)
   ] ++
+  (if diagnostic.saveBlocking then [("save_blocking", toJson true)] else []) ++
   (if diagnostic.completionBlocking then [("completion_blocking", toJson true)] else [])
 
 private def blockingMessageJson (message : Beam.Broker.SyncBlockingCommandMessage) : Json := Json.mkObj <|
   [("message", toJson message.message)] ++
+  (if message.saveBlocking then [("save_blocking", toJson true)] else []) ++
   (if message.completionBlocking then [("completion_blocking", toJson true)] else [])
 
 private def nonZeroCountField (name : String) (count : Nat) : List (String × Json) :=
@@ -701,33 +709,95 @@ def OutputError.fromControlFailure (failure : Beam.Broker.ResponseFailure) : Out
     documentProgress? := failure.fileProgress?
   }
 
-private def textEditJson (edit : Lean.Lsp.TextEdit) : Json := Json.mkObj [
-  ("range", toJson edit.range),
-  ("new_text", toJson edit.newText)
-]
+private def normalizeLspUri (workspaceRoot? : Option System.FilePath) (uri : String) : String :=
+  match System.Uri.fileUriToPath? uri with
+  | some path =>
+      match workspaceRoot? with
+      | some root => Beam.pathRelativeToRootOrSelf root path
+      | none => path.toString
+  | none => uri
 
-private def workspaceEditTextEdits (edit : Lean.Lsp.WorkspaceEdit) : Array Lean.Lsp.TextEdit := Id.run do
-  let mut edits : Array Lean.Lsp.TextEdit := #[]
+/-- Whether two LSP URIs name the same file, tolerating spelling differences such as escaping. -/
+private def sameDocumentUri (a b : Lean.Lsp.DocumentUri) : Bool :=
+  a == b ||
+    match System.Uri.fileUriToPath? a, System.Uri.fileUriToPath? b with
+    | some pa, some pb => pa.normalize == pb.normalize
+    | _, _ => false
+
+private def textEditJson (path? : Option String) (edit : Lean.Lsp.TextEdit) : Json := Json.mkObj <|
+  (match path? with
+  | some path => [("path", toJson path)]
+  | none => []) ++
+  [
+    ("range", toJson edit.range),
+    ("new_text", toJson edit.newText)
+  ]
+
+private def resourceOpJson
+    (workspaceRoot? : Option System.FilePath)
+    (kind : String)
+    (paths : List (String × Lean.Lsp.DocumentUri))
+    (options? : Option Json) : Json := Json.mkObj <|
+  [("kind", toJson kind)] ++
+  paths.map (fun (field, uri) => (field, toJson (normalizeLspUri workspaceRoot? uri))) ++
+  options?.toList.map (("options", ·))
+
+/--
+Flatten a code action's workspace edit into text edits and file operations. An edit names its `path`
+only when it targets a file other than `documentUri`, the document the todo result belongs to.
+-/
+private def workspaceEditEditsAndOps
+    (workspaceRoot? : Option System.FilePath)
+    (documentUri : Lean.Lsp.DocumentUri)
+    (edit : Lean.Lsp.WorkspaceEdit) : Array Json × Array Json := Id.run do
+  let editJson (uri : Lean.Lsp.DocumentUri) (item : Lean.Lsp.TextEdit) : Json :=
+    let path? := if sameDocumentUri uri documentUri then none else some (normalizeLspUri workspaceRoot? uri)
+    textEditJson path? item
+  let mut edits : Array Json := #[]
+  let mut resourceOps : Array Json := #[]
   if let some changes := edit.changes? then
-    for (_, batch) in changes.toList do
+    for (uri, batch) in changes.toList do
       let batch : Array Lean.Lsp.TextEdit := batch
-      edits := edits ++ batch
+      for item in batch do
+        edits := edits.push (editJson uri item)
   if let some docChanges := edit.documentChanges? then
     for change in docChanges do
       match change with
       | .edit docEdit =>
           let batch : Array Lean.Lsp.TextEdit := docEdit.edits
-          edits := edits ++ batch
-      | _ => pure ()
-  return edits
+          for item in batch do
+            edits := edits.push (editJson docEdit.textDocument.uri item)
+      | .create op =>
+          resourceOps := resourceOps.push <|
+            resourceOpJson workspaceRoot? "create" [("path", op.uri)] (op.options?.map toJson)
+      | .rename op =>
+          resourceOps := resourceOps.push <|
+            resourceOpJson workspaceRoot? "rename" [("old_path", op.oldUri), ("new_path", op.newUri)]
+              (op.options?.map toJson)
+      | .delete op =>
+          resourceOps := resourceOps.push <|
+            resourceOpJson workspaceRoot? "delete" [("path", op.uri)] (op.options?.map toJson)
+  return (edits, resourceOps)
 
-private def compactCodeActionJson (action : Lean.Lsp.CodeAction) : Json :=
-  let edits := (action.edit?.map workspaceEditTextEdits).getD #[]
+private def compactCodeActionJson
+    (workspaceRoot? : Option System.FilePath)
+    (documentUri : Lean.Lsp.DocumentUri)
+    (action : Lean.Lsp.CodeAction) : Json :=
+  let (edits, resourceOps) :=
+    match action.edit? with
+    | some edit => workspaceEditEditsAndOps workspaceRoot? documentUri edit
+    | none => (#[], #[])
+  let unresolved := action.edit?.isNone && action.data?.isSome
   Json.mkObj <|
     [("title", toJson action.title)] ++
-    (if edits.isEmpty then [] else [("edits", Json.arr <| edits.map textEditJson)])
+    (if unresolved then [("resolved", toJson false)] else []) ++
+    (if edits.isEmpty then [] else [("edits", Json.arr edits)]) ++
+    (if resourceOps.isEmpty then [] else [("resource_ops", Json.arr resourceOps)])
 
-private def todoItemJson (item : Beam.LSP.Todo.TodoItem) : Json := Json.mkObj <|
+private def todoItemJson
+    (workspaceRoot? : Option System.FilePath)
+    (documentUri : Lean.Lsp.DocumentUri)
+    (item : Beam.LSP.Todo.TodoItem) : Json := Json.mkObj <|
   [
     ("kind", toJson item.kind),
     ("range", toJson item.range)
@@ -742,16 +812,18 @@ private def todoItemJson (item : Beam.LSP.Todo.TodoItem) : Json := Json.mkObj <|
   | some severity => [("severity", toJson <| diagnosticSeverityName (some severity))]
   | none => []) ++
   (match item.codeAction? with
-  | some codeAction => [("code_action", compactCodeActionJson codeAction)]
+  | some codeAction => [("code_action", compactCodeActionJson workspaceRoot? documentUri codeAction)]
   | none => []) ++
   (match item.proofState? with
   | some proofState => [("proof_state", proofStateJson proofState)]
   | none => [])
 
-private def todoResultJson (result : Beam.LSP.Todo.TodoResult) : Json := Json.mkObj [
+private def todoResultJson
+    (workspaceRoot? : Option System.FilePath)
+    (result : Beam.LSP.Todo.TodoResult) : Json := Json.mkObj [
   ("version", toJson result.version),
   ("range", toJson result.range),
-  ("items", Json.arr <| result.items.map todoItemJson)
+  ("items", Json.arr <| result.items.map (todoItemJson workspaceRoot? result.uri))
 ]
 
 private def searchHitJson (hit : Beam.LSP.Search.SearchHit) : Json := Json.mkObj <|
@@ -963,56 +1035,50 @@ private def decodeResult [FromJson α] (op : String) (json : Json) (present : α
   | .ok result => pure <| present result
   | .error error => throw <| OutputError.invalidResult s!"{op} result is invalid: {error}"
 
-private def normalizeLspUri (workspaceRoot? : Option System.FilePath) (uri : String) : String :=
-  match System.Uri.fileUriToPath? uri with
-  | some path =>
-      match workspaceRoot? with
-      | some root => Beam.pathRelativeToRootOrSelf root path
-      | none => path.toString
-  | none => uri
+private def locationJson
+    (workspaceRoot? : Option System.FilePath)
+    (uri : Lean.Lsp.DocumentUri)
+    (range : Lean.Lsp.Range) : Json :=
+  Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", toJson range)]
 
-private def normalizeLocationJson (workspaceRoot? : Option System.FilePath) (loc : Json) : Json :=
-  match loc.getObjValAs? String "uri", loc.getObjVal? "range" with
-  | .ok uri, .ok range =>
-      Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", range)]
-  | _, _ =>
-      match loc.getObjValAs? String "targetUri", loc.getObjVal? "targetSelectionRange" with
-      | .ok uri, .ok range =>
-          Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", range)]
-      | _, _ =>
-          match loc.getObjValAs? String "targetUri", loc.getObjVal? "targetRange" with
-          | .ok uri, .ok range =>
-              Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", range)]
-          | _, _ => loc
+/-- The LSP definition result forms: `null`, one `Location`, `Location[]`, or `LocationLink[]`. -/
+private def decodeDefinitionTargets (json : Json) :
+    Except String (Array (Lean.Lsp.DocumentUri × Lean.Lsp.Range)) := do
+  if json.isNull then
+    return #[]
+  if let .ok (location : Lean.Lsp.Location) := fromJson? json then
+    return #[(location.uri, location.range)]
+  if let .ok (locations : Array Lean.Lsp.Location) := fromJson? json then
+    return locations.map fun location => (location.uri, location.range)
+  match fromJson? (α := Array Lean.Lsp.LocationLink) json with
+  | .ok links => return links.map fun link => (link.targetUri, link.targetSelectionRange)
+  | .error error => throw s!"expected null, Location, Location[], or LocationLink[]: {error}"
 
-private def normalizeLocationsResult (workspaceRoot? : Option System.FilePath) (json : Json) : Json :=
-  match json with
-  | .null => Json.mkObj [("locations", Json.arr #[])]
-  | .arr locs => Json.mkObj [("locations", Json.arr <| locs.map (normalizeLocationJson workspaceRoot?))]
-  | .obj _ => Json.mkObj [("locations", Json.arr #[normalizeLocationJson workspaceRoot? json])]
-  | other => other
+private def definitionResultJson
+    (workspaceRoot? : Option System.FilePath)
+    (json : Json) : Except OutputError Json :=
+  match decodeDefinitionTargets json with
+  | .ok targets =>
+      pure <| Json.mkObj [
+        ("locations", Json.arr <| targets.map fun (uri, range) => locationJson workspaceRoot? uri range)
+      ]
+  | .error error => throw <| OutputError.invalidResult s!"definition result is invalid: {error}"
 
-private def normalizeHoverResult (json : Json) : Json :=
-  match json with
-  | .null => Json.mkObj []
-  | .obj _ =>
-      let contentsJson :=
-        match json.getObjVal? "contents" with
-        | .ok (.obj c) =>
-            match c.get? "value" with
-            | some v => v
-            | none => .obj c
-        | .ok v => v
-        | .error _ => Json.null
-      let rangeFields :=
-        match json.getObjVal? "range" with
-        | .ok range => [("range", range)]
-        | .error _ => []
-      if contentsJson == Json.null then
-        Json.mkObj rangeFields
-      else
-        Json.mkObj <| [("contents", contentsJson)] ++ rangeFields
-  | other => other
+private def referencesResultJson
+    (workspaceRoot? : Option System.FilePath)
+    (result : Beam.Broker.ReferencesResult) : Json := Json.mkObj <|
+  [("locations", Json.arr <| result.locations.map fun location =>
+    locationJson workspaceRoot? location.uri location.range)] ++
+  (if result.truncated then [("total", toJson result.total), ("truncated", toJson true)] else [])
+
+/-- Lean answers hover with `null` or one `Hover` whose contents are Markdown. -/
+private def hoverResultJson (hover? : Option Lean.Lsp.Hover) : Json :=
+  match hover? with
+  | none => Json.mkObj [("contents", Json.null)]
+  | some hover =>
+      Json.mkObj <|
+        [("contents", toJson hover.contents.value)] ++
+        hover.range?.toList.map (("range", toJson ·))
 
 /-- Project one broker result into the shared CLI and MCP field names. -/
 def projectResult
@@ -1032,7 +1098,7 @@ def projectResult
     | .runAt | .runWith =>
         decodeResult "runAt" json runAtResultJson
     | .todo =>
-        decodeResult "todo" json todoResultJson
+        decodeResult "todo" json (todoResultJson workspaceRoot?)
     | .search =>
         decodeResult "search" json searchResultJson
     | .codeActionResolve =>
@@ -1046,9 +1112,11 @@ def projectResult
     | .goals =>
         decodeResult "goals" json proofStateJson
     | .hover =>
-        pure <| normalizeHoverResult json
-    | .definition | .references =>
-        pure <| normalizeLocationsResult workspaceRoot? json
+        decodeResult "hover" json hoverResultJson
+    | .definition =>
+        definitionResultJson workspaceRoot? json
+    | .references =>
+        decodeResult "references" json (referencesResultJson workspaceRoot?)
     | .stats | .openDocs => throw <| OutputError.invalidResult "result operation requires explicit workspace scope"
     | .ensure | .cancel | .updateFile | .close | .signatureHelp
     | .documentSymbols | .workspaceSymbols | .release | .initWorkspace
@@ -1087,6 +1155,7 @@ def projectResponse
                 else throw {
                   code := "invalidResult"
                   message := s!"response document version {version} disagrees with result version {existing}"
+                  data? := some <| Json.mkObj [("observed_response", toJson response)]
                   documentProgress? := progress?
                 }
             | .error _ => pure <| projected.setObjVal! "version" (toJson version)

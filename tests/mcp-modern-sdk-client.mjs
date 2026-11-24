@@ -35,11 +35,12 @@ function sdkModule(sdkRoot, name) {
 
 function structured(result, label) {
   require(result?.isError !== true, `${label} returned an MCP tool error: ${JSON.stringify(result)}`);
-  require(
-    result?.structuredContent !== null && typeof result?.structuredContent === "object",
-    `${label} omitted structuredContent: ${JSON.stringify(result)}`,
-  );
-  return result.structuredContent;
+  require(result?.structuredContent === undefined, `${label} included duplicate structuredContent: ${JSON.stringify(result)}`);
+  const text = result?.content?.[0]?.text;
+  require(typeof text === "string", `${label} omitted text content: ${JSON.stringify(result)}`);
+  const parsed = JSON.parse(text);
+  require(parsed !== null && typeof parsed === "object", `${label} text content is not an object: ${JSON.stringify(result)}`);
+  return parsed;
 }
 
 const sdkRoot = resolve(option("--sdk-root"));

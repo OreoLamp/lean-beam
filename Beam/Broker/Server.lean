@@ -2032,6 +2032,12 @@ private def readRequestSyncSnapshot
   -- The scoped admission is captured before this read, and checked again before acceptance.
   readFileSyncSnapshot root document.path req.workspaceGeneration readSeq server.readSource
 
+/-- The document a synced request ran against, with the request's completed reply. -/
+private structure SyncedDocumentReply where
+  uri : DocumentUri
+  version : Nat
+  pending : PendingResult
+
 /-- Read the request's source, sync it, and run one optionally version-checked document request to completion. -/
 private def runSyncedDocumentRequest
     (server : ServerRuntime)
@@ -2041,7 +2047,7 @@ private def runSyncedDocumentRequest
     (expectedVersion? : Option Nat := none)
     (position? : Option Lsp.Position := none)
     (emitProgress? : Option (SyncFileProgress → IO Unit) := none) :
-    HandlerM (Nat × PendingResult) := do
+    HandlerM SyncedDocumentReply := do
   liftFailureIO <| ensureRequestNotCancelled req.cancelRef?
   let snapshot ← liftFailureIO <| readRequestSyncSnapshot server req
   let started ← liftFailureIO <| server.withRequestSessionState req do
@@ -2050,7 +2056,7 @@ private def runSyncedDocumentRequest
       (position? := position?)
       (emitProgress? := emitProgress?)
   let pending ← awaitSyncedDocumentRequest started
-  pure (started.document.version, pending)
+  pure { uri := started.document.uri, version := started.document.version, pending }
 
 private def pendingResponse (pending : PendingResult) (documentVersion? : Option Nat := none) : Response :=
   let resp := Response.withOptionalFileProgress (Response.success pending.result documentVersion?) pending.progress?
@@ -2681,12 +2687,12 @@ private def handlePositionLspOp
     (extraFields : List (String × Json) := [])
     (emitProgress? : Option (SyncFileProgress → IO Unit) := none) :
     HandlerM Response := do
-  let (version, pending) ← runSyncedDocumentRequest server req method
+  let reply ← runSyncedDocumentRequest server req method
     (fun uri docState => positionLspParams request uri docState.version extraFields)
     request.version?
     (position? := some { line := request.line, character := request.character })
     (emitProgress? := emitProgress?)
-  pure <| pendingResponse pending (some version)
+  pure <| pendingResponse reply.pending (some reply.version)
 
 private def handleHoverOp
     (server : ServerRuntime)
@@ -2729,17 +2735,23 @@ private def handleReferencesOp
   -- or a fresh document answers `[]` and an edited one answers from its previous text. The
   -- watchdog ignores cancellation of this wait; it ends once the version or a newer one finishes,
   -- or the worker closes.
-  let (resolvedVersion, _) ← runSyncedDocumentRequest server req waitForILeansMethod
+  let indexed ← runSyncedDocumentRequest server req waitForILeansMethod
     (fun uri docState => Json.mkObj [("uri", toJson uri), ("version", toJson docState.version)])
     request.version?
     (position? := some { line := request.line, character := request.character })
     (emitProgress? := emitProgress?)
-  let method := referencesMethod
-  handlePositionLspOp server req { request.toRequestPosition with version? := some resolvedVersion } method
-    [("context", Json.mkObj [
-      ("includeDeclaration", toJson (request.includeDeclaration?.getD true))
-    ])]
+  let reply ← runSyncedDocumentRequest server req referencesMethod
+    (fun uri docState => positionLspParams request.toRequestPosition uri docState.version [
+      ("context", Json.mkObj [
+        ("includeDeclaration", toJson (request.includeDeclaration?.getD true))
+      ])
+    ])
+    (some indexed.version)
+    (position? := some { line := request.line, character := request.character })
     (emitProgress? := emitProgress?)
+  let locations? : Option (Array Location) ← liftHandlerIO <| decodeResponseAs reply.pending.result
+  let result := ReferencesResult.ofLocations reply.uri (locations?.getD #[]) request.limit?
+  pure <| pendingResponse { reply.pending with result := toJson result } (some reply.version)
 
 private def handleDocumentSymbolsOp
     (server : ServerRuntime)
@@ -2748,13 +2760,13 @@ private def handleDocumentSymbolsOp
     (emitProgress? : Option (SyncFileProgress → IO Unit) := none) :
     HandlerM Response := do
   let method := documentSymbolsMethod
-  let (version, pending) ← runSyncedDocumentRequest server req method
+  let reply ← runSyncedDocumentRequest server req method
     (fun uri _ => Json.mkObj [
       ("textDocument", toJson ({ uri := uri : TextDocumentIdentifier }))
     ])
     request.version?
     (emitProgress? := emitProgress?)
-  pure <| pendingResponse pending (some version)
+  pure <| pendingResponse reply.pending (some reply.version)
 
 private def handleWorkspaceSymbolsOp
     (server : ServerRuntime)
@@ -2838,14 +2850,14 @@ private def handleGoalsOp
     HandlerM Response := do
   let method := goalsMethod request.mode?
   let position : Lsp.Position := { line := request.line, character := request.character }
-  let (version, pending) ← runSyncedDocumentRequest server req method
+  let reply ← runSyncedDocumentRequest server req method
     (fun uri docState => Json.mkObj [
       ("textDocument", toJson (VersionedTextDocumentIdentifier.mk uri (some docState.version))),
       ("position", toJson position)
     ])
     request.version?
     (emitProgress? := emitProgress?)
-  pure <| pendingResponse pending (some version)
+  pure <| pendingResponse reply.pending (some reply.version)
 
 private def handleTodoOp
     (server : ServerRuntime)
@@ -2854,7 +2866,7 @@ private def handleTodoOp
     (emitProgress? : Option (SyncFileProgress → IO Unit) := none) :
     HandlerM Response := do
   let method := todoMethod
-  let (_, pending) ← runSyncedDocumentRequest server req method
+  let reply ← runSyncedDocumentRequest server req method
     (fun uri docState =>
       let resolvedRange? : Option Lsp.Range := request.range?.map fun
         | .chars range => range
@@ -2872,7 +2884,7 @@ private def handleTodoOp
         | none => []))
     request.version?
     (emitProgress? := emitProgress?)
-  pure <| pendingResponse pending
+  pure <| pendingResponse reply.pending
 
 private def handleSearchOp
     (server : ServerRuntime)
@@ -2881,7 +2893,7 @@ private def handleSearchOp
     (emitProgress? : Option (SyncFileProgress → IO Unit) := none) :
     HandlerM Response := do
   let method := searchMethod
-  let (version, pending) ← runSyncedDocumentRequest server req method
+  let reply ← runSyncedDocumentRequest server req method
     (fun uri docState =>
       toJson ({
         textDocument := ⟨uri, some docState.version⟩
@@ -2893,7 +2905,7 @@ private def handleSearchOp
       }))
     request.version?
     (emitProgress? := emitProgress?)
-  pure <| pendingResponse pending (some version)
+  pure <| pendingResponse reply.pending (some reply.version)
 
 private def handleRunWithOp
     (server : ServerRuntime)

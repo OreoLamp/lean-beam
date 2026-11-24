@@ -34,22 +34,8 @@ inductive ToolName where
 private def leanOperationToolKey (operation : Beam.Lean.Operation) : String :=
   "lean_" ++ operation.key
 
-/-- Curated Lean operations exposed over MCP (10 Lean tools + `beam_version` + `lean_drop_workspace`). -/
-def mcpLeanOperations : Array Beam.Lean.Operation := #[
-  .sync,
-  .runAt,
-  .goals,
-  .todo,
-  .search,
-  .hover,
-  .definition,
-  .references,
-  .save,
-  .close
-]
-
 def ToolName.leanOperationTools : Array ToolName :=
-  mcpLeanOperations.map ToolName.leanOperation
+  Beam.Lean.Operation.all.map ToolName.leanOperation
 
 def ToolName.all : Array ToolName :=
   #[
@@ -212,18 +198,12 @@ abbrev SearchInput := Beam.Lean.SearchInput
 abbrev PathInput := Beam.Lean.PathInput
 abbrev SyncInput := Beam.Lean.SyncInput
 abbrev SaveInput := Beam.Lean.SaveInput
-abbrev CloseInput := Beam.Lean.CloseInput
 
 /-- Project a broker response using the dispatched broker operation. -/
 def normalizeBrokerResponseForRequest
     (req : Beam.Broker.Request)
-    (tool : ToolName)
     (resp : Beam.Broker.Response)
     (workspaceRoot? : Option System.FilePath := none) : Except Beam.Output.OutputError Json :=
-  let outputOp :=
-    match tool with
-    | .leanOperation _ => Beam.Output.Operation.ofRequest req
-    | .beamVersion | .leanDropWorkspace => .opaque
-  Beam.Output.projectResponse outputOp resp workspaceRoot?
+  Beam.Output.projectResponse (.ofRequest req) resp workspaceRoot?
 
 end Beam.Mcp

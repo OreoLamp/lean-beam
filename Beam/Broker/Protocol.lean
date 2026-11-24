@@ -243,6 +243,7 @@ structure RunAtRequest extends RequestPosition where
 
 structure ReferencesRequest extends RequestPosition where
   includeDeclaration? : Option Bool := none
+  limit? : Option Nat := none
 
 structure WorkspaceSymbolsRequest where
   query : String
@@ -470,7 +471,7 @@ private def Op.requestFields (op : Op) : Array String :=
   | .hover | .signatureHelp | .definition =>
       #["path", "version", "line", "character"]
   | .references =>
-      #["path", "version", "line", "character", "includeDeclaration"]
+      #["path", "version", "line", "character", "includeDeclaration", "limit"]
   | .documentSymbols => #["path", "version"]
   | .workspaceSymbols => #["query"]
   | .codeActionResolve => #["path", "version", "codeAction"]
@@ -527,7 +528,8 @@ private def RequestPayload.jsonFields : RequestPayload → List (String × Json)
       request.jsonFields
   | .references request =>
       request.toRequestPosition.jsonFields ++
-      optionalJsonField "includeDeclaration" request.includeDeclaration?
+      optionalJsonField "includeDeclaration" request.includeDeclaration? ++
+      optionalJsonField "limit" request.limit?
   | .documentSymbols request => request.jsonFields
   | .workspaceSymbols request =>
       [("query", toJson request.query)]
@@ -670,6 +672,7 @@ instance : FromJson Request where
           pure <| .references {
             toRequestPosition := target
             includeDeclaration? := ← optionalField? (α := Bool) j "includeDeclaration"
+            limit? := ← optionalField? (α := Nat) j "limit"
           }
       | .documentSymbols => .documentSymbols <$> decodeRequestVersionedFile j
       | .workspaceSymbols =>
@@ -980,6 +983,34 @@ structure CodeActionResolveResult where
   version : Nat
   codeAction : Lsp.CodeAction
   deriving FromJson, ToJson
+
+/--
+References in a stable order: the requested document first, then by URI and range. Lean gives no
+ordering guarantee, so the order is fixed before `limit` truncates the list.
+-/
+structure ReferencesResult where
+  locations : Array Lsp.Location := #[]
+  /-- Number of references before truncation. -/
+  total : Nat := 0
+  truncated : Bool := false
+  deriving FromJson, ToJson
+
+def ReferencesResult.ofLocations
+    (documentUri : Lsp.DocumentUri)
+    (locations : Array Lsp.Location)
+    (limit? : Option Nat) : ReferencesResult :=
+  let inOtherDocument (location : Lsp.Location) : Bool := location.uri != documentUri
+  let sorted := locations.qsort fun a b =>
+    if inOtherDocument a != inOtherDocument b then !inOtherDocument a
+    else compare a b == .lt
+  let total := sorted.size
+  match limit? with
+  | some limit =>
+      if total > limit then
+        { locations := sorted.extract 0 limit, total, truncated := true }
+      else
+        { locations := sorted, total }
+  | none => { locations := sorted, total }
 
 instance : ToJson SyncFileResult where
   toJson result :=

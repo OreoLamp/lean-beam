@@ -2564,12 +2564,6 @@ private def handleSyncFileOp
     if request.diagnosticsInResult?.getD false then
       some <| streamDiagnosticsForReply started.document.session.root started.document.uri started.document.version
         (request.diagnosticScope?.getD .errors) currentDiagnostics
-    else if request.includeWarnings?.getD false then
-      let warnings := (Beam.LSP.Lib.userVisibleDiagnostics currentDiagnostics).filter fun diagnostic =>
-        !isSyncErrorDiagnostic diagnostic && !isLakeSetupFileProgressDiagnostic diagnostic
-      some <| warnings.map fun diagnostic =>
-        streamDiagnosticOfDiagnostic started.document.session.root started.document.uri
-          (some (Int.ofNat started.document.version)) diagnostic
     else
       none
   let resultPath := trackedPathLabel started.document.session.root started.document.uri
@@ -2860,14 +2854,13 @@ private def handleTodoOp
     (emitProgress? : Option (SyncFileProgress → IO Unit) := none) :
     HandlerM Response := do
   let method := todoMethod
-  let (version, pending) ← runSyncedDocumentRequest server req method
+  let (_, pending) ← runSyncedDocumentRequest server req method
     (fun uri docState =>
-      let resolvedRange? := request.range?.map fun range =>
-        if request.endToLineEnd?.getD false then
-          let endChar := (docState.positionBounds.lineLength? range.«end».line).getD range.«end».character
-          { range with «end» := { range.«end» with character := endChar } }
-        else
-          range
+      let resolvedRange? : Option Lsp.Range := request.range?.map fun
+        | .chars range => range
+        | .lines startLine endLine =>
+            let endChar := (docState.positionBounds.lineLength? endLine).getD 0
+            { start := { line := startLine, character := 0 }, «end» := { line := endLine, character := endChar } }
       Json.mkObj <|
         [ ("textDocument", toJson (VersionedTextDocumentIdentifier.mk uri (some docState.version)))
         ] ++
@@ -2879,7 +2872,7 @@ private def handleTodoOp
         | none => []))
     request.version?
     (emitProgress? := emitProgress?)
-  pure <| pendingResponse pending (some version)
+  pure <| pendingResponse pending
 
 private def handleSearchOp
     (server : ServerRuntime)

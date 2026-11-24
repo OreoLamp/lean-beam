@@ -231,7 +231,6 @@ structure RequestPosition extends RequestVersionedFile where
 structure SyncFileRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
   diagnosticsInResult? : Option Bool := none
-  includeWarnings? : Option Bool := none
 
 structure CloseRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
@@ -257,10 +256,38 @@ structure SaveOleanRequest extends RequestFile where
 structure GoalsRequest extends RequestPosition where
   mode? : Option GoalMode := none
 
+/-- Range selector for `todo`: either explicit LSP character bounds or inclusive 0-based lines. -/
+inductive TodoRange where
+  | chars (range : Lsp.Range)
+  | lines (startLine endLine : Nat)
+  deriving BEq, Repr
+
+instance : ToJson TodoRange where
+  toJson
+    | .chars range => toJson range
+    | .lines startLine endLine =>
+        Json.mkObj [
+          ("startLine", toJson startLine),
+          ("endLine", toJson endLine)
+        ]
+
+instance : FromJson TodoRange where
+  fromJson? json := do
+    let .obj fields := json
+      | throw s!"expected todo range object, got {json.compress}"
+    if fields.contains "startLine" || fields.contains "endLine" then
+      requireOnlyJsonFields "todo line range" #["startLine", "endLine"] json
+      let startLine ← json.getObjValAs? Nat "startLine"
+      let endLine ← json.getObjValAs? Nat "endLine"
+      pure <| .lines startLine endLine
+    else
+      requireOnlyJsonFields "todo character range" #["start", "end"] json
+      let range ← fromJson? (α := Lsp.Range) json
+      pure <| .chars range
+
 structure TodoRequest extends RequestVersionedFile where
   /-- The whole document when omitted. -/
-  range? : Option Lsp.Range := none
-  endToLineEnd? : Option Bool := none
+  range? : Option TodoRange := none
   kinds? : Option (Array Beam.LSP.Todo.TodoKind) := none
 
 structure SearchRequest extends RequestVersionedFile where
@@ -436,7 +463,7 @@ private def Op.requestFields (op : Op) : Array String :=
   | .cancel => #["cancelRequestId"]
   | .updateFile => #["path"]
   | .syncFile | .refreshFile =>
-      #["path", "diagnosticScope", "diagnosticsInResult", "includeWarnings"]
+      #["path", "diagnosticScope", "diagnosticsInResult"]
   | .close => #["path", "diagnosticScope", "saveArtifacts"]
   | .runAt =>
       #["path", "version", "line", "character", "text", "storeHandle", "profile"]
@@ -450,7 +477,7 @@ private def Op.requestFields (op : Op) : Array String :=
   | .saveOlean => #["path", "diagnosticScope"]
   | .goals => #["path", "version", "line", "character", "mode"]
   | .todo =>
-      #["path", "version", "range", "endToLineEnd", "kinds"]
+      #["path", "version", "range", "kinds"]
   | .search =>
       #["path", "version", "query", "modulePrefix", "kind", "limit"]
   | .runWith =>
@@ -486,8 +513,7 @@ private def RequestPayload.jsonFields : RequestPayload → List (String × Json)
   | .syncFile request | .refreshFile request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
-      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult? ++
-      optionalJsonField "includeWarnings" request.includeWarnings?
+      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult?
   | .close request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
@@ -516,7 +542,6 @@ private def RequestPayload.jsonFields : RequestPayload → List (String × Json)
   | .todo request =>
       request.toRequestVersionedFile.jsonFields ++
       optionalJsonField "range" request.range? ++
-      optionalJsonField "endToLineEnd" request.endToLineEnd? ++
       optionalJsonField "kinds" request.kinds?
   | .search request =>
       request.toRequestVersionedFile.jsonFields ++
@@ -617,7 +642,6 @@ instance : FromJson Request where
             toRequestFile := target
             diagnosticScope? := ← optionalField? (α := DiagnosticScope) j "diagnosticScope"
             diagnosticsInResult? := ← optionalField? (α := Bool) j "diagnosticsInResult"
-            includeWarnings? := ← optionalField? (α := Bool) j "includeWarnings"
           }
           pure <| if op == .syncFile then .syncFile request else .refreshFile request
       | .close => do
@@ -674,8 +698,7 @@ instance : FromJson Request where
           let target ← decodeRequestVersionedFile j
           pure <| .todo {
             toRequestVersionedFile := target
-            range? := ← optionalField? (α := Lsp.Range) j "range"
-            endToLineEnd? := ← optionalField? (α := Bool) j "endToLineEnd"
+            range? := ← optionalField? (α := TodoRange) j "range"
             kinds? := ← optionalField? (α := Array Beam.LSP.Todo.TodoKind) j "kinds"
           }
       | .search => do

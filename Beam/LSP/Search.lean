@@ -108,13 +108,26 @@ private def classifyConstant (env : Environment) (name : Name) : ConstantInfo �
   | .axiomInfo _ => .axiom
   | .ctorInfo _ | .recInfo _ | .quotInfo _ => .other
 
-private def shouldSkipConstant (env : Environment) (name : Name) : Bool :=
-  name.isInternal ||
-    name.isInternalDetail ||
-    Lean.isAuxRecursor env name ||
-    Lean.isNoConfusion env name ||
-    Lean.Meta.isMatcherCore env name ||
-    ((env.getModuleIdxFor? name).isSome && Lean.isPrivateName name)
+private def visibleDisplayName? (env : Environment) (name : Name) : Option Name :=
+  let displayName? :=
+    if Lean.isPrivateName name then
+      if (env.getModuleIdxFor? name).isSome then
+        none
+      else
+        some (Lean.privateToUserName name)
+    else
+      some name
+  match displayName? with
+  | none => none
+  | some displayName =>
+      if displayName.isInternal ||
+          displayName.isInternalDetail ||
+          Lean.isAuxRecursor env name ||
+          Lean.isNoConfusion env name ||
+          Lean.Meta.isMatcherCore env name then
+        none
+      else
+        some displayName
 
 private def moduleNameFor? (env : Environment) (name : Name) : Option String :=
   match env.getModuleIdxFor? name with
@@ -175,30 +188,30 @@ private def considerConstant
     (matchesAcc : Array Candidate)
     (name : Name)
     (cinfo : ConstantInfo) : Array Candidate :=
-  if shouldSkipConstant env name then
-    matchesAcc
-  else
-    let kind := classifyConstant env name cinfo
-    if kind?.any (· != kind) then
-      matchesAcc
-    else
-      let module? := moduleNameFor? env name
-      if !matchesModulePrefix modulePrefix? module? then
+  match visibleDisplayName? env name with
+  | none => matchesAcc
+  | some displayName =>
+      let kind := classifyConstant env name cinfo
+      if kind?.any (· != kind) then
         matchesAcc
       else
-        let nameStr := name.toString
-        let nameLower := nameStr.toLower
-        if !tokens.all (nameLower.contains ·) then
+        let module? := moduleNameFor? env name
+        if !matchesModulePrefix modulePrefix? module? then
           matchesAcc
         else
-          matchesAcc.push {
-            priority := matchPriority queryLower tokens name nameLower
-            name
-            nameStr
-            kind
-            type := cinfo.type
-            module?
-          }
+          let nameStr := displayName.toString
+          let nameLower := nameStr.toLower
+          if !tokens.all (nameLower.contains ·) then
+            matchesAcc
+          else
+            matchesAcc.push {
+              priority := matchPriority queryLower tokens displayName nameLower
+              name
+              nameStr
+              kind
+              type := cinfo.type
+              module?
+            }
 
 private def firstDocLine? (doc : String) : Option String := do
   let lines := doc.splitOn "\n"
@@ -236,11 +249,14 @@ private def searchInEnv
   checkRequestCancelled
   let queryLower := query.toLower
   let tokens := tokenizeQuery query
-  let mut candidates : Array Candidate := #[]
-  candidates := env.constants.map₁.fold (init := candidates) fun acc name cinfo =>
-    considerConstant env queryLower tokens modulePrefix? kind? acc name cinfo
-  candidates := env.constants.map₂.foldl (init := candidates) fun acc name cinfo =>
-    considerConstant env queryLower tokens modulePrefix? kind? acc name cinfo
+  let step := fun (count, acc) name cinfo => do
+    if count % 4096 == 0 then
+      checkRequestCancelled
+    pure (count + 1, considerConstant env queryLower tokens modulePrefix? kind? acc name cinfo)
+  let (count, candidates) ← env.constants.map₁.foldM (init := (0, #[])) step
+  checkRequestCancelled
+  let (_, candidates) ← env.constants.map₂.foldlM (init := (count, candidates)) step
+  checkRequestCancelled
   let sorted := candidates.qsort fun a b =>
     if a.priority != b.priority then a.priority < b.priority
     else if a.nameStr.length != b.nameStr.length then a.nameStr.length < b.nameStr.length
@@ -271,16 +287,19 @@ def handle (p : Params) : RequestM (RequestTask Result) := do
   let limit ←
     match p.limit? with
     | none => pure defaultLimit
-    | some 0 => throw <| RequestError.invalidParams "limit must be at least 1"
-    | some n => pure (Nat.min n maxLimit)
+    | some n =>
+        if n == 0 || n > maxLimit then
+          throw <| RequestError.invalidParams s!"limit must be between 1 and {maxLimit}"
+        else
+          pure n
   let doc ← RequestM.readDoc
   let barrier := doc.reporter.bindCheap (fun _ => doc.cmdSnaps.waitAll)
-  RequestM.bindTaskCheap barrier fun (snaps, _) => do
+  RequestM.bindTaskCostly barrier fun (snaps, _) => do
     checkRequestCancelled
     if let some lastSnap := snaps.getLast? then
       return RequestTask.pure (← searchInEnv lastSnap.env query modulePrefix? p.kind? limit)
     else
-      RequestM.mapTaskCheap (headerEnv doc) fun
+      RequestM.mapTaskCostly (headerEnv doc) fun
         | some env => searchInEnv env query modulePrefix? p.kind? limit
         | none => return { hits := #[], totalMatches := 0, truncated := false }
 

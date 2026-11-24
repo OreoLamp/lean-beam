@@ -95,7 +95,7 @@ def leanTodoRequest
   ({
     path
     version? := some version
-    range?
+    range? := range?.map .chars
     kinds?
   } : Beam.Lean.TodoInput).toBrokerRequest
 

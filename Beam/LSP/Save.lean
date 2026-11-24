@@ -349,7 +349,7 @@ private def commandErrorMessages (messages : Array Lean.Message) : RequestM (Arr
   let mut commandErrors : Array String := #[]
   for msg in messages do
     if msg.severity == MessageSeverity.error then
-      commandErrors := commandErrors.push (singleLineText (← msg.data.toString))
+      commandErrors := commandErrors.push (← msg.data.toString)
   pure commandErrors
 
 private def saveBlockingDiagnosticOfInteractive

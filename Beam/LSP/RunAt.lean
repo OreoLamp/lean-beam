@@ -391,10 +391,10 @@ private def collectSnapshotTaskArtifacts
   let profileStates := if profile then snapshots.map (·.traces) else #[]
   return (messages, traces, profileStates)
 
-/-- File-level style linters that do not apply to standalone `<runAt>` command probes.
-In particular, `linter.style.header` inspects `fileMap.source` from byte 0 expecting imports and
-a module docstring before the first command, so it fires on every command probe in projects that
-enable Mathlib's standard linter set. -/
+/-- Fixed built-in list of file-level Mathlib style linters that do not apply to standalone `<runAt>`
+command probes. In particular, `linter.style.header` inspects `fileMap.source` from byte 0 expecting
+imports and a module docstring before the first command, so it fires on every command probe in
+projects that enable Mathlib's standard linter set. -/
 private def suppressedCommandProbeLinterOptions : Array Name := #[
   `linter.style.header,
   `linter.style.longLine,

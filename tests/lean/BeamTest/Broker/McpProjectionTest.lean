@@ -424,7 +424,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
   let todoInput : Beam.Mcp.TodoInput := {
     path := "Demo.lean"
     version? := some 14
-    range? := some { start := { line := 1, character := 0 }, «end» := { line := 8, character := 3 } }
+    range? := some (.chars { start := { line := 1, character := 0 }, «end» := { line := 8, character := 3 } })
     kinds? := some #[.sorry, .incompleteProof]
   }
   let todoReq ← expectOk "todo tool request" <|
@@ -459,9 +459,8 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .todo request => some request
     | _ => none
   require "line-only todo omits version" lineRange.version?.isNone
-  require "line-only todo sets endToLineEnd" (lineRange.endToLineEnd? == some true)
-  require "line-only todo sets line bounds"
-    (lineRange.range? == some { start := { line := 1, character := 0 }, «end» := { line := 8, character := 0 } })
+  require "line-only todo uses TodoRange.lines"
+    (lineRange.range? == some (.lines 1 8))
   let partialRange := (toJson wholeFileInput).setObjVal! "start_line" (toJson 1)
   match Beam.Mcp.leanOperationToBrokerRequest .todo workspaceId (inWorkspace partialRange) with
   | .ok _ => throw <| IO.userError "todo accepted a partial range"
@@ -500,6 +499,10 @@ private def checkBrokerRequestAdapters : IO Unit := do
   match Beam.Mcp.leanOperationToBrokerRequest .search workspaceId
       (inWorkspace <| Json.mkObj [("path", toJson "Demo.lean"), ("query", toJson "   ")]) with
   | .ok _ => throw <| IO.userError "search accepted blank query without module_prefix"
+  | .error _ => pure ()
+  match Beam.Mcp.leanOperationToBrokerRequest .search workspaceId
+      (inWorkspace <| Json.mkObj [("path", toJson "Demo.lean"), ("query", toJson "Nat"), ("limit", toJson (51 : Nat))]) with
+  | .ok _ => throw <| IO.userError "search accepted limit > 50"
   | .error _ => pure ()
 
   let codeAction : Lean.Lsp.CodeAction := {
@@ -555,8 +558,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
   let syncInput : Beam.Mcp.SyncInput := {
     path := "Demo.lean",
     diagnosticScope? := some .all,
-    diagnosticsInResult? := some true,
-    includeWarnings? := some true
+    diagnosticsInResult? := some true
   }
   let syncReq ← expectOk "sync tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .sync workspaceId (inWorkspace <| toJson syncInput)
@@ -566,7 +568,6 @@ private def checkBrokerRequestAdapters : IO Unit := do
   require "sync op" (syncReq.op == .syncFile)
   require "sync diagnostic scope" (sync.diagnosticScope? == some .all)
   require "sync diagnostics in result" (sync.diagnosticsInResult? == some true)
-  require "sync include warnings" (sync.includeWarnings? == some true)
   let syncRefreshInput : Beam.Mcp.SyncInput := {
     syncInput with refresh? := some true
   }
@@ -576,7 +577,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .refreshFile request => some request
     | _ => none
   require "sync refresh=true dispatches refreshFile" (syncRefreshReq.op == .refreshFile)
-  require "sync refresh=true keeps includeWarnings" (syncRefresh.includeWarnings? == some true)
+  require "sync refresh=true keeps diagnosticScope" (syncRefresh.diagnosticScope? == some .all)
   let refreshReq ← expectOk "refresh tool request" <|
     Beam.Mcp.leanOperationToBrokerRequest .refresh workspaceId (inWorkspace <| toJson syncInput)
   let refresh ← expectRequestPayload "refresh tool request" refreshReq fun
@@ -636,14 +637,12 @@ private def checkBrokerRequestAdapters : IO Unit := do
   let syncJson := toJson syncInput
   requireJsonString "sync input json" "diagnostic_scope" "all" syncJson
   requireJsonBool "sync input json" "diagnostics_in_result" true syncJson
-  requireJsonBool "sync input json" "include_warnings" true syncJson
   requireFieldAbsent "sync input json" "diagnosticScope" syncJson
   requireFieldAbsent "sync input json" "diagnosticsInResult" syncJson
   requireFieldAbsent "sync input json" "root" syncJson
   let decodedSync ← expectOk "decode sync input" <| fromJson? (α := Beam.Mcp.SyncInput) syncJson
   require "decoded sync diagnostic scope" (decodedSync.diagnosticScope? == some .all)
   require "decoded sync diagnostics in result" (decodedSync.diagnosticsInResult? == some true)
-  require "decoded sync include warnings" (decodedSync.includeWarnings? == some true)
   let saveJson := toJson saveInput
   requireFieldAbsent "save input json" "diagnostics_in_result" saveJson
   let decodedSave ← expectOk "decode save input" <| fromJson? (α := Beam.Mcp.SaveInput) saveJson

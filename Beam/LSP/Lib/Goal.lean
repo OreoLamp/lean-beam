@@ -189,8 +189,8 @@ def lineSnippetAt (text : FileMap) (line : Nat) : String :=
 def noProofBasisFoundMessage (text : FileMap) (position : Lean.Lsp.Position) : String :=
   let snippet := lineSnippetAt text position.line
   if snippet.trimAscii.toString.isEmpty then
-    s!"position {position} is inside the document, but Lean has no proof goals there (line {position.line} is blank); try a position inside a tactic or proof body"
+    s!"position {position} is inside the document, but Lean has no proof goals there (0-based line {position.line} is blank); try a position inside a tactic or proof body"
   else
-    s!"position {position} is inside the document, but Lean has no proof goals there (line {position.line}: `{snippet}`); try a position inside a tactic or proof body"
+    s!"position {position} is inside the document, but Lean has no proof goals there (0-based line {position.line}: `{snippet}`); try a position inside a tactic or proof body"
 
 end Beam.LSP.Lib

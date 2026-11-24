@@ -49,6 +49,15 @@ def checkSearchLocal : ScenarioM Unit := do
   unless defRes.hits.any (fun h => h.name == "termHole" && h.kind == .def) do
     throw <| IO.userError s!"search local def: unexpected result {(toJson defRes).compress}"
 
+  changeDoc doc { line := 0, character := 0, insert := "private def localPrivateSearchHelper : Nat := 7\n" }
+  syncDoc doc
+  let privRes : Beam.LSP.Search.Result ← awaitResponseAs
+    (← sendSearch doc { query := "localPrivateSearchHelper" })
+  unless privRes.hits.any (fun h => h.name == "localPrivateSearchHelper" && h.kind == .def) do
+    throw <| IO.userError s!"search local private def: unexpected result {(toJson privRes).compress}"
+  if privRes.hits.any (fun h => h.name.contains "_private") then
+    throw <| IO.userError s!"search local private def leaked raw private name: {(toJson privRes).compress}"
+
   closeDoc doc
 
 def checkSearchFiltering : ScenarioM Unit := do
@@ -91,6 +100,7 @@ def checkSearchInvalidParams : ScenarioM Unit := do
 
   expectErrorContains (← sendSearch doc { query := "   " }) invalidParamsJson
   expectErrorContains (← sendSearch doc { query := "Nat", limit? := some 0 }) invalidParamsJson
+  expectErrorContains (← sendSearch doc { query := "Nat", limit? := some 51 }) invalidParamsJson
 
   closeDoc doc
 

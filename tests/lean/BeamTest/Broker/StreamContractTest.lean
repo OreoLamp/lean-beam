@@ -443,10 +443,10 @@ def main : IO Unit := do
       payload := .todo {
         path := BeamTest.Fixtures.TodoFixture.brokerPath
         version? := some todoVersion
-        range? := some {
+        range? := some (.chars {
           start := { line := BeamTest.Fixtures.TodoFixture.startLine, character := BeamTest.Fixtures.TodoFixture.startCharacter }
           «end» := { line := BeamTest.Fixtures.TodoFixture.endLine, character := BeamTest.Fixtures.TodoFixture.endCharacter }
-        }
+        })
         kinds? := some #[.sorry]
       }
     }

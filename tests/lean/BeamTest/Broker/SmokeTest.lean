@@ -272,10 +272,10 @@ private def runTodoThenSyncDiagnosticSummarySmoke
     payload := .todo {
       path
       version? := some version
-      range? := some {
+      range? := some (.chars {
         start := { line := 0, character := 0 }
         «end» := { line := 22, character := 0 }
-      }
+      })
       kinds? := some #[.diagnostic]
     }
   }
@@ -312,10 +312,10 @@ private def runTodoCodeActionResolveSmoke
     payload := .todo {
       path
       version? := some version
-      range? := some {
+      range? := some (.chars {
         start := { line := BeamTest.Fixtures.TodoFixture.codeActionLine, character := BeamTest.Fixtures.TodoFixture.codeActionStartCharacter }
         «end» := { line := BeamTest.Fixtures.TodoFixture.codeActionLine, character := BeamTest.Fixtures.TodoFixture.codeActionEndCharacter }
-      }
+      })
       kinds? := some #[.codeAction]
     }
   }
@@ -1101,18 +1101,9 @@ private def runPhase2FeaturesSmoke
     let syncResp ← runClient endpoint {
       payload := .syncFile {
         path := path.toString
-        includeWarnings? := some true
       }
     }
-    let syncRes ← requireSyncFileResult "phase2 includeWarnings sync" (← expectOk syncResp)
-    require "phase2 includeWarnings keeps blocking error count"
-      (syncRes.readiness.blockingErrorCount ≥ 1)
-    let some items := syncRes.diagnostics.items?
-      | throw <| IO.userError s!"expected includeWarnings to populate diagnostics.items, got {(toJson syncRes).compress}"
-    require "phase2 includeWarnings returns warning diagnostics"
-      (items.any (·.severity? == some .warning))
-    require "phase2 includeWarnings does not duplicate blocking error diagnostics"
-      (items.all (·.severity? != some .error))
+    let syncRes ← requireSyncFileResult "phase2 sync" (← expectOk syncResp)
 
     let searchResp ← runClient endpoint {
       payload := .search {
@@ -1169,18 +1160,15 @@ private def runPhase2FeaturesSmoke
     let todoResp ← runClient endpoint {
       payload := .todo {
         path := path.toString
-        range? := some {
-          start := { line := 2, character := 0 }
-          «end» := { line := 2, character := 0 }
-        }
-        endToLineEnd? := some true
+        range? := some (.lines 2 2)
         kinds? := some #[.sorry]
       }
     }
-    require "versionless todo stamps documentVersion"
-      (todoResp.documentVersion? == some syncRes.version)
+    require "todo does not duplicate documentVersion on response"
+      todoResp.documentVersion?.isNone
     let todoRes : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? (← expectOk todoResp)
-    require "todo endToLineEnd finds sorry at end of line 2"
+    require "todo payload carries synced document version" (todoRes.version == syncRes.version)
+    require "todo line range finds sorry at end of line 2"
       (todoRes.items.any (·.range.start.line == 2))
 
     let staleResp ← runClient endpoint {

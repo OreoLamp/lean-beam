@@ -184,7 +184,7 @@ private def sampleRequest : Op → Request
     } }
   | .todo => { payload := .todo {
       path := "Demo.lean", version? := some 7,
-      range? := some { start := { line := 1, character := 2 }, «end» := { line := 3, character := 4 } }
+      range? := some (.chars { start := { line := 1, character := 2 }, «end» := { line := 3, character := 4 } })
     } }
   | .search => { payload := .search {
       path := "Demo.lean", version? := some 7, query := "Nat.add", modulePrefix? := some "Init", limit? := some 10
@@ -864,22 +864,15 @@ private def checkRequestBoundary : IO Unit := do
   }
   let decodedSearch ← expectOk "search request round trip" <| fromJson? (α := Request) (toJson searchReq)
   require "search request round trip matches" (toJson decodedSearch == toJson searchReq)
-  let syncWarningsReq : Request := {
-    payload := .syncFile { path := "Demo.lean", includeWarnings? := some true }
-  }
-  let decodedSync ← expectOk "sync includeWarnings round trip" <|
-    fromJson? (α := Request) (toJson syncWarningsReq)
-  require "sync includeWarnings round trip matches" (toJson decodedSync == toJson syncWarningsReq)
-  let todoLineEndReq : Request := {
+  let todoLineRangeReq : Request := {
     payload := .todo {
       path := "Demo.lean"
-      range? := some { start := { line := 1, character := 0 }, «end» := { line := 3, character := 0 } }
-      endToLineEnd? := some true
+      range? := some (.lines 1 3)
     }
   }
-  let decodedTodo ← expectOk "todo endToLineEnd round trip" <|
-    fromJson? (α := Request) (toJson todoLineEndReq)
-  require "todo endToLineEnd round trip matches" (toJson decodedTodo == toJson todoLineEndReq)
+  let decodedTodo ← expectOk "todo line range round trip" <|
+    fromJson? (α := Request) (toJson todoLineRangeReq)
+  require "todo line range round trip matches" (toJson decodedTodo == toJson todoLineRangeReq)
   let versionedResp := (Response.success (Json.mkObj [("ok", toJson true)])).withDocumentVersion 42
   let decodedResp ← expectOk "response documentVersion round trip" <|
     fromJson? (α := Response) (toJson versionedResp)

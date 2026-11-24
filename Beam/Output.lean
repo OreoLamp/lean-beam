@@ -972,11 +972,18 @@ def projectResponse (operation : Operation) (response : Beam.Broker.Response) :
       let projected := match projected with
         | .obj _ => projected
         | other => Json.mkObj [("value", other)]
-      let projected := match documentVersion? with
+      let projected ← match documentVersion? with
         | some version =>
-            if (projected.getObjVal? "version").isOk then projected
-            else projected.setObjVal! "version" (toJson version)
-        | none => projected
+            match projected.getObjValAs? Nat "version" with
+            | .ok existing =>
+                if existing == version then pure projected
+                else throw {
+                  code := "invalidResult"
+                  message := s!"response document version {version} disagrees with result version {existing}"
+                  documentProgress? := progress?
+                }
+            | .error _ => pure <| projected.setObjVal! "version" (toJson version)
+        | none => pure projected
       match progress? with
       | some progress =>
           pure <| projected.setObjVal! "document_progress" (Beam.Output.documentProgressJson progress)

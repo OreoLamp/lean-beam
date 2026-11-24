@@ -10,6 +10,7 @@ import Beam.LSP.Goals
 import Beam.LSP.ImportBasis
 import Beam.LSP.RunAt
 import Beam.LSP.Save
+import Beam.LSP.Search
 import Beam.LSP.Todo
 
 open Lean
@@ -55,5 +56,9 @@ initialize
     ImportBasis.CheckParams
     ImportBasis.CheckResult
     ImportBasis.handleCheck
+  registerLspRequestHandler Search.method
+    Search.Params
+    Search.Result
+    Search.handle
 
 end Beam.LSP

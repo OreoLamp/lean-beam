@@ -569,6 +569,42 @@
       "method": "$/beam/importBasis/check",
       "coverage": ["stale-version"],
       "pointer": "tests/lean/BeamTest/LSP/Requests/ImportBasis/BasicTest.lean#checkImportBasisStaleVersion"
+    },
+    {
+      "id": "search.imported",
+      "method": "$/lean/search",
+      "coverage": ["imported-search"],
+      "pointer": "tests/lean/BeamTest/LSP/Requests/Search/BasicTest.lean#checkSearchImported"
+    },
+    {
+      "id": "search.local",
+      "method": "$/lean/search",
+      "coverage": ["local-search"],
+      "pointer": "tests/lean/BeamTest/LSP/Requests/Search/BasicTest.lean#checkSearchLocal"
+    },
+    {
+      "id": "search.filtering",
+      "method": "$/lean/search",
+      "coverage": ["filtering"],
+      "pointer": "tests/lean/BeamTest/LSP/Requests/Search/BasicTest.lean#checkSearchFiltering"
+    },
+    {
+      "id": "search.truncation",
+      "method": "$/lean/search",
+      "coverage": ["truncation"],
+      "pointer": "tests/lean/BeamTest/LSP/Requests/Search/BasicTest.lean#checkSearchTruncation"
+    },
+    {
+      "id": "search.invalid-params",
+      "method": "$/lean/search",
+      "coverage": ["invalid-params"],
+      "pointer": "tests/lean/BeamTest/LSP/Requests/Search/BasicTest.lean#checkSearchInvalidParams"
+    },
+    {
+      "id": "search.stale-version",
+      "method": "$/lean/search",
+      "coverage": ["stale-version"],
+      "pointer": "tests/lean/BeamTest/LSP/Requests/Search/BasicTest.lean#checkSearchStaleVersion"
     }
   ]
 }

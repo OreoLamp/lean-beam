@@ -572,6 +572,16 @@ def checkReportedOnlyErrorReadiness : ScenarioM Unit := do
 
   closeDoc doc
 
+def checkMultilineBlockingDiagnosticPreserved : ScenarioM Unit := do
+  let doc ← openDoc "tests/scenario/docs/RunAtPlaceholders.lean"
+  syncDoc doc
+  let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs (← sendSaveReadiness doc)
+  unless !readiness.saveReady &&
+      readiness.blockingDiagnostics.any (fun d => d.message.contains "unsolved goals" && d.message.contains "\n") do
+    throw <| IO.userError
+      s!"multiline blocking diagnostic lost newlines: {(toJson readiness).compress}"
+  closeDoc doc
+
 def run : ScenarioM Unit := do
   checkSaveReadinessDecoderRequiresVerdict
   checkSaveReadinessOk
@@ -598,5 +608,6 @@ def run : ScenarioM Unit := do
   checkSaveRequestsWithStandardLspInterference
   checkSaveRequestsWithMixedConcurrency
   checkReportedOnlyErrorReadiness
+  checkMultilineBlockingDiagnosticPreserved
 
 end BeamTest.LSP.Requests.Save.BasicTest

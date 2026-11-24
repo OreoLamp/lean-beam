@@ -13,6 +13,7 @@ import Beam.LSP.Todo
 import Beam.LSP.Save
 import Beam.LSP.DiagnosticsBarrier
 import Beam.LSP.ImportBasis
+import Beam.LSP.Search
 import Beam.LSP.Lib.Goal
 import BeamTest.TestHarness
 
@@ -83,6 +84,14 @@ structure SaveReadinessSpec where
 
 structure DiagnosticsBarrierSpec where
   version? : Option Nat := none
+  deriving Inhabited, Repr, ToJson
+
+structure SearchSpec where
+  version? : Option Nat := none
+  query : String := ""
+  modulePrefix? : Option String := none
+  kind? : Option Beam.LSP.Search.DeclKind := none
+  limit? : Option Nat := none
   deriving Inhabited, Repr, ToJson
 
 instance : FromJson ChangeSpec where
@@ -520,6 +529,18 @@ def sendDiagnosticsBarrier (doc : DocHandle) (spec : DiagnosticsBarrierSpec := {
   let docState ← getDocState doc
   let params := WaitForDiagnosticsParams.mk docState.uri (spec.version?.getD (docState.versionNo - 1))
   let requestID ← sendRequest Beam.LSP.DiagnosticsBarrier.method (toJson params)
+  registerRequest requestID (toJson params)
+
+def sendSearch (doc : DocHandle) (spec : SearchSpec) : ScenarioM ReqHandle := do
+  let docState ← getDocState doc
+  let params : Beam.LSP.Search.Params := {
+    textDocument := ⟨docState.uri, some (spec.version?.getD (docState.versionNo - 1))⟩
+    query := spec.query
+    modulePrefix? := spec.modulePrefix?
+    kind? := spec.kind?
+    limit? := spec.limit?
+  }
+  let requestID ← sendRequest Beam.LSP.Search.method (toJson params)
   registerRequest requestID (toJson params)
 
 def sendImportBasisCapture (doc : DocHandle) (eventSeq : Nat := 0) : ScenarioM ReqHandle := do

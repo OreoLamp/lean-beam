@@ -169,7 +169,28 @@ def findProofBasisAt (position : Lean.Lsp.Position) : RequestM (RequestTask (Opt
     | some (result :: _) => return some result
     | _ => return none
 
-def noProofBasisFoundMessage (position : Lean.Lsp.Position) : String :=
-  s!"position {position} is inside the document, but Lean has no proof goals there; try a position inside a tactic or proof body"
+def lineSnippetAt (text : FileMap) (line : Nat) : String :=
+  let start := text.lineStart (line + 1)
+  let stop :=
+    if line + 1 < text.getLastLine then
+      text.lineStart (line + 2)
+    else
+      text.source.rawEndPos
+  let raw := String.Pos.Raw.extract text.source start stop
+  let trimmed :=
+    if raw.endsWith "\r\n" then (raw.dropEnd 2).toString
+    else if raw.endsWith "\n" || raw.endsWith "\r" then (raw.dropEnd 1).toString
+    else raw
+  if trimmed.length > 120 then
+    (trimmed.take 120).toString ++ "..."
+  else
+    trimmed
+
+def noProofBasisFoundMessage (text : FileMap) (position : Lean.Lsp.Position) : String :=
+  let snippet := lineSnippetAt text position.line
+  if snippet.trimAscii.toString.isEmpty then
+    s!"position {position} is inside the document, but Lean has no proof goals there (line {position.line} is blank); try a position inside a tactic or proof body"
+  else
+    s!"position {position} is inside the document, but Lean has no proof goals there (line {position.line}: `{snippet}`); try a position inside a tactic or proof body"
 
 end Beam.LSP.Lib

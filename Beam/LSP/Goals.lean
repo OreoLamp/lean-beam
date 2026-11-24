@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Lean.Server.Requests
 import Beam.LSP.Lib.Goal
+import Beam.LSP.Lib.Placeholder
 import Beam.LSP.Lib.Request
 
 open Lean
@@ -40,12 +41,19 @@ def handle (p : Params) (useAfter : Bool) : RequestM (RequestTask ProofState) :=
   requireDocumentVersion p.textDocument
   validatePosition p.position
   checkRequestCancelled
-  let proofTask ← findProofBasisAt p.position
-  RequestM.bindRequestTaskCostly proofTask <| fun
-    | some basis => do
+  let doc ← RequestM.readDoc
+  let placeholderTask ← findPlaceholderAt p.position
+  RequestM.bindRequestTaskCostly placeholderTask <| fun
+    | some placeholder => do
         checkRequestCancelled
-        return RequestTask.pure (← basisProofState basis useAfter)
-    | none =>
-        throw <| RequestError.invalidParams (noProofBasisFoundMessage p.position)
+        return RequestTask.pure (← placeholder.proofState)
+    | none => do
+        let proofTask ← findProofBasisAt p.position
+        RequestM.bindRequestTaskCostly proofTask <| fun
+          | some basis => do
+              checkRequestCancelled
+              return RequestTask.pure (← basisProofState basis useAfter)
+          | none =>
+              throw <| RequestError.invalidParams (noProofBasisFoundMessage doc.meta.text p.position)
 
 end Beam.LSP.Goals

@@ -164,6 +164,37 @@ def checkGoalsWithMixedConcurrency : ScenarioM Unit := do
   closeDoc cmdDoc
   closeDoc editDoc
 
+def checkGoalsTermPlaceholdersAndLineHint : ScenarioM Unit := do
+  let doc ← openDoc "tests/scenario/docs/RunAtPlaceholders.lean"
+  syncDoc doc
+
+  for useAfter in [false, true] do
+    let sorryState : Beam.LSP.Lib.ProofState ← awaitResponseAs
+      (← sendGoals doc { line := 0, character := 65, useAfter })
+    if sorryState.goals.size != 1 then
+      throw <| IO.userError s!"goals term sorry (useAfter={useAfter}): expected 1 goal, got {sorryState.goals.size}"
+    requireSingleGoalTarget s!"goals term sorry (useAfter={useAfter})" "q" sorryState
+
+  let holeState : Beam.LSP.Lib.ProofState ← awaitResponseAs
+    (← sendGoals doc { line := 2, character := 50, useAfter := false })
+  if holeState.goals.size != 1 then
+    throw <| IO.userError s!"goals term hole: expected 1 goal, got {holeState.goals.size}"
+  requireSingleGoalTarget "goals term hole" "Nat" holeState
+
+  let nestedSorryState : Beam.LSP.Lib.ProofState ← awaitResponseAs
+    (← sendGoals doc { line := 7, character := 31, useAfter := false })
+  if nestedSorryState.goals.size != 1 then
+    throw <| IO.userError s!"goals nested sorry: expected 1 goal, got {nestedSorryState.goals.size}"
+  requireSingleGoalTarget "goals nested sorry" "0 < n" nestedSorryState
+
+  let noGoalOutcome ← awaitReq (← sendGoals doc { line := 0, character := 0, useAfter := false })
+  unless noGoalOutcome.errorCode? == some "invalidParams" &&
+      noGoalOutcome.errorMessage.contains "theorem termSorry" do
+    throw <| IO.userError
+      s!"goals non-goal line hint: unexpected outcome code={repr noGoalOutcome.errorCode?} msg={noGoalOutcome.errorMessage}"
+
+  closeDoc doc
+
 def run : ScenarioM Unit := do
   checkGoalsPrev
   checkGoalsAfter
@@ -176,5 +207,6 @@ def run : ScenarioM Unit := do
   checkGoalsPrevWithStandardLspInterference
   checkGoalsAfterWithStandardLspInterference
   checkGoalsWithMixedConcurrency
+  checkGoalsTermPlaceholdersAndLineHint
 
 end BeamTest.LSP.Requests.Goals.BasicTest

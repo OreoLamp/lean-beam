@@ -165,6 +165,20 @@
         "saved-since-load",
         "stale-version"
       ]
+    },
+    {
+      "method": "$/lean/search",
+      "family": "Search",
+      "registrySymbol": "Search.method",
+      "definition": "Beam/LSP/Search.lean#method",
+      "requiredCoverage": [
+        "imported-search",
+        "local-search",
+        "filtering",
+        "truncation",
+        "invalid-params",
+        "stale-version"
+      ]
     }
   ]
 }

@@ -16,6 +16,7 @@ import BeamTest.LSP.Requests.RunAt.HeaderUniverseTest
 import BeamTest.LSP.Requests.RunAt.SuggestionTest
 import BeamTest.LSP.Requests.RunAt.ProfileTest
 import BeamTest.LSP.Requests.Save.BasicTest
+import BeamTest.LSP.Requests.Search.BasicTest
 import BeamTest.LSP.Requests.Todo.BasicTest
 
 namespace BeamTest.LSP.RequestSurfaceTest
@@ -32,6 +33,7 @@ def main : IO Unit := BeamTest.LSP.Scenario.run do
   BeamTest.LSP.Requests.DiagnosticsBarrier.BasicTest.run
   BeamTest.LSP.Requests.ImportBasis.BasicTest.run
   BeamTest.LSP.Requests.Save.BasicTest.run
+  BeamTest.LSP.Requests.Search.BasicTest.run
   BeamTest.LSP.Handle.Api.run
   BeamTest.LSP.Handle.Lifecycle.run
 

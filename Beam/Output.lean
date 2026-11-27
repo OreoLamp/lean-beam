@@ -52,13 +52,12 @@ structure TextEditEntry where
   range : Lean.Lsp.Range
   newText : String
 
-/-- One file resource operation from a code action workspace edit. -/
-structure ResourceOpEntry where
-  kind : String
-  path? : Option String := none
-  oldPath? : Option String := none
-  newPath? : Option String := none
-  options? : Option Json := none
+/-- One file resource operation from a code action workspace edit, with workspace-normalized paths
+and the LSP options that decide its filesystem behavior. -/
+inductive ResourceOpEntry where
+  | create (path : String) (options? : Option Lean.Lsp.CreateFile.Options)
+  | rename (oldPath newPath : String) (options? : Option Lean.Lsp.CreateFile.Options)
+  | delete (path : String) (options? : Option Lean.Lsp.DeleteFile.Options)
 
 /-- One compacted code action ready for JSON or plain-text rendering. -/
 structure CompactCodeAction where
@@ -73,7 +72,8 @@ inductive ErrorData where
   | versionMismatch (expectedVersion acceptedVersion : Nat) (currentVersion? : Option Nat) (uri? : Option String)
   | documentState (reason : String) (uri : String) (currentVersion? : Option Nat)
   | textHashMismatch (expectedHash actualHash : Nat) (uri : String)
-  | syncError (sync : Beam.Broker.SyncFileResult) (reason? : Option String) (path? : Option String)
+  /-- A sync receipt, with an optional producer reason; a reason always refers to `sync.path`. -/
+  | syncError (sync : Beam.Broker.SyncFileResult) (reason? : Option String)
   | saveSetup (reason path : String)
   | saveImportsChanged (sync : Beam.Broker.SyncFileResult) (path : String)
       (changedImports unresolvedImports recoveryPlan : Array String)
@@ -92,12 +92,12 @@ inductive ErrorData where
   | control (json : Json)
   | opaque (originalData : Json)
 
-/-- A transport-neutral presentation error. Recognized Beam-owned data uses typed `ErrorData`
-alongside its public JSON form; unrecognized data and opaque evidence retain their supplied JSON. -/
+/-- A transport-neutral presentation error. `typedData?` is the only stored form of its data:
+recognized Beam-owned data is typed, and unrecognized data or opaque evidence keeps its supplied JSON
+inside `ErrorData.opaque`/`ErrorData.control`. The public JSON form is derived by `data?`. -/
 structure OutputError where
   code : String
   message : String := ""
-  data? : Option Json := none
   typedData? : Option ErrorData := none
   documentProgress? : Option Beam.Broker.SyncFileProgress := none
   deriving Inhabited
@@ -108,21 +108,11 @@ def invalidResult (message : String) : OutputError := { code := "invalidResult",
 
 def invalidInput (message : String) : OutputError := { code := "invalidInput", message }
 
-def json (error : OutputError) : Json := Json.mkObj <|
-  [("code", Lean.toJson error.code), ("message", Lean.toJson error.message)] ++
-  (match error.data? with
-  | some data => [("data", data)]
-  | none => []) ++
-  (match error.documentProgress? with
-  | some progress => [("document_progress", Beam.Output.documentProgressJson progress)]
-  | none => [])
-
 end OutputError
 
 /-- Result family selects a typed public projection without inspecting a result envelope. -/
 inductive Operation where
   | broker (op : Beam.Broker.Op)
-  | todo (explicitRange : Bool)
   | closeSave
   | globalStats
   | workspaceStats
@@ -139,7 +129,6 @@ def ofRequest (request : Beam.Broker.Request) : Operation :=
   | .openDocs => if request.workspaceId?.isSome then .workspaceOpenDocs else .globalOpenDocs
   | .close close =>
       if close.saveArtifacts?.getD false then .closeSave else .broker .close
-  | .todo params => .todo params.range?.isSome
   | payload => .broker payload.op
 
 end Operation
@@ -212,7 +201,8 @@ instance : FromJson RunAtBrokerResult where
 
 /-- Format a rounded tenth-of-a-millisecond tick count (e.g. `123` -> `"12.3"`). -/
 def formatTenthsMs (ticks : Nat) : String :=
-  (Json.num ⟨ticks, 1⟩).compress
+  -- Matches the JSON number `⟨ticks, 1⟩` the CLI emits: no trailing `.0` for whole milliseconds.
+  if ticks % 10 == 0 then toString (ticks / 10) else s!"{ticks / 10}.{ticks % 10}"
 
 structure ProjectedProfileRawSpan where
   index : Nat
@@ -395,14 +385,23 @@ private def diagnosticCountsJson? (counts : Beam.Broker.SyncDiagnosticCounts) : 
     nonZeroCountField "total" counts.total
   if fields.isEmpty then none else some (Json.mkObj fields)
 
-private def syncResultJson (result : Beam.Broker.SyncFileResult) : Json :=
+/-- Diagnostics shown beside readiness: the result's items minus those already listed as blocking.
+Shared by CLI JSON and MCP text so both surfaces omit the same duplicates. -/
+def syncVisibleItems (result : Beam.Broker.SyncFileResult) : Array Beam.Broker.StreamDiagnostic :=
   let isBlockingDuplicate (item : Beam.Broker.StreamDiagnostic) : Bool :=
     result.readiness.blockingDiagnostics.any fun bd =>
       bd.range == item.range && bd.message == item.message
-  let dedupedItems :=
-    match result.diagnostics.items? with
-    | some items => items.filter (!isBlockingDuplicate ·)
-    | none => #[]
+  match result.diagnostics.items? with
+  | some items => items.filter (!isBlockingDuplicate ·)
+  | none => #[]
+
+/-- The readiness reason both surfaces show; the default `ok` of a ready result is omitted. -/
+def syncShownReason? (result : Beam.Broker.SyncFileResult) : Option String :=
+  if result.readiness.saveReady && result.readiness.reason == "ok" then none
+  else some result.readiness.reason
+
+private def syncResultJson (result : Beam.Broker.SyncFileResult) : Json :=
+  let dedupedItems := syncVisibleItems result
   let diagnosticFields :=
     (match diagnosticCountsJson? result.diagnostics.counts with
     | some counts => [("counts", counts)]
@@ -410,8 +409,7 @@ private def syncResultJson (result : Beam.Broker.SyncFileResult) : Json :=
     (if dedupedItems.isEmpty then [] else [("items", Json.arr <| dedupedItems.map diagnosticJson)])
   let readinessFields :=
     [("save_ready", toJson result.readiness.saveReady)] ++
-    (if result.readiness.saveReady && result.readiness.reason == "ok" then []
-      else [("reason", toJson result.readiness.reason)]) ++
+    (syncShownReason? result).toList.map (("reason", toJson ·)) ++
     (if result.readiness.blockingErrorCount == 0 then []
       else [("blocking_error_count", toJson result.readiness.blockingErrorCount)]) ++
     (if result.readiness.blockingDiagnostics.isEmpty then []
@@ -481,15 +479,11 @@ def ErrorData.toJson : ErrorData → Json
         ("actual_hash", Lean.toJson actualHash),
         ("uri", Lean.toJson uri)
       ]
-  | .syncError sync reason? path? =>
-      match reason?, path? with
-      | some reason, some path =>
-          Json.mkObj [
-            ("sync", syncResultJson sync),
-            ("reason", Lean.toJson reason),
-            ("path", Lean.toJson path)
-          ]
-      | _, _ => Json.mkObj [("sync", syncResultJson sync)]
+  | .syncError sync reason? =>
+      Json.mkObj <| [("sync", syncResultJson sync)] ++
+        match reason? with
+        | some reason => [("reason", Lean.toJson reason), ("path", Lean.toJson sync.path)]
+        | none => []
   | .saveSetup reason path =>
       Json.mkObj [("reason", Lean.toJson reason), ("path", Lean.toJson path)]
   | .saveImportsChanged sync path changed unresolved recovery =>
@@ -540,6 +534,19 @@ def ErrorData.toJson : ErrorData → Json
   | .opaque data =>
       if data == Json.null then Json.null else Json.mkObj [("original_data", data)]
 
+/-- The public JSON form of an output error's data, derived from its single typed form. -/
+def OutputError.data? (error : OutputError) : Option Json :=
+  error.typedData?.map ErrorData.toJson
+
+def OutputError.json (error : OutputError) : Json := Json.mkObj <|
+  [("code", Lean.toJson error.code), ("message", Lean.toJson error.message)] ++
+  (match error.data? with
+  | some data => [("data", data)]
+  | none => []) ++
+  (match error.documentProgress? with
+  | some progress => [("document_progress", Beam.Output.documentProgressJson progress)]
+  | none => [])
+
 private def projectWorkerRecoveryData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "worker recovery data" #["recovery", "originalData"] data
   let recoveryJson ← data.getObjVal? "recovery"
@@ -584,12 +591,12 @@ private def projectSyncErrorData (data : Json) : Except String ErrorData := do
   let reason? ← optionalField? (α := String) data "reason"
   let path? ← optionalField? (α := String) data "path"
   match reason?, path? with
-  | none, none => pure <| .syncError sync none none
+  | none, none => pure <| .syncError sync none
   | some reason, some path =>
       -- The owning error code identifies the receipt shape. Reason is producer-supplied
       -- explanation (including Lake setup refusals), not a second schema discriminator.
       unless path == sync.path do throw "sync error path does not match its sync result"
-      pure <| .syncError sync (some reason) (some path)
+      pure <| .syncError sync (some reason)
   | _, _ => throw "sync error reason and path must appear together"
 
 private def projectSaveSetupData (data : Json) : Except String ErrorData := do
@@ -861,7 +868,6 @@ def OutputError.fromOperationFailure (operation : Operation)
   {
     code := failure.error.code
     message := failure.error.message
-    data? := typedData?.map ErrorData.toJson
     typedData?
     documentProgress? := failure.fileProgress?
   }
@@ -877,11 +883,19 @@ def OutputError.fromControlFailure (failure : Beam.Broker.ResponseFailure) : Out
   {
     code := failure.error.code
     message := failure.error.message
-    data? := typedData?.map ErrorData.toJson
     typedData?
     documentProgress? := failure.fileProgress?
   }
 
+/-- A filesystem path shown relative to the workspace root when it lies inside it. The MCP text
+renderer applies this to every path it shows; CLI JSON keeps artifact paths and error URIs as the
+broker reports them, because scripts consume those values directly. -/
+def displayPath (workspaceRoot? : Option System.FilePath) (path : String) : String :=
+  match workspaceRoot? with
+  | some root => Beam.pathRelativeToRootOrSelf root (System.FilePath.mk path)
+  | none => path
+
+/-- A `file://` URI as a workspace-relative path (see `displayPath`); other URIs are unchanged. -/
 def normalizeLspUri (workspaceRoot? : Option System.FilePath) (uri : String) : String :=
   match System.Uri.fileUriToPath? uri with
   | some path =>
@@ -906,12 +920,14 @@ private def textEditEntryJson (edit : TextEditEntry) : Json := Json.mkObj <|
     ("new_text", toJson edit.newText)
   ]
 
-private def resourceOpEntryJson (op : ResourceOpEntry) : Json := Json.mkObj <|
-  [("kind", toJson op.kind)] ++
-  op.path?.toList.map (("path", toJson ·)) ++
-  op.oldPath?.toList.map (("old_path", toJson ·)) ++
-  op.newPath?.toList.map (("new_path", toJson ·)) ++
-  op.options?.toList.map (("options", ·))
+private def resourceOpEntryJson : ResourceOpEntry → Json
+  | .create path options? => Json.mkObj <|
+      [("kind", toJson "create"), ("path", toJson path)] ++ options?.toList.map (("options", toJson ·))
+  | .rename oldPath newPath options? => Json.mkObj <|
+      [("kind", toJson "rename"), ("old_path", toJson oldPath), ("new_path", toJson newPath)] ++
+        options?.toList.map (("options", toJson ·))
+  | .delete path options? => Json.mkObj <|
+      [("kind", toJson "delete"), ("path", toJson path)] ++ options?.toList.map (("options", toJson ·))
 
 /--
 Flatten a code action's workspace edit into typed text edits and file operations. An edit names its
@@ -939,24 +955,13 @@ def workspaceEditEditsAndOps
           for item in batch do
             edits := edits.push (mkEdit docEdit.textDocument.uri item)
       | .create op =>
-          resourceOps := resourceOps.push {
-            kind := "create"
-            path? := some (normalizeLspUri workspaceRoot? op.uri)
-            options? := op.options?.map toJson
-          }
+          resourceOps := resourceOps.push <| .create (normalizeLspUri workspaceRoot? op.uri) op.options?
       | .rename op =>
-          resourceOps := resourceOps.push {
-            kind := "rename"
-            oldPath? := some (normalizeLspUri workspaceRoot? op.oldUri)
-            newPath? := some (normalizeLspUri workspaceRoot? op.newUri)
-            options? := op.options?.map toJson
-          }
+          resourceOps := resourceOps.push <|
+            .rename (normalizeLspUri workspaceRoot? op.oldUri) (normalizeLspUri workspaceRoot? op.newUri)
+              op.options?
       | .delete op =>
-          resourceOps := resourceOps.push {
-            kind := "delete"
-            path? := some (normalizeLspUri workspaceRoot? op.uri)
-            options? := op.options?.map toJson
-          }
+          resourceOps := resourceOps.push <| .delete (normalizeLspUri workspaceRoot? op.uri) op.options?
   return (edits, resourceOps)
 
 def compactCodeAction
@@ -1216,18 +1221,6 @@ private def globalOpenDocsResultJson (json : Json) : Except OutputError Json := 
     entries := entries ++ [(name, ← openDocsWorkspace workspace)]
   pure <| Json.mkObj [("workspaces", Json.mkObj entries)]
 
-private def decodeResult [FromJson α] (op : String) (json : Json) (present : α → Json) :
-    Except OutputError Json := do
-  match fromJson? json with
-  | .ok result => pure <| present result
-  | .error error => throw <| OutputError.invalidResult s!"{op} result is invalid: {error}"
-
-private def locationJson
-    (workspaceRoot? : Option System.FilePath)
-    (uri : Lean.Lsp.DocumentUri)
-    (range : Lean.Lsp.Range) : Json :=
-  Json.mkObj [("path", toJson (normalizeLspUri workspaceRoot? uri)), ("range", toJson range)]
-
 /-- The LSP definition result forms: `null`, one `Location`, `Location[]`, or `LocationLink[]`. -/
 private def decodeDefinitionTargets (json : Json) :
     Except String (Array (Lean.Lsp.DocumentUri × Lean.Lsp.Range)) := do
@@ -1241,23 +1234,6 @@ private def decodeDefinitionTargets (json : Json) :
   | .ok links => return links.map fun link => (link.targetUri, link.targetSelectionRange)
   | .error error => throw s!"expected null, Location, Location[], or LocationLink[]: {error}"
 
-private def definitionResultJson
-    (workspaceRoot? : Option System.FilePath)
-    (json : Json) : Except OutputError Json :=
-  match decodeDefinitionTargets json with
-  | .ok targets =>
-      pure <| Json.mkObj [
-        ("locations", Json.arr <| targets.map fun (uri, range) => locationJson workspaceRoot? uri range)
-      ]
-  | .error error => throw <| OutputError.invalidResult s!"definition result is invalid: {error}"
-
-private def referencesResultJson
-    (workspaceRoot? : Option System.FilePath)
-    (result : Beam.Broker.ReferencesResult) : Json := Json.mkObj <|
-  [("locations", Json.arr <| result.locations.map fun location =>
-    locationJson workspaceRoot? location.uri location.range)] ++
-  (if result.truncated then [("total", toJson result.total), ("truncated", toJson true)] else [])
-
 /-- Lean answers hover with `null` or one `Hover` whose contents are Markdown. -/
 private def hoverResultJson (hover? : Option Lean.Lsp.Hover) : Json :=
   match hover? with
@@ -1267,6 +1243,9 @@ private def hoverResultJson (hover? : Option Lean.Lsp.Hover) : Json :=
         [("contents", toJson hover.contents.value)] ++
         hover.range?.toList.map (("range", toJson ·))
 
+def LocationEntry.toJson (loc : LocationEntry) : Json :=
+  Json.mkObj [("path", Lean.toJson loc.path), ("range", Lean.toJson loc.range)]
+
 /-- Typed projected broker payload shared by CLI JSON serialization and MCP plain-text rendering. -/
 inductive ProjectedPayload where
   | sync (result : Beam.Broker.SyncFileResult)
@@ -1274,7 +1253,7 @@ inductive ProjectedPayload where
   | closeSave (result : Beam.Broker.CloseSaveResult)
   | runAt (result : RunAtBrokerResult)
   | goals (proofState : Beam.LSP.Lib.ProofState)
-  | todo (result : Beam.LSP.Todo.TodoResult) (workspaceRoot? : Option System.FilePath) (explicitRange : Bool)
+  | todo (result : Beam.LSP.Todo.TodoResult)
   | search (result : Beam.LSP.Search.Result)
   | hover (hover? : Option Lean.Lsp.Hover)
   | definition (locations : Array LocationEntry)
@@ -1285,26 +1264,25 @@ inductive ProjectedPayload where
 def ProjectedPayload.embeddedVersion? : ProjectedPayload → Option Nat
   | .sync result => some result.version
   | .save result => some result.version
-  | .todo result _ _ => some result.version
+  | .todo result => some result.version
   | .opaque json => (json.getObjValAs? Nat "version").toOption
   | _ => none
 
-def ProjectedPayload.toJson : ProjectedPayload → Json
+/-- Serialize a payload; `workspaceRoot?` makes code-action edit paths workspace-relative. -/
+def ProjectedPayload.toJson (workspaceRoot? : Option System.FilePath := none) : ProjectedPayload → Json
   | .sync result => syncResultJson result
   | .save result => saveResultJson result
   | .closeSave result => closeSaveResultJson result
   | .runAt result => runAtResultJson result
   | .goals proofState => proofStateJson proofState
-  | .todo result workspaceRoot? _ => todoResultJson workspaceRoot? result
+  | .todo result => todoResultJson workspaceRoot? result
   | .search result => searchResultJson result
   | .hover hover? => hoverResultJson hover?
   | .definition locations =>
-      Json.mkObj [("locations", Json.arr <| locations.map fun loc =>
-        Json.mkObj [("path", Lean.toJson loc.path), ("range", Lean.toJson loc.range)])]
+      Json.mkObj [("locations", Json.arr <| locations.map LocationEntry.toJson)]
   | .references locations total truncated =>
       Json.mkObj <|
-        [("locations", Json.arr <| locations.map fun loc =>
-          Json.mkObj [("path", Lean.toJson loc.path), ("range", Lean.toJson loc.range)])] ++
+        [("locations", Json.arr <| locations.map LocationEntry.toJson)] ++
         (if truncated then [("total", Lean.toJson total), ("truncated", Lean.toJson true)] else [])
   | .close closed => Json.mkObj [("closed", Lean.toJson closed)]
   | .opaque json => json
@@ -1320,7 +1298,7 @@ def ProjectedResponse.version? (resp : ProjectedResponse) : Option Nat :=
   resp.documentVersion? <|> resp.payload.embeddedVersion?
 
 def ProjectedResponse.toJson (resp : ProjectedResponse) : Json :=
-  let projected := match resp.payload.toJson with
+  let projected := match resp.payload.toJson resp.workspaceRoot? with
     | obj@(.obj _) => obj
     | other => Json.mkObj [("value", other)]
   let projected := match resp.documentVersion? with
@@ -1338,10 +1316,11 @@ private def decodeTyped [FromJson α] (op : String) (json : Json) (wrap : α →
   | .ok result => pure <| wrap result
   | .error error => throw <| OutputError.invalidResult s!"{op} result is invalid: {error}"
 
-private def decodeClosePayload (json : Json) : Except OutputError ProjectedPayload :=
+private def decodeClosePayload (json : Json) : Except OutputError ProjectedPayload := do
+  requireOnlyJsonFields "close" #["closed"] json |>.mapError OutputError.invalidResult
   match json.getObjValAs? Bool "closed" with
   | .ok closed => pure <| .close closed
-  | .error _ => pure <| .opaque json
+  | .error error => throw <| OutputError.invalidResult s!"close result is invalid: {error}"
 
 /-- Project one broker result into a typed payload shared by CLI JSON and MCP text rendering. -/
 def projectResultTyped
@@ -1355,12 +1334,10 @@ def projectResultTyped
   | .globalOpenDocs => .opaque <$> globalOpenDocsResultJson json
   | .workspaceOpenDocs => .opaque <$> openDocsWorkspace json
   | .closeSave => decodeTyped "close-save" json .closeSave
-  | .todo explicitRange =>
-      decodeTyped "todo" json (fun result => .todo result workspaceRoot? explicitRange)
   | .broker op =>
     match op with
     | .runAt | .runWith => decodeTyped "runAt" json .runAt
-    | .todo => decodeTyped "todo" json (fun result => .todo result workspaceRoot? true)
+    | .todo => decodeTyped "todo" json .todo
     | .search => decodeTyped "search" json .search
     | .codeActionResolve =>
         decodeTyped (α := Beam.Broker.CodeActionResolveResult) "code action resolve" json fun result =>
@@ -1392,7 +1369,7 @@ def projectResult
     (operation : Operation)
     (json : Json)
     (workspaceRoot? : Option System.FilePath := none) : Except OutputError Json :=
-  (projectResultTyped operation json workspaceRoot?).map ProjectedPayload.toJson
+  (projectResultTyped operation json workspaceRoot?).map (ProjectedPayload.toJson workspaceRoot?)
 
 /--
 Project a typed broker response into a typed `ProjectedResponse`. Incomplete diagnostic progress is
@@ -1412,7 +1389,6 @@ def projectResponseTyped
         | .error error =>
             let observed := ErrorData.observedResponse response
             throw { error with
-              data? := some observed.toJson
               typedData? := some observed
               documentProgress? := progress? }
       match documentVersion?, payload.embeddedVersion? with
@@ -1422,7 +1398,6 @@ def projectResponseTyped
             throw {
               code := "invalidResult"
               message := s!"response document version {version} disagrees with result version {existing}"
-              data? := some observed.toJson
               typedData? := some observed
               documentProgress? := progress?
             }

@@ -342,7 +342,8 @@ def prepareFailureResponse (failure : CliFailure) : PreparedResponse := Id.run d
   let error := if failure.contextLines.isEmpty then error else
     let data := (error.data?.getD (Json.mkObj [])).mergeObj
       (Json.mkObj [("diagnostics", toJson failure.contextLines)])
-    { error with data? := some data }
+    -- CLI context lines extend the already-public JSON, so the merged value is control data.
+    { error with typedData? := some (.control data) }
   return {
     json := responseJson (.error error) failure.clientRequestId?
     observed := .errorResult failure.failure

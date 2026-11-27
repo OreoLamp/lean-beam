@@ -1,8 +1,12 @@
 # Lean Beam MCP Tool Reference
 
-This document specifies the current input/output contracts, annotations, defaults, omission rules,
-and limits for all 12 tools exposed by `lean-beam-mcp`. For protocol framing, lifecycle, logging,
-and cancellation rules, see [MCP.md](MCP.md) and [SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md).
+This document specifies the inputs, annotations, defaults, limits, and per-tool output of all 12
+tools exposed by `lean-beam-mcp`. The general plain-text format, omission rules, and path policy
+are owned by [MCP.md, Stable Result Shapes](MCP.md#stable-result-shapes); protocol framing,
+lifecycle, logging, and cancellation are in [MCP.md](MCP.md) and
+[SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md). Output examples below are the exact MCP
+`content[0].text`; the CLI returns the same projection as JSON, using the field paths in
+[SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md).
 
 ## Tool Summary
 
@@ -25,17 +29,23 @@ and cancellation rules, see [MCP.md](MCP.md) and [SYNC_AND_DIAGNOSTICS.md](SYNC_
 
 ### Envelope and Errors
 
-- Every `tools/call` response puts compact JSON once in `content[0].text` and omits duplicate
-  `structuredContent`.
+- Every `tools/call` response puts compact plain text once in `content[0].text`; there is no
+  `structuredContent` and no `outputSchema`. Programs that need fields should use the CLI.
 - Successful calls set `isError: false`. Semantic probe failures (`lean_run_at` with
   `success: false`) still return `isError: false`.
-- Tool-level failures set `isError: true` and return:
-  ```json
-  {"code": "invalidParams", "message": "...", "data": {...}, "document_progress": {...}}
+- Tool-level failures set `isError: true` and render `error: <code>`, `message: ...`, error-specific
+  headers, and sections such as `[sync]` or `[saved]`:
+  ```text
+  error: contentModified
+  message: document version mismatch
+  reason: documentVersionMismatch
+  expected_version: 1
+  accepted_version: 2
+  current_version: 2
+  path: Main.lean
   ```
-  (`data` and `document_progress` are omitted when absent).
 - All tool input schemas set `additionalProperties: false`; undeclared fields fail with
-  `code: "invalidInput"`.
+  `error: invalidInput`.
 
 ### Common Input Fields
 
@@ -49,24 +59,15 @@ and cancellation rules, see [MCP.md](MCP.md) and [SYNC_AND_DIAGNOSTICS.md](SYNC_
 - `line` / `character` (`integer >= 0`): zero-based LSP line and zero-based UTF-16 code-unit
   character offset. On an empty line, only `character: 0` is valid.
 
-### Common Output Omissions and Shapes
+### Common Output Shape
 
-- Caller `workspace` is never echoed back on MCP responses.
-- `document_progress` (`{"updates": N, "done": false, "range_start_line"?: N, "range_end_line"?: N}`)
-  is attached only when elaboration is still incomplete (`done: false`); completed progress is
-  omitted.
-- Empty arrays (`messages`, `traces`, `blocking_diagnostics`, `blocking_messages`, `items`), zero
-  diagnostic counters, `"reason": "ok"` when `save_ready: true`, `"truncated": false`,
-  `"completion_blocking": false`, and `"save_blocking": false` are omitted.
-- LSP `Range` objects have the shape
-  `{"start": {"line": L, "character": C}, "end": {"line": L, "character": C}}`.
-- File paths inside `workspace.root` (in `definition`, `references`, and `todo` cross-file edits /
-  `resource_ops`) are normalized relative to `workspace.root`; external paths (e.g., stdlib/elan)
-  stay absolute.
-- Proof goals (`proof_state.goals` in `lean_run_at`/`lean_todo`, and `goals` in `lean_goals`) are
-  rendered as Lean-native strings:
-  `"case <name>\nh : <type>\n⊢ <target>"`, with multiline hypothesis types indented by 2 spaces on
-  continuation lines.
+Results start with `v<N>`, the document version, when the tool has one, followed by `key: value`
+headers, then optional `[section]` blocks separated by blank lines. Positions are `line:character`
+and ranges `L:C-L:C`, both zero-based LSP coordinates. Lists state their full count and add
+`truncated: true` only when rows were cut. `progress: incomplete (...)` appears only while
+elaboration is unfinished. Goals are Lean-native strings. See
+[Stable Result Shapes](MCP.md#stable-result-shapes) for the complete rules, including which paths are
+made workspace-relative.
 
 ---
 
@@ -85,26 +86,40 @@ readiness, and return its document version. Never applies speculative text.
 | --- | --- | --- | --- | --- |
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file inside `workspace.root`. |
-| `diagnostics` | `"errors" \| "all"` | no | `"errors"` | `"errors"` reports blocking errors in `readiness.blocking_diagnostics` only; `"all"` also returns non-blocking warnings/info/hints in `diagnostics.items` (deduplicated against `blocking_diagnostics`) and widens live `lean.diagnostic` logs. |
+| `diagnostics` | `"errors" \| "all"` | no | `"errors"` | `"errors"` reports blocking errors in `[blocking]` only; `"all"` also returns non-blocking warnings/info/hints in `[diagnostics]` (without repeating `[blocking]` entries) and widens live `lean.diagnostic` logs. |
 | `refresh` | `boolean` | no | `false` | When `true`, reopen the tracked document from disk so reloaded upstream checkpoints take effect. |
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `path` | `string` | always | Document path. |
-| `version` | `integer` | always | Accepted document version. |
-| `readiness` | `object` | always | `{ "save_ready": bool, "reason"?: string, "blocking_error_count"?: int, "blocking_diagnostics"?: [...], "blocking_messages"?: [...] }` (`reason` omitted when `save_ready: true` and `"ok"`). |
-| `diagnostics` | `object` | non-zero counts or non-empty `items` | `{ "counts"?: { non-zero severity counts + "total" }, "items"?: [...] }`. |
+Headers: `v<N>`, `save_ready`, `reason` (omitted when ready with the default `ok`), and `counts`
+(non-zero severities). Sections: `[blocking]` lists save- or completion-blocking diagnostics and
+command messages; `[diagnostics]` lists non-blocking diagnostics when `diagnostics: "all"`, without
+repeating `[blocking]` entries.
 
-Each `blocking_diagnostics` entry has `{ "range", "severity", "message", "save_blocking"?: true, "completion_blocking"?: true }`.
-Each `blocking_messages` entry has `{ "message", "save_blocking"?: true, "completion_blocking"?: true }`.
-Each `diagnostics.items` entry has `{ "path", "severity", "range", "message", "completion_blocking"?: true, "save_blocking"?: true }`.
+#### Example Output
 
-#### Example Output (clean file)
+Clean file:
 
-```json
-{"path":"Beam/Version.lean","version":1,"readiness":{"save_ready":true}}
+```text
+v1
+save_ready: true
+```
+
+With `diagnostics: "all"`:
+
+```text
+v2
+save_ready: false
+reason: blockingErrors
+counts: 1 error, 1 warning
+
+[blocking]
+4:2-4:9: error (save_blocking)
+  unknown identifier 'foo'
+
+[diagnostics]
+1:4-1:5: warning
+  unused variable `x`
 ```
 
 ---
@@ -132,23 +147,32 @@ call `lean_sync`.
 | `line` | `integer >= 0` | yes | — | Zero-based LSP line. |
 | `character` | `integer >= 0` | yes | — | Zero-based UTF-16 character. |
 | `text` | `string` | yes | — | One Lean command or tactic block (no leading `by` inside a tactic block; Beam does not re-indent). |
-| `profile` | `boolean` | no | `false` | Return inclusive elaboration timing breakdown (`elapsed_ms`, `summary`, `spans`). |
+| `profile` | `boolean` | no | `false` | Return an inclusive elaboration timing breakdown (`[profile]`, `[top_spans]`, `[phase_spans]`, `[spans]`). |
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `version` | `integer` | always | Document version probed against. |
-| `success` | `boolean` | always | `true` if elaboration succeeded without semantic errors. |
-| `messages` | `array` | non-empty | `[{ "severity": string, "text": string }]` |
-| `traces` | `array` | non-empty | `string[]` |
-| `proof_state` | `object` | tactic/hole context | `{ "goals": string[] }` (empty array `[]` means goals were closed). |
-| `profile` | `object` | `profile: true` and elaboration reached | `{ "elapsed_ms", "initial_threshold_ms", "summary": { "top_spans", "phase_spans", "collapsed_spans", "omitted_from_top" }, "spans": [...], "truncated": bool }`. |
+Headers: `v<N>`, `success`, and `goals: N` when the probe has a proof state (`goals: 0` means it
+closed every goal). Sections, when non-empty: `[messages]`, `[traces]`, `[goals]`, and with
+`profile: true` the `[profile]` summary plus `[top_spans]`, `[phase_spans]`, and `[spans]` tables.
 
 #### Example Output
 
-```json
-{"version":1,"success":true,"proof_state":{"goals":[]}}
+```text
+v1
+success: true
+goals: 0
+```
+
+A semantic failure:
+
+```text
+v1
+success: false
+
+[messages]
+error:
+  unsolved goals
+  ⊢ False
 ```
 
 ---
@@ -173,15 +197,18 @@ Inspect Lean goals before or after a file position.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `version` | `integer` | always | Document version. |
-| `goals` | `string[]` | always | Lean-native goal strings (`[]` if no open goals at that position). |
+Headers: `v<N>` and `goals: N`. Section: `[goals]`, numbered, when there are any.
 
 #### Example Output
 
-```json
-{"version":1,"goals":["⊢ True"]}
+```text
+v1
+goals: 1
+
+[goals]
+1:
+  h : p
+  ⊢ p ∧ True
 ```
 
 ---
@@ -196,9 +223,9 @@ resolved code actions) in a file or optional range.
   - Code actions require a range and run only on the single command at the range end; an empty
     code-action result does not establish completeness.
   - At most 5 lazy code actions are resolved in-band per call; unresolved actions beyond the cap or
-    whose resolution fails are returned with `"resolved": false`.
-  - `run_at_position` for `incomplete_proof` is at the command end; some goal-bearing items have no
-    selectable `run_at_position`.
+    whose resolution fails are marked `(resolved: false)`.
+  - The `run_at` position for `incomplete_proof` is at the command end; some goal-bearing items have
+    no selectable position and show `(run_at none)`.
 
 #### Input
 
@@ -215,29 +242,37 @@ resolved code actions) in a file or optional range.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `version` | `integer` | always | Document version. |
-| `range` | `Range` | always | Effective LSP range inspected. |
-| `items` | `array` | always | Array of todo item objects (see below). |
+Headers: `v<N>` and `items: N`. Items are grouped into `[diagnostics]`, `[holes]`, `[sorries]`,
+`[incomplete_proofs]`, and `[code_actions]` sections. Each item starts with its range, then
+`(run_at L:C)` when its `run_at` position differs from the range start or `(run_at none)` when no
+source position selects its goals; no suffix means the position is the range start. Goal-bearing
+items, including errors from a failing tactic, show their goals.
 
-Each item in `items` has:
-- `kind`: `"sorry" | "hole" | "diagnostic" | "code_action" | "incomplete_proof"`
-- `range`: `Range`
-- `run_at_position` (optional): `{"line": L, "character": C}`
-- `message` (optional): `string`
-- `severity` (optional): `"error" | "warning" | "information" | "hint" | "unknown"`
-- `proof_state` (optional): `{"goals": string[]}`
-- `code_action` (optional):
-  - `title`: `string`
-  - `resolved`: `false` (present only when lazy resolution was skipped or failed)
-  - `edits` (omitted when empty): `[{"path"?: string, "range": Range, "new_text": string}]` (`path` is included only when targeting a file other than the queried document)
-  - `resource_ops` (omitted when empty): `[{"kind": "create"|"delete", "path": string, "options"?: ...}]` or `[{"kind": "rename", "old_path": string, "new_path": string, "options"?: ...}]`
+Code actions show their title, `(resolved: false)` when lazy resolution was skipped or failed, then
+one line per change:
+
+- `edit L:C-L:C -> "<text>"` replaces a range; the replacement is always JSON-quoted so indentation
+  and newlines stay exact. `delete L:C-L:C` removes a range.
+- An edit to a file other than the queried one starts with its workspace-relative path:
+  `edit Other.lean 0:0-0:0 -> "import Foo\n"`.
+- `resource_op: create <path>`, `resource_op: delete <path>`, and
+  `resource_op: rename <old> -> <new>` describe file operations, followed by any non-default
+  options that change what happens to existing files: `(overwrite)`, `(ignore_if_exists)`,
+  `(recursive)`, `(ignore_if_not_exists)`.
 
 #### Example Output
 
-```json
-{"version":1,"range":{"start":{"line":42,"character":0},"end":{"line":42,"character":33}},"items":[{"kind":"code_action","range":{"start":{"line":42,"character":32},"end":{"line":42,"character":33}},"run_at_position":{"line":42,"character":32},"message":"Replace fixture hole lazily with 42","code_action":{"title":"Replace fixture hole lazily with 42","edits":[{"range":{"start":{"line":42,"character":32},"end":{"line":42,"character":33}},"new_text":"42"}]}},{"kind":"hole","range":{"start":{"line":42,"character":32},"end":{"line":42,"character":33}},"run_at_position":{"line":42,"character":32},"message":"term hole","proof_state":{"goals":["⊢ Nat"]}}]}
+```text
+v1
+items: 2
+
+[holes]
+3:12-3:13:
+  ⊢ Nat
+
+[code_actions]
+3:12-3:13: Replace hole with 42
+  edit 3:12-3:13 -> "42"
 ```
 
 ---
@@ -264,17 +299,18 @@ prefix, or kind. Waits for the file to finish elaborating.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `version` | `integer` | always | Document version. |
-| `hits` | `array` | always | `[{ "name": string, "kind": string, "type": string, "module"?: string, "doc"?: string }]` |
-| `total_matches` | `integer` | always | Total matching declarations before `limit`. |
-| `truncated` | `boolean` | only when `true` | Present and `true` when `total_matches > hits.length`. |
+Headers: `v<N>`, `matches: N` (total before `limit`), and `truncated: true` when fewer hits are
+shown. Section: `[hits]`, each `<kind> <name> (<module>):` followed by its type and any doc line.
 
 #### Example Output
 
-```json
-{"version":1,"hits":[{"kind":"theorem","module":"Init.Data.Nat.Basic","name":"Nat.add_comm","type":"∀ (n m : Nat), n + m = m + n"}],"total_matches":1}
+```text
+v1
+matches: 1
+
+[hits]
+theorem Nat.add_comm (Init.Data.Nat.Basic):
+  ∀ (n m : Nat), n + m = m + n
 ```
 
 ---
@@ -297,21 +333,25 @@ Inspect Lean hover information at a file position.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `version` | `integer` | always | Document version. |
-| `contents` | `string \| null` | always | Flattened Markdown hover string, or `null` when Lean has no hover info at that position. |
-| `range` | `Range` | when provided by Lean | Highlighted token range. |
+Headers: `v<N>` and `range` when Lean supplies one, then the hover Markdown after a blank line.
+With no hover information, the result is `v<N>` and `contents: none`.
 
 #### Example Output
 
-```json
-{"version":1,"contents":"```lean\nTrue : Prop\n```\n...","range":{"start":{"line":0,"character":10},"end":{"line":0,"character":14}}}
+````text
+v1
+range: 0:10-0:14
+
+```lean
+True : Prop
 ```
+````
 
 Empty hover:
-```json
-{"version":1,"contents":null}
+
+```text
+v1
+contents: none
 ```
 
 ---
@@ -334,15 +374,17 @@ Find Lean definitions for the symbol at a file position.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `version` | `integer` | always | Document version. |
-| `locations` | `array` | always | `[{ "path": string, "range": Range }]` (`[]` if none found). |
+Headers: `v<N>` and `locations: N`. Section: `[locations]`, a `path`/`range` TSV table.
 
 #### Example Output
 
-```json
-{"version":1,"locations":[{"path":"/home/user/.local/share/elan/toolchains/leanprover--lean4---v4.34.1/src/lean/Init/Prelude.lean","range":{"start":{"line":268,"character":10},"end":{"line":268,"character":14}}}]}
+```text
+v1
+locations: 1
+
+[locations]
+path	range
+Demo/Basic.lean	12:4-12:9
 ```
 
 ---
@@ -370,17 +412,20 @@ Find Lean references for the symbol at a file position. Waits for the file's ref
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `version` | `integer` | always | Document version. |
-| `locations` | `array` | always | `[{ "path": string, "range": Range }]` |
-| `total` | `integer` | only when truncated | Total reference count before applying `limit`. |
-| `truncated` | `boolean` | only when truncated | Present and `true` when `total > locations.length`. |
+Headers: `v<N>`, `locations: N` (total before `limit`), and `truncated: true` when fewer are shown.
+Section: `[locations]`, a `path`/`range` TSV table in the order described above.
 
 #### Example Output
 
-```json
-{"version":1,"truncated":true,"total":387,"locations":[{"path":"GoalSmoke.lean","range":{"start":{"line":0,"character":10},"end":{"line":0,"character":14}}}]}
+```text
+v1
+locations: 387
+truncated: true
+
+[locations]
+path	range
+Main.lean	0:10-0:14
+Other.lean	7:2-7:6
 ```
 
 ---
@@ -408,15 +453,19 @@ development checkpoint when possible.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `path` | `string` | always | Source path. |
-| `module` | `string` | always | Lean module name. |
-| `version` | `integer` | always | Saved document version. |
-| `source_hash` | `string` | always | Normalized source hash written to the trace. |
-| `olean`, `ilean`, `c`, `trace` | `string` | always | Written artifact paths. |
-| `olean_server`, `olean_private`, `ir`, `ir_sig`, `bc` | `string` | when produced | Optional backend artifact paths. |
-| `sync` | `object` | always | Same shape as [`lean_sync`](#lean_sync) output. |
+Headers: the saved `v<N>`, `module`, `source_hash` (written to the trace), the workspace-relative
+`trace` path, and the embedded readiness headers of [`lean_sync`](#lean_sync), plus its `[blocking]`
+and `[diagnostics]` sections. The other artifact paths are available from the CLI.
+
+#### Example Output
+
+```text
+v3
+module: Main
+source_hash: 8c1f0e2a
+trace: .lake/build/lib/lean/Main.trace
+save_ready: true
+```
 
 ---
 
@@ -435,14 +484,13 @@ Close the tracked LSP document, including a deleted source.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `closed` | `boolean` | always | `true` if a tracked document was removed; `false` if already closed or unknown. |
+`closed: true` if a tracked document was removed; `closed: false` if it was already closed or
+unknown.
 
 #### Example Output
 
-```json
-{"closed":true}
+```text
+closed: true
 ```
 
 ---
@@ -461,15 +509,13 @@ Evict one local Lean workspace cache. A later request recreates it lazily.
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `dropped` | `boolean` | always | `true` if a cached workspace was evicted; `false` if none was cached. |
-| `reason` | `string` | when `dropped: false` | `"notFound"` when the workspace was not cached. |
+`dropped: true` if a cached workspace was evicted; otherwise `dropped: false` with
+`reason: notFound`.
 
 #### Example Output
 
-```json
-{"dropped":true}
+```text
+dropped: true
 ```
 
 ---
@@ -487,10 +533,17 @@ Empty object `{}` (`additionalProperties: false`; takes no `workspace`).
 
 #### Output
 
-| Field | Type | Present when | Description |
-| --- | --- | --- | --- |
-| `name` | `string` | always | `"lean-beam-mcp"` |
-| `version` | `string` | always | Beam version (e.g. `"0.2.0"`). |
-| `mcp_protocol` | `string` | always | Server's preferred MCP protocol revision (e.g. `"2026-07-28"`). |
-| `runtime_active` | `boolean` | always | Whether a broker runtime has been started in this process. |
-| `wrapper`, `beam_home`, `beam_cli`, `server_binary`, `runtime_payload`, `manifest`, `source_commit`, `bundled_lean`, `source_branch`, `source_dirty`, `runtime_current`, `runtime_error` | `string` / `boolean` | when known | Installation/build identity metadata. |
+One `key: value` line per known identity field: always `name` and `version`; then, when known,
+`mcp_protocol`, `wrapper`, `beam_home`, `beam_cli`, `server_binary`, `runtime_payload`, `manifest`,
+`source_commit`, `bundled_lean`, `source_branch`, `source_dirty`, `active_root`, `runtime_active`,
+`runtime_current`, and `runtime_error`.
+
+#### Example Output
+
+```text
+name: lean-beam-mcp
+version: 0.2.0
+mcp_protocol: 2026-07-28
+runtime_active: false
+```
+

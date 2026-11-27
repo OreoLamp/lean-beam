@@ -380,7 +380,7 @@ earlier query) guards multi-step positional work against concurrent edits. `lean
 Beam's source-file invariant is that Beam never applies source edits to `.lean` files on disk; the
 client applies source edits. `lean_sync` reads the current saved source from disk into Beam's LSP
 mirror (set `refresh: true` to reopen and reload upstream checkpoints, and `diagnostics: "all"` to
-include non-blocking warnings/info in `diagnostics.items`). `lean_save` additionally writes
+include non-blocking warnings/info in its `[diagnostics]` section). `lean_save` additionally writes
 Lean/Lake build artifacts, never source.
 
 `lean_run_at` is speculative: it tests supplied text against a document snapshot without persisting
@@ -505,11 +505,11 @@ metaprograms.
 
 `lean_todo` inspects the whole file unless all four range fields are given; code actions need a
 range (see below), and a whole-file request omits them. It reports one item per
-problem. For a goal-bearing item that includes both `run_at_position` and `proof_state`, running
-text at that position starts from those goals. Diagnostics and code actions can carry a position
+problem. For a goal-bearing item with a `run_at` position (shown as `(run_at L:C)`, or implicit when
+it is the range start), running text at that position starts from those goals. Diagnostics and code actions can carry a position
 without a proof state. The goal of a `sorry` or hole term comes from
 the lookup `lean_run_at` uses; for the goals that tactics left, Beam checks that `lean_run_at` selects
-those goals there, and omits `run_at_position` otherwise: for example for the
+those goals there, and shows `(run_at none)` otherwise: for example for the
 goals left after a branch bullet, or goals left by a tactic that ran once per goal, as `skip` does
 in `constructor <;> skip`. Edit the file to work on those goals.
 
@@ -542,10 +542,11 @@ inside the relevant tactic, hole, or diagnostic, or use a range wholly within on
 can further restrict which actions apply, so an empty code-action result does not establish that
 the whole range or file has no actions.
 
-`lean_todo` resolves up to 5 lazy code actions in-band and projects them to compact
-`{ "title", "edits": [{ "range", "new_text" }] }` objects (cross-file edits include a
-workspace-relative `path`, non-text file operations are preserved in `resource_ops`, and unresolved
-lazy actions are marked `"resolved": false`). Clients apply any edits themselves, then call
+`lean_todo` resolves up to 5 lazy code actions in-band and returns each as its title, its text
+edits, and its file operations with any options that change their filesystem behavior; unresolved
+lazy actions are marked as such. The MCP line format is in the
+[`lean_todo` reference](MCP_TOOLS.md#lean_todo); CLI JSON carries the same content as
+`{ "title", "edits", "resource_ops", "resolved" }`. Clients apply any edits themselves, then call
 `lean_sync` so Beam observes the edited file and reports the new version.
 
 `lean_save` creates development checkpoints from the accepted Lean server
@@ -733,6 +734,18 @@ into the public schema, `invalidResult` retains that original response under `ob
 an MCP tool failure. Inspect that receipt before repeating an operation that may have committed; a
 projection failure does not undo it.
 
+MCP output is text for a model to read, not a machine-readable result: there is no
+`structuredContent` and no `outputSchema`. Programs that need fields should call the CLI, whose
+JSON is the same projection. Paths in MCP text are workspace-relative wherever they lie inside the
+workspace, including save artifacts and error URIs. CLI JSON makes location and edit paths
+workspace-relative too, but keeps artifact paths and error `uri` values as the broker reports them.
+
+List results state their full count (`goals: N`, `items: N`, `matches: N`, `locations: N`) and add
+`truncated: true` only when fewer rows are shown. A `lean_todo` item shows `(run_at L:C)` when its
+`runAt` position differs from its range start, nothing when they are equal, and `(run_at none)` when
+no source position selects its goals. Error diagnostics from a failing tactic include that tactic's
+goals.
+
 Empty sections, zero diagnostic counters, `"reason": "ok"` on `save_ready: true`, `"truncated": false`,
 `"completion_blocking": false`, and completed progress (`done: true`) are omitted to keep tool
 results compact. On the CLI, structured operation results are always JSON objects (wrapping bare
@@ -757,9 +770,11 @@ On the CLI, the same normalized JSON payload is:
 }
 ```
 
-`lean_save` returns artifact paths plus `sync` containing that same compact
-path/version/readiness object. Optional backend artifacts (`olean_server`,
-`olean_private`, `ir`, `ir_sig`, and `bc`) appear only when Lean produced them:
+On MCP, `lean_save` shows the saved version, `module`, `source_hash`, the workspace-relative
+`trace` path, and the embedded readiness (`save_ready`, `reason`, counts, `[blocking]`). On the
+CLI it returns every artifact path plus `sync` containing that same compact path/version/readiness
+object. Optional backend artifacts (`olean_server`, `olean_private`, `ir`, `ir_sig`, and `bc`) appear
+only when Lean produced them:
 
 ```json
 {
@@ -782,8 +797,8 @@ path/version/readiness object. Optional backend artifacts (`olean_server`,
 ```
 
 Save answers are closed typed shapes rather than passthrough broker JSON; unexpected artifact fields are
-rejected before a tool reply is constructed. The CLI `result` for the same operation has the same
-operation fields. A clean `lean_run_at` result is compact:
+rejected before a tool reply is constructed. A clean `lean_run_at` result renders on MCP as
+`v3` and `success: true`; its CLI JSON is:
 
 ```json
 {
@@ -792,11 +807,13 @@ operation fields. A clean `lean_run_at` result is compact:
 }
 ```
 
-When Lean returns messages, traces, or a proof state (`proof_state.goals` as Lean-native goal
-strings), those fields are included and omitted when empty/absent.
+When Lean returns messages, traces, or a proof state (Lean-native goal strings), MCP adds `goals: N`
+and `[messages]`, `[traces]`, or `[goals]` sections; CLI JSON adds `messages`, `traces`, or
+`proof_state.goals`. Each is omitted when empty or absent.
 
-`readiness.blocking_error_count` counts save-blocking evidence and can include a command message that
-has no diagnostic. It may therefore differ from `diagnostics.counts.error`.
+The CLI's `readiness.blocking_error_count` counts save-blocking evidence and can include a command
+message that has no diagnostic. It may therefore differ from `diagnostics.counts.error`. MCP text
+lists that evidence under `[blocking]` instead of printing the count.
 
 ### Display-Control Matrix
 
@@ -807,12 +824,12 @@ legacy clients and per-request `_meta["io.modelcontextprotocol/logLevel"]` for m
 
 | Tool or family | With `_meta.progressToken` | Without a token | Diagnostic arguments | Stable final result |
 | --- | --- | --- | --- | --- |
-| `lean_sync` | Preparation, throttled Lake setup, and file-progress updates. | One `beam.status` on the first setup observation or after two seconds. | `diagnostics` (`"errors"` \| `"all"`), `refresh` | Path/version, readiness, non-zero diagnostic counts, and non-blocking `diagnostics.items` when `diagnostics: "all"`. |
+| `lean_sync` | Preparation, throttled Lake setup, and file-progress updates. | One `beam.status` on the first setup observation or after two seconds. | `diagnostics` (`"errors"` \| `"all"`), `refresh` | Version, readiness, non-zero diagnostic counts, `[blocking]`, and non-blocking `[diagnostics]` when `diagnostics: "all"`. |
 | `lean_save` | Preparation, throttled Lake setup, and file-progress updates. | One `beam.status` on the first setup observation or after two seconds. | `diagnostic_scope` | Checkpoint result embedding the same sync/readiness result. |
-| `lean_run_at` | Preparation, Lake setup when observed, and file progress when Lean publishes it. | One `beam.status` on the first setup observation or after two seconds. | None | `success`, `version`, and non-empty `messages`, `traces`, `proof_state`, or `profile`. |
+| `lean_run_at` | Preparation, Lake setup when observed, and file progress when Lean publishes it. | One `beam.status` on the first setup observation or after two seconds. | None | Version, `success`, and non-empty `[messages]`, `[traces]`, `[goals]`, or profile sections. |
 | `lean_hover`, `lean_definition`, `lean_references`, `lean_goals`, `lean_todo`, `lean_search` | Preparation and file progress when Lean publishes it. | One `beam.status` after two seconds. | None | Compact operation-specific result with `version`. |
-| `lean_close` | Preparation phase. | One `beam.status` after two seconds if delayed. | None | `{ "closed": true \| false }`. |
-| `lean_drop_workspace` | Preparation phase, emitted before waiting behind earlier requests. | One pathless `beam.status` after two seconds while waiting for earlier uncancelled requests or eviction. | None | `{ "dropped": true \| false }` (plus `reason` when absent). |
+| `lean_close` | Preparation phase. | One `beam.status` after two seconds if delayed. | None | `closed: true` or `closed: false`. |
+| `lean_drop_workspace` | Preparation phase, emitted before waiting behind earlier requests. | One pathless `beam.status` after two seconds while waiting for earlier uncancelled requests or eviction. | None | `dropped: true` or `dropped: false` (plus `reason: notFound` when absent). |
 | `beam_version` | Quiet; a supplied token is not used. | Quiet. | None | Server identity. |
 
 The no-token `beam.status` cells assume that the active log policy admits `notice`; otherwise those

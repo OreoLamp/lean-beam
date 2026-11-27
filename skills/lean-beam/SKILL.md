@@ -84,7 +84,7 @@ lean-beam save MyPkg/Sub/Module.lean
   Code actions require a range (whole-line `start_line`/`end_line` or 4-field char range) and run
   on the command at the range end; an empty result does not establish completeness.
 - `lean_references` defaults to `limit: 50` (max 200), sorting the requested file first and
-  reporting `total` and `truncated: true` when cut.
+  reporting the full count and `truncated: true` when cut.
 - CLI handles (`run-at-handle`, `run-with`, `release`, `lean-beam-search`) are pre-stable and
   invalidated by edits to the same document, close, or server restart.
 
@@ -101,8 +101,8 @@ lean-beam save MyPkg/Sub/Module.lean
 - At a tactic position, do not start with `by` (the probe already runs inside the proof). Multiple
   tactics must start at the same column or be separated with `;`.
 - At an unfilled `sorry`, `_`, or `?x` term, `run-at` starts from its goal (text is tactics) and
-  `lean_goals` ignores `mode`. A goal-bearing `todo` item with a `run_at` position selects those
-  goals; without a position, edit the source.
+  `lean_goals` ignores `mode`. A goal-bearing `todo` item selects those goals at its `run_at`
+  position (its range start when MCP shows none); on `(run_at none)`, edit the source.
 - `run-at` returns no file diagnostics; use `sync` after a real edit for those.
 - Tactic probes reject new local `let rec` definitions, even valid ones. Save the enclosing
   declaration and `sync` instead, or probe one complete declaration at a command position.

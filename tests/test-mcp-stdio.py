@@ -1021,7 +1021,7 @@ def run_iteration(client, suffix):
         {"path": "GoalSmoke.lean", "version": goal_version, "line": 1, "character": 2, "mode": "after"},
     )
     require(
-        goals_after.get("showing") == "0 of 0" and "[goals]" not in goals_after.get("_raw", ""),
+        goals_after.get("goals") == 0 and "[goals]" not in goals_after.get("_raw", ""),
         f"goals after should return no goals: {goals_after}",
     )
 

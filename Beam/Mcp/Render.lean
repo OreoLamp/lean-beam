@@ -32,11 +32,9 @@ private def formatPosition (pos : Lean.Lsp.Position) : String :=
 private def formatRange (range : Lean.Lsp.Range) : String :=
   s!"{formatPosition range.start}-{formatPosition range.«end»}"
 
-private def formatShowing (shown total : Nat) : String :=
-  if shown == 0 then
-    s!"showing: 0 of {total}"
-  else
-    s!"showing: 1-{shown} of {total}"
+/-- A result count header, plus `truncated: true` only when fewer rows are shown than matched. -/
+private def formatCount (key : String) (shown total : Nat) : List String :=
+  [s!"{key}: {total}"] ++ (if shown < total then ["truncated: true"] else [])
 
 private def formatProgressLine (progress : Beam.Broker.SyncFileProgress) : String :=
   let rangePart :=
@@ -51,11 +49,6 @@ private def formatOptionalProgress (progress? : Option Beam.Broker.SyncFileProgr
   match progress? with
   | some progress => if progress.done then [] else [formatProgressLine progress]
   | none => []
-
-private def normalizePath (workspaceRoot? : Option System.FilePath) (path : String) : String :=
-  match workspaceRoot? with
-  | some root => Beam.pathRelativeToRootOrSelf root (System.FilePath.mk path)
-  | none => path
 
 private def joinSections (header : List String) (sections : List String) : String :=
   let headerText := String.intercalate "\n" header
@@ -109,8 +102,8 @@ private def syncHeaderAndSections
   if includeVersion then
     header := header ++ [s!"v{result.version}"]
   header := header ++ [s!"save_ready: {result.readiness.saveReady}"]
-  if !(result.readiness.saveReady && result.readiness.reason == "ok") then
-    header := header ++ [s!"reason: {result.readiness.reason}"]
+  if let some reason := Beam.Output.syncShownReason? result then
+    header := header ++ [s!"reason: {reason}"]
   if let some summary := renderCounts? result.diagnostics.counts then
     header := header ++ [s!"counts: {summary}"]
   header := header ++ formatOptionalProgress progress?
@@ -122,13 +115,7 @@ private def syncHeaderAndSections
   if !blockingItems.isEmpty then
     sections := sections ++ [renderSection "blocking" (String.intercalate "\n\n" blockingItems)]
 
-  let isBlockingDuplicate (item : Beam.Broker.StreamDiagnostic) : Bool :=
-    result.readiness.blockingDiagnostics.any fun bd =>
-      bd.range == item.range && bd.message == item.message
-  let dedupedItems :=
-    match result.diagnostics.items? with
-    | some items => items.filter (!isBlockingDuplicate ·)
-    | none => #[]
+  let dedupedItems := Beam.Output.syncVisibleItems result
   if !dedupedItems.isEmpty then
     let rendered := dedupedItems.toList.map renderStreamDiagnostic
     sections := sections ++ [renderSection "diagnostics" (String.intercalate "\n\n" rendered)]
@@ -150,7 +137,7 @@ private def renderSave
       s!"v{result.version}",
       s!"module: {result.module}",
       s!"source_hash: {result.sourceHash}",
-      s!"trace: {normalizePath workspaceRoot? result.trace}"
+      s!"trace: {Beam.Output.displayPath workspaceRoot? result.trace}"
     ] ++ syncHdr ++ formatOptionalProgress progress?
   joinSections header syncSecs
 
@@ -172,7 +159,7 @@ private def renderGoals
     (progress? : Option Beam.Broker.SyncFileProgress) : String :=
   let header :=
     version?.toList.map (s!"v{·}") ++
-    [formatShowing proofState.goals.size proofState.goals.size] ++
+    [s!"goals: {proofState.goals.size}"] ++
     formatOptionalProgress progress?
   if proofState.goals.isEmpty then
     joinSections header []
@@ -311,14 +298,27 @@ private def renderTodoEdit (edit : Beam.Output.TextEditEntry) : String :=
     -- Always JSON-quote edit replacement text so indentation and trailing newlines stay exact.
     s!"  edit {pathPrefix}{range} -> {(toJson edit.newText).compress}"
 
-private def renderTodoResourceOp (op : Beam.Output.ResourceOpEntry) : String :=
-  if op.kind == "rename" then
-    let oldPath := op.oldPath?.getD "?"
-    let newPath := op.newPath?.getD "?"
-    s!"  resource_op: rename {oldPath} -> {newPath}"
-  else
-    let path := op.path?.getD "?"
-    s!"  resource_op: {op.kind} {path}"
+/-- Non-default option flags, which change what the operation does to existing files. -/
+private def formatOptionFlags (flags : List (Bool × String)) : String :=
+  let set := flags.filterMap fun (on, name) => if on then some name else none
+  if set.isEmpty then "" else s!" ({String.intercalate ", " set})"
+
+private def createOptionFlags : Option Lean.Lsp.CreateFile.Options → String
+  | some options =>
+      formatOptionFlags [(options.overwrite, "overwrite"), (options.ignoreIfExists, "ignore_if_exists")]
+  | none => ""
+
+private def renderTodoResourceOp : Beam.Output.ResourceOpEntry → String
+  | .create path options? => s!"  resource_op: create {path}{createOptionFlags options?}"
+  | .rename oldPath newPath options? =>
+      s!"  resource_op: rename {oldPath} -> {newPath}{createOptionFlags options?}"
+  | .delete path options? =>
+      let flags := match options? with
+        | some options =>
+            formatOptionFlags [(options.recursive, "recursive"),
+              (options.ignoreIfNotExists, "ignore_if_not_exists")]
+        | none => ""
+      s!"  resource_op: delete {path}{flags}"
 
 private def renderTodoItem
     (workspaceRoot? : Option System.FilePath)
@@ -326,18 +326,34 @@ private def renderTodoItem
     (item : Beam.LSP.Todo.TodoItem) : String := Id.run do
   let rangeStr := formatRange item.range
   let startPosStr := formatPosition item.range.start
+  -- A missing position means no source position selects the item's goals, which differs from a
+  -- position equal to the range start; only the latter may be left implicit.
   let runAtSuffix :=
     match item.runAtPosition? with
     | some pos =>
         let ra := formatPosition pos
         if ra == startPosStr then "" else s!" (run_at {ra})"
-    | none => if item.kind == Beam.LSP.Todo.TodoKind.incompleteProof then " (run_at none)" else ""
+    | none => " (run_at none)"
+  let goalParts : List String :=
+    match item.proofState? with
+    | some ps =>
+        let goals := ps.goals.map Beam.Output.renderGoal
+        if goals.size == 1 then
+          [indentBlock 2 goals[0]!]
+        else if goals.size > 1 then
+          [String.intercalate "\n\n" <| goals.toList.zipIdx.map fun (g, idx) =>
+            s!"  goal {idx + 1}:\n{indentBlock 4 g}"]
+        else
+          []
+    | none => []
 
   match item.kind with
   | .diagnostic =>
       let sev := Beam.Output.diagnosticSeverityName item.severity?
       let msg := item.message?.getD ""
-      return s!"{rangeStr}{runAtSuffix}: {sev}\n{indentBlock 2 msg}"
+      -- An error from a failing tactic carries the goals that tactic saw.
+      let goalSuffix := if goalParts.isEmpty then "" else "\n" ++ String.intercalate "\n" goalParts
+      return s!"{rangeStr}{runAtSuffix}: {sev}\n{indentBlock 2 msg}{goalSuffix}"
   | .codeAction =>
       let mut lines : List String := []
       match item.codeAction? with
@@ -355,27 +371,16 @@ private def renderTodoItem
       if let some msg := item.message? then
         if !msg.isEmpty && !isCannedTodoMessage item.kind msg then
           bodyParts := bodyParts ++ [indentBlock 2 msg]
-      if let some ps := item.proofState? then
-        let goals := ps.goals.map Beam.Output.renderGoal
-        if goals.size == 1 then
-          bodyParts := bodyParts ++ [indentBlock 2 goals[0]!]
-        else if goals.size > 1 then
-          let multi := goals.toList.zipIdx.map fun (g, idx) =>
-            s!"  goal {idx + 1}:\n{indentBlock 4 g}"
-          bodyParts := bodyParts ++ [String.intercalate "\n\n" multi]
+      bodyParts := bodyParts ++ goalParts
       let hdr := s!"{rangeStr}{runAtSuffix}:"
       if bodyParts.isEmpty then hdr else hdr ++ "\n" ++ String.intercalate "\n" bodyParts
 
 private def renderTodo
     (result : Beam.LSP.Todo.TodoResult)
     (workspaceRoot? : Option System.FilePath)
-    (explicitRange : Bool)
     (progress? : Option Beam.Broker.SyncFileProgress) : String := Id.run do
-  let mut header : List String := [s!"v{result.version}"]
-  if explicitRange then
-    header := header ++ [s!"range: {formatRange result.range}"]
-  header := header ++ [formatShowing result.items.size result.items.size]
-  header := header ++ formatOptionalProgress progress?
+  let header : List String :=
+    [s!"v{result.version}", s!"items: {result.items.size}"] ++ formatOptionalProgress progress?
 
   let mut sections : List String := []
   for kind in todoKindOrder do
@@ -391,7 +396,7 @@ private def renderSearch
     (progress? : Option Beam.Broker.SyncFileProgress) : String :=
   let header :=
     version?.toList.map (s!"v{·}") ++
-    [formatShowing result.hits.size result.totalMatches] ++
+    formatCount "matches" result.hits.size result.totalMatches ++
     formatOptionalProgress progress?
   if result.hits.isEmpty then
     joinSections header []
@@ -415,7 +420,7 @@ private def renderLocations
     (progress? : Option Beam.Broker.SyncFileProgress) : String :=
   let header :=
     version?.toList.map (s!"v{·}") ++
-    [formatShowing locations.size total] ++
+    formatCount "locations" locations.size total ++
     formatOptionalProgress progress?
   if locations.isEmpty then
     joinSections header []
@@ -488,8 +493,7 @@ def renderProjectedResponse (resp : Beam.Output.ProjectedResponse) : String :=
   | .closeSave result => renderCloseSave result resp.workspaceRoot? progress?
   | .runAt result => renderRunAt result version? progress?
   | .goals proofState => renderGoals proofState version? progress?
-  | .todo result workspaceRoot? explicitRange =>
-      renderTodo result (workspaceRoot? <|> resp.workspaceRoot?) explicitRange progress?
+  | .todo result => renderTodo result resp.workspaceRoot? progress?
   | .search result => renderSearch result version? progress?
   | .hover hover? => renderHover hover? version? progress?
   | .definition locations => renderLocations locations locations.size version? progress?
@@ -520,8 +524,7 @@ def renderToolError
   header := header ++ formatOptionalProgress err.documentProgress?
 
   let mut sections : List String := []
-  match err.typedData? with
-  | some typed =>
+  if let some typed := err.typedData? then
       match typed with
       | .versionMismatch expectedVersion acceptedVersion currentVersion? uri? =>
           header := header ++ [
@@ -553,11 +556,9 @@ def renderToolError
             header := header ++ [s!"path: {Beam.Output.normalizeLspUri workspaceRoot? uri}"]
           if let some orig := originalData? then
             sections := sections ++ [renderSection "original_data" (Beam.orderedJsonCompact orig)]
-      | .syncError sync reason? path? =>
+      | .syncError sync reason? =>
           if let some reason := reason? then
-            header := header ++ [s!"reason: {reason}"]
-          if let some path := path? then
-            header := header ++ [s!"path: {path}"]
+            header := header ++ [s!"reason: {reason}", s!"path: {sync.path}"]
           sections := sections ++ [renderSection "sync" (renderSync sync)]
       | .saveSetup reason path =>
           header := header ++ [s!"reason: {reason}", s!"path: {path}"]
@@ -625,9 +626,6 @@ def renderToolError
             header := header ++ ["original_data: null"]
           else
             sections := sections ++ [renderSection "original_data" (Beam.orderedJsonCompact originalData)]
-  | none =>
-      if let some data := err.data? then
-        sections := sections ++ [renderSection "data" (Beam.orderedJsonCompact data)]
   return joinSections header sections
 
 end Beam.Mcp

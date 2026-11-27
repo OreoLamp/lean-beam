@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import Beam.Broker.Readiness
 import Beam.Mcp.Render
 import BeamTest.Broker.JsonAssert
 
@@ -200,6 +201,7 @@ private def checkTodo : IO Unit := do
   let otherUri := "file:///repo/Other.lean"
   let g1 : Beam.LSP.Lib.Goal := { hyps := #[], goalPrefix := "⊢ ", target := "P" }
   let g2 : Beam.LSP.Lib.Goal := { hyps := #[], goalPrefix := "⊢ ", target := "Q" }
+  let tacticGoal : Beam.LSP.Lib.Goal := { hyps := #[{ names := #["h"], type := "P" }], goalPrefix := "⊢ ", target := "Q" }
   let multiEditAction : Lean.Lsp.CodeAction := {
     title := "Try this: refine"
     edit? := some {
@@ -232,8 +234,20 @@ private def checkTodo : IO Unit := do
       {
         kind := .diagnostic
         range := mkRange 1 0 1 5
+        runAtPosition? := some (mkPos 1 0)
         severity? := some .error
         message? := some "type mismatch"
+      },
+      -- A failing tactic's error carries the goals that tactic saw. Its position was dropped because
+      -- no source position selects those goals; that must stay distinguishable from a position equal
+      -- to the range start.
+      {
+        kind := .diagnostic
+        range := mkRange 3 2 3 9
+        runAtPosition? := none
+        severity? := some .error
+        message? := some "simp made no progress"
+        proofState? := some { goals := #[tacticGoal] }
       },
       {
         kind := .hole
@@ -265,21 +279,24 @@ private def checkTodo : IO Unit := do
       {
         kind := .codeAction
         range := mkRange 6 0 6 4
+        runAtPosition? := some (mkPos 6 0)
         codeAction? := some unresolvedAction
       }
     ]
   }
-  let wholeProj ← expectProjected "whole-file todo" (.todo false)
+  let wholeProj ← expectProjected "whole-file todo" (.broker .todo)
     (Beam.Broker.Response.success (toJson todoResult)) (some (System.FilePath.mk "/repo"))
   let wholeText := Beam.Mcp.renderProjectedResponse wholeProj
-  requireEq "whole-file todo omits range header and JSON-quotes multiline edits"
+  requireEq "todo shows failed-tactic goals, marks a missing run_at, and JSON-quotes multiline edits"
     wholeText
-    "v2\nshowing: 1-6 of 6\n\n[diagnostics]\n1:0-1:5: error\n  type mismatch\n\n[holes]\n5:4-5:5:\n  ⊢ P\n\n[sorries]\n8:2-8:7:\n  goal 1:\n    ⊢ P\n\n  goal 2:\n    ⊢ Q\n\n[incomplete_proofs]\n12:0-12:10 (run_at none):\n  ⊢ P\n\n[code_actions]\n2:2-2:7 (run_at 2:7): Try this: refine\n  edit 2:2-2:7 -> \"exact h\"\n  delete 3:0-3:4\n  edit 4:2-4:7 -> \"  intro x\\n  exact x\\n\"\n  edit Other.lean 0:0-0:0 -> \"import Foo\\n\"\n  resource_op: create New.lean\n\n6:0-6:4: Lazy refactor (resolved: false)"
+    "v2\nitems: 7\n\n[diagnostics]\n1:0-1:5: error\n  type mismatch\n\n3:2-3:9 (run_at none): error\n  simp made no progress\n  h : P\n  ⊢ Q\n\n[holes]\n5:4-5:5:\n  ⊢ P\n\n[sorries]\n8:2-8:7:\n  goal 1:\n    ⊢ P\n\n  goal 2:\n    ⊢ Q\n\n[incomplete_proofs]\n12:0-12:10 (run_at none):\n  ⊢ P\n\n[code_actions]\n2:2-2:7 (run_at 2:7): Try this: refine\n  edit 2:2-2:7 -> \"exact h\"\n  delete 3:0-3:4\n  edit 4:2-4:7 -> \"  intro x\\n  exact x\\n\"\n  edit Other.lean 0:0-0:0 -> \"import Foo\\n\"\n  resource_op: create New.lean\n\n6:0-6:4: Lazy refactor (resolved: false)"
 
-  let rangedProj ← expectProjected "ranged todo" (.todo true)
-    (Beam.Broker.Response.success (toJson todoResult)) (some (System.FilePath.mk "/repo"))
-  require "ranged todo includes range header"
-    ((Beam.Mcp.renderProjectedResponse rangedProj).startsWith "v2\nrange: 0:0-20:0\nshowing: 1-6 of 6\n")
+  let emptyTodo : Beam.LSP.Todo.TodoResult := { uri := docUri, version := 2, range := mkRange 0 0 20 0 }
+  let emptyTodoProj ← expectProjected "empty todo" (.broker .todo)
+    (Beam.Broker.Response.success (toJson emptyTodo)) (some (System.FilePath.mk "/repo"))
+  requireEq "empty todo states its count without echoing the request range"
+    (Beam.Mcp.renderProjectedResponse emptyTodoProj)
+    "v2\nitems: 0"
 
 private def checkHoverSearchLocationsGoalsCloseDrop : IO Unit := do
   let hover : Lean.Lsp.Hover := {
@@ -313,7 +330,7 @@ private def checkHoverSearchLocationsGoalsCloseDrop : IO Unit := do
     ((Beam.Broker.Response.success (toJson searchRes)).withDocumentVersion 3)
   requireEq "search"
     (Beam.Mcp.renderProjectedResponse searchProj)
-    "v3\nshowing: 1-1 of 4\n\n[hits]\ntheorem Nat.add_comm (Init.Data.Nat.Basic):\n  ∀ (n m : Nat), n + m = m + n\n  doc:\n    Addition is commutative."
+    "v3\nmatches: 4\ntruncated: true\n\n[hits]\ntheorem Nat.add_comm (Init.Data.Nat.Basic):\n  ∀ (n m : Nat), n + m = m + n\n  doc:\n    Addition is commutative."
 
   let refsRes : Beam.Broker.ReferencesResult := {
     locations := #[
@@ -327,13 +344,13 @@ private def checkHoverSearchLocationsGoalsCloseDrop : IO Unit := do
     ((Beam.Broker.Response.success (toJson refsRes)).withDocumentVersion 5) (some (System.FilePath.mk "/repo"))
   requireEq "references TSV"
     (Beam.Mcp.renderProjectedResponse refsProj)
-    "v5\nshowing: 1-2 of 10\n\n[locations]\npath\trange\nFoo.lean\t1:2-1:6\nBar.lean\t9:0-9:4"
+    "v5\nlocations: 10\ntruncated: true\n\n[locations]\npath\trange\nFoo.lean\t1:2-1:6\nBar.lean\t9:0-9:4"
 
   let emptyGoalsProj ← expectProjected "empty goals" (.broker .goals)
     ((Beam.Broker.Response.success (toJson ({ goals := #[] } : Beam.LSP.Lib.ProofState))).withDocumentVersion 1)
   requireEq "empty goals"
     (Beam.Mcp.renderProjectedResponse emptyGoalsProj)
-    "v1\nshowing: 0 of 0"
+    "v1\ngoals: 0"
 
   let closeProj ← expectProjected "close" (.broker .close)
     (Beam.Broker.Response.success (Json.mkObj [("closed", toJson true)]))
@@ -458,13 +475,89 @@ private def checkErrors : IO Unit := do
       require "invalidResult includes error code and [observed_response]"
         (text.startsWith "error: invalidResult\n" && (text.splitOn "[observed_response]\n").length == 2)
 
+private def checkTenthsFormatting : IO Unit := do
+  for (ticks, expected) in [((0 : Nat), "0"), (5, "0.5"), (10, "1"), (123, "12.3"), (1000, "100")] do
+    requireEq s!"formatTenthsMs {ticks}" (Beam.Output.formatTenthsMs ticks) expected
+    -- The CLI emits the same value as a JSON number; both surfaces must print it identically.
+    requireEq s!"formatTenthsMs {ticks} matches CLI JSON" (Beam.Output.formatTenthsMs ticks)
+      (Json.num ⟨ticks, 1⟩).compress
+
+/-- File operations whose options differ must render differently: the options decide what happens to
+existing files, so an agent cannot apply the action correctly without them. -/
+private def checkResourceOpOptions : IO Unit := do
+  let renderOp (change : Lean.Lsp.DocumentChange) : IO String := do
+    let todo : Beam.LSP.Todo.TodoResult := {
+      uri := "file:///repo/Main.lean"
+      version := 1
+      range := mkRange 0 0 1 0
+      items := #[{
+        kind := .codeAction
+        range := mkRange 0 0 0 0
+        runAtPosition? := some (mkPos 0 0)
+        codeAction? := some { title := "File op", edit? := some { documentChanges? := some #[change] } }
+      }]
+    }
+    let proj ← expectProjected "resource op" (.broker .todo)
+      (Beam.Broker.Response.success (toJson todo)) (some (System.FilePath.mk "/repo"))
+    pure (Beam.Mcp.renderProjectedResponse proj)
+  let expectOp (label line : String) (change : Lean.Lsp.DocumentChange) : IO Unit := do
+    requireEq label (← renderOp change)
+      s!"v1\nitems: 1\n\n[code_actions]\n0:0-0:0: File op\n  resource_op: {line}"
+  expectOp "create without options" "create New.lean" (.create { uri := "file:///repo/New.lean" })
+  expectOp "create with default options" "create New.lean"
+    (.create { uri := "file:///repo/New.lean", options? := some {} })
+  expectOp "create overwrite" "create New.lean (overwrite)"
+    (.create { uri := "file:///repo/New.lean", options? := some { overwrite := true } })
+  expectOp "create ignore existing" "create New.lean (ignore_if_exists)"
+    (.create { uri := "file:///repo/New.lean", options? := some { ignoreIfExists := true } })
+  let rename : Lean.Lsp.RenameFile := {
+    oldUri := "file:///repo/Old.lean"
+    newUri := "file:///repo/New.lean"
+    options? := some { overwrite := true }
+  }
+  expectOp "rename overwrite" "rename Old.lean -> New.lean (overwrite)" (.rename rename)
+  let delete : Lean.Lsp.DeleteFile := {
+    uri := "file:///repo/Gen"
+    options? := some { recursive := true, ignoreIfNotExists := true }
+  }
+  expectOp "delete recursive, ignore missing" "delete Gen (recursive, ignore_if_not_exists)"
+    (.delete delete)
+
+/-- A sync error's reason refers to its own receipt, so the shown path is the receipt's path. -/
+private def checkSyncErrorReason : IO Unit := do
+  let sync : Beam.Broker.SyncFileResult := {
+    path := "Main.lean"
+    version := 2
+    diagnostics := { counts := {} }
+    readiness := { saveReady := true, reason := "ok" }
+  }
+  let data := (Beam.Broker.syncResultErrorData sync).setObjVal! "reason" (toJson "lakeSetupRefused")
+    |>.setObjVal! "path" (toJson "Main.lean")
+  let failure : Beam.Broker.ResponseFailure := {
+    error := { code := "saveUnsupportedSetup", message := "Lake refused", data? := some data }
+  }
+  match Beam.Output.projectResponseTyped (.broker .saveOlean) (.errorResult failure) none with
+  | .ok _ => throw <| IO.userError "sync error: expected a tool error"
+  | .error err =>
+      requireEq "sync error with reason"
+        (Beam.Mcp.renderToolError err)
+        "error: saveUnsupportedSetup\nmessage: Lake refused\nreason: lakeSetupRefused\npath: Main.lean\n\n[sync]\nv2\nsave_ready: true"
+      requireEq "sync error JSON keeps reason and path together"
+        ((err.data?.getD Json.null).compress)
+        (Json.mkObj [("path", toJson "Main.lean"), ("reason", toJson "lakeSetupRefused"),
+          ("sync", (Json.mkObj [("path", toJson "Main.lean"), ("version", toJson (2 : Nat)),
+            ("readiness", Json.mkObj [("save_ready", toJson true)])]))]).compress
+
 def main : IO Unit := do
   checkTsvCell
+  checkTenthsFormatting
   checkBeamVersion
   checkSyncAndProgress
   checkSaveReceipt
   checkRunAtAndProfile
   checkTodo
   checkHoverSearchLocationsGoalsCloseDrop
+  checkResourceOpOptions
+  checkSyncErrorReason
   checkErrors
   IO.println "PASS: beam-mcp-render-test"

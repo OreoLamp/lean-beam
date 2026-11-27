@@ -631,9 +631,6 @@ def callToolVersionResult (identity : Beam.Version.Identity) : Json :=
 def callToolDropResult (dropped : Bool) (reason? : Option String := none) : Json :=
   callToolTextResult (renderDropWorkspace dropped reason?) (isError := false)
 
-def toolErrorJson (err : Beam.Output.OutputError) : Json :=
-  err.json
-
 def callToolErrorResult
     (err : Beam.Output.OutputError)
     (workspaceRoot? : Option System.FilePath := none) : Json :=

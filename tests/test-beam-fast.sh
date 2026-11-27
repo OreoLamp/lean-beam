@@ -406,7 +406,7 @@ init = request({
 proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
 proc.stdin.flush()
 def payload(resp):
-    from mcp_text import extract_tool_text, parse_headers
+    from lib.mcp_text import extract_tool_text, parse_headers
     result = resp.get("result", {})
     text = extract_tool_text(result, "MCP smoke")
     out = parse_headers(text)
@@ -501,12 +501,13 @@ if server_version_content.get("runtime_active") is not False:
 
 todo_content = payload(todo)
 todo_raw = todo_content.get("_raw", "")
-if todo_content.get("showing") != "1-1 of 1" or "[sorries]\n" not in todo_raw:
+if todo_content.get("items") != 1 or "[sorries]\n" not in todo_raw:
     print(f"expected lean_todo MCP smoke to return one sorry item: {todo}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
-if "run_at 13:2" not in todo_raw:
+# A run_at position equal to the range start is implicit; "(run_at none)" would mean none selects it.
+if "\n13:2-13:7:\n" not in todo_raw or "(run_at" in todo_raw:
     print(f"unexpected MCP todo run_at position: {todo}", file=sys.stderr)
     proc.kill()
     sys.exit(1)

@@ -66,7 +66,7 @@ private def operationDescription (syncOperation : String) : Operation → String
   | .definition => "Find Lean definitions for the symbol at a file position."
   | .references => "Find Lean references for the symbol at a file position."
   | .goals => "Inspect Lean goals before or after a file position. Defaults to before; mode is ignored on term placeholders (sorry, _, ?x)."
-  | .todo => "Inspect agent-actionable Lean todo items (sorry, holes, incomplete proofs, diagnostics, and resolved code actions) in a file or optional range. Code actions use the command at the range end; empty code actions do not establish completeness, and run_at_position is at the command end."
+  | .todo => "Inspect agent-actionable Lean todo items (sorry, holes, incomplete proofs, diagnostics, and resolved code actions) in a file or optional range. Code actions use the command at the range end; empty code actions do not establish completeness, and the run_at position is at the command end."
   | .search => "Search imported and local Lean declarations in a file's elaborated environment by name, module prefix, or kind. Waits for the file to finish elaborating."
   | .sync => "Read the current on-disk Lean source into the broker's LSP mirror, wait for diagnostics and readiness, and return its document version. Set refresh=true to reload upstream checkpoints, and diagnostics='all' to include warnings/info. Never applies speculative text."
   | .save => "Read and synchronize the current on-disk Lean source, then write Lean/Lake build artifacts as a zero-build development checkpoint when possible."
@@ -123,7 +123,7 @@ private def runAtTextField : String × Json :=
 
 private def profileField : String × Json :=
   ("profile", Beam.JsonSchema.bool
-    "Set true to compare proof candidates with `elapsed_ms` and labeled inclusive costs in `summary`; retained `spans` remain available. For kernel and sharing costs, use `lean_run_at` on a complete declaration at its first doc comment, attribute, or keyword. `#guard_msgs` unsupported. Lean failures may include profiles; parse failures do not. Spans may overlap or be partial. Profiling and label rendering add overhead.")
+    "Set true to compare proof candidates with `elapsed_ms` and labeled inclusive costs in `[top_spans]` / `[phase_spans]`; raw `[spans]` remain available. For kernel and sharing costs, use `lean_run_at` on a complete declaration at its first doc comment, attribute, or keyword. `#guard_msgs` unsupported. Lean failures may include profiles; parse failures do not. Spans may overlap or be partial. Profiling and label rendering add overhead.")
 
 private def kindsField : String × Json :=
   ("kinds", Beam.JsonSchema.enumStringArray "Todo kinds to include. Omit or pass [] for all kinds."
@@ -152,7 +152,7 @@ private def saveDiagnosticScopeField : String × Json :=
 
 private def syncDiagnosticsField : String × Json :=
   ("diagnostics", Beam.JsonSchema.enumString
-    "Diagnostic scope to return. Defaults to errors (reported in readiness); set 'all' to also include non-blocking warnings/info in diagnostics.items."
+    "Diagnostic scope to return. Defaults to errors (reported in `[blocking]`); set 'all' to also include non-blocking warnings/info in `[diagnostics]`."
     #["errors", "all"])
 
 private def refreshField : String × Json :=

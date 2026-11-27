@@ -27,8 +27,9 @@ lean-beam --root ROOT stop      # or interrupt it when finished
 
 ## The Edit Loop
 
-CLI responses put fields in `result` (failures in `error.data`); MCP tool responses return compact
-JSON in `content[0].text` (failures set `isError: true` with `code`, `message`, and optional `data`).
+CLI responses put JSON fields in `result` (failures in `error.data`); MCP tool responses return
+compact plain text in `content[0].text` (`v<N>` + `key: value` headers and `[section]` blocks;
+failures set `isError: true` with `error: <code>` and `message: ...`).
 
 Beam reads saved `.lean` source and never edits it.
 
@@ -100,8 +101,8 @@ lean-beam save MyPkg/Sub/Module.lean
 - At a tactic position, do not start with `by` (the probe already runs inside the proof). Multiple
   tactics must start at the same column or be separated with `;`.
 - At an unfilled `sorry`, `_`, or `?x` term, `run-at` starts from its goal (text is tactics) and
-  `lean_goals` ignores `mode`. A goal-bearing `todo` item with `run_at_position` and `proof_state`
-  selects those goals; without a position, edit the source.
+  `lean_goals` ignores `mode`. A goal-bearing `todo` item with a `run_at` position selects those
+  goals; without a position, edit the source.
 - `run-at` returns no file diagnostics; use `sync` after a real edit for those.
 - Tactic probes reject new local `let rec` definitions, even valid ones. Save the enclosing
   declaration and `sync` instead, or probe one complete declaration at a command position.
@@ -111,13 +112,13 @@ Prefer small probes at the real source position over scratch files.
 ## Output Contract
 
 - A successful transport does not mean a successful Lean probe: check `success: true` (CLI:
-  `result.success`; MCP: `isError` absent/false and JSON `success: true`).
-- Compact output omissions: `document_progress` is omitted once elaboration is done; empty arrays
-  and zero diagnostic counts are omitted; `goals` returns Lean-native goal strings; empty `hover`
-  returns `{"contents": null, "version": N}`.
+  `result.success`; MCP: `isError` false and header `success: true`).
+- Compact output omissions: `progress:` / `document_progress` is omitted once elaboration is done;
+  empty sections and zero diagnostic counts are omitted; `goals` returns Lean-native goal strings;
+  empty `hover` returns `v<N>` with `contents: none` (CLI: `{"contents": null, "version": N}`).
 - CLI stderr is for humans (progress and streamed diagnostics); never parse it.
-- `sync` failures carry structured `data`; save failures with document errors put the blocking
-  verdict in `data.sync`.
+- `sync` failures carry structured error fields; save failures with document errors include the
+  blocking verdict (`[sync]` on MCP, `error.data.sync` on CLI).
 - For setup, transport, or document-state errors, read [troubleshooting](references/troubleshooting.md)
   before retrying or resetting a session. Use returned Lean messages to diagnose `success: false`.
 

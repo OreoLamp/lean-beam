@@ -94,11 +94,10 @@ for line in sys.stdin:
         arguments = request["params"]["arguments"]
         assert arguments["workspace"]["root"] == os.getcwd()
         if arguments["path"] == "__beam_mcp_smoke_missing__.lean":
+            err_code = "workerExited" if mode == "missing-wrong-code" else "invalidParams"
             result = complete({
                 "isError": mode != "missing-accepted",
-                "content": [{"type": "text", "text": json.dumps({
-                    "code": "workerExited" if mode == "missing-wrong-code" else "invalidParams",
-                    "message": "missing " + arguments["path"]})}]})
+                "content": [{"type": "text", "text": f"error: {err_code}\\nmessage: missing {arguments['path']}"}]})
             if mode == "missing-invalid-result-type":
                 result["resultType"] = "incomplete"
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
@@ -106,24 +105,24 @@ for line in sys.stdin:
         source = Path(arguments["path"])
         if source.parent.name.startswith("beam-input-smoke-"):
             assert source.exists() and source.name in ("notes.txt", "Directory.lean")
-            result = complete({"isError": True, "content": [{"type": "text", "text": json.dumps({
-                "code": "invalidParams", "message": "unsupported source " + str(source)})}]})
+            result = complete({"isError": True, "content": [{"type": "text", "text":
+                f"error: invalidParams\\nmessage: unsupported source {source}"}]})
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
             continue
         assert arguments["path"] == "PositionEmptyLine.lean"
         notice = {"jsonrpc": "2.0", "method": "notifications/message",
                   "params": {"level": "notice", "logger": "beam.status",
                              "data": {"message": "lean_sync is still working."}}}
-        payload = {"version": 1}
+        lines = ["v1", "save_ready: true"]
         if mode == "null-progress":
-            payload["document_progress"] = None
+            lines.append("progress: null")
         elif mode == "invalid-progress":
-            payload["document_progress"] = {"updates": "zero", "done": False}
+            lines.append("progress: incomplete (updates=zero)")
         elif mode == "in-progress":
-            payload["document_progress"] = {"updates": 0, "done": False}
+            lines.append("progress: incomplete (updates=0)")
         response = {"jsonrpc": "2.0", "id": 3 if mode.startswith("wrong-id") else 2,
                     "result": complete({"isError": "false" if mode == "string-is-error" else False,
-                        "content": [{"type": "text", "text": json.dumps(payload)}]})}
+                        "content": [{"type": "text", "text": "\\n".join(lines)}]})}
         if mode == "invalid-jsonrpc":
             response["jsonrpc"] = "1.0"
         if mode == "invalid-result-type":
@@ -330,8 +329,8 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
 
     def test_malformed_responses(self):
         for mode, message in [("string-is-error", "expected lean_sync success"),
-                              ("null-progress", "missing document_progress"),
-                              ("invalid-progress", "invalid document_progress updates"),
+                              ("null-progress", "invalid document_progress header"),
+                              ("invalid-progress", "invalid document_progress header"),
                               ("invalid-jsonrpc", "bad JSON-RPC message"),
                               ("invalid-result-type", "missing resultType")]:
             with self.subTest(mode=mode):

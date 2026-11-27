@@ -53,14 +53,14 @@ private def callTool
     | throw <| IO.userError "MCP drop-failure fixture received no response"
   pure response
 
-private def successfulResult (label : String) (response : Json) : IO Json := do
+private def successfulResult (label : String) (response : Json) : IO String := do
   let result ← requireObjVal label "result" response
   requireJsonBool label "isError" false result
   requireFieldAbsent label "structuredContent" result
   let content ← IO.ofExcept <| (result.getObjValAs? (Array Json) "content").mapError IO.userError
+  require s!"{label}: expected single content block" (content.size == 1)
   let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
-  let text ← IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
-  IO.ofExcept <| (Json.parse text).mapError IO.userError
+  IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
 
 def run : IO Unit := do
   let base := System.FilePath.mk s!"/tmp/beam-mcp-drop-failure-{← IO.monoNanosNow}"
@@ -152,11 +152,11 @@ def run : IO Unit := do
           (mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.serial) workspace == 2)
     let dropped ← successfulResult "drop recreated workspace" <|
       ← callTool state opts 4 "lean_drop_workspace" failedRoot
-    requireJsonBool "drop recreated workspace" "dropped" true dropped
+    require s!"drop recreated workspace: {dropped}" (dropped == "dropped: true")
     let repeated ← successfulResult "repeat drop after cleanup failure" <|
       ← callTool state opts 5 "lean_drop_workspace" failedRoot
-    requireJsonBool "repeat drop after cleanup failure" "dropped" false repeated
-    requireJsonString "repeat drop after cleanup failure" "reason" "notFound" repeated
+    require s!"repeat drop after cleanup failure: {repeated}"
+      (repeated == "dropped: false\nreason: notFound")
     require "drop and repeated drop do not resolve runtimes" ((← resolutions.get) == 1)
     require "observed exit prevents graceful writes and signalling"
       ((← writes.get) == 0 && (← signals.get) == 0)

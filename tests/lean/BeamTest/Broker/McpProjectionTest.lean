@@ -92,7 +92,7 @@ private def normalizeBrokerResponse
   match tool with
   | .leanOperation op =>
       match Beam.Mcp.leanOperationToBrokerRequest op "local:/repo" (sampleToolArguments op) with
-      | .ok req => Beam.Mcp.normalizeBrokerResponseForRequest req resp workspaceRoot?
+      | .ok req => (Beam.Mcp.normalizeBrokerResponseForRequest req resp workspaceRoot?).map (·.toJson)
       | .error err => .error <| Beam.Output.OutputError.invalidInput s!"sample {op.key} arguments: {err}"
   | .beamVersion | .leanDropWorkspace => Beam.Output.projectResponse .opaque resp workspaceRoot?
 
@@ -623,11 +623,12 @@ private def checkCrossSurfaceResultParity : IO Unit := do
     updates := 4, done := true, rangeStartLine? := some 1, rangeEndLine? := some 20
   }
   let syncResponse := (Beam.Broker.Response.success <| toJson sampleSyncResult).withFileProgress progress
-  let mcpSyncPublic ← expectToolOk "MCP sync result" <|
-    normalizeBrokerResponse (.leanOperation .sync) syncResponse
+  let mcpSyncTyped ←
+    match Beam.Output.projectResponseTyped (.broker .syncFile) syncResponse with
+    | .ok projected => pure projected
+    | .error err => throw <| IO.userError s!"MCP sync result failed: {err.code}: {err.message}"
   let workspaceRoot := System.FilePath.mk "/repo"
-  let mcpSyncResult := Beam.Workspace.addWorkspaceDescriptor workspaceRoot mcpSyncPublic
-  let mcpSyncEnvelope := Beam.Mcp.callToolResult mcpSyncResult
+  let mcpSyncEnvelope := Beam.Mcp.callToolProjectedResult mcpSyncTyped
   requireJsonBool "MCP sync envelope" "isError" false mcpSyncEnvelope
   let mcpContent ← IO.ofExcept <| mcpSyncEnvelope.getObjValAs? (Array Json) "content"
   require "MCP success has a single content block" (mcpContent.size == 1)
@@ -642,31 +643,12 @@ private def checkCrossSurfaceResultParity : IO Unit := do
   let cliSync ← requireObjVal "CLI sync envelope" "result" cliSyncEnvelope
   requireFieldAbsent "MCP sync envelope omits duplicate structuredContent" "structuredContent" mcpSyncEnvelope
   let mcpText ← IO.ofExcept <| mcpTextContent.getObjValAs? String "text"
-  let parsedMcpText ← IO.ofExcept <| Json.parse mcpText
-  require "CLI and MCP complete envelopes contain the same public sync result"
-    (cliSync == parsedMcpText)
+  require "MCP sync text includes version and save_ready without echoing path"
+    (mcpText.startsWith "v7\nsave_ready: false\n")
   let cliWorkspace ← requireObjVal "CLI sync result" "workspace" cliSync
   requireJsonString "CLI sync workspace" "root" "/repo" cliWorkspace
   requireFieldAbsent "CLI sync result" "client_request_id" cliSync
-  requireFieldAbsent "MCP sync result" "client_request_id" parsedMcpText
-  require "MCP text content follows the ordered compact JSON presentation"
-    (mcpText == Beam.orderedJsonCompact mcpSyncResult)
-  let orderedProbe := Json.mkObj [
-    ("traces", Json.arr #[]), ("messages", Json.arr #[]), ("success", toJson true)
-  ]
-  let orderedEnvelope := Beam.Mcp.callToolResult orderedProbe
-  let orderedContent ← IO.ofExcept <| orderedEnvelope.getObjValAs? (Array Json) "content"
-  let some orderedTextContent := orderedContent[0]?
-    | throw <| IO.userError "ordered MCP text content missing"
-  let orderedText ← IO.ofExcept <| orderedTextContent.getObjValAs? String "text"
-  require "MCP text orders runAt success before details"
-    (orderedText == "{\"success\":true,\"messages\":[],\"traces\":[]}")
-  require "MCP text order differs from generic JSON compression"
-    (orderedText != orderedProbe.compress)
-  let orderedParsed ← IO.ofExcept <| Json.parse orderedText
-  require "ordered MCP text preserves its JSON value" (orderedParsed == orderedProbe)
   requireFieldAbsent "CLI completed sync omits done document_progress" "document_progress" cliSync
-  requireFieldAbsent "MCP completed sync omits done document_progress" "document_progress" parsedMcpText
   let readiness ← requireObjVal "shared sync result" "readiness" cliSync
   requireFieldAbsent "shared readiness" "saveReady" readiness
   requireFieldAbsent "shared readiness" "blockingErrorCount" readiness
@@ -1152,10 +1134,8 @@ private def checkCrossSurfaceErrorParity : IO Unit := do
     let some mcpErrorText := mcpContent[0]?
       | throw <| IO.userError "MCP error content block missing"
     let text ← IO.ofExcept <| mcpErrorText.getObjValAs? String "text"
-    let parsed ← IO.ofExcept <| Json.parse text
-    require "CLI and MCP expose identical decoded error objects" (cliError == parsed)
-    require "MCP error text follows ordered compact JSON"
-      (text == Beam.orderedJsonCompact outputError.json)
+    require "MCP error text starts with error code header"
+      (text.startsWith s!"error: {outputError.code}\n")
 
 private def sampleSaveResult : Beam.Broker.SaveOleanResult := {
   module := "Demo"

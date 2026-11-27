@@ -8,6 +8,7 @@ import Lean
 import Beam.JsonPretty
 import Beam.Mcp.Json
 import Beam.Mcp.Projection
+import Beam.Mcp.Render
 import Beam.Version
 
 open Lean
@@ -615,17 +616,28 @@ private def textContent (text : String) : Json :=
     ("text", toJson text)
   ]
 
-def callToolResult (structured : Json) (isError : Bool := false) : Json :=
+def callToolTextResult (text : String) (isError : Bool := false) : Json :=
   Json.mkObj [
-    ("content", Json.arr #[textContent <| Beam.orderedJsonCompact structured]),
+    ("content", Json.arr #[textContent text]),
     ("isError", toJson isError)
   ]
+
+def callToolProjectedResult (resp : Beam.Output.ProjectedResponse) : Json :=
+  callToolTextResult (renderProjectedResponse resp) (isError := false)
+
+def callToolVersionResult (identity : Beam.Version.Identity) : Json :=
+  callToolTextResult (renderBeamVersion identity) (isError := false)
+
+def callToolDropResult (dropped : Bool) (reason? : Option String := none) : Json :=
+  callToolTextResult (renderDropWorkspace dropped reason?) (isError := false)
 
 def toolErrorJson (err : Beam.Output.OutputError) : Json :=
   err.json
 
-def callToolErrorResult (err : Beam.Output.OutputError) : Json :=
-  callToolResult (toolErrorJson err) (isError := true)
+def callToolErrorResult
+    (err : Beam.Output.OutputError)
+    (workspaceRoot? : Option System.FilePath := none) : Json :=
+  callToolTextResult (renderToolError err workspaceRoot?) (isError := true)
 
 end Beam.Mcp
 

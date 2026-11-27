@@ -446,7 +446,7 @@ def through_mcp(base, compiler, server):
                     client.notify("notifications/cancelled", {"requestId": request})
                     dropped = invoke("tools/call", {"name": "lean_drop_workspace", "arguments": {
                         "workspace": {"root": str(root)}}})
-                    assert json.loads(dropped["result"]["content"][0]["text"])["dropped"] is True, dropped
+                    assert dropped["result"]["content"][0]["text"] == "dropped: true", dropped
                     # Suppressed cancelled requests never become a later broker operation.
                     assert not client.response_ready(request), client._diagnostic_context()
                 client.close_input()

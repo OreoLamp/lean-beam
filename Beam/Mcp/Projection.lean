@@ -203,7 +203,7 @@ abbrev SaveInput := Beam.Lean.SaveInput
 def normalizeBrokerResponseForRequest
     (req : Beam.Broker.Request)
     (resp : Beam.Broker.Response)
-    (workspaceRoot? : Option System.FilePath := none) : Except Beam.Output.OutputError Json :=
-  Beam.Output.projectResponse (.ofRequest req) resp workspaceRoot?
+    (workspaceRoot? : Option System.FilePath := none) : Except Beam.Output.OutputError Beam.Output.ProjectedResponse :=
+  Beam.Output.projectResponseTyped (.ofRequest req) resp workspaceRoot?
 
 end Beam.Mcp

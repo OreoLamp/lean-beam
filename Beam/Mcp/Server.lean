@@ -596,12 +596,6 @@ private def resolveWorkspaceForDrop
 private def handleDropWorkspace
     (state : ServerState)
     (workspace : ResolvedWorkspace) : IO (Except RpcError Json) := do
-  let resultJson (dropped : Bool) (reason? : Option String := none) : Json :=
-    Json.mkObj <| [
-      ("dropped", toJson dropped)
-    ] ++ match reason? with
-      | some reason => [("reason", toJson reason)]
-      | none => []
   let captured : Except RpcError (Option (Beam.Broker.ServerRuntime × Option Nat)) ←
       state.runtime.atomically do
     match ← get with
@@ -613,15 +607,15 @@ private def handleDropWorkspace
     | .error error => return .error error
     | .ok runtime? => pure runtime?
   let some (broker, serial?) := runtime?
-    | return .ok <| callToolResult <| resultJson false (some "notFound")
+    | return .ok <| callToolDropResult false (some "notFound")
   try
     -- Detached-session cleanup can block. It must not retain the lock needed to close admission
     -- and detach the runtime, including teardown of every other workspace after EOF.
     match ← broker.dropWorkspace workspace.workspaceId with
     | .ok dropped =>
-        pure <| .ok <| callToolResult <| resultJson dropped.dropped dropped.reason?
+        pure <| .ok <| callToolDropResult dropped.dropped dropped.reason?
     | .error failure =>
-        pure <| .ok <| callToolErrorResult <| OutputError.fromControlFailure failure
+        pure <| .ok <| callToolErrorResult (OutputError.fromControlFailure failure) (some workspace.root)
   finally
     -- Removal commits before cleanup, which may throw. Serials are allocated by ServerState and
     -- never reused. Reconcile only that captured instance; late cleanup must neither erase a
@@ -652,7 +646,7 @@ private def handleBeamVersion
     (state : ServerState)
     (opts : Options) : IO Json := do
   let identity ← serverIdentity opts none (some (← Internal.serverRuntime? state).isSome)
-  pure <| callToolResult identity.asJson
+  pure <| callToolVersionResult identity
 
 private def brokerRequestForTool
     (workspaceId : Beam.Broker.WorkspaceId)
@@ -758,10 +752,10 @@ def Internal.handleToolCall
     match normalizeBrokerResponseForRequest brokerReq brokerResp (some root) with
     | .ok result =>
         Internal.traceMcp s!"tools/call response ready id={req.id.label} tool={params.name.key}"
-        pure <| .ok <| callToolResult result
+        pure <| .ok <| callToolProjectedResult result
     | .error err =>
         Internal.traceMcp s!"tools/call tool error id={req.id.label} tool={params.name.key}"
-        pure <| .ok <| callToolErrorResult err
+        pure <| .ok <| callToolErrorResult err (some root)
   finally
     try reporter.finish
     finally

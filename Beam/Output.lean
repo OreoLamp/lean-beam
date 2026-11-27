@@ -33,12 +33,72 @@ def documentProgressJson (progress : Beam.Broker.SyncFileProgress) : Json := Jso
   | some line => [("range_end_line", toJson line)]
   | none => [])
 
-/-- A transport-neutral presentation error. Recognized Beam-owned data uses public field names;
-unrecognized data and opaque evidence retain their supplied JSON. -/
+/-- One stale direct dependency hint in a `syncBarrierIncomplete` error. -/
+structure StaleDirectDep where
+  module : String
+  path : String
+  needsSave : Bool
+  deriving BEq, Repr
+
+/-- One workspace-normalized location entry shared by definition and reference results. -/
+structure LocationEntry where
+  path : String
+  range : Lean.Lsp.Range
+  deriving BEq
+
+/-- One flattened text edit from a code action workspace edit. -/
+structure TextEditEntry where
+  path? : Option String := none
+  range : Lean.Lsp.Range
+  newText : String
+
+/-- One file resource operation from a code action workspace edit. -/
+structure ResourceOpEntry where
+  kind : String
+  path? : Option String := none
+  oldPath? : Option String := none
+  newPath? : Option String := none
+  options? : Option Json := none
+
+/-- One compacted code action ready for JSON or plain-text rendering. -/
+structure CompactCodeAction where
+  title : String
+  unresolved : Bool := false
+  edits : Array TextEditEntry := #[]
+  resourceOps : Array ResourceOpEntry := #[]
+
+/-- Typed broker/output error data shared by CLI JSON and MCP plain-text rendering. -/
+inductive ErrorData where
+  | workerRecovery (recovery : Beam.Broker.WorkerRecovery) (originalData? : Option Json)
+  | versionMismatch (expectedVersion acceptedVersion : Nat) (currentVersion? : Option Nat) (uri? : Option String)
+  | documentState (reason : String) (uri : String) (currentVersion? : Option Nat)
+  | textHashMismatch (expectedHash actualHash : Nat) (uri : String)
+  | syncError (sync : Beam.Broker.SyncFileResult) (reason? : Option String) (path? : Option String)
+  | saveSetup (reason path : String)
+  | saveImportsChanged (sync : Beam.Broker.SyncFileResult) (path : String)
+      (changedImports unresolvedImports recoveryPlan : Array String)
+  | savedDocumentChanged (saved : Beam.Broker.SaveOleanResult) (currentVersion? : Option Nat)
+  | savedFailure (saved : Beam.Broker.SaveOleanResult) (originalData? : Option Json)
+  | staleSync (targetPath : String) (staleDirectDeps : Array StaleDirectDep)
+      (saveDeps : Array String) (completionBlockingDiagnostics : Array Beam.Broker.SyncBlockingDiagnostic)
+      (recoveryPlan : Array String)
+  | cleanupFailure (operation status : String) (error? : Option Json)
+      (processJob? temporaryDirectory? outputCapture? : Option String)
+      (operationResponse? : Option Json)
+  | unconfirmedOperation (operationMayHaveCompleted : Bool)
+  | helperError (helperError : Json)
+  | observedResponse (response : Beam.Broker.Response)
+  | projectionFailure (projectionError : String) (originalData : Json)
+  | control (json : Json)
+  | opaque (originalData : Json)
+
+/-- A transport-neutral presentation error. Recognized Beam-owned data uses typed `ErrorData`
+alongside its public JSON form; unrecognized data and opaque evidence retain their supplied JSON. -/
 structure OutputError where
   code : String
   message : String := ""
   data? : Option Json := none
+  typedData? : Option ErrorData := none
   documentProgress? : Option Beam.Broker.SyncFileProgress := none
   deriving Inhabited
 
@@ -62,6 +122,7 @@ end OutputError
 /-- Result family selects a typed public projection without inspecting a result envelope. -/
 inductive Operation where
   | broker (op : Beam.Broker.Op)
+  | todo (explicitRange : Bool)
   | closeSave
   | globalStats
   | workspaceStats
@@ -78,6 +139,7 @@ def ofRequest (request : Beam.Broker.Request) : Operation :=
   | .openDocs => if request.workspaceId?.isSome then .workspaceOpenDocs else .globalOpenDocs
   | .close close =>
       if close.saveArtifacts?.getD false then .closeSave else .broker .close
+  | .todo params => .todo params.range?.isSome
   | payload => .broker payload.op
 
 end Operation
@@ -101,7 +163,7 @@ private def renderGoalHyp (hyp : Beam.LSP.Lib.GoalHyp) : String :=
   | some value => s!"{base} := {indentContinuationLines value}"
   | none => base
 
-private def renderGoal (goal : Beam.LSP.Lib.Goal) : String :=
+def renderGoal (goal : Beam.LSP.Lib.Goal) : String :=
   let header :=
     match goal.userName? with
     | some name => if name.isEmpty then [] else [s!"case {name}"]
@@ -114,7 +176,7 @@ private def proofStateJson (proofState : Beam.LSP.Lib.ProofState) : Json := Json
   ("goals", Json.arr <| proofState.goals.map (toJson ∘ renderGoal))
 ]
 
-private structure RunAtBrokerResult where
+structure RunAtBrokerResult where
   success : Bool := true
   messages : Array Beam.LSP.RunAt.Message := #[]
   traces : Array String := #[]
@@ -130,7 +192,7 @@ private def optionalField? [FromJson α] (json : Json) (name : String) : Except 
       | .error error => throw s!"invalid '{name}': {error}"
   | .error _ => pure none
 
-private instance : FromJson RunAtBrokerResult where
+instance : FromJson RunAtBrokerResult where
   fromJson? json := do
     requireOnlyJsonFields "runAt result" #["success", "messages", "traces", "handle", "proofState", "profile"] json
     let success ← json.getObjValAs? Bool "success"
@@ -148,47 +210,128 @@ private instance : FromJson RunAtBrokerResult where
       profile?
     }
 
-private def profileJson (profile : Beam.LSP.RunAt.Profile.Result) : Json := Id.run do
-  -- Selection depends only on the unchanged span forest and timings, never rendered labels.
-  -- Reusing the pure selector avoids storing a second, potentially stale summary in Result.
+/-- Format a rounded tenth-of-a-millisecond tick count (e.g. `123` -> `"12.3"`). -/
+def formatTenthsMs (ticks : Nat) : String :=
+  (Json.num ⟨ticks, 1⟩).compress
+
+structure ProjectedProfileRawSpan where
+  index : Nat
+  parent? : Option Nat := none
+  thread : Nat
+  startTenthsMs : Nat
+  durationTenthsMs : Nat
+  category : String
+  tag : String
+  range? : Option Lean.Lsp.Range := none
+  label? : Option String := none
+  deriving Inhabited
+
+structure ProjectedProfileSummaryEntry where
+  span : Nat
+  category : String
+  durationTenthsMs : Nat
+  tag : String
+  label? : Option String := none
+
+structure ProjectedProfileChain where
+  outer : ProjectedProfileSummaryEntry
+  inner? : Option ProjectedProfileSummaryEntry := none
+
+structure ProjectedProfile where
+  elapsedTenthsMs : Nat
+  initialThresholdMs : Nat
+  topSpans : Array ProjectedProfileChain
+  phaseSpans : Array ProjectedProfileSummaryEntry
+  collapsedSpans : Nat
+  omittedFromTop : Nat
+  spans : Array ProjectedProfileRawSpan
+  truncated : Bool
+
+/-- Compute the shared profile projection used by both CLI JSON and MCP plain-text rendering. -/
+def projectProfile (profile : Beam.LSP.RunAt.Profile.Result) : ProjectedProfile := Id.run do
   let selection := Beam.LSP.RunAt.Profile.select profile.spans
-  -- Round both endpoints on the same grid so displayed children stay inside their parents.
   let tenths := fun (ns : Nat) => (ns + 50_000) / 100_000
-  let milliseconds := fun (ticks : Nat) => Json.num ⟨ticks, 1⟩
   let mut threads : Std.HashMap UInt64 Nat := {}
-  let mut raw := #[]
-  let mut common := #[]
-  for span in profile.spans do
+  let mut raw : Array ProjectedProfileRawSpan := #[]
+  for (span, idx) in profile.spans.toList.zipIdx do
     let thread := threads.getD span.thread threads.size
     threads := threads.insert span.thread thread
     let start := tenths span.startNs
     let stop := tenths span.stopNs
-    let fields := [("category", toJson span.category), ("duration_ms", milliseconds (stop - start))] ++
-      (if span.tag.isEmpty then [] else [("tag", toJson span.tag)])
-    common := common.push fields
-    raw := raw.push <| Json.mkObj <| fields ++ [("thread", toJson thread), ("start_ms", milliseconds start)] ++
-      (match span.parent? with | some parent => [("parent", toJson parent)] | none => []) ++
-      (match span.range? with | some range => [("range", toJson range)] | none => [])
-  let fields := fun index (outerLabel? : Option String) =>
-    let span := profile.spans[index]!
-    [("span", toJson index)] ++ common[index]! ++
-      (match span.label? with
-      | some label => if outerLabel? == some label then [] else [("label", toJson label)]
-      | none => [])
-  let entry := fun index => Json.mkObj (fields index none)
-  let chainEntry := fun (chain : Beam.LSP.RunAt.Profile.Chain) => Json.mkObj <| fields chain.outer none ++
-    -- Equal displayed text (possibly clipped) does not make the two measurements equivalent.
-    if chain.inner == chain.outer then [] else
-      [("inner_span", Json.mkObj <| fields chain.inner profile.spans[chain.outer]!.label?)]
-  return Json.mkObj [
-    ("elapsed_ms", milliseconds (tenths profile.elapsedNs)), ("initial_threshold_ms", toJson profile.initialThresholdMs),
+    raw := raw.push {
+      index := idx
+      parent? := span.parent?
+      thread
+      startTenthsMs := start
+      durationTenthsMs := stop - start
+      category := span.category
+      tag := span.tag
+      range? := span.range?
+      label? := span.label?
+    }
+  let mkEntry (index : Nat) (outerLabel? : Option String) : ProjectedProfileSummaryEntry :=
+    let span := raw[index]!
+    let label? :=
+      match span.label? with
+      | some label => if outerLabel? == some label then none else some label
+      | none => none
+    {
+      span := index
+      category := span.category
+      durationTenthsMs := span.durationTenthsMs
+      tag := span.tag
+      label?
+    }
+  let topSpans := selection.top.map fun chain =>
+    let outer := mkEntry chain.outer none
+    let inner? :=
+      if chain.inner == chain.outer then none
+      else some (mkEntry chain.inner raw[chain.outer]!.label?)
+    { outer, inner? }
+  let phaseSpans := selection.phases.map fun idx => mkEntry idx none
+  return {
+    elapsedTenthsMs := tenths profile.elapsedNs
+    initialThresholdMs := profile.initialThresholdMs
+    topSpans
+    phaseSpans
+    collapsedSpans := selection.represented - selection.top.size
+    omittedFromTop := profile.spans.size - selection.represented
+    spans := raw
+    truncated := profile.truncated
+  }
+
+private def profileSummaryEntryJson (entry : ProjectedProfileSummaryEntry) : Json :=
+  let milliseconds := fun (ticks : Nat) => Json.num ⟨ticks, 1⟩
+  Json.mkObj <|
+    [("span", toJson entry.span), ("category", toJson entry.category),
+     ("duration_ms", milliseconds entry.durationTenthsMs)] ++
+    (if entry.tag.isEmpty then [] else [("tag", toJson entry.tag)]) ++
+    (match entry.label? with | some label => [("label", toJson label)] | none => [])
+
+private def profileJson (profile : Beam.LSP.RunAt.Profile.Result) : Json :=
+  let projected := projectProfile profile
+  let milliseconds := fun (ticks : Nat) => Json.num ⟨ticks, 1⟩
+  let raw := projected.spans.map fun span => Json.mkObj <|
+    [("category", toJson span.category), ("duration_ms", milliseconds span.durationTenthsMs)] ++
+    (if span.tag.isEmpty then [] else [("tag", toJson span.tag)]) ++
+    [("thread", toJson span.thread), ("start_ms", milliseconds span.startTenthsMs)] ++
+    (match span.parent? with | some parent => [("parent", toJson parent)] | none => []) ++
+    (match span.range? with | some range => [("range", toJson range)] | none => [])
+  let chainEntry (chain : ProjectedProfileChain) : Json :=
+    match chain.inner? with
+    | none => profileSummaryEntryJson chain.outer
+    | some inner =>
+        (profileSummaryEntryJson chain.outer).setObjVal! "inner_span" (profileSummaryEntryJson inner)
+  Json.mkObj [
+    ("elapsed_ms", milliseconds projected.elapsedTenthsMs),
+    ("initial_threshold_ms", toJson projected.initialThresholdMs),
     ("summary", Json.mkObj [
-      ("top_spans", Json.arr <| selection.top.map chainEntry),
-      ("phase_spans", Json.arr <| selection.phases.map entry),
-      ("collapsed_spans", toJson (selection.represented - selection.top.size)),
-      ("omitted_from_top", toJson (profile.spans.size - selection.represented))]),
+      ("top_spans", Json.arr <| projected.topSpans.map chainEntry),
+      ("phase_spans", Json.arr <| projected.phaseSpans.map profileSummaryEntryJson),
+      ("collapsed_spans", toJson projected.collapsedSpans),
+      ("omitted_from_top", toJson projected.omittedFromTop)]),
     ("spans", Json.arr raw),
-    ("truncated", toJson profile.truncated)
+    ("truncated", toJson projected.truncated)
   ]
 
 private def runAtResultJson (result : RunAtBrokerResult) : Json := Json.mkObj <|
@@ -205,7 +348,7 @@ private def runAtResultJson (result : RunAtBrokerResult) : Json := Json.mkObj <|
   | some handle => [("next_handle", toJson handle)]
   | none => [])
 
-private def diagnosticSeverityName : Option Lean.Lsp.DiagnosticSeverity → String
+def diagnosticSeverityName : Option Lean.Lsp.DiagnosticSeverity → String
   | some .error => "error"
   | some .warning => "warning"
   | some .information => "information"
@@ -316,18 +459,97 @@ private def closeSaveResultJson (result : Beam.Broker.CloseSaveResult) : Json :=
   ("saved", saveResultJson result.saved)
 ]
 
-private def projectWorkerRecoveryData (data : Json) : Except String Json := do
+def ErrorData.toJson : ErrorData → Json
+  | .workerRecovery recovery originalData? =>
+      Json.mkObj <|
+        [("recovery", Lean.toJson recovery)] ++
+          originalData?.toList.map (fun original => ("original_data", original))
+  | .versionMismatch expectedVersion acceptedVersion currentVersion? uri? =>
+      Json.mkObj <|
+        [("reason", Lean.toJson "documentVersionMismatch"),
+         ("expected_version", Lean.toJson expectedVersion),
+         ("accepted_version", Lean.toJson acceptedVersion)] ++
+        currentVersion?.toList.map (fun value => ("current_version", Lean.toJson value)) ++
+        uri?.toList.map (fun value => ("uri", Lean.toJson value))
+  | .documentState reason uri currentVersion? =>
+      Json.mkObj <|
+        [("reason", Lean.toJson reason), ("uri", Lean.toJson uri)] ++
+          currentVersion?.toList.map (fun value => ("current_version", Lean.toJson value))
+  | .textHashMismatch expectedHash actualHash uri =>
+      Json.mkObj [
+        ("expected_hash", Lean.toJson expectedHash),
+        ("actual_hash", Lean.toJson actualHash),
+        ("uri", Lean.toJson uri)
+      ]
+  | .syncError sync reason? path? =>
+      match reason?, path? with
+      | some reason, some path =>
+          Json.mkObj [
+            ("sync", syncResultJson sync),
+            ("reason", Lean.toJson reason),
+            ("path", Lean.toJson path)
+          ]
+      | _, _ => Json.mkObj [("sync", syncResultJson sync)]
+  | .saveSetup reason path =>
+      Json.mkObj [("reason", Lean.toJson reason), ("path", Lean.toJson path)]
+  | .saveImportsChanged sync path changed unresolved recovery =>
+      Json.mkObj [
+        ("sync", syncResultJson sync), ("path", Lean.toJson path),
+        ("changed_imports", Lean.toJson changed), ("unresolved_imports", Lean.toJson unresolved),
+        ("recovery_plan", Lean.toJson recovery)
+      ]
+  | .savedDocumentChanged saved currentVersion? =>
+      Json.mkObj <|
+        [("reason", Lean.toJson "savedDocumentChanged"), ("closed", Lean.toJson false),
+         ("saved", saveResultJson saved)] ++
+        currentVersion?.toList.map (fun value => ("current_version", Lean.toJson value))
+  | .savedFailure saved originalData? =>
+      Json.mkObj <|
+        [("saved", saveResultJson saved)] ++
+          originalData?.toList.map (fun original => ("original_data", original))
+  | .staleSync targetPath staleDirectDeps saveDeps completionBlockingDiagnostics recoveryPlan =>
+      Json.mkObj [
+        ("target_path", Lean.toJson targetPath),
+        ("stale_direct_deps", Json.arr <| staleDirectDeps.map fun dep => Json.mkObj [
+          ("module", Lean.toJson dep.module), ("path", Lean.toJson dep.path),
+          ("needs_save", Lean.toJson dep.needsSave)
+        ]),
+        ("save_deps", Lean.toJson saveDeps),
+        ("completion_blocking_diagnostics", Json.arr <| completionBlockingDiagnostics.map blockingDiagnosticJson),
+        ("recovery_plan", Lean.toJson recoveryPlan)
+      ]
+  | .cleanupFailure operation status error? processJob? temporaryDirectory? outputCapture? operationResponse? =>
+      Json.mkObj <|
+        [("reason", Lean.toJson "helperCleanupFailed"), ("operation", Lean.toJson operation),
+          ("operation_outcome", Json.mkObj <|
+            [("status", Lean.toJson status)] ++ error?.toList.map (fun value => ("error", value))),
+          ("cleanup", Json.mkObj <|
+            processJob?.toList.map (fun value => ("process_job", Lean.toJson value)) ++
+            temporaryDirectory?.toList.map (fun value => ("temporary_directory", Lean.toJson value)) ++
+            outputCapture?.toList.map (fun value => ("output_capture", Lean.toJson value)))] ++
+          operationResponse?.toList.map (fun value => ("operation_response", value))
+  | .unconfirmedOperation operationMayHaveCompleted =>
+      Json.mkObj [("operation_may_have_completed", Lean.toJson operationMayHaveCompleted)]
+  | .helperError errJson =>
+      Json.mkObj [("helper_error", errJson)]
+  | .observedResponse response =>
+      Json.mkObj [("observed_response", Lean.toJson response)]
+  | .projectionFailure detail originalData =>
+      Json.mkObj [("projection_error", Lean.toJson detail), ("original_data", originalData)]
+  | .control json => json
+  | .opaque data =>
+      if data == Json.null then Json.null else Json.mkObj [("original_data", data)]
+
+private def projectWorkerRecoveryData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "worker recovery data" #["recovery", "originalData"] data
   let recoveryJson ← data.getObjVal? "recovery"
   requireOnlyJsonFields "worker recovery" #["kind", "uri"] recoveryJson
   let recovery ← fromJson? (α := Beam.Broker.WorkerRecovery) recoveryJson
   unless toJson recovery == recoveryJson do throw "worker recovery fields do not match its kind"
   let originalData? ← optionalField? (α := Json) data "originalData"
-  pure <| Json.mkObj <|
-    [("recovery", toJson recovery)] ++
-      originalData?.toList.map (fun original => ("original_data", original))
+  pure <| .workerRecovery recovery originalData?
 
-private def projectVersionMismatchData (data : Json) : Except String Json := do
+private def projectVersionMismatchData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "document version mismatch data"
     #["reason", "expectedVersion", "acceptedVersion", "currentVersion", "uri"] data
   let reason ← data.getObjValAs? String "reason"
@@ -336,13 +558,9 @@ private def projectVersionMismatchData (data : Json) : Except String Json := do
   let acceptedVersion ← data.getObjValAs? Nat "acceptedVersion"
   let currentVersion? ← optionalField? (α := Nat) data "currentVersion"
   let uri? ← optionalField? (α := String) data "uri"
-  pure <| Json.mkObj <|
-    [("reason", toJson reason), ("expected_version", toJson expectedVersion),
-      ("accepted_version", toJson acceptedVersion)] ++
-    currentVersion?.toList.map (fun value => ("current_version", toJson value)) ++
-    uri?.toList.map (fun value => ("uri", toJson value))
+  pure <| .versionMismatch expectedVersion acceptedVersion currentVersion? uri?
 
-private def projectDocumentStateData (data : Json) : Except String Json := do
+private def projectDocumentStateData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "document state error data" #["reason", "uri", "currentVersion"] data
   let reason ← data.getObjValAs? String "reason"
   unless ["documentClosing", "documentAdmissionExpired", "documentChanged"].contains reason do
@@ -351,46 +569,36 @@ private def projectDocumentStateData (data : Json) : Except String Json := do
   let currentVersion? ← optionalField? (α := Nat) data "currentVersion"
   if reason != "documentChanged" && currentVersion?.isSome then
     throw "document state version field does not match its reason"
-  pure <| Json.mkObj <|
-    [("reason", toJson reason), ("uri", toJson uri)] ++
-      currentVersion?.toList.map (fun value => ("current_version", toJson value))
+  pure <| .documentState reason uri currentVersion?
 
-private def projectTextHashMismatchData (data : Json) : Except String Json := do
+private def projectTextHashMismatchData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "document hash mismatch data" #["expectedHash", "actualHash", "uri"] data
   let expectedHash ← data.getObjValAs? Nat "expectedHash"
   let actualHash ← data.getObjValAs? Nat "actualHash"
   let uri ← data.getObjValAs? String "uri"
-  pure <| Json.mkObj [
-    ("expected_hash", toJson expectedHash),
-    ("actual_hash", toJson actualHash),
-    ("uri", toJson uri)
-  ]
+  pure <| .textHashMismatch expectedHash actualHash uri
 
-private def projectSyncErrorData (data : Json) : Except String Json := do
+private def projectSyncErrorData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "sync error data" #["sync", "reason", "path"] data
   let sync ← data.getObjValAs? Beam.Broker.SyncFileResult "sync"
   let reason? ← optionalField? (α := String) data "reason"
   let path? ← optionalField? (α := String) data "path"
   match reason?, path? with
-  | none, none => pure <| Json.mkObj [("sync", syncResultJson sync)]
+  | none, none => pure <| .syncError sync none none
   | some reason, some path =>
       -- The owning error code identifies the receipt shape. Reason is producer-supplied
       -- explanation (including Lake setup refusals), not a second schema discriminator.
       unless path == sync.path do throw "sync error path does not match its sync result"
-      pure <| Json.mkObj [
-        ("sync", syncResultJson sync),
-        ("reason", toJson reason),
-        ("path", toJson path)
-      ]
+      pure <| .syncError sync (some reason) (some path)
   | _, _ => throw "sync error reason and path must appear together"
 
-private def projectSaveSetupData (data : Json) : Except String Json := do
+private def projectSaveSetupData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "save setup error data" #["reason", "path"] data
   let reason ← data.getObjValAs? String "reason"
   let path ← data.getObjValAs? String "path"
-  pure <| Json.mkObj [("reason", toJson reason), ("path", toJson path)]
+  pure <| .saveSetup reason path
 
-private def projectSaveImportsChangedData (data : Json) : Except String Json := do
+private def projectSaveImportsChangedData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "save imports changed data"
     #["sync", "path", "changedImports", "unresolvedImports", "recoveryPlan"] data
   let sync ← data.getObjValAs? Beam.Broker.SyncFileResult "sync"
@@ -399,13 +607,9 @@ private def projectSaveImportsChangedData (data : Json) : Except String Json := 
   let unresolved ← data.getObjValAs? (Array String) "unresolvedImports"
   let recovery ← data.getObjValAs? (Array String) "recoveryPlan"
   unless path == sync.path do throw "save imports path does not match its sync result"
-  pure <| Json.mkObj [
-    ("sync", syncResultJson sync), ("path", toJson path),
-    ("changed_imports", toJson changed), ("unresolved_imports", toJson unresolved),
-    ("recovery_plan", toJson recovery)
-  ]
+  pure <| .saveImportsChanged sync path changed unresolved recovery
 
-private def projectSavedDocumentChangedData (data : Json) : Except String Json := do
+private def projectSavedDocumentChangedData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "saved document changed data"
     #["reason", "closed", "saved", "currentVersion"] data
   let reason ← data.getObjValAs? String "reason"
@@ -414,46 +618,34 @@ private def projectSavedDocumentChangedData (data : Json) : Except String Json :
   unless !closed do throw "saved document changed data reports a closed document"
   let saved ← data.getObjValAs? Beam.Broker.SaveOleanResult "saved"
   let currentVersion? ← optionalField? (α := Nat) data "currentVersion"
-  pure <| Json.mkObj <|
-    [("reason", toJson reason), ("closed", toJson false), ("saved", saveResultJson saved)] ++
-    currentVersion?.toList.map (fun value => ("current_version", toJson value))
+  pure <| .savedDocumentChanged saved currentVersion?
 
-private def projectSavedFailureData (data : Json) : Except String Json := do
+private def projectSavedFailureData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "save failure data" #["saved", "originalData"] data
   let saved ← data.getObjValAs? Beam.Broker.SaveOleanResult "saved"
   let originalData? ← optionalField? (α := Json) data "originalData"
-  pure <| Json.mkObj <|
-    [("saved", saveResultJson saved)] ++
-      originalData?.toList.map (fun original => ("original_data", original))
+  pure <| .savedFailure saved originalData?
 
-private def projectStaleSyncData (data : Json) : Except String Json := do
+private def projectStaleSyncData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "stale sync data" #[
     "targetPath", "staleDirectDeps", "saveDeps", "completionBlockingDiagnostics", "recoveryPlan"
   ] data
   let targetPath ← data.getObjValAs? String "targetPath"
   let rawHints ← data.getObjValAs? (Array Json) "staleDirectDeps"
-  let mut hints := #[]
+  let mut hints : Array StaleDirectDep := #[]
   for rawHint in rawHints do
     requireOnlyJsonFields "stale direct dependency" #["module", "path", "needsSave"] rawHint
     let moduleName ← rawHint.getObjValAs? String "module"
     let path ← rawHint.getObjValAs? String "path"
     let needsSave ← rawHint.getObjValAs? Bool "needsSave"
-    hints := hints.push <| Json.mkObj [
-      ("module", toJson moduleName), ("path", toJson path), ("needs_save", toJson needsSave)
-    ]
+    hints := hints.push { module := moduleName, path, needsSave }
   let saveDeps ← data.getObjValAs? (Array String) "saveDeps"
   let diagnostics ← data.getObjValAs? (Array Beam.Broker.SyncBlockingDiagnostic)
     "completionBlockingDiagnostics"
   let recoveryPlan ← data.getObjValAs? (Array String) "recoveryPlan"
-  pure <| Json.mkObj [
-    ("target_path", toJson targetPath),
-    ("stale_direct_deps", Json.arr hints),
-    ("save_deps", toJson saveDeps),
-    ("completion_blocking_diagnostics", Json.arr <| diagnostics.map blockingDiagnosticJson),
-    ("recovery_plan", toJson recoveryPlan)
-  ]
+  pure <| .staleSync targetPath hints saveDeps diagnostics recoveryPlan
 
-private def projectCleanupFailureData (data : Json) : Except String Json := do
+private def projectCleanupFailureData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "helper cleanup failure data"
     #["reason", "operation", "operationOutcome", "cleanup", "operationResponse"] data
   let reason ← data.getObjValAs? String "reason"
@@ -477,51 +669,29 @@ private def projectCleanupFailureData (data : Json) : Except String Json := do
   unless processJob?.isSome || temporaryDirectory?.isSome || outputCapture?.isSome do
     throw "helper cleanup failure has no cleanup evidence"
   let operationResponse? ← optionalField? (α := Json) data "operationResponse"
-  pure <| Json.mkObj <|
-    [("reason", toJson reason), ("operation", toJson operation),
-      ("operation_outcome", Json.mkObj <|
-        [("status", toJson status)] ++ error?.toList.map (fun value => ("error", value))),
-      ("cleanup", Json.mkObj <|
-        processJob?.toList.map (fun value => ("process_job", toJson value)) ++
-        temporaryDirectory?.toList.map (fun value => ("temporary_directory", toJson value)) ++
-        outputCapture?.toList.map (fun value => ("output_capture", toJson value)))] ++
-      operationResponse?.toList.map (fun value => ("operation_response", value))
+  pure <| .cleanupFailure operation status error? processJob? temporaryDirectory? outputCapture? operationResponse?
 
-private structure UnconfirmedOperationOutputData where
-  operation_may_have_completed : Bool
-  deriving ToJson
-
-private def projectUnconfirmedOperationData (data : Json) : Except String Json := do
+private def projectUnconfirmedOperationData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "unconfirmed operation data" #["operationMayHaveCompleted"] data
   let value ← fromJson? (α := Beam.Broker.UnconfirmedOperationData) data
-  pure <| toJson ({ operation_may_have_completed := value.operationMayHaveCompleted } :
-    UnconfirmedOperationOutputData)
+  pure <| .unconfirmedOperation value.operationMayHaveCompleted
 
-private def projectHelperErrorData (data : Json) : Except String Json := do
+private def projectHelperErrorData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "helper error wrapper" #["helperError"] data
   let helperError ← data.getObjVal? "helperError"
   requireOnlyJsonFields "helper error" #["code", "message", "data"] helperError
   let _ ← fromJson? (α := Beam.Broker.Error) helperError
-  pure <| Json.mkObj [("helper_error", helperError)]
+  pure <| .helperError helperError
 
-/-- Preserve unrecognized backend evidence behind an explicit opaque boundary. -/
-private def opaqueErrorData (data : Json) : Json :=
-  if data == Json.null then Json.null else Json.mkObj [("original_data", data)]
-
-/-- Schema drift must not silently change the public recovery contract. Retain the original
-error code and all evidence, while making the failed projection visible to clients. -/
-private def errorDataProjectionFailure (data : Json) (detail : String) : Json :=
-  Json.mkObj [("projection_error", toJson detail), ("original_data", data)]
-
-private def attemptErrorProjection (project : Json → Except String Json) (data : Json) : Option Json :=
+private def attemptErrorProjection (project : Json → Except String ErrorData) (data : Json) : Option ErrorData :=
   some <| match project data with
   | .ok projected => projected
-  | .error detail => errorDataProjectionFailure data detail
+  | .error detail => .projectionFailure detail data
 
 private def isSaveOperation (operation : Operation) : Bool :=
   operation == .closeSave || operation == .broker .saveOlean
 
-private def projectBrokerErrorData (operation : Operation) (code : String) (data : Json) : Option Json :=
+private def projectBrokerErrorData (operation : Operation) (code : String) (data : Json) : Option ErrorData :=
   let reason? := (data.getObjValAs? String "reason").toOption
   if code == "contentModified" then
     match reason? with
@@ -673,43 +843,46 @@ private def projectControlErrorDataImpl (code : String) (data : Json) : Except S
     projected := projected ++ [(publicKey, publicValue)]
   pure <| if recognized then some <| Json.mkObj projected else none
 
-private def projectControlErrorData (code : String) (data : Json) : Option Json :=
+private def projectControlErrorData (code : String) (data : Json) : Option ErrorData :=
   match projectControlErrorDataImpl code data with
-  | .ok projected => projected
-  | .error detail => some <| errorDataProjectionFailure data detail
+  | .ok (some projected) => some <| .control projected
+  | .ok none => none
+  | .error detail => some <| .projectionFailure detail data
 
 /-- Present one operation failure's recognized Beam-owned data fields as the shared public shape. -/
 def OutputError.fromOperationFailure (operation : Operation)
     (failure : Beam.Broker.ResponseFailure) : OutputError :=
-  let projectData (data : Json) :=
+  let projectData (data : Json) : ErrorData :=
     if failure.error.code == "internalError" && (data.getObjVal? "operationMayHaveCompleted").isOk then
-      -- Operation errors accept this exact broker-owned schema; control errors have a broader
-      -- field inventory that already includes the same public outcome warning.
-      (attemptErrorProjection projectUnconfirmedOperationData data).getD (opaqueErrorData data)
+      (attemptErrorProjection projectUnconfirmedOperationData data).getD (.opaque data)
     else
-      (projectBrokerErrorData operation failure.error.code data).getD (opaqueErrorData data)
+      (projectBrokerErrorData operation failure.error.code data).getD (.opaque data)
+  let typedData? := failure.error.data?.map projectData
   {
     code := failure.error.code
     message := failure.error.message
-    data? := failure.error.data?.map projectData
+    data? := typedData?.map ErrorData.toJson
+    typedData?
     documentProgress? := failure.fileProgress?
   }
 
 /-- Present known CLI/control error metadata; unknown or malformed data stays opaque as evidence.
 Call this only at a control-error boundary; operation failures use their typed operation contract. -/
 def OutputError.fromControlFailure (failure : Beam.Broker.ResponseFailure) : OutputError :=
-  let projectData (data : Json) :=
+  let projectData (data : Json) : ErrorData :=
     match projectBrokerErrorData .opaque failure.error.code data with
     | some projected => projected
-    | none => (projectControlErrorData failure.error.code data).getD (opaqueErrorData data)
+    | none => (projectControlErrorData failure.error.code data).getD (.opaque data)
+  let typedData? := failure.error.data?.map projectData
   {
     code := failure.error.code
     message := failure.error.message
-    data? := failure.error.data?.map projectData
+    data? := typedData?.map ErrorData.toJson
+    typedData?
     documentProgress? := failure.fileProgress?
   }
 
-private def normalizeLspUri (workspaceRoot? : Option System.FilePath) (uri : String) : String :=
+def normalizeLspUri (workspaceRoot? : Option System.FilePath) (uri : String) : String :=
   match System.Uri.fileUriToPath? uri with
   | some path =>
       match workspaceRoot? with
@@ -724,8 +897,8 @@ private def sameDocumentUri (a b : Lean.Lsp.DocumentUri) : Bool :=
     | some pa, some pb => pa.normalize == pb.normalize
     | _, _ => false
 
-private def textEditJson (path? : Option String) (edit : Lean.Lsp.TextEdit) : Json := Json.mkObj <|
-  (match path? with
+private def textEditEntryJson (edit : TextEditEntry) : Json := Json.mkObj <|
+  (match edit.path? with
   | some path => [("path", toJson path)]
   | none => []) ++
   [
@@ -733,66 +906,80 @@ private def textEditJson (path? : Option String) (edit : Lean.Lsp.TextEdit) : Js
     ("new_text", toJson edit.newText)
   ]
 
-private def resourceOpJson
-    (workspaceRoot? : Option System.FilePath)
-    (kind : String)
-    (paths : List (String × Lean.Lsp.DocumentUri))
-    (options? : Option Json) : Json := Json.mkObj <|
-  [("kind", toJson kind)] ++
-  paths.map (fun (field, uri) => (field, toJson (normalizeLspUri workspaceRoot? uri))) ++
-  options?.toList.map (("options", ·))
+private def resourceOpEntryJson (op : ResourceOpEntry) : Json := Json.mkObj <|
+  [("kind", toJson op.kind)] ++
+  op.path?.toList.map (("path", toJson ·)) ++
+  op.oldPath?.toList.map (("old_path", toJson ·)) ++
+  op.newPath?.toList.map (("new_path", toJson ·)) ++
+  op.options?.toList.map (("options", ·))
 
 /--
-Flatten a code action's workspace edit into text edits and file operations. An edit names its `path`
-only when it targets a file other than `documentUri`, the document the todo result belongs to.
+Flatten a code action's workspace edit into typed text edits and file operations. An edit names its
+`path?` only when it targets a file other than `documentUri`, the document the todo result belongs to.
 -/
-private def workspaceEditEditsAndOps
+def workspaceEditEditsAndOps
     (workspaceRoot? : Option System.FilePath)
     (documentUri : Lean.Lsp.DocumentUri)
-    (edit : Lean.Lsp.WorkspaceEdit) : Array Json × Array Json := Id.run do
-  let editJson (uri : Lean.Lsp.DocumentUri) (item : Lean.Lsp.TextEdit) : Json :=
+    (edit : Lean.Lsp.WorkspaceEdit) : Array TextEditEntry × Array ResourceOpEntry := Id.run do
+  let mkEdit (uri : Lean.Lsp.DocumentUri) (item : Lean.Lsp.TextEdit) : TextEditEntry :=
     let path? := if sameDocumentUri uri documentUri then none else some (normalizeLspUri workspaceRoot? uri)
-    textEditJson path? item
-  let mut edits : Array Json := #[]
-  let mut resourceOps : Array Json := #[]
+    { path?, range := item.range, newText := item.newText }
+  let mut edits : Array TextEditEntry := #[]
+  let mut resourceOps : Array ResourceOpEntry := #[]
   if let some changes := edit.changes? then
     for (uri, batch) in changes.toList do
       let batch : Array Lean.Lsp.TextEdit := batch
       for item in batch do
-        edits := edits.push (editJson uri item)
+        edits := edits.push (mkEdit uri item)
   if let some docChanges := edit.documentChanges? then
     for change in docChanges do
       match change with
       | .edit docEdit =>
           let batch : Array Lean.Lsp.TextEdit := docEdit.edits
           for item in batch do
-            edits := edits.push (editJson docEdit.textDocument.uri item)
+            edits := edits.push (mkEdit docEdit.textDocument.uri item)
       | .create op =>
-          resourceOps := resourceOps.push <|
-            resourceOpJson workspaceRoot? "create" [("path", op.uri)] (op.options?.map toJson)
+          resourceOps := resourceOps.push {
+            kind := "create"
+            path? := some (normalizeLspUri workspaceRoot? op.uri)
+            options? := op.options?.map toJson
+          }
       | .rename op =>
-          resourceOps := resourceOps.push <|
-            resourceOpJson workspaceRoot? "rename" [("old_path", op.oldUri), ("new_path", op.newUri)]
-              (op.options?.map toJson)
+          resourceOps := resourceOps.push {
+            kind := "rename"
+            oldPath? := some (normalizeLspUri workspaceRoot? op.oldUri)
+            newPath? := some (normalizeLspUri workspaceRoot? op.newUri)
+            options? := op.options?.map toJson
+          }
       | .delete op =>
-          resourceOps := resourceOps.push <|
-            resourceOpJson workspaceRoot? "delete" [("path", op.uri)] (op.options?.map toJson)
+          resourceOps := resourceOps.push {
+            kind := "delete"
+            path? := some (normalizeLspUri workspaceRoot? op.uri)
+            options? := op.options?.map toJson
+          }
   return (edits, resourceOps)
 
-private def compactCodeActionJson
+def compactCodeAction
     (workspaceRoot? : Option System.FilePath)
     (documentUri : Lean.Lsp.DocumentUri)
-    (action : Lean.Lsp.CodeAction) : Json :=
+    (action : Lean.Lsp.CodeAction) : CompactCodeAction :=
   let (edits, resourceOps) :=
     match action.edit? with
     | some edit => workspaceEditEditsAndOps workspaceRoot? documentUri edit
     | none => (#[], #[])
   let unresolved := action.edit?.isNone && action.data?.isSome
+  { title := action.title, unresolved, edits, resourceOps }
+
+private def compactCodeActionJson
+    (workspaceRoot? : Option System.FilePath)
+    (documentUri : Lean.Lsp.DocumentUri)
+    (action : Lean.Lsp.CodeAction) : Json :=
+  let compact := compactCodeAction workspaceRoot? documentUri action
   Json.mkObj <|
-    [("title", toJson action.title)] ++
-    (if unresolved then [("resolved", toJson false)] else []) ++
-    (if edits.isEmpty then [] else [("edits", Json.arr edits)]) ++
-    (if resourceOps.isEmpty then [] else [("resource_ops", Json.arr resourceOps)])
+    [("title", toJson compact.title)] ++
+    (if compact.unresolved then [("resolved", toJson false)] else []) ++
+    (if compact.edits.isEmpty then [] else [("edits", Json.arr <| compact.edits.map textEditEntryJson)]) ++
+    (if compact.resourceOps.isEmpty then [] else [("resource_ops", Json.arr <| compact.resourceOps.map resourceOpEntryJson)])
 
 private def todoItemJson
     (workspaceRoot? : Option System.FilePath)
@@ -1080,90 +1267,185 @@ private def hoverResultJson (hover? : Option Lean.Lsp.Hover) : Json :=
         [("contents", toJson hover.contents.value)] ++
         hover.range?.toList.map (("range", toJson ·))
 
-/-- Project one broker result into the shared CLI and MCP field names. -/
+/-- Typed projected broker payload shared by CLI JSON serialization and MCP plain-text rendering. -/
+inductive ProjectedPayload where
+  | sync (result : Beam.Broker.SyncFileResult)
+  | save (result : Beam.Broker.SaveOleanResult)
+  | closeSave (result : Beam.Broker.CloseSaveResult)
+  | runAt (result : RunAtBrokerResult)
+  | goals (proofState : Beam.LSP.Lib.ProofState)
+  | todo (result : Beam.LSP.Todo.TodoResult) (workspaceRoot? : Option System.FilePath) (explicitRange : Bool)
+  | search (result : Beam.LSP.Search.Result)
+  | hover (hover? : Option Lean.Lsp.Hover)
+  | definition (locations : Array LocationEntry)
+  | references (locations : Array LocationEntry) (total : Nat) (truncated : Bool)
+  | close (closed : Bool)
+  | opaque (json : Json)
+
+def ProjectedPayload.embeddedVersion? : ProjectedPayload → Option Nat
+  | .sync result => some result.version
+  | .save result => some result.version
+  | .todo result _ _ => some result.version
+  | .opaque json => (json.getObjValAs? Nat "version").toOption
+  | _ => none
+
+def ProjectedPayload.toJson : ProjectedPayload → Json
+  | .sync result => syncResultJson result
+  | .save result => saveResultJson result
+  | .closeSave result => closeSaveResultJson result
+  | .runAt result => runAtResultJson result
+  | .goals proofState => proofStateJson proofState
+  | .todo result workspaceRoot? _ => todoResultJson workspaceRoot? result
+  | .search result => searchResultJson result
+  | .hover hover? => hoverResultJson hover?
+  | .definition locations =>
+      Json.mkObj [("locations", Json.arr <| locations.map fun loc =>
+        Json.mkObj [("path", Lean.toJson loc.path), ("range", Lean.toJson loc.range)])]
+  | .references locations total truncated =>
+      Json.mkObj <|
+        [("locations", Json.arr <| locations.map fun loc =>
+          Json.mkObj [("path", Lean.toJson loc.path), ("range", Lean.toJson loc.range)])] ++
+        (if truncated then [("total", Lean.toJson total), ("truncated", Lean.toJson true)] else [])
+  | .close closed => Json.mkObj [("closed", Lean.toJson closed)]
+  | .opaque json => json
+
+/-- Typed projected broker response carrying its payload, optional version, and incomplete progress. -/
+structure ProjectedResponse where
+  payload : ProjectedPayload
+  documentVersion? : Option Nat := none
+  documentProgress? : Option Beam.Broker.SyncFileProgress := none
+  workspaceRoot? : Option System.FilePath := none
+
+def ProjectedResponse.version? (resp : ProjectedResponse) : Option Nat :=
+  resp.documentVersion? <|> resp.payload.embeddedVersion?
+
+def ProjectedResponse.toJson (resp : ProjectedResponse) : Json :=
+  let projected := match resp.payload.toJson with
+    | obj@(.obj _) => obj
+    | other => Json.mkObj [("value", other)]
+  let projected := match resp.documentVersion? with
+    | some version =>
+        if (projected.getObjValAs? Nat "version").isOk then projected
+        else projected.setObjVal! "version" (Lean.toJson version)
+    | none => projected
+  match resp.documentProgress? with
+  | some progress => projected.setObjVal! "document_progress" (Beam.Output.documentProgressJson progress)
+  | none => projected
+
+private def decodeTyped [FromJson α] (op : String) (json : Json) (wrap : α → ProjectedPayload) :
+    Except OutputError ProjectedPayload := do
+  match fromJson? json with
+  | .ok result => pure <| wrap result
+  | .error error => throw <| OutputError.invalidResult s!"{op} result is invalid: {error}"
+
+private def decodeClosePayload (json : Json) : Except OutputError ProjectedPayload :=
+  match json.getObjValAs? Bool "closed" with
+  | .ok closed => pure <| .close closed
+  | .error _ => pure <| .opaque json
+
+/-- Project one broker result into a typed payload shared by CLI JSON and MCP text rendering. -/
+def projectResultTyped
+    (operation : Operation)
+    (json : Json)
+    (workspaceRoot? : Option System.FilePath := none) : Except OutputError ProjectedPayload := do
+  match operation with
+  | .opaque => pure <| .opaque json
+  | .globalStats => .opaque <$> globalStatsResultJson json
+  | .workspaceStats => .opaque <$> statsWorkspaceFields json true
+  | .globalOpenDocs => .opaque <$> globalOpenDocsResultJson json
+  | .workspaceOpenDocs => .opaque <$> openDocsWorkspace json
+  | .closeSave => decodeTyped "close-save" json .closeSave
+  | .todo explicitRange =>
+      decodeTyped "todo" json (fun result => .todo result workspaceRoot? explicitRange)
+  | .broker op =>
+    match op with
+    | .runAt | .runWith => decodeTyped "runAt" json .runAt
+    | .todo => decodeTyped "todo" json (fun result => .todo result workspaceRoot? true)
+    | .search => decodeTyped "search" json .search
+    | .codeActionResolve =>
+        decodeTyped (α := Beam.Broker.CodeActionResolveResult) "code action resolve" json fun result =>
+          .opaque <| Json.mkObj [("version", toJson result.version), ("code_action", toJson result.codeAction)]
+    | .syncFile | .refreshFile => decodeTyped "sync" json .sync
+    | .saveOlean => decodeTyped "save" json .save
+    | .goals => decodeTyped "goals" json .goals
+    | .hover => decodeTyped "hover" json .hover
+    | .definition =>
+        match decodeDefinitionTargets json with
+        | .ok targets =>
+            pure <| .definition <| targets.map fun (uri, range) =>
+              { path := normalizeLspUri workspaceRoot? uri, range }
+        | .error error => throw <| OutputError.invalidResult s!"definition result is invalid: {error}"
+    | .references =>
+        decodeTyped (α := Beam.Broker.ReferencesResult) "references" json fun result =>
+          .references
+            (result.locations.map fun loc => { path := normalizeLspUri workspaceRoot? loc.uri, range := loc.range })
+            result.total
+            result.truncated
+    | .close => decodeClosePayload json
+    | .stats | .openDocs => throw <| OutputError.invalidResult "result operation requires explicit workspace scope"
+    | .ensure | .cancel | .updateFile | .signatureHelp
+    | .documentSymbols | .workspaceSymbols | .release | .initWorkspace
+    | .listWorkspaces | .dropWorkspace | .shutdown => pure <| .opaque json
+
+/-- Project one broker result into the shared CLI JSON shape. -/
 def projectResult
     (operation : Operation)
     (json : Json)
-    (workspaceRoot? : Option System.FilePath := none) : Except OutputError Json := do
-  match operation with
-  | .opaque => pure json
-  | .globalStats => globalStatsResultJson json
-  | .workspaceStats => statsWorkspaceFields json true
-  | .globalOpenDocs => globalOpenDocsResultJson json
-  | .workspaceOpenDocs => openDocsWorkspace json
-  | .closeSave =>
-      decodeResult "close-save" json closeSaveResultJson
-  | .broker op =>
-    match op with
-    | .runAt | .runWith =>
-        decodeResult "runAt" json runAtResultJson
-    | .todo =>
-        decodeResult "todo" json (todoResultJson workspaceRoot?)
-    | .search =>
-        decodeResult "search" json searchResultJson
-    | .codeActionResolve =>
-        decodeResult (α := Beam.Broker.CodeActionResolveResult) "code action resolve" json fun result => Json.mkObj [
-          ("version", toJson result.version), ("code_action", toJson result.codeAction)
-        ]
-    | .syncFile | .refreshFile =>
-        decodeResult "sync" json syncResultJson
-    | .saveOlean =>
-        decodeResult "save" json saveResultJson
-    | .goals =>
-        decodeResult "goals" json proofStateJson
-    | .hover =>
-        decodeResult "hover" json hoverResultJson
-    | .definition =>
-        definitionResultJson workspaceRoot? json
-    | .references =>
-        decodeResult "references" json (referencesResultJson workspaceRoot?)
-    | .stats | .openDocs => throw <| OutputError.invalidResult "result operation requires explicit workspace scope"
-    | .ensure | .cancel | .updateFile | .close | .signatureHelp
-    | .documentSymbols | .workspaceSymbols | .release | .initWorkspace
-    | .listWorkspaces | .dropWorkspace | .shutdown => pure json
+    (workspaceRoot? : Option System.FilePath := none) : Except OutputError Json :=
+  (projectResultTyped operation json workspaceRoot?).map ProjectedPayload.toJson
 
 /--
-Project a typed broker response into the shared result shape. Incomplete diagnostic progress is
+Project a typed broker response into a typed `ProjectedResponse`. Incomplete diagnostic progress is
 preserved at this boundary for both CLI and MCP; completed progress (`done = true`) is omitted to
 save tokens.
+-/
+def projectResponseTyped
+    (operation : Operation)
+    (response : Beam.Broker.Response)
+    (workspaceRoot? : Option System.FilePath := none) :
+    Except OutputError ProjectedResponse := do
+  match response with
+  | .errorResult failure => throw <| OutputError.fromOperationFailure operation failure
+  | .successResult result progress? documentVersion? =>
+      let payload ← match projectResultTyped operation result workspaceRoot? with
+        | .ok payload => pure payload
+        | .error error =>
+            let observed := ErrorData.observedResponse response
+            throw { error with
+              data? := some observed.toJson
+              typedData? := some observed
+              documentProgress? := progress? }
+      match documentVersion?, payload.embeddedVersion? with
+      | some version, some existing =>
+          if existing != version then
+            let observed := ErrorData.observedResponse response
+            throw {
+              code := "invalidResult"
+              message := s!"response document version {version} disagrees with result version {existing}"
+              data? := some observed.toJson
+              typedData? := some observed
+              documentProgress? := progress?
+            }
+      | _, _ => pure ()
+      let incompleteProgress? :=
+        match progress? with
+        | some progress => if progress.done then none else some progress
+        | none => none
+      pure {
+        payload
+        documentVersion?
+        documentProgress? := incompleteProgress?
+        workspaceRoot?
+      }
+
+/--
+Project a typed broker response into the shared CLI JSON shape.
 -/
 def projectResponse
     (operation : Operation)
     (response : Beam.Broker.Response)
     (workspaceRoot? : Option System.FilePath := none) :
-    Except OutputError Json := do
-  match response with
-  | .errorResult failure => throw <| OutputError.fromOperationFailure operation failure
-  | .successResult result progress? documentVersion? =>
-      let projected ← match projectResult operation result workspaceRoot? with
-        | .ok projected => pure projected
-        | .error error =>
-            -- The operation may have committed before its public projection failed. Retain the
-            -- typed broker receipt as evidence; a presentation failure never erases that outcome.
-            throw { error with
-              data? := some <| Json.mkObj [("observed_response", toJson response)]
-              documentProgress? := progress? }
-      -- Keep a uniform object shape on both surfaces.
-      let projected := match projected with
-        | .obj _ => projected
-        | other => Json.mkObj [("value", other)]
-      let projected ← match documentVersion? with
-        | some version =>
-            match projected.getObjValAs? Nat "version" with
-            | .ok existing =>
-                if existing == version then pure projected
-                else throw {
-                  code := "invalidResult"
-                  message := s!"response document version {version} disagrees with result version {existing}"
-                  data? := some <| Json.mkObj [("observed_response", toJson response)]
-                  documentProgress? := progress?
-                }
-            | .error _ => pure <| projected.setObjVal! "version" (toJson version)
-        | none => pure projected
-      match progress? with
-      | some progress =>
-          if progress.done then pure projected
-          else pure <| projected.setObjVal! "document_progress" (Beam.Output.documentProgressJson progress)
-      | none => pure projected
+    Except OutputError Json :=
+  (projectResponseTyped operation response workspaceRoot?).map ProjectedResponse.toJson
 
 end Beam.Output

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from lib.process_watchdog import process_is_running
 from lib.pipe_lines import PipeLineReader
+from lib.mcp_text import extract_tool_text, parse_headers
 
 from mcp_test_util import (
     MCP_LEGACY_PROTOCOL_VERSION,
@@ -770,19 +771,11 @@ def expect_diagnostic_log(client, *, level, severity, path):
 
 
 def expect_reply_diagnostic(sync, *, severity, path):
-    diagnostics = sync.get("diagnostics", {}).get("items")
-    require(isinstance(diagnostics, list) and diagnostics, f"sync reply missing diagnostics: {sync}")
-    for diagnostic in diagnostics:
-        if (
-            isinstance(diagnostic, dict)
-            and diagnostic.get("severity") == severity
-            and diagnostic.get("path") == path
-        ):
-            require("uri" not in diagnostic, f"reply diagnostic should omit uri: {diagnostic}")
-            require(isinstance(diagnostic.get("range"), dict), f"reply diagnostic missing range: {diagnostic}")
-            require(isinstance(diagnostic.get("message"), str) and diagnostic["message"], f"reply diagnostic missing message: {diagnostic}")
-            return diagnostic
-    fail(f"missing {severity} reply diagnostic for {path}: {sync}")
+    raw = sync.get("_raw", "")
+    require("[diagnostics]\n" in raw, f"sync reply missing [diagnostics] section: {sync}")
+    require(f": {severity}" in raw, f"missing {severity} reply diagnostic for {path}: {sync}")
+    require("file://" not in raw, f"reply diagnostic should omit uri: {sync}")
+    return raw
 
 
 def expect_error_message_contains(response, code, needle):
@@ -794,17 +787,11 @@ def expect_error_message_contains(response, code, needle):
 
 
 def tool_payload(result, label="tool result"):
-    require("structuredContent" not in result, f"{label} should omit duplicate structuredContent: {result}")
-    content = result.get("content")
-    require(isinstance(content, list) and content, f"{label} missing content: {result}")
-    require(content[0].get("type") == "text", f"{label} first content block is not text: {result}")
-    text = content[0].get("text")
-    require(isinstance(text, str), f"{label} text block missing text: {result}")
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError as err:
-        fail(f"{label} text block is not valid JSON ({err}): {result}")
-    require(isinstance(payload, dict), f"{label} JSON payload is not an object: {result}")
+    text = extract_tool_text(result, label)
+    payload = parse_headers(text)
+    if "error" in payload and "code" not in payload:
+        payload["code"] = payload["error"]
+    payload["_raw"] = text
     return payload
 
 
@@ -834,30 +821,28 @@ def recorded_test_runtime(selector):
             "lean_lake_helper": str(installation / target["daemon"])}
 
 
-def require_version_mismatch_data(error, expected_version, accepted_version, label, *, expected_uri_suffix=None):
-    data = error.get("data")
-    require(isinstance(data, dict), f"{label}: tool error missing data: {error}")
+def require_version_mismatch_data(error, expected_version, accepted_version, label, *, expected_path=None):
     require(
-        data.get("reason") == "documentVersionMismatch",
+        error.get("reason") == "documentVersionMismatch",
         f"{label}: expected documentVersionMismatch data, got {error}",
     )
     require(
-        data.get("expected_version") == expected_version,
+        error.get("expected_version") == expected_version,
         f"{label}: expected expected_version={expected_version}, got {error}",
     )
     require(
-        data.get("accepted_version") == accepted_version,
+        error.get("accepted_version") == accepted_version,
         f"{label}: expected accepted_version={accepted_version}, got {error}",
     )
     require(
-        data.get("current_version") == accepted_version,
+        error.get("current_version") == accepted_version,
         f"{label}: expected current_version={accepted_version}, got {error}",
     )
-    if expected_uri_suffix is not None:
-        uri = data.get("uri")
+    if expected_path is not None:
+        path = error.get("path")
         require(
-            isinstance(uri, str) and uri.endswith(expected_uri_suffix),
-            f"{label}: expected uri ending in {expected_uri_suffix!r}, got {error}",
+            path == expected_path,
+            f"{label}: expected path={expected_path!r}, got {error}",
         )
 
 
@@ -879,16 +864,10 @@ def wait_for_file(path, timeout, label):
 
 
 def require_message_contains(label, structured, needle):
-    messages = structured.get("messages")
-    require(isinstance(messages, list), f"{label}: missing messages array: {structured}")
+    raw = structured.get("_raw", "")
     require(
-        any(
-            isinstance(message, dict)
-            and isinstance(message.get("text"), str)
-            and needle in message["text"]
-            for message in messages
-        ),
-        f"{label}: expected message containing {needle!r}, got {structured}",
+        "[messages]\n" in raw and needle in raw,
+        f"{label}: expected [messages] containing {needle!r}, got {structured}",
     )
 
 
@@ -948,7 +927,7 @@ def run_iteration(client, suffix):
     update = client.call_tool("lean_sync", {"path": "PositionEmptyLine.lean"})
     version = update.get("version")
     require(isinstance(version, int), f"sync did not return a document version: {update}")
-    require("readiness" in update, f"sync did not return readiness: {update}")
+    require(isinstance(update.get("save_ready"), bool), f"sync did not return save_ready: {update}")
 
     command_update = client.call_tool("lean_sync", {"path": "CommandA.lean"})
     command_version = command_update.get("version")
@@ -978,7 +957,7 @@ def run_iteration(client, suffix):
         command_version,
         accepted_version,
         "stale MCP lean_run_at",
-        expected_uri_suffix="/CommandA.lean",
+        expected_path="CommandA.lean",
     )
 
     probe = client.call_tool(
@@ -1032,10 +1011,8 @@ def run_iteration(client, suffix):
         "lean_goals",
         {"path": "GoalSmoke.lean", "version": goal_version, "line": 1, "character": 2, "mode": "before"},
     )
-    prev_goals = goals_prev.get("goals")
-    require(isinstance(prev_goals, list) and prev_goals, f"goals before returned no goals: {goals_prev}")
     require(
-        isinstance(prev_goals[0], str) and "⊢ True" in prev_goals[0],
+        "[goals]\n" in goals_prev.get("_raw", "") and "⊢ True" in goals_prev.get("_raw", ""),
         f"goals before returned unexpected goal: {goals_prev}",
     )
 
@@ -1043,21 +1020,24 @@ def run_iteration(client, suffix):
         "lean_goals",
         {"path": "GoalSmoke.lean", "version": goal_version, "line": 1, "character": 2, "mode": "after"},
     )
-    require(goals_after.get("goals", []) == [], f"goals after should return no goals: {goals_after}")
+    require(
+        goals_after.get("showing") == "0 of 0" and "[goals]" not in goals_after.get("_raw", ""),
+        f"goals after should return no goals: {goals_after}",
+    )
 
     search = client.call_tool(
         "lean_search",
         {"path": "GoalSmoke.lean", "query": "Nat.add_comm", "limit": 5},
     )
     require(
-        any(item.get("name") == "Nat.add_comm" for item in search.get("hits", [])),
+        "[hits]\n" in search.get("_raw", "") and "Nat.add_comm" in search.get("_raw", ""),
         f"lean_search did not find Nat.add_comm: {search}",
     )
 
     client.call_tool("lean_close", {"path": "PositionEmptyLine.lean"})
     refreshed = client.call_tool("lean_sync", {"path": "PositionEmptyLine.lean", "refresh": True})
     require(isinstance(refreshed.get("version"), int), f"lean_sync refresh did not return a version: {refreshed}")
-    require("readiness" in refreshed, f"lean_sync refresh did not return readiness: {refreshed}")
+    require(isinstance(refreshed.get("save_ready"), bool), f"lean_sync refresh did not return save_ready: {refreshed}")
     client.call_tool("lean_close", {"path": "PositionEmptyLine.lean"})
     client.call_tool("lean_close", {"path": "GoalSmoke.lean"})
 
@@ -1359,15 +1339,12 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 },
             )
             require("saveReady" not in sync, f"warning-only sync should omit legacy saveReady: {sync}")
-            require("save_ready" not in sync, f"warning-only sync should omit top-level save_ready: {sync}")
-            require("error_count" not in sync, f"warning-only sync should omit top-level error_count: {sync}")
-            require("warning_count" not in sync, f"warning-only sync should omit top-level warning_count: {sync}")
-            require("warningCount" not in sync, f"warning-only sync should omit top-level warningCount: {sync}")
-            readiness = sync.get("readiness", {})
-            counts = sync.get("diagnostics", {}).get("counts", {})
-            require(readiness.get("save_ready") is True, f"warning-only sync should be save-ready: {sync}")
+            require("error_count" not in sync, f"warning-only sync should omit legacy error_count: {sync}")
+            require("warning_count" not in sync, f"warning-only sync should omit legacy warning_count: {sync}")
+            require("warningCount" not in sync, f"warning-only sync should omit legacy warningCount: {sync}")
+            require(sync.get("save_ready") is True, f"warning-only sync should be save-ready: {sync}")
             require(
-                counts.get("warning", 0) >= 1,
+                "warning" in str(sync.get("counts", "")) and "0 warning" not in str(sync.get("counts", "")),
                 f"warning-only sync should report diagnostic warning counts: {sync}",
             )
             expect_reply_diagnostic(sync, severity="warning", path="SaveSmoke/B.lean")
@@ -1380,13 +1357,11 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 "lean_sync", {"path": "SaveSmoke/B.lean"}
             )
             require("saveReady" not in sync, f"suppressed warning sync should omit legacy saveReady: {sync}")
-            require("save_ready" not in sync, f"suppressed warning sync should omit top-level save_ready: {sync}")
-            require("warning_count" not in sync, f"suppressed warning sync should omit top-level warning_count: {sync}")
-            readiness = sync.get("readiness", {})
-            require(readiness.get("save_ready") is True, f"suppressed warning sync should be save-ready: {sync}")
-            require("warningCount" not in sync, f"suppressed warning sync should omit top-level warningCount: {sync}")
+            require("warning_count" not in sync, f"suppressed warning sync should omit legacy warning_count: {sync}")
+            require(sync.get("save_ready") is True, f"suppressed warning sync should be save-ready: {sync}")
+            require("warningCount" not in sync, f"suppressed warning sync should omit legacy warningCount: {sync}")
             require(
-                "items" not in sync.get("diagnostics", {}),
+                "[diagnostics]" not in sync.get("_raw", ""),
                 f"default sync reply should omit non-blocking diagnostic items: {sync}",
             )
             require(
@@ -1400,27 +1375,27 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 "lean_sync", {"path": "SaveSmoke/B.lean"}
             )
             require("saveReady" not in sync, f"broken sync should omit legacy saveReady: {sync}")
-            require("save_ready" not in sync, f"broken sync should omit top-level save_ready: {sync}")
-            require("error_count" not in sync, f"broken sync should omit top-level error_count: {sync}")
-            require("warning_count" not in sync, f"broken sync should omit top-level warning_count: {sync}")
-            require("errorCount" not in sync, f"broken sync should omit top-level errorCount: {sync}")
-            require("warningCount" not in sync, f"broken sync should omit top-level warningCount: {sync}")
-            current = sync.get("diagnostics", {}).get("counts", {})
-            readiness = sync.get("readiness", {})
-            require(current.get("error", 0) >= 1, f"broken sync should count errors: {sync}")
-            require(readiness.get("save_ready") is False, f"broken sync should not be save-ready: {sync}")
+            require("error_count" not in sync, f"broken sync should omit legacy error_count: {sync}")
+            require("warning_count" not in sync, f"broken sync should omit legacy warning_count: {sync}")
+            require("errorCount" not in sync, f"broken sync should omit legacy errorCount: {sync}")
+            require("warningCount" not in sync, f"broken sync should omit legacy warningCount: {sync}")
             require(
-                readiness.get("blocking_error_count", 0) >= 1,
-                f"broken sync should report save-blocking errors: {sync}",
+                "error" in str(sync.get("counts", "")) and "0 error" not in str(sync.get("counts", "")),
+                f"broken sync should count errors: {sync}",
             )
-            blocking = readiness.get("blocking_diagnostics", [])
+            require(sync.get("save_ready") is False, f"broken sync should not be save-ready: {sync}")
             require(
-                isinstance(blocking, list) and blocking and blocking[0].get("severity") == "error",
-                f"broken sync should report blocking error diagnostics in readiness: {sync}",
+                sync.get("reason") == "documentErrors",
+                f"broken sync should report documentErrors reason: {sync}",
+            )
+            raw_broken = sync.get("_raw", "")
+            require(
+                "[blocking]\n" in raw_broken and ": error" in raw_broken and "save_blocking" in raw_broken,
+                f"broken sync should report blocking error diagnostics: {sync}",
             )
             require(
-                "items" not in sync.get("diagnostics", {}),
-                f"broken sync should deduplicate blocking diagnostics from diagnostics.items: {sync}",
+                "[diagnostics]" not in raw_broken,
+                f"broken sync should deduplicate blocking diagnostics from [diagnostics]: {sync}",
             )
             expect_diagnostic_log(client, level="error", severity="error", path="SaveSmoke/B.lean")
         finally:
@@ -2439,7 +2414,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
                     f"cross-toolchain save returned the wrong module for {root}: {saved}",
                 )
                 require(
-                    Path(saved.get("trace", "")).is_file(),
+                    (root / saved.get("trace", "")).is_file(),
                     f"cross-toolchain save did not publish a Lake trace for {root}: {saved}",
                 )
             require_active_lean_workspaces(client, roots, "multi-toolchain process")

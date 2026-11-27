@@ -518,8 +518,7 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
       let contentArr ← IO.ofExcept <| (result.getObjValAs? (Array Json) "content").mapError IO.userError
       let some first := contentArr[0]? | throw <| IO.userError "started eviction receipt: missing content[0]"
       let text ← IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
-      let content ← IO.ofExcept <| (Json.parse text).mapError IO.userError
-      requireJsonBool "started eviction preserves committed removal" "dropped" true content
+      require s!"started eviction preserves committed removal: {text}" (text == "dropped: true")
       let resolved := (mcpPrivate% Beam.Mcp.Server.ResolvedWorkspace.mk)
         (Beam.Workspace.Descriptor.ofRoot root) root workspaceId
       match ← (mcpPrivate% Beam.Mcp.Server.handleDropWorkspace) state resolved with

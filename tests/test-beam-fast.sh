@@ -73,6 +73,7 @@ run_quiet_step "build runtime and fixtures" lake build \
   beam-daemon-backend-startup-test \
   beam-cli-daemon-test \
   beam-feedback-test \
+  beam-mcp-render-test \
   beam-mcp-projection-test \
   beam-installation-construction-test \
   beam-installation-manifest-test \
@@ -137,6 +138,7 @@ run_quiet_step cli-daemon python3 tests/lib/process_watchdog.py \
   --timeout 90 -- .lake/build/bin/beam-cli-daemon-test
 run_quiet_step interrupt-watcher python3 tests/test-interrupt-watcher.py
 run_quiet_step feedback .lake/build/bin/beam-feedback-test
+run_quiet_step mcp-render .lake/build/bin/beam-mcp-render-test
 run_quiet_step mcp-projection .lake/build/bin/beam-mcp-projection-test
 run_quiet_step installation-manifest python3 tests/test-installation-manifest.py
 run_quiet_step installation-construction python3 tests/test-installation-construction.py
@@ -404,12 +406,12 @@ init = request({
 proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
 proc.stdin.flush()
 def payload(resp):
+    from mcp_text import extract_tool_text, parse_headers
     result = resp.get("result", {})
-    if "structuredContent" in result:
-        print(f"expected MCP response to omit duplicate structuredContent: {resp}", file=sys.stderr)
-        proc.kill()
-        sys.exit(1)
-    return json.loads(result["content"][0]["text"])
+    text = extract_tool_text(result, "MCP smoke")
+    out = parse_headers(text)
+    out["_raw"] = text
+    return out
 
 tools = request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 server_version = request({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "beam_version", "arguments": {}}})
@@ -498,20 +500,19 @@ if server_version_content.get("runtime_active") is not False:
     sys.exit(1)
 
 todo_content = payload(todo)
-todo_items = todo_content.get("items", [])
-if len(todo_items) != 1 or todo_items[0].get("kind") != "sorry":
+todo_raw = todo_content.get("_raw", "")
+if todo_content.get("showing") != "1-1 of 1" or "[sorries]\n" not in todo_raw:
     print(f"expected lean_todo MCP smoke to return one sorry item: {todo}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
-if todo_items[0].get("run_at_position") != {"line": 13, "character": 2}:
-    print(f"unexpected MCP todo run_at_position: {todo}", file=sys.stderr)
+if "run_at 13:2" not in todo_raw:
+    print(f"unexpected MCP todo run_at position: {todo}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
 search_content = payload(search)
-search_hits = search_content.get("hits", [])
-if not any(hit.get("name") == "Nat.add_comm" for hit in search_hits):
+if "[hits]\n" not in search_content.get("_raw", "") or "Nat.add_comm" not in search_content.get("_raw", ""):
     print(f"expected lean_search MCP smoke to find Nat.add_comm: {search}", file=sys.stderr)
     proc.kill()
     sys.exit(1)

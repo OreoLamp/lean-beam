@@ -38,8 +38,18 @@ function structured(result, label) {
   require(result?.structuredContent === undefined, `${label} included duplicate structuredContent: ${JSON.stringify(result)}`);
   const text = result?.content?.[0]?.text;
   require(typeof text === "string", `${label} omitted text content: ${JSON.stringify(result)}`);
-  const parsed = JSON.parse(text);
-  require(parsed !== null && typeof parsed === "object", `${label} text content is not an object: ${JSON.stringify(result)}`);
+  const parsed = {};
+  for (const line of text.split("\n")) {
+    if (line === "") break;
+    const vm = /^v(\d+)$/.exec(line);
+    if (vm) { parsed.version = Number(vm[1]); continue; }
+    const idx = line.indexOf(": ");
+    if (idx > 0) {
+      const k = line.slice(0, idx);
+      const v = line.slice(idx + 2);
+      parsed[k] = v === "true" ? true : v === "false" ? false : /^\d+$/.test(v) ? Number(v) : v;
+    }
+  }
   return parsed;
 }
 

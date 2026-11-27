@@ -44,7 +44,9 @@ def sync(client, modern, project):
 
 
 def payload(response):
-    return json.loads(response["result"]["content"][0]["text"])
+    from lib import mcp_text
+    out = mcp_text.parse_headers(mcp_text.extract_tool_text(response["result"]))
+    return out
 
 
 def version(response):

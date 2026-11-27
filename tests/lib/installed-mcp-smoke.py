@@ -16,6 +16,7 @@ from pathlib import Path
 
 tests = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(tests))
+from lib import mcp_text
 spec = importlib.util.spec_from_file_location("beam_mcp_stdio_tests", tests / "test-mcp-stdio.py")
 stdio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stdio)
@@ -48,12 +49,21 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
             if modern:
                 stdio.require_modern_result_envelope(sync, "lean_sync")
             stdio.require(sync.get("isError") is False, f"expected lean_sync success: {sync}")
-            stdio.require("structuredContent" not in sync, f"lean_sync should omit duplicate structuredContent: {sync}")
-            structured = json.loads(sync["content"][0]["text"])
-            stdio.require(isinstance(structured, dict) and isinstance(structured.get("version"), int),
+            sync_text = mcp_text.extract_tool_text(sync, "lean_sync")
+            headers = mcp_text.parse_headers(sync_text)
+            stdio.require(isinstance(headers.get("version"), int),
                           f"lean_sync missing version payload: {sync}")
-            if "document_progress" in structured:
-                stdio.require_document_progress_range(structured, "installed lean_sync")
+            progress_val = headers.get("progress")
+            if progress_val is not None:
+                stdio.require(
+                    isinstance(progress_val, str) and progress_val.startswith("incomplete (updates="),
+                    f"invalid document_progress header: {sync}",
+                )
+                updates_str = progress_val.split("updates=", 1)[1].split(",", 1)[0].split(")", 1)[0]
+                stdio.require(updates_str.isdigit(), f"invalid document_progress header: {sync}")
+                progress_summary = {"done": False, "updates": int(updates_str)}
+            else:
+                progress_summary = {"done": True, "updates": 0}
 
             # Check the normal tool error path, rather than a separate CLI path preflight.
             missing = "__beam_mcp_smoke_missing__.lean"
@@ -65,10 +75,9 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
             if modern:
                 stdio.require_modern_result_envelope(failure, "missing-file lean_sync")
             stdio.require(failure.get("isError") is True, f"missing file was accepted: {failure}")
-            error = json.loads(failure["content"][0]["text"])
-            stdio.require(isinstance(error, dict), f"missing-file error missing JSON payload: {failure}")
-            stdio.require(error.get("code") == "invalidParams", f"unexpected missing-file error code: {failure}")
-            stdio.require(missing in error.get("message", ""), f"missing-file error omitted path: {failure}")
+            error = mcp_text.parse_headers(mcp_text.extract_tool_text(failure, "missing-file error"))
+            stdio.require(error.get("error") == "invalidParams", f"unexpected missing-file error code: {failure}")
+            stdio.require(missing in str(error.get("message", "")), f"missing-file error omitted path: {failure}")
             for path in unsupported_sources:
                 failure = stdio.expect_result(request("tools/call", {
                     "name": "lean_sync",
@@ -78,8 +87,8 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
                     stdio.require_modern_result_envelope(failure, "unsupported-source lean_sync")
                 stdio.require(failure.get("isError") is True,
                               f"unsupported source was accepted: {failure}")
-                error = json.loads(failure["content"][0]["text"])
-                stdio.require(isinstance(error, dict) and error.get("code") == "invalidParams",
+                error = mcp_text.parse_headers(mcp_text.extract_tool_text(failure, "unsupported-source error"))
+                stdio.require(error.get("error") == "invalidParams",
                               f"unexpected unsupported-source error code: {failure}")
             client.close_input()
             code = client.wait_for_exit_after_eof(shutdown_timeout)
@@ -92,10 +101,7 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
         raise
     stderr = "\n".join(client.stderr_lines)
     stdio.require(code == 0, f"lean-beam-mcp exited with code {code}\n{stderr}")
-    progress = structured.get("document_progress")
-    if progress is None:
-        return {"updates": 0, "done": True}
-    return {"updates": progress["updates"], "done": progress["done"]}
+    return progress_summary
 
 
 def main():

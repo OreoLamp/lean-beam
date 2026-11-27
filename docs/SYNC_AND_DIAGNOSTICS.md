@@ -19,12 +19,12 @@ envelope:
 
 | Value | CLI | MCP tool result |
 | --- | --- | --- |
-| Successful operation fields | `result` | JSON in `content[0].text`, with `isError` absent or false |
-| Broker failure fields | `error` with `ok: false` | JSON in `content[0].text`, with `isError: true` |
-| Failure details or committed checkpoint receipt | `error.data` | `data` in `content[0].text` JSON |
+| Successful operation fields | `result` JSON | Compact plain text in `content[0].text` (`v<N>`, `key: value`, `[section]`), with `isError: false` |
+| Broker failure fields | `error` with `ok: false` | Compact plain text in `content[0].text` (`error: <code>`, `message: ...`), with `isError: true` |
+| Failure details or committed checkpoint receipt | `error.data` | Top-level error headers and `[sync]` / `[saved]` sections in `content[0].text` |
 
-Thus `error.data.saved` below means `data.saved` in the parsed `content[0].text` JSON for an MCP
-tool failure.
+Thus `error.data.saved` below corresponds to the `[saved]` section in `content[0].text` for an MCP
+tool failure, and `error.data.sync` corresponds to `[sync]`.
 Check the error code and any retained receipt before retrying an operation that may have committed.
 JSON-RPC transport errors use their protocol-level `error` envelope; they are distinct from MCP
 tool failures. Neither a successful transport nor an empty goal list alone establishes proof acceptance.
@@ -513,7 +513,7 @@ receipt as separate signals. One does not imply the next.
 
 | Signal | What it establishes | Example and next check |
 | --- | --- | --- |
-| CLI `ok: true` or MCP tool result with `isError: false` | The request returned an operation result. | For `run-at`, inspect `result.success`; for MCP inspect `success` in the `content[0].text` JSON. |
+| CLI `ok: true` or MCP tool result with `isError: false` | The request returned an operation result. | For `run-at`, inspect `result.success`; for MCP inspect `success:` in `content[0].text`. |
 | `run-at` `success: true` | The speculative text elaborated and ran without a semantic failure in the selected context. | It can still leave goals. Inspect the returned `proof_state.goals`; an absent proof state does not establish proof completion; the wrapper probe uses [`GoalSmoke.lean`](../tests/save_olean_project/GoalSmoke.lean). |
 | Returned `proof_state.goals: []` | No goals remain in the returned speculative proof state. | Also inspect `success`; this alone is not independent proof validation. |
 | `goals before` or `goals after` | Reports the document snapshot at the selected position. | These queries do not observe speculative changes from `run-at`. The before/after document probe is in [`test-beam-wrapper-probe.sh`](../tests/test-beam-wrapper-probe.sh). |
@@ -522,10 +522,10 @@ receipt as separate signals. One does not imply the next.
 | Error with `error.data.saved` | The operation returned an error and also retained a checkpoint receipt. | Treat the receipt as evidence that the checkpoint committed; an error after commit does not roll it back. [`SaveOwnerTest.lean`](../tests/lean/BeamTest/Broker/SaveOwnerTest.lean) exercises uncertain close delivery after commit, and [`McpProjectionTest.lean`](../tests/lean/BeamTest/Broker/McpProjectionTest.lean) covers the public projection. |
 
 Semantic probe failure is still a returned operation result: CLI can have `ok: true` while
-`result.success` is `false`, and MCP returns `isError: false` with `success: false` in the
-`content[0].text` JSON. CLI request failures use `ok: false` with `error.code` and
-`error.message`. MCP tool failures use `isError: true` with `code` and `message` in the
-`content[0].text` JSON; JSON-RPC transport errors use the protocol's separate `error` envelope.
+`result.success` is `false`, and MCP returns `isError: false` with `success: false` in
+`content[0].text`. CLI request failures use `ok: false` with `error.code` and
+`error.message`. MCP tool failures use `isError: true` with `error: <code>` and `message: ...` in
+`content[0].text`; JSON-RPC transport errors use the protocol's separate `error` envelope.
 For an invalidated version, synchronize/update and use the newly accepted version before retrying.
 
 ### Successful execution with an open goal

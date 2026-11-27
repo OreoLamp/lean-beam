@@ -4,6 +4,7 @@
 /_eval/
 /.runat/
 /.codex
+/.claude
 /.codex-worktrees/
 /.tmp/
 /.native-test/
@@ -11,3 +12,4 @@
 __pycache__/
 *.pyc
 /tests/save_olean_project/lake-manifest.json
+/review/

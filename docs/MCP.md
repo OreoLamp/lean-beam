@@ -301,7 +301,8 @@ request dispatcher and runtime teardown boundary.
   and broker-internal lifecycle types.
 - [Beam/Lean/Workspace.lean](../Beam/Lean/Workspace.lean) owns Lean/Lake root validation.
 - [Beam/Mcp/Projection.lean](../Beam/Mcp/Projection.lean) owns MCP tool names, descriptors, and schemas.
-- [Beam/Output.lean](../Beam/Output.lean) owns the shared CLI/MCP result and error projection.
+- [Beam/Mcp/Render.lean](../Beam/Mcp/Render.lean) renders MCP tool results and errors as compact plain text for `content[0].text`.
+- [Beam/Output.lean](../Beam/Output.lean) owns the shared normalized CLI/MCP result and error projection.
 - [Beam/Mcp/Protocol.lean](../Beam/Mcp/Protocol.lean) owns the current MCP JSON-RPC helpers.
 - [Beam/Mcp/Application.lean](../Beam/Mcp/Application.lean) composes executable startup, installation
   identity, exact membership lookup for workspace creation, and admission against the retained
@@ -361,7 +362,7 @@ operations. Idempotence describes the resulting environment, not identical repea
 `lean_sync` and `lean_save` retain the protocol defaults: potentially destructive and not
 idempotent.
 
-`beam_version` returns the running server identity as JSON in `content[0].text`. Its `mcp_protocol`
+`beam_version` returns the running server identity as plain `key: value` lines in `content[0].text`. Its `mcp_protocol`
 field is the server's preferred revision, not mutable negotiated state for the current request. Installed
 identities retain the concrete installation generation and source revision accepted by the process.
 Changing a launcher's `current` link affects future launches, without retargeting existing servers.
@@ -671,8 +672,9 @@ and it offers at most one terminal `done=true` file-progress event. Operation re
 `document_progress` only when processing is still incomplete (`done: false`); completed progress
 is omitted to save tokens. Progress can be partial; clients must not treat it as the
 operation's final success verdict.
-MCP tool results serialize the compact JSON payload once in `content[0].text` and omit duplicate
-`structuredContent`.
+MCP tool results render a compact plain-text presentation in `content[0].text` (`v<N>` +
+`key: value` headers, optional `[section]` blocks with TSV tables or compiler-style indented items)
+and omit duplicate `structuredContent`.
 
 Incremental Lean diagnostics are separate `notifications/message` events with logger
 `lean.diagnostic`. Modern requests receive these logs only when that request includes
@@ -711,39 +713,39 @@ For the distinction between request success, execution success, open goals, save
 committed checkpoints, see [Interpreting operation outcomes](SYNC_AND_DIAGNOSTICS.md#interpreting-operation-outcomes)
 and its open-goal and retained-receipt examples.
 
-Beam operation results share one normalized field shape across transports. MCP returns that object
-as compact JSON in `content[0].text` (without duplicate `structuredContent` and without echoing
-the caller's `workspace` descriptor); the CLI returns it as the value of `result` inside its
-`{ "ok": true, "result": ... }` envelope. Both
-use snake_case for Beam-owned operation fields, including readiness and incomplete `document_progress`. The
-CLI emits compact JSON by default; `--pretty` changes whitespace only. Broker error codes and typed
-error data remain structured. Beam-owned error fields use snake_case, including typed nested sync
-and save results. Beam-owned wrapper keys for opaque backend evidence also use snake_case, while the
-evidence contents keep their original shape. Data with no known typed projection is retained under
-`data.original_data` (an explicit JSON `null` remains `null`). If recognized Beam-owned data fails
-its schema check, `data.projection_error` explains the mismatch and `data.original_data` retains
-all original evidence. Such a response does not provide normalized recovery fields; inspect the
-evidence and report the schema mismatch rather than blindly retrying. The original error code and
-message remain unchanged. If a completed broker response cannot be projected
-into the public schema, `invalidResult` retains that original response under
-`data.observed_response` in an MCP tool failure. Inspect that receipt before
-repeating an operation that may have committed; a projection failure does not undo it.
+Beam operation results share one normalized typed projection across transports. The CLI serializes
+that projection as compact JSON under `result` inside `{ "ok": true, "result": ... }` (`--pretty`
+changes whitespace only); MCP renders the same typed projection directly as compact plain text in
+`content[0].text` (without duplicate `structuredContent` and without echoing the caller's
+`workspace` descriptor or request `path`). Both use snake_case for Beam-owned field names, including
+readiness and incomplete progress. On the CLI, broker error codes and typed error data remain
+structured JSON inside `{ "ok": false, "error": ... }`. On MCP, errors set `isError: true` and
+render `error: <code>`, `message: ...`, flat headers (normalizing `file://` URIs to
+workspace-relative `path:`), typed sections (`[sync]`, `[saved]`, `[stale_direct_deps]`,
+`[completion_blocking_diagnostics]`, `[recovery_plan]`, etc.), and compact JSON only for opaque
+backend evidence (`[observed_response]`, `[operation_response]`, `[original_data]`). Data with no
+known typed projection is retained under `original_data` (an explicit JSON `null` remains `null`).
+If recognized Beam-owned data fails its schema check, `projection_error` explains the mismatch and
+`original_data` retains all original evidence. Such a response does not provide normalized recovery
+fields; inspect the evidence and report the schema mismatch rather than blindly retrying. The
+original error code and message remain unchanged. If a completed broker response cannot be projected
+into the public schema, `invalidResult` retains that original response under `observed_response` in
+an MCP tool failure. Inspect that receipt before repeating an operation that may have committed; a
+projection failure does not undo it.
 
-Empty arrays, zero diagnostic counters, `"reason": "ok"` on `save_ready: true`, `"truncated": false`,
-`"completion_blocking": false`, and completed `document_progress` (`done: true`) are omitted to
-keep tool results compact. Structured operation results are always JSON objects. If an operation's
-underlying value is an array, scalar, or `null` (outside specialized normalizers such as `hover`,
-`definition`, and `references`), Beam places it under `value`.
+Empty sections, zero diagnostic counters, `"reason": "ok"` on `save_ready: true`, `"truncated": false`,
+`"completion_blocking": false`, and completed progress (`done: true`) are omitted to keep tool
+results compact. On the CLI, structured operation results are always JSON objects (wrapping bare
+arrays, scalars, or `null` under `value` outside specialized normalizers).
 
-Broker failures use the same structured `code`, `message`, optional `data`, and incomplete
-`document_progress` fields on both surfaces. The CLI keeps them in `{ "ok": false, "error": ... }`;
-MCP returns the error object as JSON in `content[0].text` with `isError: true`, inside the MCP
-transport response. Beam-owned error fields in `data` use the same snake_case projection as
-successful typed results, including nested `sync` and `saved` values. Opaque backend evidence under
-wrapper keys such as `observed_response`, `operation_response`, and `original_data` preserves its
-supplied JSON contents. An explicit JSON `null` is retained; `data` is omitted when no data was supplied.
+A clean `lean_sync` on MCP renders in `content[0].text` as:
 
-The JSON payload for a clean `lean_sync` has this compact shape:
+```text
+v3
+save_ready: true
+```
+
+On the CLI, the same normalized JSON payload is:
 
 ```json
 {

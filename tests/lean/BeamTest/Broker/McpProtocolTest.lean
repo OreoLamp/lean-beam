@@ -695,12 +695,40 @@ private def expectRpcErrorCode (label : String) (expected : Int) (resp : Json) :
   requireJsonInt label "code" expected err
   pure err
 
+private def parseMcpTextHeaderJson (text : String) : Json := Id.run do
+  let mut fields : List (String × Json) := []
+  let lines := text.splitOn "\n"
+  let mut inHeader := true
+  for line in lines do
+    if line.isEmpty then
+      inHeader := false
+    else if inHeader then
+      if line.startsWith "v" && (line.drop 1).toNat?.isSome then
+        if let some v := (line.drop 1).toNat? then
+          fields := fields ++ [("version", toJson v)]
+      else
+        match line.splitOn ": " with
+        | k :: rest =>
+            let v := String.intercalate ": " rest
+            let key := if k == "error" then "code" else k
+            let jsonVal : Json :=
+              if v == "true" then toJson true
+              else if v == "false" then toJson false
+              else match v.toNat? with
+                | some n => toJson n
+                | none => toJson v
+            fields := fields ++ [(key, jsonVal)]
+        | [] => pure ()
+  fields := fields ++ [("_raw", toJson text)]
+  return Json.mkObj fields
+
 private def requireToolPayload (label : String) (result : Json) : IO Json := do
   requireFieldAbsent label "structuredContent" result
   let content ← IO.ofExcept <| (result.getObjValAs? (Array Json) "content").mapError IO.userError
+  require s!"{label}: expected single content block" (content.size == 1)
   let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
   let text ← IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
-  IO.ofExcept <| (Json.parse text).mapError IO.userError
+  pure (parseMcpTextHeaderJson text)
 
 private def expectToolErrorCode (label expectedCode : String) (resp : Json) : IO Json := do
   let result ← requireObjVal s!"{label} response" "result" resp
@@ -1469,10 +1497,11 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     let defaultSyncResult ← requireObjVal "default lean_sync response" "result" defaultSyncResp
     requireJsonBool "default lean_sync result" "isError" false defaultSyncResult
     let defaultStructured ← requireToolPayload "default lean_sync result" defaultSyncResult
+    let defaultRaw ← IO.ofExcept <| defaultStructured.getObjValAs? String "_raw"
     requireFieldAbsent "default lean_sync omits echoed workspace" "workspace" defaultStructured
-    requireFieldAbsent "default lean_sync omits done document_progress" "document_progress" defaultStructured
-    let defaultDiagObj ← requireObjVal "default lean_sync result" "diagnostics" defaultStructured
-    requireFieldAbsent "default lean_sync diagnostics omits items" "items" defaultDiagObj
+    requireFieldAbsent "default lean_sync omits done progress" "progress" defaultStructured
+    require "default lean_sync diagnostics omits [diagnostics] section"
+      (!defaultRaw.contains "[diagnostics]")
     expectNoDiagnosticLog
       "default lean_sync with diagnostics=errors"
       (← notificationsRef.get)
@@ -1486,15 +1515,9 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     let syncResult ← requireObjVal "lean_sync response" "result" syncResp
     requireJsonBool "lean_sync result" "isError" false syncResult
     let syncStructured ← requireToolPayload "lean_sync result" syncResult
-    let replyDiagnostics ← requireDiagnosticsArray "lean_sync structured result" syncStructured
-    if replyDiagnostics.isEmpty then
-      throw <| IO.userError
-        s!"expected lean_sync diagnostics=all to include warning diagnostics, got {syncStructured.compress}"
-    requireDiagnosticSeverityForPath
-      "lean_sync diagnostics=all"
-      replyDiagnostics
-      "warning"
-      "SaveSmoke/B.lean"
+    let syncRaw ← IO.ofExcept <| syncStructured.getObjValAs? String "_raw"
+    require s!"expected lean_sync diagnostics=all to include warning diagnostics, got {syncRaw}"
+      (syncRaw.contains "[diagnostics]" && syncRaw.contains ": warning")
     let warningLog ← requireDiagnosticLog (← notificationsRef.get) "warning" "warning" "SaveSmoke/B.lean"
     let params ← requireObjVal "warning log notification" "params" warningLog
     let data ← requireObjVal "warning log params" "data" params
@@ -1515,9 +1538,8 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     let suppressedResult ← requireObjVal "suppressed lean_sync response" "result" suppressedResp
     requireJsonBool "suppressed lean_sync result" "isError" false suppressedResult
     let suppressedStructured ← requireToolPayload "suppressed lean_sync result" suppressedResult
-    let suppressedDiagnostics ←
-      requireObjVal "suppressed lean_sync result" "diagnostics" suppressedStructured
-    requireFieldAbsent "suppressed lean_sync diagnostics" "items" suppressedDiagnostics
+    let suppressedRaw ← IO.ofExcept <| suppressedStructured.getObjValAs? String "_raw"
+    require "suppressed lean_sync omits [diagnostics]" (!suppressedRaw.contains "[diagnostics]")
     expectNoDiagnosticLogs "warning-only after error log level" (← notificationsRef.get)
 
     let refreshResp ← handleRpcRequestWithNotifications state opts notifications "lean sync refresh" 41
@@ -1531,9 +1553,7 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     requireJsonBool "lean_sync refresh result" "isError" false refreshResult
     let refreshStructured ← requireToolPayload "lean_sync refresh result" refreshResult
     discard <| IO.ofExcept <| refreshStructured.getObjValAs? Nat "version"
-    discard <| requireObjVal "lean_sync refresh structured result" "readiness" refreshStructured
-    let refreshDiagnostics ← requireObjVal "lean_sync refresh structured result" "diagnostics" refreshStructured
-    discard <| requireObjVal "lean_sync refresh diagnostics" "counts" refreshDiagnostics
+    requireJsonBool "lean_sync refresh save_ready" "save_ready" true refreshStructured
     requireFieldAbsent "lean_sync refresh omits echoed workspace" "workspace" refreshStructured
 
     let saveResp ← handleRpcRequestWithNotifications state opts notifications "lean save" 42
@@ -1545,7 +1565,7 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     requireJsonBool "lean_save result" "isError" false saveResult
     let saved ← requireToolPayload "lean_save result" saveResult
     discard <| IO.ofExcept <| saved.getObjValAs? Nat "version"
-    discard <| requireObjVal "lean_save result" "sync" saved
+    requireJsonBool "lean_save result save_ready" "save_ready" true saved
     requireFieldAbsent "lean_save omits echoed workspace" "workspace" saved
     let closeResp ← handleRpcRequestWithNotifications state opts notifications "lean close" 43
       "tools/call" <| some <| toolCallParams "lean_close" <|

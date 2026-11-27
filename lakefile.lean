@@ -310,6 +310,10 @@ lean_exe "beam-mcp-projection-test" where
   srcDir := "tests/lean"
   root := `BeamTest.Broker.McpProjectionTest
 
+lean_exe "beam-mcp-render-test" where
+  srcDir := "tests/lean"
+  root := `BeamTest.Mcp.RenderTest
+
 lean_exe "beam-mcp-protocol-test" where
   srcDir := "tests/lean"
   root := `BeamTest.Broker.McpProtocolTest

@@ -150,14 +150,12 @@ def expect_http_rpc_error(response, expected_status, code):
 
 
 def tool_payload(result):
-    require("structuredContent" not in result, f"unexpected duplicate structuredContent: {result}")
-    content = result.get("content")
-    require(isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict),
-            f"tool result missing content[0]: {result}")
-    text = content[0].get("text")
-    require(isinstance(text, str), f"tool result content[0] missing text: {result}")
-    payload = json.loads(text)
-    require(isinstance(payload, dict), f"tool result payload is not an object: {result}")
+    from lib import mcp_text
+    text = mcp_text.extract_tool_text(result, "http-bridge tool result")
+    payload = mcp_text.parse_headers(text)
+    if "error" in payload:
+        payload["code"] = payload["error"]
+    payload["_raw"] = text
     return payload
 
 
@@ -440,10 +438,9 @@ def main():
                 timeout=args.timeout,
             ))
             warning_structured = tool_payload(warning_sync)
-            warning_readiness = warning_structured.get("readiness", {})
             require(
                 "saveReady" not in warning_structured
-                and warning_readiness.get("save_ready") is True,
+                and warning_structured.get("save_ready") is True,
                 f"warning-only sync should return the response after diagnostic notifications: {warning_sync}",
             )
 

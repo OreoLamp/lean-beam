@@ -92,16 +92,25 @@ def mcp_client(case, installation, label):
 
 
 def mcp_call(client, case, operation, path):
+    from lib import mcp_text
     raw = client.modern_request("tools/call", {
         "name": "lean_" + operation,
         "arguments": {"workspace": mcp_test.workspace_descriptor(case.root), "path": path},
     })["result"]
-    assert "structuredContent" not in raw, raw
-    structured = json.loads(raw["content"][0]["text"])
-    assert isinstance(structured, dict), raw
+    text = mcp_text.extract_tool_text(raw, f"mcp {operation}")
+    headers = mcp_text.parse_headers(text)
     if raw.get("isError"):
-        return {"ok": False, "error": structured}
-    return {"ok": True, "result": structured}
+        data = dict(headers)
+        data.pop("error", None)
+        data.pop("message", None)
+        for list_key in ("save_deps", "changed_imports", "unresolved_imports", "recovery_plan"):
+            marker = f"[{list_key}]\n"
+            if marker in text:
+                block = text.split(marker, 1)[1].split("\n\n", 1)[0]
+                data[list_key] = [line for line in block.splitlines() if line]
+        err = {"code": headers.get("error"), "message": headers.get("message", ""), "data": data}
+        return {"ok": False, "error": err}
+    return {"ok": True, "result": headers}
 
 
 def prime(case):
@@ -160,8 +169,7 @@ def session(case, installation, surface):
             })["result"]
             assert not dropped.get("isError"), dropped
             assert "structuredContent" not in dropped, dropped
-            data = json.loads(dropped["content"][0]["text"])
-            assert data["dropped"] is True, data
+            assert dropped["content"][0]["text"] == "dropped: true", dropped
         finally:
             client.close()
         assert client.proc.returncode == 0, "MCP cleanup must finish normally before Lake runs"

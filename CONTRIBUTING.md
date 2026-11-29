@@ -34,13 +34,22 @@ Each topic has one owning document; link to it instead of restating it:
   [docs/SETUP.md](docs/SETUP.md)
 - public beta scope, limitations, and direction: [docs/STATUS.md](docs/STATUS.md)
 - exact MCP implementation, protocol, tool-list, and conformance notes: [docs/MCP.md](docs/MCP.md)
+- MCP transport framing, output budgets, admission, and shutdown invariants:
+  [docs/MCP_TRANSPORT_CONTRACT.md](docs/MCP_TRANSPORT_CONTRACT.md)
 - exact sync, save, progress, diagnostics, readiness, and stale-version behavior:
   [docs/SYNC_AND_DIAGNOSTICS.md](docs/SYNC_AND_DIAGNOSTICS.md)
+- exclusive close-save and checkpoint publication model:
+  [docs/CLOSE_SAVE_MODEL.md](docs/CLOSE_SAVE_MODEL.md)
 - compatibility targets: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
   [validated-lean-toolchains](validated-lean-toolchains), and
   [compatible-lean-release-lines](compatible-lean-release-lines)
+- custom/local Lean builds and stage0 qualification:
+  [docs/CUSTOM_TOOLCHAINS.md](docs/CUSTOM_TOOLCHAINS.md)
 - release-builder commands, packaged layouts, and the installation record contract:
   [docs/TOOLCHAIN_BUNDLING.md](docs/TOOLCHAIN_BUNDLING.md)
+- feedback report format and confidential workspace handling:
+  [docs/FEEDBACK.md](docs/FEEDBACK.md)
+- profiling follow-up notes: [docs/PROFILING_FOLLOWUPS.md](docs/PROFILING_FOLLOWUPS.md)
 - the installed agent workflow: [skills/lean-beam/SKILL.md](skills/lean-beam/SKILL.md)
 - product priorities, invariants, and guardrails for changes: [AGENTS.md](AGENTS.md)
 - code quality, test design, and review: [docs/QUALITY_AND_REVIEW.md](docs/QUALITY_AND_REVIEW.md)
@@ -56,6 +65,12 @@ Guidelines:
 - make testing claims concrete by naming the command, CI job, scenario, fixture, or failure code
 - separate what exists now from what is intentionally unsupported, planned, or a safe follow-up
 - use examples when documenting a subtle policy, failure mode, or recovery path
+- describe contracts and how to choose between options; keep per-case test inventories in test
+  docstrings or `tests/lsp-coverage/`
+- update the section that owns a topic instead of appending a paragraph for each change
+- link to the owning doc instead of restating a contract, including between user-facing docs and
+  internals
+- record removed behavior in `CHANGELOG.md`, not as "X was removed" prose in docs
 
 ## Commits
 

@@ -187,6 +187,8 @@ Beam's recurring failure modes. Cover the ones a change touches:
 - handle invalidation, when handle behavior is touched;
 - output changes, which must be checked together across CLI JSON, MCP text, tool descriptions,
   and documented examples;
+- public CLI error wording and exit status: pair a cheap parser-level check with the focused
+  wrapper test, and run it after the final error assertion is written;
 - host environment differences: shell startup files such as `BASH_ENV`, inherited overrides,
   toolchain packaging, and ad-hoc skips that hide a check on some hosts.
 

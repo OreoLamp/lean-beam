@@ -163,13 +163,18 @@ for rel in lean_files:
 contributing = repo / "CONTRIBUTING.md"
 if contributing.exists():
     contributing_text = contributing.read_text(encoding="utf-8")
-    mapped = {
-        unquote(m.group(1).split("#", 1)[0])
-        for m in link_re.finditer(contributing_text)
-    }
-    for rel in md_files:
-        if rel.startswith("docs/"):
-            if rel not in mapped:
+    # Only links inside the `## Documentation` section count, so a doc linked elsewhere in
+    # CONTRIBUTING.md is not mistaken for a map entry.
+    section = re.search(r"^## Documentation\n(.*?)(?=^## |\Z)", contributing_text, re.MULTILINE | re.DOTALL)
+    if section is None:
+        failures.append("CONTRIBUTING.md: missing '## Documentation' section with the documentation map")
+    else:
+        mapped = {
+            unquote(m.group(1).split("#", 1)[0])
+            for m in link_re.finditer(section.group(1))
+        }
+        for rel in md_files:
+            if rel.startswith("docs/") and rel not in mapped:
                 failures.append(
                     f"CONTRIBUTING.md: docs file missing from documentation map: {rel}"
                 )

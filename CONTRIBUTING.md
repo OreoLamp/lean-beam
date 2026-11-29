@@ -10,9 +10,9 @@ sprawl.
   single-purpose
 - separate structural refactors from behavior changes so each PR stays easy to review and rebase
 - start with an issue or early draft PR before multi-day work on a widely shared module
-- before starting, and again before opening or rebasing a PR, run
+- before starting, and again before opening or rebasing a PR, you can run
   `python3 scripts/check-upstream-overlap.py [paths]` to see drift and file overlap with active
-  upstream PRs and issues
+  upstream PRs and issues; add `--fetch` to include PRs from forks
 - do not merge one unmerged feature branch into another: PRs are squash-merged, so the merged
   commits disappear and the second branch then conflicts with its own changes; if you must stack,
   keep commits linear and rebase onto `main` with `git rebase --onto` after the base PR merges
@@ -141,7 +141,8 @@ the exact PR revision.
 
 Guidelines:
 
-- use the commit convention for the PR title: `<type>: <subject>`
+- use the commit convention for the PR title: `<type>: <subject>`, without generator or tool
+  prefixes such as `[codex]`
 - start the PR body with a short paragraph beginning `This PR ...`
 - summarize the problem and useful outcome in the body itself; issue links are not a substitute
 - add a few bullets only for behavior, compatibility, review risk, or maintainer-visible workflow

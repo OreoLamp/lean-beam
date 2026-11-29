@@ -42,8 +42,9 @@ The focused stdio, wrapper, and save scripts need `BEAM_TEST_INSTALLATION`; see
 homes.
 
 `test-beam.sh` already runs the fast, slow, and installer suites. The slow suite owns the wrapper
-aggregate and its focused slices. A new compiler version should be an input to an existing qualification command;
-it should not introduce another runner with its own checkout, cleanup, and reporting behavior.
+aggregate and its focused slices. A new compiler version should be an input to an existing
+qualification command; it should not introduce another runner with its own checkout, cleanup, and
+reporting behavior.
 
 Importable Lean test code lives under [tests/lean/BeamTest](../tests/lean/BeamTest) and is exposed
 to Lake as the `BeamTest` library. The rest of [tests](../tests) contains shell and Python

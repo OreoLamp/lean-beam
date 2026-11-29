@@ -5,6 +5,8 @@ this document to install or use the CLI.
 
 CI is the validation record for routine checks. PR descriptions should mention tests only for rare
 local validation that CI cannot represent; see [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests).
+For general test-design principles and Beam's repository risk checklist, see
+[QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md#writing-tests).
 
 The repository treats testing as three distinct surfaces:
 
@@ -14,20 +16,33 @@ The repository treats testing as three distinct surfaces:
 
 This split is organizational. It is also the supported top-level test layout.
 
-Choose a suite by the behavior being changed; the individual fixtures below are a coverage map,
-not a checklist of additional commands to run after that suite:
+## Choosing a Suite
 
-| Change | Qualification command |
-| --- | --- |
-| Broker, wrapper, MCP, or standalone packaging | `bash tests/test-beam.sh` |
-| Plugin requests, positions, cancellation, or handles | `bash tests/test-lsp.sh` |
-| A bundled distribution for any release or nightly SDK | `python3 tests/test-native-toolchain.py /path/to/SDK` |
-| Standalone admission for a particular Lean version | `bash tests/test-beam-toolchain-compat.sh TOOLCHAIN` |
-| Maintainer workflow helpers | `bash tests/test-maintainer.sh` |
+Choose a suite by the behavior being changed. Iterate with the focused command, and run the
+qualification command when a broader local signal is useful; CI runs the qualification suites on
+every PR. The individual fixtures below are a coverage map, not a checklist of additional commands
+to run after that suite.
+
+| Change | While iterating | Qualification command |
+| --- | --- | --- |
+| Plugin requests, positions, cancellation, or handles | `bash tests/test-lsp.sh` | `bash tests/test-lsp.sh` |
+| Broker protocol, streams, barriers, or MCP projection | `bash tests/test-beam-fast.sh` | `bash tests/test-beam.sh` |
+| MCP stdio lifecycle or workspace routing | `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60` | `bash tests/test-beam.sh` |
+| Save replay | `bash tests/test-beam-save-olean.sh` | `bash tests/test-beam.sh` |
+| Wrapper or installation lookup | `bash tests/test-beam-slow.sh` | `bash tests/test-beam.sh` |
+| Installer or runtime layout | `bash tests/test-beam-install.sh` | `bash tests/test-beam.sh` |
+| A bundled distribution for any release or nightly SDK | — | `python3 tests/test-native-toolchain.py /path/to/SDK` |
+| Standalone admission for a particular Lean version | — | `bash tests/test-beam-toolchain-compat.sh TOOLCHAIN` |
+| Maintainer workflow helpers | `bash tests/test-maintainer.sh` | `bash tests/test-maintainer.sh` |
+| Shell scripts | `bash scripts/lint-shell.sh` | `bash scripts/lint-shell.sh` |
+
+The focused stdio, wrapper, and save scripts need `BEAM_TEST_INSTALLATION`; see
+[Beam Surface](#beam-surface). For risky install or wrapper validation on a personal machine,
+`bash scripts/validate-defensive.sh` runs the slow suites in a cloned `/tmp` sandbox with fake
+homes.
 
 `test-beam.sh` already runs the fast, slow, and installer suites. The slow suite owns the wrapper
-aggregate and its focused slices. Use those smaller commands to investigate a failure or iterate
-on one behavior. A new compiler version should be an input to an existing qualification command;
+aggregate and its focused slices. A new compiler version should be an input to an existing qualification command;
 it should not introduce another runner with its own checkout, cleanup, and reporting behavior.
 
 Importable Lean test code lives under [tests/lean/BeamTest](../tests/lean/BeamTest) and is exposed

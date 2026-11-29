@@ -1,31 +1,9 @@
 # Development
 
-This repository is AI-first in practice, but the local workflow should work for both humans and AI
-agents.
-
-The primary product entry point is `lean-beam`. The local development harness is for maintainers and
-contributors.
-
-## Current Priorities
-
-Current maintainer priorities are:
-
-- keep README human-facing and release-ready
-- keep maintainer and agent workflow guidance out of README
-- make the harness work well for both humans and AI agents without turning it into public product
-  surface
-- prefer small targeted fixes over broad refactors unless a release-facing doc or workflow problem
-  demands the larger change
-
-## Entry Points
-
-- human user of the project: [README.md](../README.md)
-- human contributor: [CONTRIBUTING.md](../CONTRIBUTING.md)
-- maintainer using local harness workflows: this document
-- AI agent working inside the repo: [AGENTS.md](../AGENTS.md) plus the relevant installed skill doc
-
-If the question is "how do I use the product?", do not start here.
-If the question is "how do I work on the repo safely and efficiently?", start here.
+This document covers Beam's architecture, internal contracts, and optional local maintainer
+tooling, for humans and AI agents alike. It is not a second source of truth for user-visible setup,
+status, or protocol behavior; [CONTRIBUTING.md](../CONTRIBUTING.md#documentation) says which
+document owns those. Priorities and guardrails live in [AGENTS.md](../AGENTS.md).
 
 ## Code Organization
 
@@ -49,31 +27,24 @@ These internal references have no public encoding and do not change numeric vers
 
 ## Local Workflow
 
-Start from the repo root and prefer dedicated worktrees for new tasks:
+Dedicated worktrees keep concurrent work off the primary checkout. The repo includes an optional
+worktree helper for contributors who want it:
 
 ```bash
 ./scripts/codex-harness.sh session start <task-id>
 ```
 
-That keeps new work off the primary checkout and matches the repository's default Codex workflow.
-By default, the harness uses `.codex-worktrees/lean-beam` inside the repo rather than `/tmp` or a
-home-global worktree root.
+By default, it places worktrees under `.codex-worktrees/lean-beam` inside the repo rather than
+`/tmp` or a home-global root. Any other worktree or branch workflow is fine as long as it follows
+[CONTRIBUTING.md](../CONTRIBUTING.md).
 
-Important local scripts:
+Optional local scripts:
 
-- `scripts/codex-harness.sh`: start and manage dedicated task worktrees
-- `scripts/codex-session-start.sh`: lower-level helper used by the harness
+- `scripts/check-upstream-overlap.py`: drift and active upstream PR overlap check (see
+  [CONTRIBUTING.md](../CONTRIBUTING.md#workflow))
+- `scripts/codex-harness.sh` / `scripts/codex-session-start.sh`: optional task-worktree helper
 - `scripts/validate-defensive.sh`: slower guarded validation in a cloned `/tmp` sandbox
 - `scripts/lean-beam`: installed wrapper entry point
-
-Preferred maintainer entrypoints:
-
-- new Codex task: `./scripts/codex-harness.sh session start <task-id>`
-- risky wrapper/install validation: `bash scripts/validate-defensive.sh`
-- public workflow checks: `lean-beam` and the skill docs
-- sandboxed repeated wrapper probes: `lean-beam serve`, then interrupt that foreground
-  process when the probe loop is finished
-- contributor process questions: [CONTRIBUTING.md](../CONTRIBUTING.md)
 
 ## Executable Linking And Runtime Libraries
 
@@ -100,33 +71,6 @@ Bundled Lean distributions reuse the containing SDK's libraries. Checkout instal
 libraries for their frontends and each selected target, which may use different Lean compilers;
 include those files when reporting installation size.
 
-## Human And AI Roles
-
-- README is for humans who want to understand and use the project
-- [docs/SETUP.md](SETUP.md) is the canonical user path for install, supported toolchains, first CLI
-  use, MCP setup, installer locations, and offline notes
-- [docs/TOOLCHAIN_BUNDLING.md](TOOLCHAIN_BUNDLING.md) owns the release-builder commands, packaged
-  layouts, and installation record contract
-- [docs/STATUS.md](STATUS.md) is the public beta scope, limitation, and direction summary
-- [docs/MCP.md](MCP.md) owns MCP implementation, protocol, tool-list, and conformance notes
-- [docs/SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md) owns the exact sync, refresh, save,
-  progress, diagnostics, readiness, and stale-version contract
-- [docs/COMPATIBILITY.md](COMPATIBILITY.md),
-  [validated-lean-toolchains](../validated-lean-toolchains), and
-  [compatible-lean-release-lines](../compatible-lean-release-lines) own compatibility targets
-- skills document the installed workflow surface that agents should follow
-- `AGENTS.md` carries repo-specific agent instructions
-- this document is for maintainers working locally, whether the operator is a human or an AI; do not
-  use it as a second source of truth for user-visible setup, status, or protocol behavior
-- the Codex harness scripts are maintainer tools, not public product surface
-
-## Change Discipline
-
-- prefer the wrapper over raw LSP when the task fits
-- if a subtle behavior changes, add or update a regression test first
-- keep destructive cleanup scoped to owned temp or worktree paths
-- if Lean reports stale or rebuild trouble unexpectedly, stop and surface it explicitly
-
 ## Transactional I/O
 
 Use `Beam.Transaction.run` to execute an operation with prepared rollback and commit-cleanup
@@ -144,16 +88,6 @@ The broker owns canonical checkpoint publication and recovery. Workers serialize
 broker's unique private destinations; failed preparation may leave a partial private family.
 See the [publication implementation](CLOSE_SAVE_MODEL.md#publication-implementation) for ownership,
 cleanup, and cancellation boundaries.
-
-## Common Code Smells
-
-- do not stringify typed errors or responses and later parse the rendered exception text to recover
-  control flow; keep `Response`, `BrokerFailure`, or structured error data typed across
-  async/pending boundaries, and stringify only at transport, CLI, or diagnostic display edges
-- do not add useless backward compatibility support; this pre-stable project has no legacy users, so
-  remove obsolete aliases, inferred envelope shapes, and compatibility branches unless they support
-  an explicitly listed Lean/tooling version or another target named in
-  [Compatibility Policy](COMPATIBILITY.md)
 
 ## Compatibility Policy
 
@@ -1017,20 +951,9 @@ toolchain cache. It does not override `LAKE_CACHE_DIR`, so compatibility tests t
 toolchain continue using Lake's toolchain-isolated default instead of replaying incompatible native
 artifacts.
 
-- LSP request / handle / scenario changes: `bash tests/test-lsp.sh`
-- Beam broker protocol / stream / barrier changes: `bash tests/test-beam-fast.sh`
-- MCP stdio lifecycle / workspace routing: `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60`
-- Beam save replay changes: `bash tests/test-beam-save-olean.sh`
-- Beam wrapper / install / bundle-resolution changes: `bash tests/test-beam-slow.sh`
-- Beam install / runtime layout changes: `bash tests/test-beam-install.sh`
-- supported Lean toolchain changes: `bash tests/test-beam-toolchain-compat.sh <toolchain>`
-- maintainer harness / validation wrapper changes: `bash tests/test-maintainer.sh`
-- risky local install or wrapper validation: `bash scripts/validate-defensive.sh`
-- shell changes: `bash scripts/lint-shell.sh`
-
-Use `bash tests/test-beam.sh` when you want the aggregate default Beam signal.
-Keep the focused scripts as the normal local development loop; the aggregate and slow suites are
-broader CI or pre-release signals, not prerequisites for every targeted change.
+For the suite matrix and focused test commands, see [docs/TESTING.md](TESTING.md). Keep focused
+scripts as the normal local development loop; aggregate and slow suites are broader CI or
+pre-release signals, not prerequisites for every targeted change.
 
 CI uses Node 24-compatible first-party GitHub Actions majors for checkout, setup-node, and cache.
 The MCP SDK and conformance jobs' `node-version` is the JavaScript test runtime and may stay pinned
@@ -1247,7 +1170,3 @@ both reject the missing compiler and recover the same runtime after restoration,
 The MCP protocol tests retain creation/admission counters, cancellation, independent workspaces,
 and a controlled drop/recreate race. Native qualification tests selector aliases with live handles,
 generation replacement, and cleanup after provenance becomes unusable in both protocol families.
-
-## Process
-
-For commit, PR, and author identity guidance, see [CONTRIBUTING.md](../CONTRIBUTING.md).

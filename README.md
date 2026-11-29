@@ -146,7 +146,9 @@ Reference:
 
 Contributing:
 
-- [Contributing](CONTRIBUTING.md) and [agent instructions](AGENTS.md): repository workflow.
+- [Contributing](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and
+  [quality and review guidelines](docs/QUALITY_AND_REVIEW.md): repository workflow, priorities,
+  and invariants.
 - [Development](docs/DEVELOPMENT.md): architecture and maintainer guidance.
 - [Toolchain bundling](docs/TOOLCHAIN_BUNDLING.md): native runtime construction and distribution.
 - [Testing](docs/TESTING.md): suites and coverage.

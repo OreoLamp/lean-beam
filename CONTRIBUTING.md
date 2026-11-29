@@ -5,30 +5,49 @@ sprawl.
 
 ## Workflow
 
-- prefer short branches and small PRs
-- start with an issue or RFC-sized discussion before larger changes
-- run the smallest relevant local suite before opening a PR
+- branch from the latest `main` of
+  [leanprover/lean-beam](https://github.com/leanprover/lean-beam); keep each branch short and
+  single-purpose
+- separate structural refactors from behavior changes so each PR stays easy to review and rebase
+- start with an issue or early draft PR before multi-day work on a widely shared module
+- before starting, and again before opening or rebasing a PR, run
+  `python3 scripts/check-upstream-overlap.py [paths]` to see drift and file overlap with active
+  upstream PRs and issues
+- do not merge one unmerged feature branch into another: PRs are squash-merged, so the merged
+  commits disappear and the second branch then conflicts with its own changes; if you must stack,
+  keep commits linear and rebase onto `main` with `git rebase --onto` after the base PR merges
+- run the focused suite for the change before opening a PR (see
+  [choosing a suite](docs/TESTING.md#choosing-a-suite))
 - keep user-facing docs aligned with behavior when the workflow surface changes
 - do not treat the broker as a replacement for Lake; when behavior gets too build-system-specific,
   say so explicitly in the PR
-
-For local AI-first workflow guidance, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
-For agent-specific runtime instructions, see [AGENTS.md](AGENTS.md).
 
 ## Documentation
 
 Public docs should be readable without local worktree history or private review context. Prefer
 compact prose, but do not compress several policies or failure modes into one abstract phrase.
 
-Keep source-of-truth boundaries clear:
+Each topic has one owning document; link to it instead of restating it:
 
-- user setup, supported toolchains, first CLI use, MCP setup, installer locations, and offline notes
-  belong in [docs/SETUP.md](docs/SETUP.md)
-- public beta scope, limitations, and direction belong in [docs/STATUS.md](docs/STATUS.md)
-- exact MCP implementation, protocol, tool-list, and conformance notes belong in
-  [docs/MCP.md](docs/MCP.md)
-- exact sync, save, progress, diagnostics, readiness, and stale-version behavior belongs in
+- product use and orientation: [README.md](README.md)
+- user setup, supported toolchains, first CLI use, MCP setup, installer locations, and offline notes:
+  [docs/SETUP.md](docs/SETUP.md)
+- public beta scope, limitations, and direction: [docs/STATUS.md](docs/STATUS.md)
+- exact MCP implementation, protocol, tool-list, and conformance notes: [docs/MCP.md](docs/MCP.md)
+- exact sync, save, progress, diagnostics, readiness, and stale-version behavior:
   [docs/SYNC_AND_DIAGNOSTICS.md](docs/SYNC_AND_DIAGNOSTICS.md)
+- compatibility targets: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
+  [validated-lean-toolchains](validated-lean-toolchains), and
+  [compatible-lean-release-lines](compatible-lean-release-lines)
+- release-builder commands, packaged layouts, and the installation record contract:
+  [docs/TOOLCHAIN_BUNDLING.md](docs/TOOLCHAIN_BUNDLING.md)
+- the installed agent workflow: [skills/lean-beam/SKILL.md](skills/lean-beam/SKILL.md)
+- product priorities, invariants, and guardrails for changes: [AGENTS.md](AGENTS.md)
+- code quality, test design, and review: [docs/QUALITY_AND_REVIEW.md](docs/QUALITY_AND_REVIEW.md)
+- test suites, fixtures, and CI: [docs/TESTING.md](docs/TESTING.md)
+- architecture, internal contracts, and optional maintainer tooling:
+  [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
+- branching, commits, changelog, and PRs: this document
 
 Guidelines:
 
@@ -79,9 +98,10 @@ This repository does not yet enforce Lean's `changelog-*` label process.
 
 ## Changelog Entries
 
-Add user-facing changes under the appropriate subsection of `CHANGELOG.md`'s `Unreleased` section.
-Keep each entry outcome-oriented and end it with the pull request number and primary author's GitHub
-handle in this form:
+Add user-facing changes under the appropriate subsection of `CHANGELOG.md`'s `Unreleased` section
+once a PR is ready to merge (skipping `CHANGELOG.md` on early drafts avoids needless merge
+conflicts across concurrent PRs). Keep each entry outcome-oriented and end it with the pull
+request number and primary author's GitHub handle in this form:
 
 ```markdown
 - Describe the user-visible outcome
@@ -127,33 +147,7 @@ Guidelines:
 If the change affects the wrapper, install flow, bundle resolution, or broker protocol, say that
 explicitly.
 
-## Author Identity
-
-Use the repository's Lean work identity for authored commits unless there is a deliberate reason not
-to:
-
-- `Emilio Jesus Gallego Arias <emilio@lean-fro.org>`
-
-Keep author and committer identity consistent for normal local commits.
-
 ## Test Guidance
 
-Use the smallest relevant suite first:
-
-- `bash tests/test-lsp.sh`: the full LSP/plugin surface, including all registered LSP methods
-- `bash tests/test-beam-fast.sh`: Beam broker stream, barrier, and request-contract changes
-- `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60`: focused MCP stdio
-  lifecycle and workspace-routing coverage
-- `bash tests/test-beam-slow.sh`: Beam wrapper, save replay, and bundle-resolution changes
-- `bash tests/test-beam-install.sh`: installer, complete runtime layout, immutable reuse, and `doctor`
-- `bash tests/test-beam-toolchain-compat.sh <toolchain>`: supported-toolchain bundle validation
-- `bash tests/test-beam.sh`: aggregate default Beam surface
-- `bash tests/test-maintainer.sh`: maintainer harness and defensive-validation helpers
-- `bash scripts/lint-shell.sh`: shell wrappers, installer, and shell tests
-
-Focused stdio, wrapper, and save scripts require `BEAM_TEST_INSTALLATION` to name a concrete
-constructed installation containing their project targets. `tests/test-beam-slow.sh` constructs
-that installation automatically; see [the test fixture guidance](docs/TESTING.md#beam-surface) for
-focused runs.
-
-More detail lives in [docs/TESTING.md](docs/TESTING.md).
+Run the smallest relevant suite before opening a PR. See [docs/TESTING.md](docs/TESTING.md) for
+the full suite matrix, focused scripts, and fixture setup (`BEAM_TEST_INSTALLATION`).

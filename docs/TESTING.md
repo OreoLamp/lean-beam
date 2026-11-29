@@ -55,11 +55,6 @@ directory. That directory may contain large machine-local runtime bundles from a
 is cache state, not fixture input, and copying it can hide cold-start behavior or exhaust disk
 space.
 
-For public CLI failure behavior, pair a cheap typed or parser-level test with the focused wrapper
-test that exercises the real command line. Run that focused entrypoint after the final error
-assertion is written; a pass obtained before the assertion or through a neighboring suite does not
-validate the public wording or exit path.
-
 The LSP surface also has a lightweight coverage registry under
 [tests/lsp-coverage](../tests/lsp-coverage). The registry ties every method registered by
 [Beam/LSP/Plugin.lean](../Beam/LSP/Plugin.lean) to concrete test pointers and required coverage
@@ -78,22 +73,17 @@ explicit transition schedules. The fast suite includes the runner and its librar
 These checks validate the abstract model; the broker's runtime guarantees also require integration
 tests.
 
-Race and concurrency regressions should wait for observable state, not for guessed wall-clock
-delays. Prefer request IDs plus cancellation acknowledgements, wrapper progress text, registry
-files, non-empty response files, and Lean-side sentinel files that prove a slow command reached the
-intended phase. Use [tests/lib/beam-wrapper-common.sh](../tests/lib/beam-wrapper-common.sh) helpers
-for repeated shell polling patterns. Prefer its JSON assertion helpers for wrapper response checks
-so failures print payloads and captured context consistently.
+For Beam concurrency tests (following
+[QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md#writing-tests)):
 
-Keep `document_progress` and readiness distinct in assertions. For `lean-beam sync`, `lean-beam save`,
-and `lean-beam close-save`, completed progress is part of the diagnostics/save barrier contract.
-For other wrapper requests, progress text is a useful synchronization marker only; it is not proof
-that the file or request has reached a stronger semantic readiness state.
-
-Fixed sleeps are acceptable only when the behavior under test is explicitly elapsed-time behavior,
-such as "the daemon remains live after a short idle interval". When a test is trying to observe
-startup, overlap, cancellation, or a stale-state transition, add a bounded polling helper or a
-fixture sentinel instead.
+- prefer request IDs, cancellation acknowledgements, wrapper progress text, registry files,
+  non-empty response files, and Lean-side sentinel files over wall-clock sleeps (fixed sleeps are
+  appropriate only when testing explicit elapsed-time behavior such as idle liveness);
+- use [tests/lib/beam-wrapper-common.sh](../tests/lib/beam-wrapper-common.sh) for repeated shell
+  polling and JSON assertions so failures print captured context consistently;
+- keep `document_progress` and readiness distinct: completed progress is part of the barrier
+  contract for `sync`, `save`, and `close-save`, but on other wrapper requests it is a
+  synchronization marker only.
 
 ## LSP Surface
 
@@ -503,6 +493,44 @@ SDK. It checks owning-installation command generation, exact root/session select
 apostrophes, and native argument transport of control characters, trailing backslashes and empty
 arguments. It executes read-only status against a fixture-owned absent session; it does not execute
 conditional recovery or infer producer settlement from a remedy.
+
+## Local Artifact Cache and CI Caching
+
+Beam enables Lake's toolchain-scoped local artifact cache. Cached artifacts are restored into the
+ordinary `.lake/build` layout because the wrapper, installer, and test harnesses consume those
+paths directly. This lets task worktrees reuse unchanged compilation outputs without changing the
+repository's runtime layout contract. For a genuinely cold Beam rebuild, point `LAKE_CACHE_DIR` at
+a fresh temporary directory; Lake's `--no-cache` option controls remote package caches rather than
+this explicit local package cache. Restricted automation that cannot write to the default cache
+inside the elan toolchain can point `LAKE_CACHE_DIR` at a writable directory shared only by builds
+using the same exact compiler. A fixed override also reaches subprocesses that select other
+toolchains, so do not share it across versions. For mixed-toolchain validation without access to
+the default caches, use `LAKE_CACHE_DIR= bash tests/test-beam-fast.sh` (or the relevant suite) to
+keep artifact caches local to each build workspace. The save/checkpoint regression
+suite uses separate fixture packages and disables their artifact caches so a Lake replay cannot
+masquerade as a Beam-written artifact.
+`tests/test-beam-checkpoint-hashes.py` instead gives each case a private `LAKE_CACHE_DIR`; that
+isolates its cache rather than disabling it. Its first unchanged-consumer build is an ordinary
+incremental build, with no intervening cache repair or forced rebuild.
+
+Lake may hard-link executables to its artifact cache. On macOS, dyld can identify that inode by its
+cache path, so a raw cached frontend may fail to find its sibling `lib/lean` libraries. Construction
+and native packaging copy executables into independent files before running them. The application
+startup regression uses that boundary; its cache-linked input simulates the hardlink layout rather
+than running Lake's cache save/restore cycle. See [the application test coverage](#beam-surface)
+for its discovery checks. Do not modify a cache-linked build output in place.
+
+CI restores the artifact cache for every Lean job. In combined macOS mode, `beam-fast` writes the
+Linux cache and `macos-platform` writes the macOS cache. With `BEAM_FULL_MACOS_CI=true`, the
+`beam-fast` matrix writes both. Keeping one writer per OS and commit avoids concurrent immutable
+GitHub cache entries and bounds cache growth. CI archives the active root toolchain's exact Lake
+cache directory separately from the elan toolchain cache. It does not override `LAKE_CACHE_DIR`, so
+compatibility tests that select another toolchain continue using Lake's toolchain-isolated default
+instead of replaying incompatible native artifacts.
+
+CI uses Node 24-compatible first-party GitHub Actions majors for checkout, setup-node, and cache.
+The MCP SDK and conformance jobs' `node-version` is the JavaScript test runtime and may stay pinned
+separately from the action runtime.
 
 ## Native Toolchain Qualification
 

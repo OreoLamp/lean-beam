@@ -89,11 +89,6 @@ broker's unique private destinations; failed preparation may leave a partial pri
 See the [publication implementation](CLOSE_SAVE_MODEL.md#publication-implementation) for ownership,
 cleanup, and cancellation boundaries.
 
-## Compatibility Policy
-
-The compatibility policy is [docs/COMPATIBILITY.md](COMPATIBILITY.md). Development changes that add
-shims, aliases, permissive decoders, or deprecated fields should name the concrete target there.
-
 ## Lean LSP Request Families
 
 [Beam/LSP/Plugin.lean](../Beam/LSP/Plugin.lean) should stay a thin registration module. Each
@@ -915,49 +910,6 @@ What this does not promise:
 
 - it does not promise the daemon will still be alive after all sandboxed wrapper calls have exited
 - the guarantee is narrower: overlapping wrapper requests on the same root should survive correctly
-
-## Recommended Test Order
-
-Beam enables Lake's toolchain-scoped local artifact cache. Cached artifacts are restored into the
-ordinary `.lake/build` layout because the wrapper, installer, and test harnesses consume those
-paths directly. This lets task worktrees reuse unchanged compilation outputs without changing the
-repository's runtime layout contract. For a genuinely cold Beam rebuild, point `LAKE_CACHE_DIR` at
-a fresh temporary directory; Lake's `--no-cache` option controls remote package caches rather than
-this explicit local package cache. Restricted automation that cannot write to the default cache
-inside the elan toolchain can point `LAKE_CACHE_DIR` at a writable directory shared only by builds
-using the same exact compiler. A fixed override also reaches subprocesses that select other
-toolchains, so do not share it across versions. For mixed-toolchain validation without access to
-the default caches, use `LAKE_CACHE_DIR= bash tests/test-beam-fast.sh` (or the relevant suite) to
-keep artifact caches local to each build workspace. The save/checkpoint regression
-suite uses separate fixture packages and disables their artifact caches so a Lake replay cannot
-masquerade as a Beam-written artifact.
-`tests/test-beam-checkpoint-hashes.py` instead gives each case a private `LAKE_CACHE_DIR`; that
-isolates its cache rather than disabling it. Its first unchanged-consumer build is an ordinary
-incremental build, with no intervening cache repair or forced rebuild.
-
-Lake may hard-link executables to its artifact cache. On macOS, dyld can identify that inode by its
-cache path, so a raw cached frontend may fail to find its sibling `lib/lean` libraries. Construction
-and native packaging copy executables into independent files before running them. The application
-startup regression uses that boundary; its cache-linked input simulates the hardlink layout rather
-than running Lake's cache save/restore cycle. See [the application test coverage](TESTING.md#beam-surface)
-for its discovery checks. Do not modify a cache-linked build output in place.
-
-CI restores the artifact cache for every Lean job. In combined macOS mode, `beam-fast` writes the
-Linux cache and `macos-platform` writes the macOS cache. With `BEAM_FULL_MACOS_CI=true`, the
-`beam-fast` matrix writes both.
-Keeping one writer per OS and commit avoids concurrent immutable GitHub cache entries and bounds cache
-growth. CI archives the active root toolchain's exact Lake cache directory separately from the elan
-toolchain cache. It does not override `LAKE_CACHE_DIR`, so compatibility tests that select another
-toolchain continue using Lake's toolchain-isolated default instead of replaying incompatible native
-artifacts.
-
-For the suite matrix and focused test commands, see [docs/TESTING.md](TESTING.md). Keep focused
-scripts as the normal local development loop; aggregate and slow suites are broader CI or
-pre-release signals, not prerequisites for every targeted change.
-
-CI uses Node 24-compatible first-party GitHub Actions majors for checkout, setup-node, and cache.
-The MCP SDK and conformance jobs' `node-version` is the JavaScript test runtime and may stay pinned
-separately from the action runtime.
 
 ## Upstream Lean API Backlog
 

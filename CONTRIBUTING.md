@@ -116,14 +116,8 @@ public guidance or records a compatibility or behavior correction.
 ## Pull Requests
 
 PRs should make review cheap and should also read well as the final squash commit message.
-Before opening or editing a PR, run:
-
-```sh
-scripts/pr-message.sh
-```
-
-Use the emitted title/body scaffold as the public PR metadata. Do not hand-roll the PR body from
-local status notes or validation transcripts.
+You can run `scripts/pr-message.sh` to scaffold the public PR title and body rather than
+hand-rolling them from local status notes or validation transcripts.
 
 When the combined upstream job is insufficient for a macOS-sensitive change, use
 `python3 scripts/extended-ci.py --wait` from a clean, committed worktree before marking the PR ready.
@@ -146,8 +140,3 @@ Guidelines:
 
 If the change affects the wrapper, install flow, bundle resolution, or broker protocol, say that
 explicitly.
-
-## Test Guidance
-
-Run the smallest relevant suite before opening a PR. See [docs/TESTING.md](docs/TESTING.md) for
-the full suite matrix, focused scripts, and fixture setup (`BEAM_TEST_INSTALLATION`).

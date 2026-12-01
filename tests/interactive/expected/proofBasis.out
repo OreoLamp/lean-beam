@@ -5,4 +5,5 @@
 {"traces": [],
  "success": false,
  "proofState": {"goals": []},
- "messages": [{"text": "No goals to be solved", "severity": "error"}]}
+ "messages": [{"text": "No goals to be solved", "severity": "error"}],
+ "basis": "tactic"}

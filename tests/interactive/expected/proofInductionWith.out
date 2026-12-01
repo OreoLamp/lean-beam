@@ -11,7 +11,8 @@
     "hyps":
     [{"type": "Nat", "names": ["n✝"]}, {"type": "True", "names": ["a✝"]}],
     "goalPrefix": "⊢ "}]},
- "messages": []}
+ "messages": [],
+ "basis": "tactic"}
 {"textDocument":
  {"version": 1, "uri": "file:///tests/interactive/proofInductionWith.lean"},
  "text": "exact trivial",
@@ -25,9 +26,14 @@
     "hyps":
     [{"type": "Nat", "names": ["n✝"]}, {"type": "True", "names": ["a✝"]}],
     "goalPrefix": "⊢ "}]},
- "messages": []}
+ "messages": [],
+ "basis": "tactic"}
 {"textDocument":
  {"version": 1, "uri": "file:///tests/interactive/proofInductionWith.lean"},
  "text": "exact trivial",
  "position": {"line": 6, "character": 34}}
-{"traces": [], "success": true, "proofState": {"goals": []}, "messages": []}
+{"traces": [],
+ "success": true,
+ "proofState": {"goals": []},
+ "messages": [],
+ "basis": "tactic"}

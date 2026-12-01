@@ -177,7 +177,7 @@ def rejected_close_save(case):
     outputs = [case.root / ".lake/build/lib/lean/W" / f"B.{ext}" for ext in ("olean", "ilean", "trace")]
     with case.owner():
         version = case.ok("sync", "W/B.lean")["version"]
-        handle = case.ok("run-at-handle", "W/B.lean", str(version), "3", "2", "skip")["next_handle"]
+        handle = case.ok("run-at-handle", "W/B.lean", str(version), "4", "2", "skip")["next_handle"]
         before = digest(outputs)
         case.write({"W/A.lean": "def a : Nat := 1\ndef a2 : Nat := 2\n"})
         case.lake_run("build", "W.A")

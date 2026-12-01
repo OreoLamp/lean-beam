@@ -300,6 +300,11 @@ assert_json_completed_file_progress() {
   local payload="$2"
   local prefix="$3"
   shift 3
+  # Results omit completed progress (docs/SYNC_AND_DIAGNOSTICS.md, "Reporting Surfaces"); when the
+  # field is present it must describe completed progress.
+  if ! BEAM_JSON_PAYLOAD="$payload" json_text_has_field "$prefix"; then
+    return 0
+  fi
   assert_json_field_equals "$label" "$payload" "$prefix.done" true "$@"
   assert_json_field_absent "$label" "$payload" "$prefix.rangeStartLine" "$@"
   assert_json_field_absent "$label" "$payload" "$prefix.range_start_line" "$@"

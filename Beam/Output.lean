@@ -17,6 +17,7 @@ import Beam.LSP.RunAt
 import Beam.LSP.Lib.Goal
 import Beam.LSP.Search
 import Beam.LSP.Todo
+import Beam.LSP.Lib.Position
 
 open Lean
 
@@ -24,7 +25,10 @@ namespace Beam.Output
 
 /-- Public JSON encoding for an LSP position: 1-based line, 0-based UTF-16 character. -/
 def publicPositionJson (pos : Lean.Lsp.Position) : Json :=
-  Json.mkObj [("line", toJson (pos.line + 1)), ("character", toJson pos.character)]
+  Json.mkObj [
+    ("line", toJson (Beam.LSP.Lib.PublicPosition.lineOfLsp pos.line)),
+    ("character", toJson pos.character)
+  ]
 
 /-- Public JSON encoding for an LSP range: 1-based lines, 0-based UTF-16 characters. -/
 def publicRangeJson (range : Lean.Lsp.Range) : Json :=
@@ -360,25 +364,13 @@ def diagnosticSeverityName : Option Lean.Lsp.DiagnosticSeverity → String
   | some .hint => "hint"
   | none => "unknown"
 
-/-- Condense a diagnostic message to its first line plus an omitted-line count when multiline. -/
-def compactDiagnosticMessage (message : String) : String :=
-  match message.splitOn "\n" with
-  | [] => ""
-  | [single] => single
-  | first :: rest =>
-      let nonEmpty := rest.filter (fun l => !l.trimAscii.toString.isEmpty)
-      if nonEmpty.isEmpty then first
-      else
-        let noun := if rest.length == 1 then "line" else "lines"
-        s!"{first} ({rest.length} more {noun})"
-
 /-- Project a broker diagnostic onto the compact transport-neutral diagnostic representation. -/
-def diagnosticJson (diagnostic : Beam.Broker.StreamDiagnostic) (compact : Bool := false) : Json := Json.mkObj <|
+def diagnosticJson (diagnostic : Beam.Broker.StreamDiagnostic) : Json := Json.mkObj <|
   [
     ("path", toJson diagnostic.path),
     ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
     ("range", publicRangeJson diagnostic.range),
-    ("message", toJson <| if compact then compactDiagnosticMessage diagnostic.message else diagnostic.message)
+    ("message", toJson diagnostic.message)
   ] ++
   (match diagnostic.declaration? with
   | some decl => [("declaration", toJson decl)]
@@ -388,11 +380,11 @@ def diagnosticJson (diagnostic : Beam.Broker.StreamDiagnostic) (compact : Bool :
   | some true => [("save_blocking", toJson true)]
   | _ => [])
 
-private def blockingDiagnosticJson (diagnostic : Beam.Broker.SyncBlockingDiagnostic) (compact : Bool := false) : Json := Json.mkObj <|
+private def blockingDiagnosticJson (diagnostic : Beam.Broker.SyncBlockingDiagnostic) : Json := Json.mkObj <|
   [
     ("range", publicRangeJson diagnostic.range),
     ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
-    ("message", toJson <| if compact then compactDiagnosticMessage diagnostic.message else diagnostic.message)
+    ("message", toJson diagnostic.message)
   ] ++
   (match diagnostic.declaration? with
   | some decl => [("declaration", toJson decl)]
@@ -439,14 +431,14 @@ private def syncResultJson (result : Beam.Broker.SyncFileResult) : Json :=
     (match diagnosticCountsJson? result.diagnostics.counts with
     | some counts => [("counts", counts)]
     | none => []) ++
-    (if dedupedItems.isEmpty then [] else [("items", Json.arr <| dedupedItems.map (diagnosticJson · result.compact))])
+    (if dedupedItems.isEmpty then [] else [("items", Json.arr <| dedupedItems.map diagnosticJson)])
   let readinessFields :=
     [("save_ready", toJson result.readiness.saveReady)] ++
     (syncShownReason? result).toList.map (("reason", toJson ·)) ++
     (if result.readiness.blockingErrorCount == 0 then []
       else [("blocking_error_count", toJson result.readiness.blockingErrorCount)]) ++
     (if result.readiness.blockingDiagnostics.isEmpty then []
-      else [("blocking_diagnostics", Json.arr <| result.readiness.blockingDiagnostics.map (blockingDiagnosticJson · result.compact))]) ++
+      else [("blocking_diagnostics", Json.arr <| result.readiness.blockingDiagnostics.map blockingDiagnosticJson)]) ++
     (if result.readiness.blockingMessages.isEmpty then []
       else [("blocking_messages", Json.arr <| result.readiness.blockingMessages.map blockingMessageJson)])
   Json.mkObj <|
@@ -454,6 +446,7 @@ private def syncResultJson (result : Beam.Broker.SyncFileResult) : Json :=
       ("path", toJson result.path),
       ("version", toJson result.version)
     ] ++
+    (if result.refreshed then [("refreshed", toJson true)] else []) ++
     (if diagnosticFields.isEmpty then [] else [("diagnostics", Json.mkObj diagnosticFields)]) ++
     [("readiness", Json.mkObj readinessFields)]
 

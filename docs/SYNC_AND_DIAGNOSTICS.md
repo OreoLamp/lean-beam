@@ -51,6 +51,15 @@ path or failed source read leaves the existing document open. If a newer source 
 while the refresh was reading, the refresh uses that newer snapshot without closing it. Refresh is
 therefore not equivalent to issuing `close` followed by `sync` as separate commands.
 
+`sync` also refreshes by itself, once, when the only reason its diagnostics barrier is incomplete
+is a stale direct import that Beam has already saved (every stale direct dependency has
+`needs_save=false`). The reopen behaves exactly like an explicit refresh: it fences other admitted
+requests on that document, which then fail with `contentModified`, and restarts the file worker,
+which invalidates stored handles for the document. The successful result then carries
+`refreshed: true` (CLI `result.refreshed`, MCP header `refreshed: true`). Live diagnostics streamed
+before the reopen describe the superseded elaboration; use the final result. An explicit refresh
+never reports `refreshed`, and a refresh that is still incomplete fails as usual.
+
 Plain `close` performs cleanup without reading source contents and remains available after the
 source path disappears or becomes an unsupported kind. It does not open a new document or start a
 Lean backend. Its `closed` result is `true` when it removes a tracked document, and `false` for an
@@ -62,6 +71,12 @@ Position- or range-bound operations on the CLI require an explicit version from 
 or `lean-beam sync`. On MCP, `version` is optional on read/probe tools (omitting it syncs the
 current on-disk source automatically and returns `version`), or callers can pass `version` from
 `lean_sync` during multi-step positional work to guard against concurrent edits.
+
+A version identifies one source text for the lifetime of the broker runtime (the wrapper daemon or
+the MCP server process). Closing, refreshing, evicting, or dropping a document or workspace does not
+reset it: a document reopened with identical text keeps its version, and changed text always
+receives a version above every version previously issued for that path. A version a caller still
+holds therefore never matches different text. A restarted daemon or MCP server starts again at 1.
 
 Each captured source snapshot carries three internal hash representations for two text identities:
 the saved source text and the document text accepted by Lean after CRLF line endings become LF.
@@ -531,7 +546,7 @@ For an invalidated version, synchronize/update and use the newly accepted versio
 ### Successful execution with an open goal
 
 After syncing [`GoalSmoke.lean`](../tests/save_olean_project/GoalSmoke.lean), running
-`skip` at the tactic position (`run-at GoalSmoke.lean VERSION 1 2 skip`, with the accepted
+`skip` at the tactic position (`run-at GoalSmoke.lean VERSION 2 2 skip`, with the accepted
 version substituted for `VERSION`) succeeds without closing the goal. Selected CLI fields are:
 
 ```json
@@ -650,21 +665,29 @@ Sync failures may include `error.data.stale_direct_deps`, `error.data.save_deps`
 `error.data.recovery_plan`, and `error.data.completion_blocking_diagnostics`. For now, recovery hints
 are based on direct imports returned by Beam's diagnostics barrier request from Lean's accepted
 header snapshot. Beam combines those imports with broker sync/save history and reports a stale direct
-dependency when the dependency's observed source
-change or saved checkpoint is newer than the target file's last successful sync boundary. It sets
-`needs_save=true` when the latest saved checkpoint is older than the latest observed source change.
-`recovery_plan` remains an ordered array of CLI command strings describing dependency recovery:
-save only the listed dependencies needing checkpoints, then refresh the target. Use `save_deps`
-and `target_path` for the paths, and execute the operations through the integration that owns the
-workspace:
+dependency when the dependency's observed source change or saved checkpoint is newer than the
+target file's boundary. The boundary is the target's last successful barrier, or the moment Beam
+opened it when it has none: a successful barrier shows the worker's imports were current, and a
+worker opened later loads its imports through `lake setup-file`, which rebuilds out-of-date
+dependencies from disk. An unsaved dependency edit older than that boundary is therefore not stale
+for the target. Beam sets `needs_save=true` when the dependency changed after its latest saved
+checkpoint and its current source differs from the saved (or first synced) source; reverting an
+edit clears it.
 
-- **CLI:** use the owning installation, root, and session selection. Pass paths as safely quoted
-  arguments; do not evaluate or paste unchecked plan strings as shell code. The strings do not
-  escape arbitrary shell-sensitive path characters.
-- **MCP:** call `lean_save` for each path in `save_deps`, then `lean_sync` with `refresh: true` for
-  `target_path`, with the same `workspace` on every call. Read these fields from `data` in the
-  `content[0].text` JSON when `isError: true`. A CLI command cannot repair the MCP server's separate
-  workspace state.
+`recovery_plan` is an ordered plan: save only the listed dependencies needing checkpoints, then
+refresh the target. Use `save_deps` and `target_path` for the paths, and execute the steps through
+the integration that owns the workspace:
+
+- **CLI:** `error.data.recovery_plan` holds POSIX shell commands. Paths of ordinary characters are
+  double-quoted; any other path is single-quoted with embedded quotes escaped, so no character is
+  interpreted. Use the owning installation, root, and session selection.
+- **MCP:** the `[recovery_plan]` section lists tool calls with their exact JSON arguments, for
+  example `lean_save {"path":"SaveSmoke/B.lean"}` then
+  `lean_sync {"path":"SaveSmoke/A.lean","refresh":true}`. Add the same `workspace` to every call.
+  A CLI command cannot repair the MCP server's separate workspace state.
+
+When every stale direct dependency is already saved, `sync` performs the refresh itself (see the
+[command model](#command-model)) instead of failing with a refresh-only plan.
 
 Run each step only if the preceding step succeeded. After refresh succeeds, inspect its diagnostics
 and readiness before continuing. The plan does not include an external build.

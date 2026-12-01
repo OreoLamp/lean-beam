@@ -8,6 +8,7 @@ import Beam.Broker.Protocol
 import Beam.JsonSchema
 import Beam.LSP.Search
 import Beam.LSP.Todo
+import Beam.LSP.Lib.Position
 
 open Lean
 
@@ -246,7 +247,7 @@ private def positiveLineField
     (field : String)
     (expected : String := "positive integer (1-based line) expected") : Except String Nat := do
   let n ← inputField (α := Nat) j field expected
-  if n == 0 then
+  if (Beam.LSP.Lib.PublicPosition.lineToLsp? n).isNone then
     throw s!"{field}: {expected}"
   pure n
 
@@ -548,7 +549,7 @@ instance : FromJson SaveInput where
     pure { path, diagnosticScope? }
 
 private def toZeroBasedLine (line : Nat) : Nat :=
-  line - 1
+  Beam.LSP.Lib.PublicPosition.lineToLsp line
 
 private def toZeroBasedTodoRange : Beam.Broker.TodoRange → Beam.Broker.TodoRange
   | .lines startLine endLine => .lines (toZeroBasedLine startLine) (toZeroBasedLine endLine)
@@ -641,7 +642,6 @@ def SyncInput.toSyncBrokerRequest (input : SyncInput) : Beam.Broker.Request :=
     path := input.path
     diagnosticScope?
     diagnosticsInResult?
-    compact? := input.compact?
   }
   { payload := if input.refresh?.getD false then .refreshFile payload else .syncFile payload }
 
@@ -652,30 +652,35 @@ def SaveInput.toSaveBrokerRequest (input : SaveInput) : Beam.Broker.Request := {
   }
 }
 
-def Operation.toBrokerRequest
+/-- Rendering choices carried by an operation's public input. They select how the edge presents
+a result and never reach the broker. -/
+structure Presentation where
+  /-- Show the first line of each diagnostic message plus an omitted-line count. -/
+  compactDiagnostics : Bool := false
+  deriving Inhabited, BEq, Repr
+
+/-- Decode a public operation input into its broker request and its presentation choices. -/
+def Operation.decode
     (op : Operation)
-    (input : Json) : Except String Beam.Broker.Request := do
+    (input : Json) : Except String (Beam.Broker.Request × Presentation) := do
   op.validateInputFields input
+  let request := fun (req : Beam.Broker.Request) => pure (req, ({} : Presentation))
   match op with
-  | .runAt =>
-      pure <| (← fromJson? (α := RunAtInput) input).toBrokerRequest
-  | .hover =>
-      pure <| (← fromJson? (α := PositionInput) input).toHoverBrokerRequest
-  | .definition =>
-      pure <| (← fromJson? (α := PositionInput) input).toDefinitionBrokerRequest
-  | .references =>
-      pure <| (← fromJson? (α := ReferencesInput) input).toBrokerRequest
-  | .goals =>
-      pure <| (← fromJson? (α := GoalsInput) input).toBrokerRequest
-  | .todo =>
-      pure <| (← fromJson? (α := TodoInput) input).toBrokerRequest
-  | .search =>
-      pure <| (← fromJson? (α := SearchInput) input).toBrokerRequest
+  | .runAt => request (← fromJson? (α := RunAtInput) input).toBrokerRequest
+  | .hover => request (← fromJson? (α := PositionInput) input).toHoverBrokerRequest
+  | .definition => request (← fromJson? (α := PositionInput) input).toDefinitionBrokerRequest
+  | .references => request (← fromJson? (α := ReferencesInput) input).toBrokerRequest
+  | .goals => request (← fromJson? (α := GoalsInput) input).toBrokerRequest
+  | .todo => request (← fromJson? (α := TodoInput) input).toBrokerRequest
+  | .search => request (← fromJson? (α := SearchInput) input).toBrokerRequest
   | .sync =>
-      pure <| (← fromJson? (α := SyncInput) input).toSyncBrokerRequest
-  | .save =>
-      pure <| (← fromJson? (α := SaveInput) input).toSaveBrokerRequest
-  | .close =>
-      pure <| (← fromJson? (α := PathInput) input).toCloseBrokerRequest
+      let input ← fromJson? (α := SyncInput) input
+      pure (input.toSyncBrokerRequest, { compactDiagnostics := input.compact?.getD false })
+  | .save => request (← fromJson? (α := SaveInput) input).toSaveBrokerRequest
+  | .close => request (← fromJson? (α := PathInput) input).toCloseBrokerRequest
+
+/-- The broker request of a public operation input. -/
+def Operation.toBrokerRequest (op : Operation) (input : Json) : Except String Beam.Broker.Request :=
+  (·.1) <$> op.decode input
 
 end Beam.Lean

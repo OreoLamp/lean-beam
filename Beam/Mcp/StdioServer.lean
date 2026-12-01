@@ -726,7 +726,8 @@ private partial def startIdleWorkspaceSweeper
   let intervalMs := Nat.max 200 (Nat.min ((idleTimeoutSec * 1000) / 2) 30_000)
   let stopPromise : IO.Promise Unit ← IO.Promise.new
   let timer ← Std.Internal.UV.Timer.mk intervalMs.toUInt64 true
-  let _ ← IO.asTask (prio := Task.Priority.default) do
+  -- The sweeper blocks between ticks for the server's lifetime, so it needs its own thread.
+  let _ ← IO.asTask (prio := Task.Priority.dedicated) do
     let rec loop : IO Unit := do
       let tick ← timer.next
       let outcome ← IO.waitAny [
@@ -738,8 +739,8 @@ private partial def startIdleWorkspaceSweeper
           let evicted ← state.evictIdleWorkspaces idleTimeoutNanos
           if evicted > 0 then
             Internal.traceMcp s!"idle workspace sweeper evicted {evicted} workspace(s)"
-        catch _ =>
-          pure ()
+        catch error =>
+          try IO.eprintln s!"lean-beam-mcp: idle workspace sweep failed: {error}" catch _ => pure ()
         loop
     loop
   pure do

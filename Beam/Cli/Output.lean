@@ -12,6 +12,7 @@ import Beam.Output
 import Beam.Workspace
 import Beam.JsonPretty
 import Beam.LSP.RunAt
+import Beam.LSP.Lib.Position
 
 open Lean
 
@@ -52,9 +53,7 @@ private def condenseDiagnosticMessage (message : String) : String :=
       (fun line => !line.isEmpty)
 
 def formatStreamDiagnostic (diagnostic : StreamDiagnostic) : String :=
-  let pos := diagnostic.range.start
-  let line := pos.line + 1
-  let character := pos.character + 1
+  let pos := Beam.LSP.Lib.PublicPosition.format diagnostic.range.start
   let severity := diagnosticSeverityLabel diagnostic.severity?
   let message := condenseDiagnosticMessage diagnostic.message
   let blocking :=
@@ -62,7 +61,7 @@ def formatStreamDiagnostic (diagnostic : StreamDiagnostic) : String :=
       " completionBlocking=true"
     else
       ""
-  s!"beam: diagnostic {severity}{blocking} {diagnostic.path}:{line}:{character}: {message}"
+  s!"beam: diagnostic {severity}{blocking} {diagnostic.path}:{pos}: {message}"
 
 /-- CLI-only line recovery after a raw-output gap; no text is retained here. -/
 structure WorkspaceOutputFormat where

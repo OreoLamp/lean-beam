@@ -1597,27 +1597,27 @@ private def checkDiagnosticLogForwarding : IO Unit := do
 
 private def checkEvictionOptionsAndPolicy : IO Unit := do
   let defaults ← expectOk "default MCP options" <| Beam.Mcp.parseOptions {} []
-  require "default workspaceIdleTimeoutSec" (defaults.workspaceIdleTimeoutSec == 300)
-  require "default maxWorkspaces" (defaults.maxWorkspaces == 3)
-  require "default maxOpenDocs" (defaults.maxOpenDocs == 8)
+  require "default workspaceIdleTimeoutSec" (defaults.eviction.workspaceIdleTimeoutSec == 300)
+  require "default maxWorkspaces" (defaults.eviction.maxWorkspaces == 3)
+  require "default maxOpenDocs" (defaults.eviction.maxOpenDocs == 8)
 
   let custom ← expectOk "custom eviction MCP options" <| Beam.Mcp.parseOptions {} [
     "--workspace-idle-timeout", "15",
     "--max-workspaces", "2",
     "--max-open-docs", "4"
   ]
-  require "custom workspaceIdleTimeoutSec" (custom.workspaceIdleTimeoutSec == 15)
-  require "custom maxWorkspaces" (custom.maxWorkspaces == 2)
-  require "custom maxOpenDocs" (custom.maxOpenDocs == 4)
+  require "custom workspaceIdleTimeoutSec" (custom.eviction.workspaceIdleTimeoutSec == 15)
+  require "custom maxWorkspaces" (custom.eviction.maxWorkspaces == 2)
+  require "custom maxOpenDocs" (custom.eviction.maxOpenDocs == 4)
 
   let disabled ← expectOk "disabled eviction MCP options" <| Beam.Mcp.parseOptions {} [
     "--workspace-idle-timeout", "0",
     "--max-workspaces", "0",
     "--max-open-docs", "0"
   ]
-  require "disabled workspaceIdleTimeoutSec" (disabled.workspaceIdleTimeoutSec == 0)
-  require "disabled maxWorkspaces" (disabled.maxWorkspaces == 0)
-  require "disabled maxOpenDocs" (disabled.maxOpenDocs == 0)
+  require "disabled workspaceIdleTimeoutSec" (disabled.eviction.workspaceIdleTimeoutSec == 0)
+  require "disabled maxWorkspaces" (disabled.eviction.maxWorkspaces == 0)
+  require "disabled maxOpenDocs" (disabled.eviction.maxOpenDocs == 0)
 
   for badArgs in #[
       ["--workspace-idle-timeout"], ["--workspace-idle-timeout", "-1"],
@@ -1664,6 +1664,29 @@ private def checkEvictionOptionsAndPolicy : IO Unit := do
     let closeBPayload ← requireToolPayload "close live B" (← requireObjVal "closeB" "result" closeB)
     requireJsonBool "B remained open under maxOpenDocs=1" "closed" true closeBPayload
 
+    -- 1b. Versions stay unique to their text across eviction and close: identical text reopens at
+    --     the same version, while changed text never reuses an earlier version.
+    let syncVersion (label : String) (resp : Json) : IO Nat := do
+      let result ← requireObjVal label "result" resp
+      requireJsonBool label "isError" false result
+      IO.ofExcept <| (← requireToolPayload label result).getObjValAs? Nat "version"
+    let versionA ← syncVersion "syncA version" syncA
+    let reopenedA ← syncVersion "reopen unchanged A" <|
+      ← callLeanSync state opts notifications rootA 100 "SaveSmoke/A.lean"
+    require s!"unchanged A reopens at version {versionA}, got {reopenedA}" (reopenedA == versionA)
+    let pathA := rootA / "SaveSmoke" / "A.lean"
+    IO.FS.writeFile pathA ((← IO.FS.readFile pathA) ++ "\n-- edited while closed\n")
+    discard <| callLeanSync state opts notifications rootA 101 "SaveSmoke/B.lean"
+    let editedA ← syncVersion "reopen edited A" <|
+      ← callLeanSync state opts notifications rootA 102 "SaveSmoke/A.lean"
+    require s!"edited A reopens above version {versionA}, got {editedA}" (editedA > versionA)
+    let staleHover ← handleRpcRequestWithNotifications state opts notifications "stale version hover" 103
+      "tools/call" <| some <| toolCallParams "lean_hover" <| withWorkspace rootA <| Json.mkObj [
+        ("path", toJson "SaveSmoke/A.lean"), ("version", toJson versionA),
+        ("line", toJson (1 : Nat)), ("character", toJson (0 : Nat))]
+    discard <| expectToolErrorCode "a pre-eviction version is rejected for edited text"
+      "contentModified" staleHover
+
     -- 2. Workspace LRU cap (maxWorkspaces = 1): syncing rootB evicts idle rootA.
     let syncRootB ← callLeanSync state opts notifications rootB 14 "SaveSmoke/A.lean"
     requireJsonBool "evict test sync rootB" "isError" false (← requireObjVal "syncRootB" "result" syncRootB)
@@ -1672,6 +1695,12 @@ private def checkEvictionOptionsAndPolicy : IO Unit := do
       "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootA (Json.mkObj [])
     let dropAPayload ← requireToolPayload "drop evicted rootA" (← requireObjVal "dropA" "result" dropA)
     requireJsonBool "rootA was already LRU-evicted by maxWorkspaces=1" "dropped" false dropAPayload
+
+    -- 2b. Workspace eviction keeps the runtime's version floor for unchanged text.
+    let afterWorkspaceEviction ← syncVersion "resync after workspace eviction" <|
+      ← callLeanSync state opts notifications rootA 104 "SaveSmoke/A.lean"
+    require s!"workspace eviction keeps version {editedA}, got {afterWorkspaceEviction}"
+      (afterWorkspaceEviction == editedA)
 
     -- 3. Idle workspace TTL sweeper evicts idle rootB.
     let evictedCount ← state.evictIdleWorkspaces 1

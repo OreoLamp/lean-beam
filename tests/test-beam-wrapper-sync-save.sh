@@ -29,7 +29,7 @@ beam_wrapper_start_owner "$standalone_root"
   fi
 
   probe_before_version="$(beam_wrapper_update_version "initial SaveSmoke/B.lean" "$beam_script" update SaveSmoke/B.lean)"
-  probe_before="$("$beam_script" run-at SaveSmoke/B.lean "$probe_before_version" 0 2 "#eval bVal")"
+  probe_before="$("$beam_script" run-at SaveSmoke/B.lean "$probe_before_version" 1 2 "#eval bVal")"
   if [ "$(BEAM_JSON_PAYLOAD="$probe_before" read_json_text_field ok)" != "true" ]; then
     echo "expected initial wrapper probe to succeed" >&2
     printf '%s\n' "$probe_before" >&2
@@ -82,8 +82,8 @@ beam_wrapper_start_owner "$standalone_root"
     printf '%s\n' "$sync_out" >&2
     exit 1
   fi
-  if [ "$(BEAM_JSON_PAYLOAD="$sync_out" read_json_text_field result.readiness.blocking_error_count)" != "0" ]; then
-    echo "expected sync after first edit to report readiness blocking_error_count = 0" >&2
+  if BEAM_JSON_PAYLOAD="$sync_out" json_text_has_field result.readiness.blocking_error_count; then
+    echo "expected sync after first edit to omit a zero readiness blocking_error_count" >&2
     printf '%s\n' "$sync_out" >&2
     exit 1
   fi
@@ -97,7 +97,7 @@ beam_wrapper_start_owner "$standalone_root"
   fi
 
   probe_after_version="$(json_text_field "$sync_out" result.version)"
-  probe_after="$("$beam_script" run-at SaveSmoke/B.lean "$probe_after_version" 0 2 "#eval bVal")"
+  probe_after="$("$beam_script" run-at SaveSmoke/B.lean "$probe_after_version" 1 2 "#eval bVal")"
   if [ "$(BEAM_JSON_PAYLOAD="$probe_after" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper probe after sync to succeed" >&2
     printf '%s\n' "$probe_after" >&2
@@ -214,7 +214,7 @@ beam_wrapper_start_owner "$standalone_root"
   fi
 
   probe_second_version="$(json_text_field "$refresh_out" result.version)"
-  probe_second="$("$beam_script" run-at SaveSmoke/B.lean "$probe_second_version" 0 2 "#eval bVal")"
+  probe_second="$("$beam_script" run-at SaveSmoke/B.lean "$probe_second_version" 1 2 "#eval bVal")"
   if [ "$(BEAM_JSON_PAYLOAD="$probe_second" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper probe after refresh to succeed" >&2
     printf '%s\n' "$probe_second" >&2
@@ -241,7 +241,7 @@ beam_wrapper_start_owner "$standalone_root"
   fi
 
   probe_reopen_version="$(beam_wrapper_update_version "reopened SaveSmoke/B.lean" "$beam_script" update SaveSmoke/B.lean)"
-  probe_reopen="$("$beam_script" run-at SaveSmoke/B.lean "$probe_reopen_version" 0 2 "#eval bVal")"
+  probe_reopen="$("$beam_script" run-at SaveSmoke/B.lean "$probe_reopen_version" 1 2 "#eval bVal")"
   if [ "$(BEAM_JSON_PAYLOAD="$probe_reopen" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper probe after close to reopen the document successfully" >&2
     printf '%s\n' "$probe_reopen" >&2

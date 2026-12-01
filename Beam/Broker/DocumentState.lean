@@ -219,10 +219,11 @@ def syncFileDecision
     (docs : Docs)
     (uri : DocumentUri)
     (snapshot : FileSnapshot)
-    (openEventSeq : Nat := 0) : SyncFileDecision :=
+    (openEventSeq : Nat := 0)
+    (openVersion : Nat := 1) : SyncFileDecision :=
   match docs.get? uri with
   | none =>
-      let version := 1
+      let version := openVersion
       {
         action := .open
         version

@@ -672,6 +672,56 @@ private def checkReserveReleaseOnFailure : IO Unit :=
     require "each failed start has an internal-error reply"
       ((← repliesWithCode frames (-32603)) == 3)
 
+/-- Automatic eviction never removes a workspace with an in-flight call, nor one whose eviction has
+already been claimed; the LRU cap applies the same rule. -/
+private def checkAutomaticEvictionSelection : IO Unit := do
+  let base ← Beam.resolveExistingPath <| ← do
+    let dir := System.FilePath.mk s!"/tmp/beam-mcp-auto-eviction-{← IO.monoNanosNow}"
+    IO.FS.createDirAll dir
+    pure dir
+  try
+    let mkRoot (name : String) : IO (System.FilePath × Beam.Broker.WorkspaceId) := do
+      let root := base / name
+      IO.FS.createDirAll root
+      IO.FS.writeFile (root / "lakefile.lean") s!"import Lake\nopen Lake DSL\npackage {name}\n"
+      pure (root, (Beam.Workspace.Descriptor.ofRoot root).cacheKey)
+    let (busyRoot, busyId) ← mkRoot "busy"
+    let (idleRoot, idleId) ← mkRoot "idle"
+    let (claimedRoot, claimedId) ← mkRoot "claimed"
+    let broker ← Beam.Broker.ServerRuntime.create { root := busyRoot } busyId
+    for (root, id) in [(idleRoot, idleId), (claimedRoot, claimedId)] do
+      match ← broker.initWorkspaceWithConfig id { root } with
+      | .ok _ => pure ()
+      | .error failure => throw <| IO.userError failure.error.message
+    let description : Beam.Runtime.Description := {
+      command := "unused", plugin := base / "unused-plugin", daemonBin := base / "unused-daemon"
+      toolchain := "auto-eviction", identity := ⟨base, "auto-eviction"⟩
+    }
+    let claimed ← IO.Promise.new
+    let workspace (root : System.FilePath) (serial inFlight : Nat) (evicting? : Option (IO.Promise Unit)) :=
+      (mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) root description serial 0 inFlight evicting?
+    let workspaces : Std.HashMap Beam.Broker.WorkspaceId _ :=
+      ({} : Std.HashMap _ _).insert busyId (workspace busyRoot 0 1 none)
+        |>.insert idleId (workspace idleRoot 1 0 none)
+        |>.insert claimedId (workspace claimedRoot 2 0 (some claimed))
+    -- The LRU cap keeps the caller's workspace and skips in-flight and already-claimed ones.
+    let (_, lruClaims) ← (mcpPrivate% Beam.Mcp.Server.claimExcessIdleWorkspaces) broker workspaces
+      claimedId 1
+    require "LRU cap claims only the idle workspace"
+      (lruClaims.map ((mcpPrivate% Beam.Mcp.Server.EvictionClaim.workspaceId) ·) == #[idleId])
+    let state ← Beam.Mcp.Server.ServerState.create
+    let owned := (mcpPrivate% Beam.Mcp.Server.OwnedRuntime.mk) broker workspaces
+    ((mcpPrivate% Beam.Mcp.Server.ServerState.runtime) state).atomically do
+      set ((mcpPrivate% Beam.Mcp.Server.RuntimeState.active) (some owned))
+    let evicted ← state.evictIdleWorkspaces 1
+    require s!"idle sweep evicts only the idle workspace (evicted {evicted})" (evicted == 1)
+    require "the idle workspace is dropped from the broker" (← broker.workspaceRoot? idleId).isNone
+    require "the in-flight workspace survives the sweep" (← broker.workspaceRoot? busyId).isSome
+    require "an already-claimed workspace is not evicted twice" (← broker.workspaceRoot? claimedId).isSome
+    broker.close
+  finally
+    try IO.FS.removeDirAll base catch _ => pure ()
+
 def run : IO Unit := do
   checkPermanentClosure
   checkSharedCleanupFailure
@@ -691,5 +741,6 @@ def run : IO Unit := do
   checkReserveOutputIsolation
   checkReserveReleaseOnFailure
   checkEvictionCleanupDuringEof
+  checkAutomaticEvictionSelection
 
 end BeamTest.Broker.McpRuntimeLifetimeTest

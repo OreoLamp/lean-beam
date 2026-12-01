@@ -4,5 +4,5 @@
  "position": {"line": 1, "character": 2}}
 {"error":
  {"message":
-  "position (1, 2) is outside the document: character 2 is beyond max character 0 for line 1",
+  "position 2:2 is outside the document: character 2 is beyond max character 0 for line 2",
   "code": "invalidParams"}}

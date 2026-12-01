@@ -138,7 +138,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     retained = version(sync(client, modern, project))
                     assert retained > first
                     probed = tool(client, modern, "lean_run_at", {
-                        "path": "Main.lean", "version": retained, "line": 1, "character": 0,
+                        "path": "Main.lean", "version": retained, "line": 2, "character": 0,
                         "text": "#check answer", "workspace": {"root": str(project)},
                     })
                     assert probed.get("result", {}).get("isError") is False, probed
@@ -146,7 +146,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     selector_file.write_text(matching_selectors[1] + "\n")
                     assert version(sync(client, modern, project)) == retained
                     continued = tool(client, modern, "lean_run_at", {
-                        "path": "Main.lean", "version": retained, "line": 1, "character": 0,
+                        "path": "Main.lean", "version": retained, "line": 2, "character": 0,
                         "text": "#check answer", "workspace": {"root": str(project)},
                     })
                     assert continued.get("result", {}).get("isError") is False, continued

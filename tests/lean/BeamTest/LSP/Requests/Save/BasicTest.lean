@@ -459,6 +459,24 @@ def checkRepeatedReadinessErrors : ScenarioM Unit := do
     throw <| IO.userError s!"identical errors must retain their distinct locations: {(toJson readiness).compress}"
   closeDoc doc
 
+/-- Readiness names the declaration around each diagnostic: qualified by its namespace, per member
+of a `mutual` block, through `set_option ... in`, and by keyword when anonymous. Declarations
+without diagnostics are not sent. -/
+def checkReadinessDeclarationNames : ScenarioM Unit := do
+  let doc ← openDoc "tests/lean/BeamTest/Fixtures/Save/DeclarationNames.lean"
+  let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs (← sendSaveReadiness doc)
+  let names := readiness.declarationSpans.map (·.name)
+  for expected in ["Outer.inNamespace", "Outer.oddish", "example", "rootLevel", "viaIn"] do
+    unless names.contains expected do
+      throw <| IO.userError s!"missing declaration name {expected}: {(toJson readiness.declarationSpans).compress}"
+  for unexpected in ["clean", "Outer.clean", "Outer.evenish"] do
+    if names.contains unexpected then
+      throw <| IO.userError s!"declaration {unexpected} has no diagnostic but was sent: {names}"
+  for diagnostic in readiness.blockingDiagnostics do
+    if (Beam.LSP.Save.enclosingDeclaration? readiness.declarationSpans diagnostic.range).isNone then
+      throw <| IO.userError s!"blocking diagnostic without a declaration: {(toJson diagnostic).compress}"
+  closeDoc doc
+
 def checkReadinessWithoutFinalState : ScenarioM Unit := do
   let doc ← openDoc "tests/lean/BeamTest/Fixtures/Save/MissingImport.lean"
   let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs (← sendSaveReadiness doc)
@@ -604,6 +622,7 @@ def run : ScenarioM Unit := do
   checkSaveArtifactsRejectsSameDocumentEditRace
   checkSaveReadinessDocumentErrors
   checkRepeatedReadinessErrors
+  checkReadinessDeclarationNames
   checkReadinessWithoutFinalState
   checkSaveRequestsWithStandardLspInterference
   checkSaveRequestsWithMixedConcurrency

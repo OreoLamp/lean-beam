@@ -2,4 +2,8 @@
  {"version": 1, "uri": "file:///tests/interactive/proofBasisBefore.lean"},
  "text": "exact trivial",
  "position": {"line": 2, "character": 2}}
-{"traces": [], "success": true, "proofState": {"goals": []}, "messages": []}
+{"traces": [],
+ "success": true,
+ "proofState": {"goals": []},
+ "messages": [],
+ "basis": "tactic"}

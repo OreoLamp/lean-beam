@@ -729,6 +729,20 @@ private def checkWorkspaceOutputPresentation : IO Unit := do
   require "a gap at a line boundary must not add an empty line"
     (atStart == "beam: earlier workspace output omitted\nnext\n")
 
+/-- A position printed by the CLI uses the public convention and converts back to the same LSP
+position, so callers can paste it into a position argument. -/
+private def checkPublicPositions : IO Unit := do
+  let diagnostic : Beam.Broker.StreamDiagnostic := {
+    path := "A.lean", uri := "file:///w/A.lean", severity? := some .error, message := "boom"
+    range := { start := { line := 2, character := 4 }, «end» := { line := 2, character := 9 } }
+  }
+  requireSubstring "stderr diagnostics print 1-based lines and 0-based characters"
+    "A.lean:3:4: boom" (Beam.Cli.formatStreamDiagnostic diagnostic)
+  for line in [0, 1, 41] do
+    require s!"public line round-trips for LSP line {line}"
+      (Beam.LSP.Lib.PublicPosition.lineToLsp? (Beam.LSP.Lib.PublicPosition.lineOfLsp line) == some line)
+  require "public line 0 is rejected" (Beam.LSP.Lib.PublicPosition.lineToLsp? 0).isNone
+
 private def checkCliRecoveryHints : IO Unit := do
   let staleData := Json.mkObj [
     ("targetPath", toJson "SaveSmoke/A.lean"),
@@ -1999,6 +2013,7 @@ def main : IO Unit := do
   checkClientResponsePresentation
   checkFinalResponseWriteEvidence
   checkWorkspaceOutputPresentation
+  checkPublicPositions
   checkCliRecoveryHints
   checkSyncWaitSpecs
   checkCliRootParsing

@@ -382,7 +382,7 @@ def qualify(args, lean_prefix, scratch):
             'elab "#configured" : command => do\n'
             '  unless maxRecDepth.get (← getOptions) == 777 do throwError "missing structured Lake option"\n'
             "#configured\n\n@[noinline] public def value : Nat := 1\n\nexample : True := by\n  trivial\n")
-    tactic_line = str(text.splitlines().index("  trivial"))
+    tactic_line = str(text.splitlines().index("  trivial") + 1)  # CLI lines are 1-based
     if args.crlf:
         text = text.replace("\n", "\r\n")
     source.write_text(text, encoding="utf-8", newline="")
@@ -438,7 +438,7 @@ def qualify(args, lean_prefix, scratch):
             for path in [str(outside), "../" + external.name + "/Other.lean",
                          "outside-link/Other.lean"]:
                 for operation in [("sync", path), ("refresh", path),
-                                  ("run-at", path, "1", "0", "0", "#check Nat")]:
+                                  ("run-at", path, "1", "1", "0", "#check Nat")]:
                     rejected = call(*operation, ok=False)
                     failure = record_document_rejection(rejected, rejection_cases, rejection_evidence)
                     assert failure["code"] == "invalidParams", failure

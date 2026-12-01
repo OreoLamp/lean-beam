@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Lean.Server.FileWorker.RequestHandling
 import Lean.Server.Requests
+import Beam.LSP.Lib.Position
 
 open Lean
 open Lean.Server
@@ -62,9 +63,9 @@ def lineUtf16Length (text : FileMap) (line : Nat) : Nat :=
 private def checkPositionBounds (position : Lean.Lsp.Position)
     (lastLine maxCharacter : Nat) : Except String Unit := do
   if position.line > lastLine then
-    throw s!"position {position} is outside the document: line {position.line} is beyond the last line {lastLine}"
+    throw s!"position {PublicPosition.format position} is outside the document: line {PublicPosition.lineOfLsp position.line} is beyond the last line {PublicPosition.lineOfLsp lastLine}"
   if position.character > maxCharacter then
-    throw s!"position {position} is outside the document: character {position.character} is beyond max character {maxCharacter} for line {position.line}"
+    throw s!"position {PublicPosition.format position} is outside the document: character {position.character} is beyond max character {maxCharacter} for line {PublicPosition.lineOfLsp position.line}"
 
 /-- Bounds derived from Lean's accepted text, without retaining a second copy of the source. -/
 structure PositionBounds where

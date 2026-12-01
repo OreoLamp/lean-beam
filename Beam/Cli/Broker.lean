@@ -10,6 +10,7 @@ import Beam.Broker.Client
 import Beam.Broker.Output
 import Beam.Broker.Transport
 import Std.Internal.UV.Signal
+import Beam.LSP.Lib.Position
 
 namespace Beam.Cli
 
@@ -289,7 +290,7 @@ def refreshWaitSpec (path : String) (action : String := "refresh") : BrokerWaitS
     (completeLabel := "refresh")
 
 def leanRunAtWaitSpec (action path : String) (line character : Nat) : BrokerWaitSpec :=
-  let pos := s!"{path}:{line + 1}:{character}"
+  let pos := s!"{path}:{Beam.LSP.Lib.PublicPosition.format { line, character }}"
   {
     action := action
     startMsg := s!"beam: running {action} on {pos} and waiting for a ready Lean snapshot"
@@ -305,7 +306,7 @@ private def leanPositionNavigationWaitSpec
     (path : String)
     (line character : Nat)
     (action progressLabel : String) : BrokerWaitSpec :=
-  let pos := s!"{path}:{line + 1}:{character}"
+  let pos := s!"{path}:{Beam.LSP.Lib.PublicPosition.format { line, character }}"
   {
     action := action
     startMsg := s!"beam: running {action} on {pos} and waiting for a ready Lean snapshot"
@@ -368,7 +369,7 @@ def leanGoalsWaitSpec
     (line character : Nat)
     (mode : GoalMode)
     (action? : Option String := none) : BrokerWaitSpec :=
-  let pos := s!"{path}:{line + 1}:{character}"
+  let pos := s!"{path}:{Beam.LSP.Lib.PublicPosition.format { line, character }}"
   let action :=
     action?.getD <|
       match mode with
@@ -389,7 +390,7 @@ def leanTodoWaitSpec
     (action : String := "todo") : BrokerWaitSpec :=
   let pos :=
     match range? with
-    | some r => s!"{path}:{r.start.line + 1}:{r.start.character}-{r.«end».line + 1}:{r.«end».character}"
+    | some r => s!"{path}:{Beam.LSP.Lib.PublicPosition.formatRange r}"
     | none => path
   {
     action := action

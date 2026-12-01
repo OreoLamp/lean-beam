@@ -7,6 +7,7 @@ Author: Emilio J. Gallego Arias
 import Lean.Server.FileWorker.RequestHandling
 import Lean.Server.Requests
 import Lean.Meta.PPGoal
+import Beam.LSP.Lib.Position
 
 open Lean
 open Lean.Elab
@@ -189,8 +190,8 @@ def lineSnippetAt (text : FileMap) (line : Nat) : String :=
 def noProofBasisFoundMessage (text : FileMap) (position : Lean.Lsp.Position) : String :=
   let snippet := lineSnippetAt text position.line
   if snippet.trimAscii.toString.isEmpty then
-    s!"position {position} is inside the document, but Lean has no proof goals there (0-based line {position.line} is blank); try a position inside a tactic or proof body"
+    s!"position {PublicPosition.format position} is inside the document, but Lean has no proof goals there (line {PublicPosition.lineOfLsp position.line} is blank); try a position inside a tactic or proof body"
   else
-    s!"position {position} is inside the document, but Lean has no proof goals there (0-based line {position.line}: `{snippet}`); try a position inside a tactic or proof body"
+    s!"position {PublicPosition.format position} is inside the document, but Lean has no proof goals there (line {PublicPosition.lineOfLsp position.line}: `{snippet}`); try a position inside a tactic or proof body"
 
 end Beam.LSP.Lib

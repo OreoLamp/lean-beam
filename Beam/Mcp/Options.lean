@@ -8,20 +8,23 @@ import Beam.Mcp.Admission
 
 namespace Beam.Mcp
 
-def defaultWorkspaceIdleTimeoutSec : Nat := 300
-def defaultMaxWorkspaces : Nat := 3
-def defaultMaxOpenDocs : Nat := 8
+/-- Memory-bounding policy for MCP workspace runtimes and per-workspace open Lean documents.
+Eviction is never observable as a different answer: an evicted workspace or document is recreated
+on its next use, at the cost of a fresh Lake load and re-elaboration. -/
+structure EvictionPolicy where
+  /-- Idle seconds before evicting a workspace runtime (`0` disables idle TTL eviction). -/
+  workspaceIdleTimeoutSec : Nat := 300
+  /-- Maximum active workspaces before LRU-evicting idle ones (`0` disables the cap). -/
+  maxWorkspaces : Nat := 3
+  /-- Maximum simultaneously open Lean docs per workspace before LRU-closing idle ones (`0` disables). -/
+  maxOpenDocs : Nat := 8
+  deriving BEq, Repr
 
 structure Options where
   showVersion : Bool := false
   /-- Ordinary execution-admission pool; workspace drops and observation keep fixed reserves. -/
   maxUnfinishedRequests : Nat := Admission.defaultOrdinaryLimit
-  /-- Idle seconds before evicting a workspace runtime (`0` disables idle TTL eviction). -/
-  workspaceIdleTimeoutSec : Nat := defaultWorkspaceIdleTimeoutSec
-  /-- Maximum active workspaces before LRU-evicting idle ones (`0` disables the cap). -/
-  maxWorkspaces : Nat := defaultMaxWorkspaces
-  /-- Maximum simultaneously open Lean docs per workspace before LRU-closing idle ones (`0` disables). -/
-  maxOpenDocs : Nat := defaultMaxOpenDocs
+  eviction : EvictionPolicy := {}
 
 private def parseNonNegNat (flag value : String) : Except String Nat :=
   match value.toNat? with
@@ -33,9 +36,9 @@ def usage : String :=
     "usage: lean-beam-mcp",
     "       lean-beam-mcp --version",
     s!"       lean-beam-mcp --max-unfinished-requests N   (1..{Admission.maxOrdinaryLimit}, default {Admission.defaultOrdinaryLimit})",
-    s!"       lean-beam-mcp --workspace-idle-timeout SEC  (0 disables, default {defaultWorkspaceIdleTimeoutSec})",
-    s!"       lean-beam-mcp --max-workspaces N            (0 disables, default {defaultMaxWorkspaces})",
-    s!"       lean-beam-mcp --max-open-docs N             (0 disables, default {defaultMaxOpenDocs})",
+    s!"       lean-beam-mcp --workspace-idle-timeout SEC  (0 disables, default {({} : EvictionPolicy).workspaceIdleTimeoutSec})",
+    s!"       lean-beam-mcp --max-workspaces N            (0 disables, default {({} : EvictionPolicy).maxWorkspaces})",
+    s!"       lean-beam-mcp --max-open-docs N             (0 disables, default {({} : EvictionPolicy).maxOpenDocs})",
     "",
     "Runs the experimental Lean Beam MCP server over newline-delimited JSON-RPC on stdio.",
     "Every workspace-bound tool call carries {\"workspace\":{\"root\":\"/absolute/project\"}}.",
@@ -58,19 +61,19 @@ partial def parseOptions (opts : Options) : List String → Except String Option
       throw s!"--max-unfinished-requests requires a value\n\n{usage}"
   | "--workspace-idle-timeout" :: value :: rest => do
       match parseNonNegNat "--workspace-idle-timeout" value with
-      | .ok secs => parseOptions { opts with workspaceIdleTimeoutSec := secs } rest
+      | .ok secs => parseOptions { opts with eviction.workspaceIdleTimeoutSec := secs } rest
       | .error err => throw s!"{err}\n\n{usage}"
   | ["--workspace-idle-timeout"] =>
       throw s!"--workspace-idle-timeout requires a value\n\n{usage}"
   | "--max-workspaces" :: value :: rest => do
       match parseNonNegNat "--max-workspaces" value with
-      | .ok n => parseOptions { opts with maxWorkspaces := n } rest
+      | .ok n => parseOptions { opts with eviction.maxWorkspaces := n } rest
       | .error err => throw s!"{err}\n\n{usage}"
   | ["--max-workspaces"] =>
       throw s!"--max-workspaces requires a value\n\n{usage}"
   | "--max-open-docs" :: value :: rest => do
       match parseNonNegNat "--max-open-docs" value with
-      | .ok n => parseOptions { opts with maxOpenDocs := n } rest
+      | .ok n => parseOptions { opts with eviction.maxOpenDocs := n } rest
       | .error err => throw s!"{err}\n\n{usage}"
   | ["--max-open-docs"] =>
       throw s!"--max-open-docs requires a value\n\n{usage}"

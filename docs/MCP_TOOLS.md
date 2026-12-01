@@ -55,7 +55,9 @@ lifecycle, logging, and cancellation are in [MCP.md](MCP.md) and
   `workspace.root`.
 - `version` (`integer >= 0`, optional on read/probe tools): document version from `lean_sync` or a
   previous query. Omit to automatically sync the current on-disk file and return its `version`; pass
-  it during multi-step positional work to fail fast (`contentModified`) if the file changed.
+  it during multi-step positional work to fail fast (`contentModified`) if the file changed. A
+  version names one text for the server's lifetime, including across automatic eviction; see
+  [document versions](SYNC_AND_DIAGNOSTICS.md#command-model).
 - `line` (`integer >= 1`) / `character` (`integer >= 0`): 1-based line number and 0-based UTF-16
   code-unit character offset. On an empty line, only `character: 0` is valid.
 
@@ -87,16 +89,22 @@ readiness, and return its document version. Never applies speculative text.
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file inside `workspace.root`. |
 | `diagnostics` | `"errors" \| "all"` | no | `"errors"` | `"errors"` reports blocking errors in `[blocking]` only; `"all"` also returns non-blocking warnings/info/hints in `[diagnostics]` (without repeating `[blocking]` entries) and widens live `lean.diagnostic` logs. |
-| `refresh` | `boolean` | no | `false` | When `true`, reopen the tracked document from disk so reloaded upstream checkpoints take effect. (`lean_sync` also auto-refreshes once when all stale direct imports were already saved by Beam.) |
-| `compact` | `boolean` | no | `false` | When `true`, show only the first line of each diagnostic message plus `(N more lines)`. |
+| `refresh` | `boolean` | no | `false` | When `true`, reopen the tracked document from disk so reloaded upstream checkpoints take effect. Without it, `lean_sync` still refreshes once by itself when every stale direct import was already saved by Beam, and reports `refreshed: true`. |
+| `compact` | `boolean` | no | `false` | Presentation only: show the first line of each diagnostic message plus `(N more lines)`, counting non-blank lines. The result is otherwise unchanged. |
 
 #### Output
 
-Headers: `v<N>`, `save_ready`, `reason` (omitted when ready with the default `ok`), and `counts`
-(non-zero severities). Sections: `[blocking]` lists save- or completion-blocking diagnostics and
-command messages; `[diagnostics]` lists non-blocking diagnostics when `diagnostics: "all"`, without
-repeating `[blocking]` entries. Diagnostics inside a top-level declaration include `in \`<name>\``
-after the range.
+Headers: `v<N>`, `refreshed: true` (only when sync reopened the document by itself; it fenced
+concurrent requests on the file and restarted its worker), `save_ready`, `reason` (omitted when
+ready with the default `ok`), and `counts` (non-zero severities). Sections: `[blocking]` lists save-
+or completion-blocking diagnostics and command messages; `[diagnostics]` lists non-blocking
+diagnostics when `diagnostics: "all"`, without repeating `[blocking]` entries. Diagnostics inside a
+declaration include `in \`<name>\`` after the range: the namespace-qualified name, each member of a
+`mutual` block, or `example` / `instance` for anonymous declarations. Names appear only in this
+final result, not in live `lean.diagnostic` log notifications, which are sent before the names are
+known. On `syncBarrierIncomplete`, `[recovery_plan]` lists the tool calls to make, with their JSON
+arguments (add `workspace`); stale-sync `lake setup-file` logs are condensed to their error lines
+with an omitted-line count.
 
 #### Example Output
 

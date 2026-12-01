@@ -7,6 +7,7 @@ Author: Emilio J. Gallego Arias
 import Beam.Broker.Server
 import Beam.Daemon.Debug
 import Beam.Lean.Workspace
+import Beam.Mcp.Options
 import Beam.Mcp.Protocol
 import Beam.Mcp.Reporting
 import Beam.Mcp.SetupError
@@ -38,19 +39,10 @@ private structure OwnedWorkspace where
 
 private structure EvictionClaim where
   workspaceId : Beam.Broker.WorkspaceId
+  root : System.FilePath
   serial : Nat
   broker : Beam.Broker.ServerRuntime
   done : IO.Promise Unit
-
-/-- Memory-bounding policy for MCP workspace runtimes and per-workspace open Lean documents. -/
-structure EvictionPolicy where
-  /-- Idle seconds before evicting a workspace runtime (`0` disables idle TTL eviction). -/
-  workspaceIdleTimeoutSec : Nat := 300
-  /-- Maximum active workspaces before LRU-evicting idle ones (`0` disables the cap). -/
-  maxWorkspaces : Nat := 3
-  /-- Maximum simultaneously open Lean docs per workspace before LRU-closing idle ones (`0` disables). -/
-  maxOpenDocs : Nat := 8
-  deriving BEq, Repr
 
 private structure OwnedRuntime where
   broker : Beam.Broker.ServerRuntime
@@ -150,7 +142,7 @@ structure Options where
     name := Beam.Version.mcpServerName
     mcpProtocol? := some Beam.Version.mcpProtocolVersion
   }
-  eviction : EvictionPolicy := {}
+  eviction : Beam.Mcp.EvictionPolicy := {}
 
 def Internal.traceEnabled (envName : String) : IO Bool := do
   match ← IO.getEnv envName with
@@ -527,15 +519,24 @@ private def releaseWorkspaceActivity
               workspaces := current.workspaces.insert workspaceId updated }))
     | .active none | .closed _ => pure ()
 
+/-- Automatic eviction has no requesting client, so its failures go to the server's stderr log. -/
+def Internal.reportEvictionFailure (root : System.FilePath) (detail : String) : IO Unit := do
+  try
+    IO.eprintln s!"lean-beam-mcp: automatic eviction of workspace {root} failed: {detail}"
+  catch _ =>
+    pure ()
+
 private def executeEvictionClaims
     (state : ServerState)
     (claims : Array EvictionClaim) : IO Unit := do
   for claim in claims do
     try
       Internal.traceMcp s!"evicting idle workspace id={claim.workspaceId} serial={claim.serial}"
-      discard <| claim.broker.dropWorkspace claim.workspaceId
-    catch _ =>
-      pure ()
+      match ← claim.broker.dropWorkspace claim.workspaceId with
+      | .ok _ => pure ()
+      | .error failure => Internal.reportEvictionFailure claim.root failure.error.message
+    catch error =>
+      Internal.reportEvictionFailure claim.root error.toString
     finally
       state.runtime.atomically do
         match ← get with
@@ -561,7 +562,8 @@ def ServerState.evictIdleWorkspaces (state : ServerState) (idleTimeoutNanos : Na
               now >= ws.lastActivityNanos && now - ws.lastActivityNanos >= idleTimeoutNanos then
             let done ← IO.Promise.new
             workspaces := workspaces.insert wsId { ws with evicting? := some done }
-            claims := claims.push { workspaceId := wsId, serial := ws.serial, broker := current.broker, done }
+            claims := claims.push {
+              workspaceId := wsId, root := ws.root, serial := ws.serial, broker := current.broker, done }
         if !claims.isEmpty then
           set (RuntimeState.active (some { current with workspaces }))
         return claims
@@ -587,7 +589,7 @@ private def claimExcessIdleWorkspaces
     if claims.size >= excess then break
     let done ← IO.Promise.new
     workspaces := workspaces.insert wsId { ws with evicting? := some done }
-    claims := claims.push { workspaceId := wsId, serial := ws.serial, broker, done }
+    claims := claims.push { workspaceId := wsId, root := ws.root, serial := ws.serial, broker, done }
   return (workspaces, claims)
 
 private partial def ensureRuntimeForWorkspace
@@ -779,11 +781,11 @@ private def handleBeamVersion
 private def brokerRequestForTool
     (workspaceId : Beam.Broker.WorkspaceId)
     (params : CallToolParams)
-    (clientRequestId : String) : Except String Beam.Broker.Request := do
+    (clientRequestId : String) : Except String (Beam.Broker.Request × Beam.Lean.Presentation) := do
   match params.name with
   | .leanOperation operation => do
-      let req ← leanOperationToBrokerRequest operation workspaceId params.arguments
-      pure { req with clientRequestId? := some clientRequestId }
+      let (req, presentation) ← leanOperationDecode operation workspaceId params.arguments
+      pure ({ req with clientRequestId? := some clientRequestId }, presentation)
   | _ =>
       throw s!"{params.name.key} is handled locally and does not map to a Lean broker request"
 
@@ -832,9 +834,9 @@ def Internal.handleToolCall
         return .ok <| callToolErrorResult err
   Internal.traceMcp
     s!"tools/call workspace resolved id={req.id.label} root={workspace.root}"
-  let brokerReq ←
+  let (brokerReq, presentation) ←
     match brokerRequestForTool workspace.workspaceId params brokerClientRequestId with
-    | .ok brokerReq => pure brokerReq
+    | .ok decoded => pure decoded
     | .error err =>
         Internal.traceMcp s!"tools/call invalid input id={req.id.label} tool={params.name.key} error={err}"
         return .ok <| callToolErrorResult <| OutputError.invalidInput err
@@ -881,7 +883,7 @@ def Internal.handleToolCall
       match normalizeBrokerResponseForRequest brokerReq brokerResp (some root) with
       | .ok result =>
           Internal.traceMcp s!"tools/call response ready id={req.id.label} tool={params.name.key}"
-          pure <| .ok <| callToolProjectedResult result
+          pure <| .ok <| callToolProjectedResult result presentation
       | .error err =>
           Internal.traceMcp s!"tools/call tool error id={req.id.label} tool={params.name.key}"
           pure <| .ok <| callToolErrorResult err (some root)

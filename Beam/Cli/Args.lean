@@ -11,6 +11,7 @@ import Beam.Cli.SessionCommand
 import Beam.Cli.Usage
 import Beam.Path
 import Beam.LSP.Todo
+import Beam.LSP.Lib.Position
 
 open Lean
 
@@ -36,9 +37,9 @@ def parseNatArg (name value : String) : CliM Nat := do
 /-- Parse a 1-based CLI line number and convert it to a 0-based internal LSP line. -/
 def parseLineArg (name value : String) : CliM Nat := do
   let n ← parseNatArg name value
-  if n == 0 then
-    throw <| CliFailure.argument name value (fun preview => s!"{name} must be a 1-based positive integer, got '{preview}'")
-  pure (n - 1)
+  let some line := Beam.LSP.Lib.PublicPosition.lineToLsp? n
+    | throw <| CliFailure.argument name value (fun preview => s!"{name} must be a 1-based positive integer, got '{preview}'")
+  pure line
 
 def joinTextArgs (args : List String) : Option String :=
   if args.isEmpty then none else some <| String.intercalate " " args

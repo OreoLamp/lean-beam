@@ -13,4 +13,5 @@
  "messages":
  [{"text":
    "Type mismatch\n  Nat.succ\nhas type\n  Nat → Nat\nbut is expected to have type\n  Nat",
-   "severity": "error"}]}
+   "severity": "error"}],
+ "basis": "tactic"}

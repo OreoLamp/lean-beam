@@ -106,16 +106,23 @@ def ToolName.annotations : ToolName → ToolEffectAnnotations
   | .leanOperation .close => { idempotentHint := true }
   | .leanOperation _ => {}
 
-def leanOperationToBrokerRequest
+/-- Decode one MCP tool call into its workspace-bound broker request and presentation choices. -/
+def leanOperationDecode
     (operation : Beam.Lean.Operation)
     (workspaceId : Beam.Workspace.WorkspaceId)
-    (input : Json) : Except String Beam.Broker.Request := do
+    (input : Json) : Except String (Beam.Broker.Request × Beam.Lean.Presentation) := do
   let operationInput ←
     match input with
     | .obj fields => pure <| Json.obj (fields.erase "workspace")
     | other => throw s!"Lean operation input must be an object, got {other.compress}"
-  let req ← operation.toBrokerRequest operationInput
-  pure { req with workspaceId? := some workspaceId }
+  let (req, presentation) ← operation.decode operationInput
+  pure ({ req with workspaceId? := some workspaceId }, presentation)
+
+def leanOperationToBrokerRequest
+    (operation : Beam.Lean.Operation)
+    (workspaceId : Beam.Workspace.WorkspaceId)
+    (input : Json) : Except String Beam.Broker.Request :=
+  (·.1) <$> leanOperationDecode operation workspaceId input
 
 def beamVersionDescription : String :=
   "Return the running Lean Beam MCP server identity for bug reports and refresh checks."

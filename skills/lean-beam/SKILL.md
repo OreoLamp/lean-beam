@@ -65,7 +65,8 @@ lean-beam save MyPkg/Sub/Module.lean
   save can still have committed a checkpoint; inspect `error.data` / error output before recovery.
   See [troubleshooting](references/troubleshooting.md#sync-and-save-failures).
 - On MCP, idle workspaces (default 5 min TTL, max 3 LRU) and idle open docs (max 8 per workspace)
-  are evicted automatically; evicted workspaces and docs reopen transparently on the next call.
+  are evicted automatically. The next call reopens them from disk at the cost of a re-elaboration;
+  versions you hold stay valid for unchanged text.
 
 ## Choosing A Tool Or Command
 

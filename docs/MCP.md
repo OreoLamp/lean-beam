@@ -181,6 +181,24 @@ the old Lean process is not sufficient to reload workspace configuration.
 Bundled selector changes to another alias of the same installation preserve documents and handles.
 Selecting another installation is rejected; use its matching MCP server for that workspace.
 
+### Automatic Eviction
+
+To bound the memory held by Lean file workers, the server also evicts idle state by itself:
+
+| Flag | Default | Effect (`0` disables) |
+| --- | --- | --- |
+| `--workspace-idle-timeout SEC` | `300` | Evict a workspace with no call for `SEC` seconds. |
+| `--max-workspaces N` | `3` | When creating a workspace beyond `N`, evict the least recently used idle ones. |
+| `--max-open-docs N` | `8` | When a document beyond `N` opens in a workspace, close the least recently used ones. |
+
+A workspace with an unfinished call, a document held by an admitted request, and the document being
+synchronized are never evicted. Eviction removes a workspace exactly as `lean_drop_workspace` does
+and closes a document exactly as `lean_close` does, so the next call recreates it from disk. That
+call pays for a fresh Lake load and re-elaboration, and loses handles and stale-dependency history
+for the evicted workspace. Document versions survive eviction: identical text reopens at the same
+version, and changed text never reuses an earlier one. An automatic eviction has no requesting
+client, so a failed backend cleanup is reported on the server's stderr.
+
 ## Transport Lifetime
 
 The `lean-beam-mcp` stdio process owns its optional in-process broker runtime. MCP clients do not
@@ -465,7 +483,7 @@ endpoints to 0.1 ms relative to the start of the request interval. `start_ms` is
 In raw spans and summary entries, `duration_ms` is the difference between the rounded endpoints.
 Entries are ranked by unrounded durations, so equal displayed values may appear in either order.
 Optional `parent` is the index in this response's `spans` array of the nearest retained ancestor.
-Optional `range` is a half-open range in the submitted text, using zero-based lines and zero-based
+Optional `range` is a half-open range in the submitted text, using 1-based lines and 0-based
 UTF-16 character offsets; its end is exclusive. A range is not a document coordinate or a promise
 that Lean can map the span to a source occurrence. If the source snippet exceeds 8192 UTF-8 bytes,
 Beam omits span ranges.

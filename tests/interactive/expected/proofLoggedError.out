@@ -6,4 +6,5 @@
  "success": false,
  "proofState": {"goals": [{"target": "True", "hyps": [], "goalPrefix": "⊢ "}]},
  "messages":
- [{"text": "too many variable names provided", "severity": "error"}]}
+ [{"text": "too many variable names provided", "severity": "error"}],
+ "basis": "tactic"}

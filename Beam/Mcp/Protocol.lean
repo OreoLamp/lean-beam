@@ -622,8 +622,10 @@ def callToolTextResult (text : String) (isError : Bool := false) : Json :=
     ("isError", toJson isError)
   ]
 
-def callToolProjectedResult (resp : Beam.Output.ProjectedResponse) : Json :=
-  callToolTextResult (renderProjectedResponse resp) (isError := false)
+def callToolProjectedResult
+    (resp : Beam.Output.ProjectedResponse)
+    (presentation : Beam.Lean.Presentation := {}) : Json :=
+  callToolTextResult (renderProjectedResponse resp presentation) (isError := false)
 
 def callToolVersionResult (identity : Beam.Version.Identity) : Json :=
   callToolTextResult (renderBeamVersion identity) (isError := false)

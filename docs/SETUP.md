@@ -768,7 +768,9 @@ Replace `/absolute/path/to/lean-beam-mcp` below with that path. This lets the cl
 matching server independently of its working directory and `PATH`.
 To change how many unfinished tool calls the server admits at once (default 32), append
 `--max-unfinished-requests N` to the registered command; see
-[MCP transport lifetime](MCP.md#transport-lifetime).
+[MCP transport lifetime](MCP.md#transport-lifetime). The idle-state bounds
+`--workspace-idle-timeout`, `--max-workspaces`, and `--max-open-docs` are set the same way; see
+[automatic eviction](MCP.md#automatic-eviction).
 
 ```bash
 codex mcp add lean-beam -- "/absolute/path/to/lean-beam-mcp"

@@ -231,7 +231,6 @@ structure RequestPosition extends RequestVersionedFile where
 structure SyncFileRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
   diagnosticsInResult? : Option Bool := none
-  compact? : Option Bool := none
 
 structure CloseRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
@@ -465,7 +464,7 @@ private def Op.requestFields (op : Op) : Array String :=
   | .cancel => #["cancelRequestId"]
   | .updateFile => #["path"]
   | .syncFile | .refreshFile =>
-      #["path", "diagnosticScope", "diagnosticsInResult", "compact"]
+      #["path", "diagnosticScope", "diagnosticsInResult"]
   | .close => #["path", "diagnosticScope", "saveArtifacts"]
   | .runAt =>
       #["path", "version", "line", "character", "text", "storeHandle", "profile"]
@@ -515,8 +514,7 @@ private def RequestPayload.jsonFields : RequestPayload → List (String × Json)
   | .syncFile request | .refreshFile request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
-      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult? ++
-      optionalJsonField "compact" request.compact?
+      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult?
   | .close request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
@@ -646,7 +644,6 @@ instance : FromJson Request where
             toRequestFile := target
             diagnosticScope? := ← optionalField? (α := DiagnosticScope) j "diagnosticScope"
             diagnosticsInResult? := ← optionalField? (α := Bool) j "diagnosticsInResult"
-            compact? := ← optionalField? (α := Bool) j "compact"
           }
           pure <| if op == .syncFile then .syncFile request else .refreshFile request
       | .close => do
@@ -974,7 +971,9 @@ structure SyncFileResult where
   version : Nat
   diagnostics : SyncResultDiagnostics := {}
   readiness : SyncResultReadiness := {}
-  compact : Bool := false
+  /-- Sync reopened the document by itself because every stale direct import had already been
+  saved; live diagnostics streamed before the reopen describe the superseded elaboration. -/
+  refreshed : Bool := false
   deriving Inhabited
 
 structure UpdateFileResult where
@@ -1031,22 +1030,22 @@ instance : ToJson SyncFileResult where
         ("diagnostics", toJson result.diagnostics),
         ("readiness", toJson result.readiness)
       ] ++
-      (if result.compact then [("compact", toJson true)] else [])
+      (if result.refreshed then [("refreshed", toJson true)] else [])
 
 instance : FromJson SyncFileResult where
   fromJson? json := do
-    requireOnlyJsonFields "sync result" #["path", "version", "diagnostics", "readiness", "compact"] json
+    requireOnlyJsonFields "sync result" #["path", "version", "diagnostics", "readiness", "refreshed"] json
     let path ← json.getObjValAs? String "path"
     let version ← json.getObjValAs? Nat "version"
     let diagnostics ← json.getObjValAs? SyncResultDiagnostics "diagnostics"
     let readiness ← json.getObjValAs? SyncResultReadiness "readiness"
-    let compact := (← optionalField? (α := Bool) json "compact").getD false
+    let refreshed := (← optionalField? (α := Bool) json "refreshed").getD false
     pure {
       path
       version
       diagnostics
       readiness
-      compact
+      refreshed
     }
 
 /-- Stable broker result for a successfully published Lean checkpoint. -/

@@ -46,7 +46,7 @@ fi
   todo_version="$(beam_wrapper_update_version TodoSmoke "$beam_script" update TodoSmoke.lean)"
 
   cmd_err="$(beam_wrapper_mktemp_file progress)"
-  cmd_out="$(BEAM_PROGRESS=1 "$beam_script" run-at CommandA.lean "$command_version" 0 2 "#check answerA" 2>"$cmd_err")"
+  cmd_out="$(BEAM_PROGRESS=1 "$beam_script" run-at CommandA.lean "$command_version" 1 2 "#check answerA" 2>"$cmd_err")"
   if [ "$(BEAM_JSON_PAYLOAD="$cmd_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper run-at to succeed" >&2
     printf '%s\n' "$cmd_out" >&2
@@ -59,9 +59,10 @@ fi
     cat "$cmd_err" >&2
     exit 1
   fi
+  # Completed progress is omitted from the result; incomplete progress reports done = false.
   run_at_progress_done="$(BEAM_JSON_PAYLOAD="$cmd_out" read_json_text_field result.document_progress.done)"
-  if [ "$run_at_progress_done" != "true" ] && [ "$run_at_progress_done" != "false" ]; then
-    echo "expected wrapper run-at to expose result.document_progress" >&2
+  if [ -n "$run_at_progress_done" ] && [ "$run_at_progress_done" != "false" ]; then
+    echo "expected wrapper run-at to omit completed result.document_progress" >&2
     printf '%s\n' "$cmd_out" >&2
     cat "$cmd_err" >&2
     exit 1
@@ -93,7 +94,7 @@ fi
   command_version="$(beam_wrapper_update_version CommandA-changed "$beam_script" update CommandA.lean)"
   stale_version_out="$(beam_wrapper_mktemp_file stale-version-out)"
   stale_version_err="$(beam_wrapper_mktemp_file stale-version-err)"
-  if "$beam_script" run-at CommandA.lean "$stale_command_version" 0 2 "#check answerA" \
+  if "$beam_script" run-at CommandA.lean "$stale_command_version" 1 2 "#check answerA" \
       >"$stale_version_out" 2>"$stale_version_err"; then
     echo "expected wrapper run-at with a stale version to fail" >&2
     cat "$stale_version_out" >&2
@@ -121,7 +122,7 @@ fi
       ;;
   esac
 
-  multiline_stdin_out="$(printf 'def stdinProbe : Nat :=\n  42' | "$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 1 0 --stdin)"
+  multiline_stdin_out="$(printf 'def stdinProbe : Nat :=\n  42' | "$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 2 0 --stdin)"
   if [ "$(BEAM_JSON_PAYLOAD="$multiline_stdin_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper run-at --stdin probe to succeed" >&2
     printf '%s\n' "$multiline_stdin_out" >&2
@@ -132,7 +133,7 @@ fi
     printf '%s\n' "$multiline_stdin_out" >&2
     exit 1
   fi
-  if [ "$(BEAM_JSON_PAYLOAD="$multiline_stdin_out" read_json_array_len result.messages)" != "0" ]; then
+  if BEAM_JSON_PAYLOAD="$multiline_stdin_out" json_text_has_field result.messages; then
     echo "expected wrapper run-at --stdin multiline declaration to produce no messages" >&2
     printf '%s\n' "$multiline_stdin_out" >&2
     exit 1
@@ -140,7 +141,7 @@ fi
 
   probe_text_file="multiline-probe.lean"
   printf 'def fileProbe : Nat :=\n  42' > "$probe_text_file"
-  multiline_file_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 1 0 --text-file "$probe_text_file")"
+  multiline_file_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 2 0 --text-file "$probe_text_file")"
   if [ "$(BEAM_JSON_PAYLOAD="$multiline_file_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper run-at --text-file probe to succeed" >&2
     printf '%s\n' "$multiline_file_out" >&2
@@ -151,13 +152,13 @@ fi
     printf '%s\n' "$multiline_file_out" >&2
     exit 1
   fi
-  if [ "$(BEAM_JSON_PAYLOAD="$multiline_file_out" read_json_array_len result.messages)" != "0" ]; then
+  if BEAM_JSON_PAYLOAD="$multiline_file_out" json_text_has_field result.messages; then
     echo "expected wrapper run-at --text-file multiline declaration to produce no messages" >&2
     printf '%s\n' "$multiline_file_out" >&2
     exit 1
   fi
 
-  delimiter_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 1 0 -- $'--stdin\n#check answer')"
+  delimiter_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 2 0 -- $'--stdin\n#check answer')"
   if [ "$(BEAM_JSON_PAYLOAD="$delimiter_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper run-at -- delimiter path to treat leading --stdin as text" >&2
     printf '%s\n' "$delimiter_out" >&2
@@ -170,7 +171,7 @@ fi
   fi
 
   debug_text_err="$(beam_wrapper_mktemp_file debug-text)"
-  debug_text_out="$(printf 'def debugProbe : Nat :=\n  42' | BEAM_DEBUG_TEXT=1 "$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 1 0 --stdin 2>"$debug_text_err")"
+  debug_text_out="$(printf 'def debugProbe : Nat :=\n  42' | BEAM_DEBUG_TEXT=1 "$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 2 0 --stdin 2>"$debug_text_err")"
   if [ "$(BEAM_JSON_PAYLOAD="$debug_text_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper debug-text probe to succeed" >&2
     printf '%s\n' "$debug_text_out" >&2
@@ -204,7 +205,7 @@ fi
   fi
 
   literal_newline_err="$(beam_wrapper_mktemp_file literal-newline)"
-  literal_newline_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 1 0 'def _probe_tmp : Nat := 0\n' 2>"$literal_newline_err")"
+  literal_newline_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 2 0 'def _probe_tmp : Nat := 0\n' 2>"$literal_newline_err")"
   if [ "$(BEAM_JSON_PAYLOAD="$literal_newline_out" read_json_text_field ok)" != "true" ]; then
     printf '%s\n' "expected wrapper literal-\\n probe to stay a payload failure, not a transport error" >&2
     printf '%s\n' "$literal_newline_out" >&2
@@ -239,7 +240,7 @@ fi
     exit 1
   fi
 
-  blank_ok_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 1 0 "#check answer")"
+  blank_ok_out="$("$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 2 0 "#check answer")"
   if [ "$(BEAM_JSON_PAYLOAD="$blank_ok_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper blank-line probe at character 0 to succeed" >&2
     printf '%s\n' "$blank_ok_out" >&2
@@ -252,12 +253,12 @@ fi
   fi
 
   blank_err="$(beam_wrapper_mktemp_file empty-line)"
-  if "$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 1 1 "#check answer" >"$blank_err" 2>&1; then
+  if "$beam_script" run-at PositionEmptyLine.lean "$position_empty_version" 2 1 "#check answer" >"$blank_err" 2>&1; then
     echo "expected wrapper blank-line probe at character 1 to be rejected" >&2
     cat "$blank_err" >&2
     exit 1
   fi
-  if ! grep -q 'character 1 is beyond max character 0 for line 1' "$blank_err"; then
+  if ! grep -q 'character 1 is beyond max character 0 for line 2' "$blank_err"; then
     echo "expected wrapper blank-line invalid position error message" >&2
     cat "$blank_err" >&2
     exit 1
@@ -268,7 +269,7 @@ fi
     exit 1
   fi
 
-  utf16_ok_out="$("$beam_script" run-at PositionUtf16.lean "$position_utf16_version" 1 5 "#check Nat")"
+  utf16_ok_out="$("$beam_script" run-at PositionUtf16.lean "$position_utf16_version" 2 5 "#check Nat")"
   if [ "$(BEAM_JSON_PAYLOAD="$utf16_ok_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper UTF-16 boundary probe to succeed" >&2
     printf '%s\n' "$utf16_ok_out" >&2
@@ -281,12 +282,12 @@ fi
   fi
 
   utf16_err="$(beam_wrapper_mktemp_file utf16)"
-  if "$beam_script" run-at PositionUtf16.lean "$position_utf16_version" 1 6 "#check Nat" >"$utf16_err" 2>&1; then
+  if "$beam_script" run-at PositionUtf16.lean "$position_utf16_version" 2 6 "#check Nat" >"$utf16_err" 2>&1; then
     echo "expected wrapper UTF-16 out-of-range probe to be rejected" >&2
     cat "$utf16_err" >&2
     exit 1
   fi
-  if ! grep -q 'character 6 is beyond max character 5 for line 1' "$utf16_err"; then
+  if ! grep -q 'character 6 is beyond max character 5 for line 2' "$utf16_err"; then
     echo "expected wrapper UTF-16 invalid position error message" >&2
     cat "$utf16_err" >&2
     exit 1
@@ -305,7 +306,7 @@ fi
     exit 1
   fi
 
-  hover_out="$("$beam_script" hover CommandA.lean "$command_version" 0 4)"
+  hover_out="$("$beam_script" hover CommandA.lean "$command_version" 1 4)"
   if [ "$(BEAM_JSON_PAYLOAD="$hover_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper hover probe to succeed" >&2
     printf '%s\n' "$hover_out" >&2
@@ -317,7 +318,7 @@ fi
     exit 1
   fi
 
-  signature_help_out="$("$beam_script" signature-help SignatureHelp.lean "$signature_version" 4 12)"
+  signature_help_out="$("$beam_script" signature-help SignatureHelp.lean "$signature_version" 5 12)"
   if [ "$(BEAM_JSON_PAYLOAD="$signature_help_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper signature-help probe to succeed" >&2
     printf '%s\n' "$signature_help_out" >&2
@@ -329,7 +330,7 @@ fi
     exit 1
   fi
 
-  definition_out="$("$beam_script" definition CommandA.lean "$command_version" 0 4)"
+  definition_out="$("$beam_script" definition CommandA.lean "$command_version" 1 4)"
   if [ "$(BEAM_JSON_PAYLOAD="$definition_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper definition probe to succeed" >&2
     printf '%s\n' "$definition_out" >&2
@@ -341,7 +342,7 @@ fi
     exit 1
   fi
 
-  references_nav_out="$("$beam_script" references CommandA.lean "$command_version" 0 4)"
+  references_nav_out="$("$beam_script" references CommandA.lean "$command_version" 1 4)"
   if [ "$(BEAM_JSON_PAYLOAD="$references_nav_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper references probe to succeed" >&2
     printf '%s\n' "$references_nav_out" >&2
@@ -373,19 +374,19 @@ fi
   fi
   BEAM_JSON_PAYLOAD="$workspace_symbols_out" read_json_array_len result.value > /dev/null
 
-  goals_prev_out="$("$beam_script" goals before GoalSmoke.lean "$goal_version" 1 2)"
+  goals_prev_out="$("$beam_script" goals before GoalSmoke.lean "$goal_version" 2 2)"
   if [ "$(BEAM_JSON_PAYLOAD="$goals_prev_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper goals before probe to succeed" >&2
     printf '%s\n' "$goals_prev_out" >&2
     exit 1
   fi
-  if [ "$(BEAM_JSON_PAYLOAD="$goals_prev_out" read_json_text_field result.goals.0.target)" != "True" ]; then
+  if [ "$(BEAM_JSON_PAYLOAD="$goals_prev_out" read_json_text_field result.goals.0)" != "⊢ True" ]; then
     echo "expected wrapper goals before probe to expose the open True goal" >&2
     printf '%s\n' "$goals_prev_out" >&2
     exit 1
   fi
 
-  goals_after_out="$("$beam_script" goals after GoalSmoke.lean "$goal_version" 1 2)"
+  goals_after_out="$("$beam_script" goals after GoalSmoke.lean "$goal_version" 2 2)"
   if [ "$(BEAM_JSON_PAYLOAD="$goals_after_out" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper goals after probe to succeed" >&2
     printf '%s\n' "$goals_after_out" >&2
@@ -397,11 +398,11 @@ fi
     exit 1
   fi
 
-  todo_out="$("$beam_script" todo TodoSmoke.lean "$todo_version" 13 0 14 0 --kind sorry)"
+  todo_out="$("$beam_script" todo TodoSmoke.lean "$todo_version" 14 0 15 0 --kind sorry)"
   assert_json_field_equals "wrapper todo" "$todo_out" ok true
   assert_json_array_len_equals "wrapper todo" "$todo_out" result.items 1
   assert_json_field_equals "wrapper todo" "$todo_out" result.items.0.kind sorry
-  assert_json_field_equals "wrapper todo" "$todo_out" result.items.0.run_at_position.line 13
+  assert_json_field_equals "wrapper todo" "$todo_out" result.items.0.run_at_position.line 14
   assert_json_field_equals "wrapper todo" "$todo_out" result.items.0.run_at_position.character 2
 
   stats_out="$("$beam_script" stats)"

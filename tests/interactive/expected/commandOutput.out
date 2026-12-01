@@ -4,4 +4,5 @@
  "position": {"line": 0, "character": 2}}
 {"traces": [],
  "success": true,
- "messages": [{"text": "2", "severity": "information"}]}
+ "messages": [{"text": "2", "severity": "information"}],
+ "basis": "command"}

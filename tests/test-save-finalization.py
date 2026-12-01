@@ -315,7 +315,9 @@ def check_case(base, case, lean, plugin, daemon):
                         source.write_text(SOURCE.replace("11", "22"))
                     update = ok(request(port, "update_file", path="Main.lean"))
                     version = update["version"]
-                    assert version == (1 if "reopen" in case or before_dispatch else 2), update
+                    # Identical text keeps its version across close and reopen; changed text never
+                    # reuses an earlier one.
+                    assert version == (1 if "identical" in case or before_dispatch else 2), update
                     # A fresh replacement context must survive refused old finalization.
                     seed = ok(request(port, "run_at", path="Main.lean", version=version,
                                       line=2, character=2, text="skip", storeHandle=True))

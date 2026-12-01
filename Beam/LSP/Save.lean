@@ -11,6 +11,7 @@ import Lean.Server.Requests
 import Beam.LSP.Lib.Diagnostics
 import Beam.LSP.Lib.Request
 import Beam.LSP.Lib.ExternalBuild
+import Beam.LSP.Lib.Position
 
 open Lean
 open Lean.Elab
@@ -298,9 +299,7 @@ def singleLineText (text : String) : String :=
   String.intercalate " " parts
 
 def formatErrorDiagnostic (diagnostic : Lean.Widget.InteractiveDiagnostic) : String :=
-  let line := diagnostic.range.start.line + 1
-  let character := diagnostic.range.start.character + 1
-  s!"{line}:{character}: {singleLineText diagnostic.message.stripTags}"
+  s!"{Beam.LSP.Lib.PublicPosition.format diagnostic.range.start}: {singleLineText diagnostic.message.stripTags}"
 
 def summarizeErrorItems (items : Array String) (maxItems : Nat := 3) : String :=
   let limit := Nat.min maxItems items.size
@@ -425,25 +424,56 @@ private def deferredCompilationMessage? (state : Elab.Command.State) : Option St
   else
     none
 
-private partial def findDeclIdName? (stx : Syntax) : Option String :=
-  if stx.getKind == ``Lean.Parser.Command.declId then
-    match stx.getArgs[0]? with
-    | some (Syntax.ident _ _ val _) => some val.toString
-    | _ => none
-  else
-    stx.getArgs.findSome? findDeclIdName?
+/-- Declaration nodes of one command: the command itself, each member of a `mutual` block, and the
+target of `set_option ... in`. Proof bodies and other term syntax are never traversed. -/
+private partial def declarationNodes (stx : Syntax) : Array Syntax :=
+  if stx.isOfKind ``Lean.Parser.Command.declaration then #[stx]
+  else if stx.isOfKind ``Lean.Parser.Command.mutual || stx.isOfKind ``Lean.Parser.Command.in ||
+      stx.getKind == nullKind then
+    stx.getArgs.flatMap declarationNodes
+  else #[]
 
-private def collectDeclarationSpans (doc : Lean.Server.FileWorker.EditableDocument) : IO (Array DeclarationSpan) := do
+/-- The name a declaration node introduces, qualified by the current namespace (`_root_` names stay
+unqualified). Anonymous `instance` and `example` declarations are named by their keyword. -/
+private def declarationName? (currNamespace : Name) (decl : Syntax) : Option String := do
+  let body := decl.getArg 1
+  -- `declId` is a direct child of the declaration body, or of an optional node for `instance`.
+  let declId? := body.getArgs.findSome? fun child =>
+    if child.isOfKind ``Lean.Parser.Command.declId then some child
+    else child.getArgs.find? (·.isOfKind ``Lean.Parser.Command.declId)
+  match declId? with
+  | some declId =>
+      let .ident _ _ name _ := declId.getArg 0 | none
+      let rootPrefix := `_root_
+      let full :=
+        if rootPrefix.isPrefixOf name then name.replacePrefix rootPrefix .anonymous
+        else currNamespace ++ name
+      some full.toString
+  | none =>
+      if body.isOfKind ``Lean.Parser.Command.example then some "example"
+      else if body.isOfKind ``Lean.Parser.Command.instance then some "instance"
+      else none
+
+/-- Spans of the declarations that contain at least one of `positions`. Only those spans are
+returned, so the readiness payload grows with the number of diagnostics, not declarations. -/
+private def collectDeclarationSpans
+    (doc : Lean.Server.FileWorker.EditableDocument)
+    (positions : Array Lean.Lsp.Position) : IO (Array DeclarationSpan) := do
+  if positions.isEmpty then return #[]
   let (snaps, _) ← doc.cmdSnaps.getFinishedPrefix
   let text := doc.meta.text
+  let currNamespace (snap : Snapshots.Snapshot) : Name :=
+    (snap.cmdState.scopes.head?.map (·.currNamespace)).getD .anonymous
   pure <| snaps.foldl (init := #[]) fun acc snap =>
-    match findDeclIdName? snap.stx, snap.stx.getPos?, snap.stx.getTailPos? with
-    | some name, some startPos, some endPos =>
-        acc.push {
-          name
-          range := { start := text.utf8PosToLspPos startPos, «end» := text.utf8PosToLspPos endPos }
-        }
-    | _, _, _ => acc
+    (declarationNodes snap.stx).foldl (init := acc) fun acc decl =>
+      match declarationName? (currNamespace snap) decl, decl.getPos?, decl.getTailPos? with
+      | some name, some startPos, some endPos =>
+          let span : DeclarationSpan := {
+            name
+            range := { start := text.utf8PosToLspPos startPos, «end» := text.utf8PosToLspPos endPos }
+          }
+          if positions.any span.containsPos then acc.push span else acc
+      | _, _, _ => acc
 
 def collectSaveReadiness
     (doc : Lean.Server.FileWorker.EditableDocument) :
@@ -453,7 +483,6 @@ def collectSaveReadiness
         Array Lean.Widget.InteractiveDiagnostic ×
         Array String) := do
   let diagnostics := Beam.LSP.Lib.userVisibleDiagnostics (← collectCurrentDiagnostics doc)
-  let declarationSpans ← collectDeclarationSpans doc
   let diagnosticErrors := diagnostics.filter (fun diag => diag.severity? == some .error)
   let diagnosticWarnings := diagnostics.filter (fun diag => diag.severity? == some .warning)
   -- Mirror Lean batch/Lake's current save-blocking message gate for the snapshot tree.
@@ -463,6 +492,8 @@ def collectSaveReadiness
   let frontendWarningCount := messageSeverityCount MessageSeverity.warning frontendMessages
   let commandErrors ← commandErrorMessages frontendMessages
   let frontendBlockingDiagnostics ← saveBlockingDiagnosticsOfMessages doc frontendMessages
+  let declarationSpans ← collectDeclarationSpans doc <|
+    diagnostics.map (·.fullRange.start) ++ frontendBlockingDiagnostics.map (·.range.start)
   -- Each frontend error already has a located diagnostic above. Do not also return an
   -- unlocated copy of the same Message; command-only blockers are added separately below.
   let textHash := currentDocumentTextHash doc

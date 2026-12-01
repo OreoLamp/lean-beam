@@ -3,4 +3,8 @@
   "uri": "file:///tests/interactive/proofNestedBulletWhitespace.lean"},
  "text": "exact trivial",
  "position": {"line": 3, "character": 7}}
-{"traces": [], "success": true, "proofState": {"goals": []}, "messages": []}
+{"traces": [],
+ "success": true,
+ "proofState": {"goals": []},
+ "messages": [],
+ "basis": "tactic"}

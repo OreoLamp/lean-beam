@@ -15,7 +15,8 @@
     "target": "True ∧ True",
     "hyps": [],
     "goalPrefix": "⊢ "}]},
- "messages": []}
+ "messages": [],
+ "basis": "tactic"}
 {"textDocument":
  {"version": 1,
   "uri": "file:///tests/interactive/proofNestedConstructorOrder.lean"},
@@ -30,7 +31,8 @@
     "target": "True",
     "hyps": [],
     "goalPrefix": "⊢ "}]},
- "messages": []}
+ "messages": [],
+ "basis": "tactic"}
 {"textDocument":
  {"version": 1,
   "uri": "file:///tests/interactive/proofNestedConstructorOrder.lean"},
@@ -44,4 +46,5 @@
     "target": "True",
     "hyps": [],
     "goalPrefix": "⊢ "}]},
- "messages": []}
+ "messages": [],
+ "basis": "tactic"}

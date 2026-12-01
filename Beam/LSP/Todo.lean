@@ -13,6 +13,7 @@ import Beam.LSP.Lib.Diagnostics
 import Beam.LSP.Lib.Goal
 import Beam.LSP.Lib.Placeholder
 import Beam.LSP.Lib.Request
+import Beam.LSP.Lib.Position
 
 open Lean
 open Lean.Elab
@@ -173,7 +174,7 @@ private def validateRange (range : Lsp.Range) : RequestM Unit := do
   validatePosition range.start
   validatePosition range.«end»
   unless positionLE range.start range.«end» do
-    throw <| RequestError.invalidParams s!"range start {range.start} is after end {range.«end»}"
+    throw <| RequestError.invalidParams s!"range start {Lib.PublicPosition.format range.start} is after end {Lib.PublicPosition.format range.«end»}"
 
 private def wantsKind (kinds? : Option (Array TodoKind)) (kind : TodoKind) : Bool :=
   match kinds? with

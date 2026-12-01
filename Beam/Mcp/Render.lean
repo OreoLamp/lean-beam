@@ -6,6 +6,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Beam.JsonPretty
 import Beam.Output
 import Beam.Version
+import Beam.LSP.Lib.Position
+import Beam.Lean.Operation
 
 open Lean
 
@@ -27,10 +29,10 @@ private def tsvRow (cells : List String) : String :=
   String.intercalate "\t" (cells.map tsvCell)
 
 private def formatPosition (pos : Lean.Lsp.Position) : String :=
-  s!"{pos.line + 1}:{pos.character}"
+  Beam.LSP.Lib.PublicPosition.format pos
 
 private def formatRange (range : Lean.Lsp.Range) : String :=
-  s!"{formatPosition range.start}-{formatPosition range.«end»}"
+  Beam.LSP.Lib.PublicPosition.formatRange range
 
 /-- A result count header, plus `truncated: true` only when fewer rows are shown than matched. -/
 private def formatCount (key : String) (shown total : Nat) : List String :=
@@ -78,6 +80,15 @@ private def formatBlockingFlags (saveBlocking completionBlocking : Bool) : Strin
     (if completionBlocking then ["completion_blocking"] else [])
   if flags.isEmpty then "" else s!" ({String.intercalate ", " flags})"
 
+/-- First line of a multiline diagnostic, plus the number of omitted non-blank lines. -/
+def compactDiagnosticMessage (message : String) : String :=
+  match message.splitOn "\n" with
+  | [] => ""
+  | first :: rest =>
+      let omitted := (rest.filter (fun line => !line.trimAscii.toString.isEmpty)).length
+      if omitted == 0 then first
+      else s!"{first} ({omitted} more {if omitted == 1 then "line" else "lines"})"
+
 private def formatDeclSuffix : Option String → String
   | some decl => s!" in `{decl}`"
   | none => ""
@@ -87,7 +98,7 @@ private def renderBlockingDiagnostic (diag : Beam.Broker.SyncBlockingDiagnostic)
   let decl := formatDeclSuffix diag.declaration?
   let sev := Beam.Output.diagnosticSeverityName diag.severity?
   let flags := formatBlockingFlags diag.saveBlocking diag.completionBlocking
-  let msg := if compact then Beam.Output.compactDiagnosticMessage diag.message else diag.message
+  let msg := if compact then compactDiagnosticMessage diag.message else diag.message
   s!"{range}{decl}: {sev}{flags}\n{indentBlock 2 msg}"
 
 private def renderStreamDiagnostic (diag : Beam.Broker.StreamDiagnostic) (compact : Bool := false) : String :=
@@ -95,7 +106,7 @@ private def renderStreamDiagnostic (diag : Beam.Broker.StreamDiagnostic) (compac
   let decl := formatDeclSuffix diag.declaration?
   let sev := Beam.Output.diagnosticSeverityName diag.severity?
   let flags := formatBlockingFlags (diag.saveBlocking? == some true) diag.completionBlocking
-  let msg := if compact then Beam.Output.compactDiagnosticMessage diag.message else diag.message
+  let msg := if compact then compactDiagnosticMessage diag.message else diag.message
   s!"{range}{decl}: {sev}{flags}\n{indentBlock 2 msg}"
 
 private def renderBlockingMessage (msg : Beam.Broker.SyncBlockingCommandMessage) : String :=
@@ -105,10 +116,13 @@ private def renderBlockingMessage (msg : Beam.Broker.SyncBlockingCommandMessage)
 private def syncHeaderAndSections
     (result : Beam.Broker.SyncFileResult)
     (includeVersion : Bool := true)
-    (progress? : Option Beam.Broker.SyncFileProgress := none) : List String × List String := Id.run do
+    (progress? : Option Beam.Broker.SyncFileProgress := none)
+    (compact : Bool := false) : List String × List String := Id.run do
   let mut header : List String := []
   if includeVersion then
     header := header ++ [s!"v{result.version}"]
+  if result.refreshed then
+    header := header ++ ["refreshed: true"]
   header := header ++ [s!"save_ready: {result.readiness.saveReady}"]
   if let some reason := Beam.Output.syncShownReason? result then
     header := header ++ [s!"reason: {reason}"]
@@ -118,21 +132,22 @@ private def syncHeaderAndSections
 
   let mut sections : List String := []
   let blockingItems :=
-    result.readiness.blockingDiagnostics.toList.map (renderBlockingDiagnostic · result.compact) ++
+    result.readiness.blockingDiagnostics.toList.map (renderBlockingDiagnostic · compact) ++
     result.readiness.blockingMessages.toList.map renderBlockingMessage
   if !blockingItems.isEmpty then
     sections := sections ++ [renderSection "blocking" (String.intercalate "\n\n" blockingItems)]
 
   let dedupedItems := Beam.Output.syncVisibleItems result
   if !dedupedItems.isEmpty then
-    let rendered := dedupedItems.toList.map (renderStreamDiagnostic · result.compact)
+    let rendered := dedupedItems.toList.map (renderStreamDiagnostic · compact)
     sections := sections ++ [renderSection "diagnostics" (String.intercalate "\n\n" rendered)]
   return (header, sections)
 
 private def renderSync
     (result : Beam.Broker.SyncFileResult)
-    (progress? : Option Beam.Broker.SyncFileProgress := none) : String :=
-  let (header, sections) := syncHeaderAndSections result (includeVersion := true) progress?
+    (progress? : Option Beam.Broker.SyncFileProgress := none)
+    (compact : Bool := false) : String :=
+  let (header, sections) := syncHeaderAndSections result (includeVersion := true) progress? compact
   joinSections header sections
 
 private def renderSave
@@ -496,11 +511,13 @@ def renderDropWorkspace (dropped : Bool) (reason? : Option String := none) : Str
   String.intercalate "\n" lines
 
 /-- Render a typed `Beam.Output.ProjectedResponse` into compact LLM-native text. -/
-def renderProjectedResponse (resp : Beam.Output.ProjectedResponse) : String :=
+def renderProjectedResponse
+    (resp : Beam.Output.ProjectedResponse)
+    (presentation : Beam.Lean.Presentation := {}) : String :=
   let version? := resp.version?
   let progress? := resp.documentProgress?
   match resp.payload with
-  | .sync result => renderSync result progress?
+  | .sync result => renderSync result progress? presentation.compactDiagnostics
   | .save result => renderSave result resp.workspaceRoot? progress?
   | .closeSave result => renderCloseSave result resp.workspaceRoot? progress?
   | .runAt result => renderRunAt result version? progress?
@@ -524,24 +541,22 @@ private def workerRecoveryKind : Beam.Broker.WorkerRecovery → String × Option
 private def renderStringListSection (name : String) (items : Array String) : List String :=
   if items.isEmpty then [] else [renderSection name (String.intercalate "\n" items.toList)]
 
-/-- Condense noisy `lake setup-file` / `LEAN_PATH=` build logs in stale-sync blocking diagnostics. -/
+/-- Condense a stale-sync blocking diagnostic that carries a `lake setup-file` log for MCP text:
+drop `info:`, `trace:`, and `LEAN_PATH=` log lines, show at most six of the rest, and count every
+omitted line so the loss stays visible. CLI JSON keeps the full message. -/
 private def condenseSetupFailureMessage (message : String) : String :=
   if !message.contains "LEAN_PATH=" && !message.contains "lake setup-file" then
     message
   else
-    let lines := message.splitOn "\n"
-    let kept := lines.filter fun raw =>
+    let lines := (message.splitOn "\n").filter (!·.trimAscii.toString.isEmpty)
+    let isLog := fun (raw : String) =>
       let line := raw.trimAscii.toString
-      !line.isEmpty &&
-      !line.contains "LEAN_PATH=" &&
-      !line.startsWith "trace:" &&
-      !line.startsWith "info: "
-    let selected := if kept.isEmpty then lines.take 4 else kept
-    let maxLines := 6
-    if selected.length > maxLines then
-      String.intercalate "\n" (selected.take maxLines ++ [s!"... ({selected.length - maxLines} more lines)"])
-    else
-      String.intercalate "\n" selected
+      line.contains "LEAN_PATH=" || line.startsWith "trace:" || line.startsWith "info: "
+    let kept := lines.filter (!isLog ·)
+    let shown := (if kept.isEmpty then lines else kept).take 6
+    let omitted := lines.length - shown.length
+    String.intercalate "\n" <|
+      shown ++ (if omitted == 0 then [] else [s!"... ({omitted} more lines omitted)"])
 
 private def renderCompactBlockingDiagnostic (diag : Beam.Broker.SyncBlockingDiagnostic) : String :=
   renderBlockingDiagnostic { diag with message := condenseSetupFailureMessage diag.message }

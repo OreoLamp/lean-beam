@@ -9,7 +9,8 @@
  {"goals":
   [{"userName": "left", "target": "True", "hyps": [], "goalPrefix": "⊢ "},
    {"userName": "right", "target": "True", "hyps": [], "goalPrefix": "⊢ "}]},
- "messages": []}
+ "messages": [],
+ "basis": "tactic"}
 {"textDocument":
  {"version": 1,
   "uri": "file:///tests/interactive/proofConstructorBoundary.lean"},
@@ -22,7 +23,8 @@
  "messages":
  [{"text":
    "Type mismatch\n  trivial\nhas type\n  True\nbut is expected to have type\n  True ∧ True",
-   "severity": "error"}]}
+   "severity": "error"}],
+ "basis": "tactic"}
 {"textDocument":
  {"version": 1,
   "uri": "file:///tests/interactive/proofConstructorBoundary.lean"},
@@ -33,4 +35,5 @@
  "proofState":
  {"goals":
   [{"userName": "right", "target": "True", "hyps": [], "goalPrefix": "⊢ "}]},
- "messages": []}
+ "messages": [],
+ "basis": "tactic"}

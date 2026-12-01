@@ -379,8 +379,8 @@ private def checkHashBasedNeedsSave : IO Unit := do
   let hintsAfterSaveRevert := collectStaleDirectDepHints #["App.Dep"] 40 h6
   require "revert to saved hash clears needsSave"
     (hintsAfterSaveRevert.size == 1 && hintsAfterSaveRevert[0]!.needsSave == false)
-  -- 5. C2 (#436): opening a fresh importer after a dependency save sets lastSyncEventSeq = openEventSeq,
-  --    so it is not falsely treated as stale, while an unsaved dependency edit still reports needsSave.
+  -- 5. #436: opening a fresh importer sets lastSyncEventSeq = openEventSeq, so a dependency saved or
+  --    edited before the open is not stale for it. An older importer boundary still reports needsSave.
   let openAfterSave := DocumentState.syncFileDecision {} "file:///workspace/App/Main.lean"
     (DocumentState.FileSnapshot.ofText "import App.Dep\n" default 1) 41
   let mainAfterSave ← DocumentState.requireDocState openAfterSave.docs "file:///workspace/App/Main.lean"
@@ -389,8 +389,12 @@ private def checkHashBasedNeedsSave : IO Unit := do
   let openAfterUnsavedEdit := DocumentState.syncFileDecision {} "file:///workspace/App/Main.lean"
     (DocumentState.FileSnapshot.ofText "import App.Dep\n" default 1) 51
   let mainAfterEdit ← DocumentState.requireDocState openAfterUnsavedEdit.docs "file:///workspace/App/Main.lean"
-  let hintsUnsaved := collectStaleDirectDepHints #["App.Dep"] mainAfterEdit.lastSyncEventSeq h5
-  require "fresh open after unsaved dep edit still reports needsSave"
+  -- The importer opened after the dependency edit, so `lake setup-file` loaded the edited source.
+  require "fresh open after an unsaved dep edit is not stale"
+    (collectStaleDirectDepHints #["App.Dep"] mainAfterEdit.lastSyncEventSeq h5).isEmpty
+  -- An importer whose last successful barrier predates the unsaved edit is stale and must save it.
+  let hintsUnsaved := collectStaleDirectDepHints #["App.Dep"] 45 h5
+  require "importer synced before an unsaved dep edit reports needsSave"
     (hintsUnsaved.size == 1 && hintsUnsaved[0]!.needsSave == true)
 
 def main : IO Unit := do

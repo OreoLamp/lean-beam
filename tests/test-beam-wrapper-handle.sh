@@ -24,7 +24,7 @@ EOF
 
   handle_version="$(beam_wrapper_update_version HandleSmoke "$beam_script" update HandleSmoke.lean)"
 
-  mint_handle_stdin="$(printf 'constructor' | "$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 0 27 --stdin)"
+  mint_handle_stdin="$(printf 'constructor' | "$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 1 27 --stdin)"
   assert_json_field_equals "handle mint via --stdin" "$mint_handle_stdin" ok true
   assert_json_field_nonempty "handle mint via --stdin" "$mint_handle_stdin" result.next_handle.session
   assert_json_field_absent "handle mint via --stdin" "$mint_handle_stdin" result.next_handle.backend
@@ -37,14 +37,14 @@ EOF
 
   handle_mint_file="handle-mint.txt"
   printf 'constructor' > "$handle_mint_file"
-  mint_handle_file="$("$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 0 27 --text-file "$handle_mint_file")"
+  mint_handle_file="$("$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 1 27 --text-file "$handle_mint_file")"
   assert_json_field_equals "handle mint via --text-file" "$mint_handle_file" ok true
   assert_json_field_nonempty "handle mint via --text-file" "$mint_handle_file" result.next_handle.session
   assert_json_field_absent "handle mint via --text-file" "$mint_handle_file" result.next_handle.backend
   branch_handle_file="branch-handle.json"
   printf '%s\n' "$mint_handle_file" > "$branch_handle_file"
 
-  mint_handle="$("$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 0 27 "constructor")"
+  mint_handle="$("$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 1 27 "constructor")"
   assert_json_field_equals "handle mint" "$mint_handle" ok true
   assert_json_field_nonempty "handle mint" "$mint_handle" result.next_handle.session
   assert_json_field_absent "handle mint" "$mint_handle" result.next_handle.backend
@@ -94,7 +94,7 @@ EOF
     exit 1
   fi
 
-  mint_linear="$("$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 0 27 "constructor")"
+  mint_linear="$("$beam_script" run-at-handle HandleSmoke.lean "$handle_version" 1 27 "constructor")"
   if [ "$(BEAM_JSON_PAYLOAD="$mint_linear" read_json_text_field ok)" != "true" ]; then
     echo "expected wrapper linear handle mint to succeed" >&2
     printf '%s\n' "$mint_linear" >&2
@@ -176,7 +176,7 @@ EOF
   fi
 
   portable_helper_version="$(beam_wrapper_update_version "portable HandleSmoke" "$beam_script" update HandleSmoke.lean)"
-  portable_helper_root="$(PATH="$portable_wrapper_bin:$PATH" "$portable_wrapper_bin/lean-beam-search" mint HandleSmoke.lean "$portable_helper_version" 0 27 "constructor")"
+  portable_helper_root="$(PATH="$portable_wrapper_bin:$PATH" "$portable_wrapper_bin/lean-beam-search" mint HandleSmoke.lean "$portable_helper_version" 1 27 "constructor")"
   assert_json_field_equals "symlinked helper mint" "$portable_helper_root" ok true
   assert_json_field_nonempty "symlinked helper mint" "$portable_helper_root" result.next_handle.session
   assert_json_field_absent "symlinked helper mint" "$portable_helper_root" result.next_handle.backend
@@ -210,7 +210,7 @@ EOF
     exit 1
   fi
 
-  helper_root="$("$search_helper" mint HandleSmoke.lean "$portable_helper_version" 0 27 "constructor")"
+  helper_root="$("$search_helper" mint HandleSmoke.lean "$portable_helper_version" 1 27 "constructor")"
   if [ "$(BEAM_JSON_PAYLOAD="$helper_root" read_json_text_field ok)" != "true" ]; then
     echo "expected helper mint to succeed" >&2
     printf '%s\n' "$helper_root" >&2

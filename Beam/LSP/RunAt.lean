@@ -11,6 +11,7 @@ import Beam.LSP.Lib.Placeholder
 import Beam.LSP.Lib.Request
 import Beam.LSP.RunAt.Profile
 import Beam.LSP.RunAt.Handles
+import Beam.LSP.Lib.Position
 
 open Lean
 open Lean.Elab
@@ -269,7 +270,7 @@ def runCommandElabMWithCancel
   c.run ctx |>.run' snap.cmdState
 
 def noSnapshotFoundMessage (position : Lean.Lsp.Position) : String :=
-  s!"position {position} is inside the document, but Lean has no command or tactic snapshot there; try a position inside a command or proof body, not a standalone comment, blank line, or declaration header"
+  s!"position {Lib.PublicPosition.format position} is inside the document, but Lean has no command or tactic snapshot there; try a position inside a command or proof body, not a standalone comment, blank line, or declaration header"
 
 def withRunAtSnapAtPos
     (position : Lean.Lsp.Position)

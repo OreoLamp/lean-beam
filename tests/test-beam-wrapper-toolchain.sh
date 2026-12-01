@@ -41,7 +41,7 @@ with_override beam_wrapper_start_owner "$root"
 owner_pid="$beam_wrapper_last_owner_pid"
 updated="$(with_override "$beam_script" --root "$root" update PositionEmptyLine.lean)"
 version="$(json_text_field "$updated" result.version)"
-probe="$(with_override "$beam_script" --root "$root" run-at PositionEmptyLine.lean "$version" 1 0 -- '#check answer')"
+probe="$(with_override "$beam_script" --root "$root" run-at PositionEmptyLine.lean "$version" 2 0 -- '#check answer')"
 if [ "$(json_text_field "$probe" ok)" != "true" ]; then
   printf '%s\n' "$probe" >&2
   exit 1

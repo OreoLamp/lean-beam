@@ -117,7 +117,7 @@ def pr_head_ref(pr: dict, ns: str, repo: str) -> str | None:
     return None
 
 
-def fetch_github_json(url: str) -> list | None:
+def fetch_github_json(url: str) -> list | dict | None:
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "lean-beam-check-upstream-overlap",
@@ -132,6 +132,45 @@ def fetch_github_json(url: str) -> list | None:
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
         print(f"note: GitHub API unavailable ({err}); using local git refs only", file=sys.stderr)
         return None
+
+
+def fetch_github_pages(url: str, max_pages: int = 10) -> list | None:
+    """Fetch every page of a GitHub list endpoint (100 items per page)."""
+    items: list = []
+    for page in range(1, max_pages + 1):
+        sep = "&" if "?" in url else "?"
+        data = fetch_github_json(f"{url}{sep}per_page=100&page={page}")
+        if not isinstance(data, list):
+            return None if page == 1 else items
+        items.extend(data)
+        if len(data) < 100:
+            return items
+    print(f"note: stopped after {max_pages} pages of {url}", file=sys.stderr)
+    return items
+
+
+def report_base_freshness(repo: str, base: str, use_github: bool) -> None:
+    """Say when the local base ref differs from GitHub's main, so stale refs are not silent."""
+    local = git("rev-parse", "--verify", "--quiet", base, check=False).stdout.strip()
+    fetch_head = git("rev-parse", "--git-path", "FETCH_HEAD", check=False).stdout.strip()
+    if fetch_head and os.path.exists(fetch_head):
+        age = datetime.now(timezone.utc) - datetime.fromtimestamp(os.path.getmtime(fetch_head), timezone.utc)
+        print(f"last fetch: {age.days}d {age.seconds // 3600}h ago")
+    if not use_github or not local:
+        return
+    branch = fetch_github_json(f"https://api.github.com/repos/{repo}/branches/main")
+    remote = (branch or {}).get("commit", {}).get("sha") if isinstance(branch, dict) else None
+    if remote and remote != local:
+        def ancestor(a: str, b: str) -> bool:
+            return git("merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+        if git("cat-file", "-e", f"{remote}^{{commit}}", check=False).returncode != 0 or ancestor(local, remote):
+            state = "is behind"
+        elif ancestor(remote, local):
+            state = "is ahead of"
+        else:
+            state = "has diverged from"
+        print(f"note: local {base} ({local[:8]}) {state} GitHub main ({remote[:8]}); "
+              "rerun with --fetch for current results")
 
 
 def matches_target(path: str, targets: list[str]) -> bool:
@@ -174,13 +213,18 @@ def print_branch_drift(base: str) -> None:
     if ahead == "0":
         return
     mt = git("merge-tree", "--write-tree", "HEAD", base, check=False)
+    conflicts = [line for line in mt.stdout.splitlines() if line.startswith("CONFLICT")]
     if mt.returncode == 0:
         print("merge_check: clean")
-    else:
-        conflicts = [line for line in mt.stdout.splitlines() if line.startswith("CONFLICT")]
+    elif mt.returncode == 1 and conflicts:
         print(f"merge_check: {len(conflicts)} conflict(s)")
         for line in conflicts:
             print(f"  {line}")
+    else:
+        # Exit status 1 without CONFLICT lines, or any other status, is a merge-tree failure
+        # (for example a git older than 2.38), not a conflict count.
+        detail = (mt.stderr or mt.stdout).strip().splitlines()
+        print(f"merge_check: unavailable ({detail[0] if detail else f'git merge-tree exited {mt.returncode}'})")
 
 
 def main() -> int:
@@ -205,6 +249,8 @@ def main() -> int:
         fetch_branches(args.repo, ns)
 
     base = detect_base(args.base, ns)
+    if not args.fetch:
+        report_base_freshness(args.repo, base, not args.no_github)
     if not args.paths:
         print_branch_drift(base)
         diff = git("diff", "--name-only", f"{base}...HEAD").stdout.splitlines()
@@ -215,9 +261,9 @@ def main() -> int:
     prs: list | None = None
     issues_data: list | None = None
     if not args.no_github:
-        prs = fetch_github_json(f"https://api.github.com/repos/{args.repo}/pulls?state=open&per_page=100")
+        prs = fetch_github_pages(f"https://api.github.com/repos/{args.repo}/pulls?state=open")
         if args.query:
-            issues_data = fetch_github_json(f"https://api.github.com/repos/{args.repo}/issues?state=open&per_page=100")
+            issues_data = fetch_github_pages(f"https://api.github.com/repos/{args.repo}/issues?state=open")
 
     if targets:
         # With the open-PR list, check each PR's head; without it, fall back to every remote branch.

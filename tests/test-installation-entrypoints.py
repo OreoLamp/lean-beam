@@ -121,8 +121,8 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                 assert "reinstall" not in denied["message"], denied
                 synced = client.call_tool("lean_sync", {
                     "workspace": {"root": str(project)}, "path": "Smoke.lean"})
-                # Finished document progress is omitted; readiness shows the sync completed.
-                assert isinstance(synced.get("version"), int) and "readiness" in synced, synced
+                # Finished document progress is omitted; the save_ready header shows the sync completed.
+                assert isinstance(synced.get("version"), int) and "save_ready" in synced, synced
             finally:
                 client.close()
             assert (g / "manifest.json").read_bytes() == manifest_bytes

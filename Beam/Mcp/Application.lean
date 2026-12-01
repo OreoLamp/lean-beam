@@ -21,7 +21,7 @@ private def readIdentity (installation : Beam.Installation) : IO Beam.Version.Id
 /-- Both installation adapters use exact membership lookup and retain the startup generation. -/
 def serverOptions
     (installation : Beam.Installation)
-    (eviction : Server.EvictionPolicy := {}) : Server.Options := Id.run do
+    (eviction : EvictionPolicy := {}) : Server.Options := Id.run do
   let resolve := fun (context : Beam.Runtime.Admission) (root : System.FilePath) => do
     if ← context.isCancelled then
       return .error <| runtimeSetupError "request was cancelled before runtime lookup"
@@ -47,11 +47,6 @@ def main (args : List String) : IO Unit := do
   if opts.showVersion then
     IO.println (← readIdentity installation).text
     return
-  let eviction : Server.EvictionPolicy := {
-    workspaceIdleTimeoutSec := opts.workspaceIdleTimeoutSec
-    maxWorkspaces := opts.maxWorkspaces
-    maxOpenDocs := opts.maxOpenDocs
-  }
-  Server.runStdio (serverOptions installation eviction) { ordinary := opts.maxUnfinishedRequests }
+  Server.runStdio (serverOptions installation opts.eviction) { ordinary := opts.maxUnfinishedRequests }
 
 end Beam.Mcp.Application

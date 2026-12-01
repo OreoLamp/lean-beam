@@ -105,7 +105,7 @@ expect_sync_result_shape() {
   local label="$3"
   local err_file="${4:-}"
   expect_json_text_eq "$json_payload" "$prefix.path" "SaveSmoke/B.lean" "$label sync path" "$err_file"
-  expect_json_field_present "$json_payload" "$prefix.diagnostics.counts" "$label diagnostic counts" "$err_file"
+  # `diagnostics.counts` is omitted when every count is zero; callers assert the counts they expect.
   expect_json_field_present "$json_payload" "$prefix.readiness" "$label readiness" "$err_file"
 }
 
@@ -127,8 +127,9 @@ echo "[beam-wrapper:diagnostics] starting blocking-error diagnostics"
   assert_json_completed_file_progress "broken sync" "$broken_sync" result.document_progress "$broken_sync_err"
   expect_sync_result_shape "$broken_sync" result "broken sync" "$broken_sync_err"
   expect_no_top_level_readiness_fields "$broken_sync" result "broken sync" "$broken_sync_err"
-  expect_json_text_eq "$broken_sync" result.diagnostics.counts.warning 0 \
-    "broken sync diagnostic counts" "$broken_sync_err"
+  # Zero counts and empty fields are omitted from CLI results.
+  assert_json_field_absent "broken sync diagnostic counts" "$broken_sync" \
+    result.diagnostics.counts.warning "$broken_sync_err"
   expect_json_text_eq "$broken_sync" result.readiness.save_ready false \
     "broken sync readiness" "$broken_sync_err"
   expect_json_int_at_least "$broken_sync" result.readiness.blocking_error_count 1 \
@@ -228,10 +229,10 @@ EOF
     "$guard_sync_err"
   expect_json_text_eq "$guard_sync" result.readiness.save_ready true \
     "IO.eprintln guard_msgs sync readiness" "$guard_sync_err"
-  expect_json_text_eq "$guard_sync" result.readiness.blocking_error_count 0 \
-    "IO.eprintln guard_msgs sync readiness" "$guard_sync_err"
-  expect_json_text_eq "$guard_sync" result.diagnostics.counts.total 0 \
-    "IO.eprintln guard_msgs sync diagnostic counts" "$guard_sync_err"
+  assert_json_field_absent "IO.eprintln guard_msgs sync readiness" "$guard_sync" \
+    result.readiness.blocking_error_count "$guard_sync_err"
+  assert_json_field_absent "IO.eprintln guard_msgs sync diagnostic counts" "$guard_sync" \
+    result.diagnostics.counts "$guard_sync_err"
   if grep -Fq "Docstring on \`#guard_msgs\` does not match generated message" "$guard_sync_err"; then
     echo "expected IO.eprintln guard_msgs sync to accept stderr output as a generated message" >&2
     printf '%s\n' "$guard_sync" >&2
@@ -530,57 +531,12 @@ EOF
   fi
   lake build SaveSmoke/A.lean > /dev/null
 
-  renamed_stale_json="$(beam_wrapper_mktemp_file renamed-stale-json)"
-  renamed_stale_err="$(beam_wrapper_mktemp_file renamed-stale-err)"
-  if "$beam_script" sync SaveSmoke/A.lean >"$renamed_stale_json" 2>"$renamed_stale_err"; then
-    echo "expected renamed importer sync to fail until refresh" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$renamed_stale_json")" read_json_text_field error.code)" != "syncBarrierIncomplete" ]; then
-    echo "expected renamed importer stale failure to expose syncBarrierIncomplete" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$renamed_stale_json")" read_json_text_field error.data.completion_blocking_diagnostics.0.message)" != 'Imports are out of date and should be rebuilt; use the "Restart File" command in your editor.' ]; then
-    echo "expected renamed importer stale failure to carry Lean's stale-dependency diagnostic" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$renamed_stale_json")" read_json_text_field error.data.stale_direct_deps.0.path)" != "SaveSmoke/B.lean" ]; then
-    echo "expected renamed importer stale hint to name the direct dependency path" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$renamed_stale_json")" read_json_text_field error.data.stale_direct_deps.0.needs_save)" != "false" ]; then
-    echo "expected renamed importer stale hint to mark the dependency as already saved" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$renamed_stale_json")" read_json_array_len error.data.save_deps)" != "0" ]; then
-    echo "expected renamed importer stale hint not to recommend saving an already saved dependency" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$renamed_stale_json")" read_json_text_field error.data.recovery_plan.0)" != "lean-beam refresh \"SaveSmoke/A.lean\"" ]; then
-    echo "expected renamed importer stale hint to expose refresh command first" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-  if grep -F -q "Unknown identifier \`new\`" "$renamed_stale_err"; then
-    echo "expected renamed importer stale failure not to report stale unknown-name diagnostics" >&2
-    cat "$renamed_stale_json" >&2
-    cat "$renamed_stale_err" >&2
-    exit 1
-  fi
-
+  # The dependency was already saved by Beam, so sync refreshes the importer once by itself.
+  renamed_auto_err="$(beam_wrapper_mktemp_file renamed-auto-refresh-err)"
+  renamed_auto_sync="$("$beam_script" sync SaveSmoke/A.lean 2>"$renamed_auto_err")"
+  assert_json_field_equals "renamed importer auto-refresh" "$renamed_auto_sync" ok true
+  assert_json_field_equals "renamed importer auto-refresh" "$renamed_auto_sync" result.refreshed true
+  assert_json_field_equals "renamed importer auto-refresh" "$renamed_auto_sync" result.readiness.save_ready true
   renamed_refreshed_a="$("$beam_script" refresh SaveSmoke/A.lean)"
   if [ "$(BEAM_JSON_PAYLOAD="$renamed_refreshed_a" read_json_text_field ok)" != "true" ]; then
     echo "expected refresh to recover the renamed stale importer" >&2
@@ -675,38 +631,13 @@ echo "[beam-wrapper:diagnostics] starting stale-import recovery"
     exit 1
   fi
 
-  stale_after_save_json="$(beam_wrapper_mktemp_file stale-after-save-json)"
-  stale_after_save_err="$(beam_wrapper_mktemp_file stale-after-save-err)"
-  if "$beam_script" sync SaveSmoke/A.lean >"$stale_after_save_json" 2>"$stale_after_save_err"; then
-    echo "expected sync on the stale importer to keep failing until refresh" >&2
-    cat "$stale_after_save_json" >&2
-    cat "$stale_after_save_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$stale_after_save_json")" read_json_text_field error.data.stale_direct_deps.0.path)" != "SaveSmoke/B.lean" ]; then
-    echo "expected stale-import hint to name the direct dependency path" >&2
-    cat "$stale_after_save_json" >&2
-    cat "$stale_after_save_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$stale_after_save_json")" read_json_text_field error.data.stale_direct_deps.0.needs_save)" != "false" ]; then
-    echo "expected stale-import hint to mark the saved dependency as not needing save" >&2
-    cat "$stale_after_save_json" >&2
-    cat "$stale_after_save_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$stale_after_save_json")" read_json_array_len error.data.save_deps)" != "0" ]; then
-    echo "expected stale-import hint to avoid recommending save for an already saved dependency" >&2
-    cat "$stale_after_save_json" >&2
-    cat "$stale_after_save_err" >&2
-    exit 1
-  fi
-  if [ "$(BEAM_JSON_PAYLOAD="$(cat "$stale_after_save_json")" read_json_text_field error.data.recovery_plan.0)" != "lean-beam refresh \"SaveSmoke/A.lean\"" ]; then
-    echo "expected stale-import hint to expose refresh command after saving the dependency" >&2
-    cat "$stale_after_save_json" >&2
-    cat "$stale_after_save_err" >&2
-    exit 1
-  fi
+  # B is saved, so syncing the stale importer refreshes it once and reports that it did.
+  auto_refreshed_a="$("$beam_script" sync SaveSmoke/A.lean)"
+  assert_json_field_equals "stale importer auto-refresh" "$auto_refreshed_a" ok true
+  assert_json_field_equals "stale importer auto-refresh" "$auto_refreshed_a" result.refreshed true
+  assert_json_field_equals "stale importer auto-refresh" "$auto_refreshed_a" result.readiness.save_ready true
+  assert_json_completed_file_progress "stale importer auto-refresh" "$auto_refreshed_a" result.document_progress
+
 
   refreshed_a="$("$beam_script" refresh SaveSmoke/A.lean)"
   if [ "$(BEAM_JSON_PAYLOAD="$refreshed_a" read_json_text_field ok)" != "true" ]; then

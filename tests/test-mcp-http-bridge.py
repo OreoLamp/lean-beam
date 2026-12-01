@@ -364,7 +364,7 @@ def main():
                             "name": "lean_run_at",
                             "arguments": {
                                 "path": "PositionEmptyLine.lean",
-                                "line": 1,
+                                "line": 2,
                                 "character": 0,
                                 "workspace": workspace,
                             },
@@ -405,7 +405,7 @@ def main():
                         "arguments": {
                             "path": "PositionEmptyLine.lean",
                             "version": version,
-                            "line": 1,
+                            "line": 2,
                             "character": 0,
                             "text": "def mcpHttpProbe : Nat := 1",
                             "workspace": workspace,

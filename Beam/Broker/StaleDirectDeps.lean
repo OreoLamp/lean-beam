@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Lean
 import Beam.Broker.DocumentState
+import Beam.JsonFields
 
 open Lean
 
@@ -27,13 +28,23 @@ inductive RecoveryStep where
 
 namespace RecoveryStep
 
-def toCliString : RecoveryStep → String
-  | .save path => s!"lean-beam save \"{path}\""
-  | .refresh path => s!"lean-beam refresh \"{path}\""
+/-- Quote one shell argument. Paths of ordinary characters keep the familiar double-quoted form;
+anything else is single-quoted with embedded quotes escaped, so no character is interpreted. -/
+private def shellArgument (text : String) : String :=
+  let ordinary := !text.isEmpty && text.toList.all fun (c : Char) =>
+    c.isAlphanum || "/._-+@%:,=".toList.contains c
+  if ordinary then s!"\"{text}\"" else "'" ++ text.replace "'" "'\\''" ++ "'"
 
+/-- The step as a POSIX shell command for CLI users. -/
+def toCliString : RecoveryStep → String
+  | .save path => s!"lean-beam save {shellArgument path}"
+  | .refresh path => s!"lean-beam refresh {shellArgument path}"
+
+/-- The step as an MCP tool call with its exact JSON arguments (the caller adds `workspace`). -/
 def toMcpString : RecoveryStep → String
-  | .save path => s!"lean_save {path}"
-  | .refresh path => s!"lean_sync {path} (refresh: true)"
+  | .save path => s!"lean_save {(Json.mkObj [("path", toJson path)]).compress}"
+  | .refresh path =>
+      s!"lean_sync {(Json.mkObj [("path", toJson path), ("refresh", toJson true)]).compress}"
 
 end RecoveryStep
 
@@ -44,6 +55,7 @@ instance : ToJson RecoveryStep where
 
 instance : FromJson RecoveryStep where
   fromJson? j := do
+    Beam.requireOnlyJsonFields "recovery step" #["action", "path"] j
     let action ← j.getObjValAs? String "action"
     let path ← j.getObjValAs? String "path"
     match action with
@@ -80,6 +92,17 @@ def staleSyncErrorData
     ("recoveryPlan", Json.arr <| recoveryPlan.map toJson)
   ]
 
+/--
+Stale direct dependencies of a target whose last successful barrier was at `targetLastSyncEventSeq`.
+
+A dependency is stale only when its observed source change or saved checkpoint is newer than that
+boundary. A successful barrier establishes that the worker's loaded imports were current, and a
+worker opened later loads its imports through `lake setup-file`, which rebuilds out-of-date
+dependencies from disk; opening records the open event as the boundary. An unsaved dependency edit
+older than the boundary is therefore not stale for this target. `needsSave` is set when the
+dependency's current source differs from its latest saved (or initially synced) content and changed
+after its latest save.
+-/
 def collectStaleDirectDepHints
     (imports : Array String)
     (targetLastSyncEventSeq : Nat)
@@ -95,8 +118,7 @@ def collectStaleDirectDepHints
         let needsSave :=
           !contentMatchesSaved &&
           moduleHistory.lastSaveEventSeq < moduleHistory.lastTextChangeEventSeq
-        if needsSave ||
-            moduleHistory.lastTextChangeEventSeq > targetLastSyncEventSeq ||
+        if moduleHistory.lastTextChangeEventSeq > targetLastSyncEventSeq ||
             moduleHistory.lastSaveEventSeq > targetLastSyncEventSeq then
           hints.push {
             module := moduleName

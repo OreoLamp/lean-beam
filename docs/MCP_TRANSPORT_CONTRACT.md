@@ -37,7 +37,12 @@ previously admitted calls across workspaces; later workspace-bound calls wait fo
 execution and cleanup. A client-cancelled call stops fencing the drop before it settles, since a
 producer that ignores cancellation may only stop when the drop shuts its backend down; it retains
 its execution admission until it settles. Process utilities (`beam_version`) never
-wait for the fence. Pending responses do not hold either fence. There is no additional response-order guarantee
+wait for the fence.
+
+[Automatic eviction](MCP.md#automatic-eviction) does not use this fence. It never claims a
+workspace with an unfinished call, and a call that arrives while its workspace is being evicted
+waits for that eviction and then recreates the workspace. An explicit drop that races an automatic
+eviction finds the workspace already removed and reports `dropped: false`. Pending responses do not hold either fence. There is no additional response-order guarantee
 for workspace control operations.
 
 Execution admission is charged to one typed pool at registration and released from it exactly

@@ -6,7 +6,8 @@
 {"traces": [],
  "success": false,
  "proofState": {"goals": []},
- "messages": [{"text": "No goals to be solved", "severity": "error"}]}
+ "messages": [{"text": "No goals to be solved", "severity": "error"}],
+ "basis": "tactic"}
 {"textDocument":
  {"version": 1,
   "uri": "file:///tests/interactive/proofClosedTermBoundary.lean"},

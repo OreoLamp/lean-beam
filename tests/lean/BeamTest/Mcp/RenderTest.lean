@@ -129,7 +129,7 @@ private def checkSyncAndProgress : IO Unit := do
   let declCompactSync : Beam.Broker.SyncFileResult := {
     path := "Main.lean"
     version := 5
-    compact := true
+    refreshed := true
     diagnostics := {
       counts := { error := 1, warning := 1 }
       items? := some #[{ warningDiag with declaration? := some "myHelper" }]
@@ -143,9 +143,12 @@ private def checkSyncAndProgress : IO Unit := do
   }
   let declCompactProj ← expectProjected "compact sync with declarations" (.broker .syncFile)
     (Beam.Broker.Response.success (toJson declCompactSync))
-  requireEq "compact sync renders declaration names and headline-only messages"
-    (Beam.Mcp.renderProjectedResponse declCompactProj)
-    "v5\nsave_ready: false\nreason: documentErrors\ncounts: 1 error, 1 warning\n\n[blocking]\n13:4-13:18 in `myTheorem`: error (save_blocking)\n  unknown identifier 'foo' (2 more lines)\n\n[diagnostics]\n5:0-5:5 in `myHelper`: warning\n  unused variable `x`"
+  requireEq "compact refreshed sync renders declaration names and headline-only messages"
+    (Beam.Mcp.renderProjectedResponse declCompactProj { compactDiagnostics := true })
+    "v5\nrefreshed: true\nsave_ready: false\nreason: documentErrors\ncounts: 1 error, 1 warning\n\n[blocking]\n13:4-13:18 in `myTheorem`: error (save_blocking)\n  unknown identifier 'foo' (1 more line)\n\n[diagnostics]\n5:0-5:5 in `myHelper`: warning\n  unused variable `x`"
+  -- Compaction is a presentation choice of the caller, not part of the broker result.
+  require "the same result renders full messages without the compact presentation"
+    ((Beam.Mcp.renderProjectedResponse declCompactProj).contains "  expected Nat")
 
 private def checkSaveReceipt : IO Unit := do
   let sync : Beam.Broker.SyncFileResult := {
@@ -434,7 +437,7 @@ private def checkErrors : IO Unit := do
   let staleErr := Beam.Output.OutputError.fromOperationFailure (.broker .syncFile) staleFailure
   requireEq "syncBarrierIncomplete renders stale_direct_deps and completion_blocking_diagnostics"
     (Beam.Mcp.renderToolError staleErr root)
-    "error: syncBarrierIncomplete\nmessage: sync barrier incomplete\ntarget_path: App/Main.lean\n\n[stale_direct_deps]\nmodule\tpath\tneeds_save\nApp.Dep\tApp/Dep.lean\ttrue\n\n[save_deps]\nApp/Dep.lean\n\n[completion_blocking_diagnostics]\n1:0-1:12: error (completion_blocking)\n  unknown module prefix `Dep`\n\n[recovery_plan]\nlean_save App/Dep.lean\nlean_sync App/Main.lean (refresh: true)"
+    "error: syncBarrierIncomplete\nmessage: sync barrier incomplete\ntarget_path: App/Main.lean\n\n[stale_direct_deps]\nmodule\tpath\tneeds_save\nApp.Dep\tApp/Dep.lean\ttrue\n\n[save_deps]\nApp/Dep.lean\n\n[completion_blocking_diagnostics]\n1:0-1:12: error (completion_blocking)\n  unknown module prefix `Dep`\n\n[recovery_plan]\nlean_save {\"path\":\"App/Dep.lean\"}\nlean_sync {\"path\":\"App/Main.lean\",\"refresh\":true}"
 
   -- 2b. Noisy lake setup-file / LEAN_PATH output in staleSync is condensed cleanly
   let noisyDiag : Beam.Broker.SyncBlockingDiagnostic := {
@@ -479,7 +482,7 @@ private def checkErrors : IO Unit := do
   let importsErr := Beam.Output.OutputError.fromOperationFailure (.broker .saveOlean) importsFailure
   requireEq "saveImportsChanged renders nested [sync]"
     (Beam.Mcp.renderToolError importsErr root)
-    "error: saveImportsChanged\nmessage: imports changed\npath: App/Main.lean\n\n[changed_imports]\nApp.Dep\n\n[recovery_plan]\nlean_sync App/Main.lean (refresh: true)\n\n[sync]\nv3\nsave_ready: true"
+    "error: saveImportsChanged\nmessage: imports changed\npath: App/Main.lean\n\n[changed_imports]\nApp.Dep\n\n[recovery_plan]\nlean_sync {\"path\":\"App/Main.lean\",\"refresh\":true}\n\n[sync]\nv3\nsave_ready: true"
 
   -- 4. savedDocumentChanged renders compact nested [saved]
   let saved : Beam.Broker.SaveOleanResult := {

@@ -701,6 +701,18 @@ private def checkReadinessBoundary : IO Unit := do
       .save "SaveSmoke/B.lean",
       .save "SaveSmoke/D.lean",
       .refresh "SaveSmoke/A.lean"])
+  require "CLI recovery steps keep ordinary paths double-quoted"
+    ((RecoveryStep.save "SaveSmoke/B.lean").toCliString == "lean-beam save \"SaveSmoke/B.lean\"")
+  require "CLI recovery steps single-quote shell-sensitive paths"
+    ((RecoveryStep.refresh "My Dir/$x'y.lean").toCliString ==
+      "lean-beam refresh 'My Dir/$x'\\''y.lean'")
+  require "MCP recovery steps name the tool with exact JSON arguments"
+    ((RecoveryStep.refresh "My Dir/A.lean").toMcpString ==
+      "lean_sync {\"path\":\"My Dir/A.lean\",\"refresh\":true}")
+  match fromJson? (α := RecoveryStep) (Json.mkObj [
+      ("action", toJson "save"), ("path", toJson "A.lean"), ("extra", toJson true)]) with
+  | .ok _ => throw <| IO.userError "recovery step decoding must reject undeclared fields"
+  | .error _ => pure ()
 
   for (label, extraHints) in #[("no hints", #[]), ("saved dependency", #[{
       module := "SaveSmoke.C"

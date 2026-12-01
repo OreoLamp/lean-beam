@@ -36,14 +36,19 @@ GOOD_FILES = {
 }
 
 
-def assert_recovery_error(error, *, dependency="W/A.lean", target="W/B.lean"):
+def assert_recovery_error(error, *, surface="cli", dependency="W/A.lean", target="W/B.lean"):
     assert error["code"] == "syncBarrierIncomplete", error
     data = error["data"]
     assert data["save_deps"] == [dependency], data
-    assert data["recovery_plan"] == [
-        f'lean-beam save "{dependency}"',
-        f'lean-beam refresh "{target}"',
-    ], data
+    expected_plan = (
+        [
+            f'lean_save {json.dumps({"path": dependency}, separators=(",", ":"))}',
+            f'lean_sync {json.dumps({"path": target, "refresh": True}, separators=(",", ":"))}',
+        ]
+        if surface == "mcp"
+        else [f'lean-beam save "{dependency}"', f'lean-beam refresh "{target}"']
+    )
+    assert data["recovery_plan"] == expected_plan, data
     assert all("lake build" not in step for step in data["recovery_plan"]), data
     message = error["message"]
     assert "stop if a step fails" in message, message
@@ -53,14 +58,24 @@ def assert_recovery_error(error, *, dependency="W/A.lean", target="W/B.lean"):
     return data
 
 
-def execute_beam_plan(steps, call):
+def execute_beam_plan(steps, call, *, surface="cli"):
     """Interpret only the two supported public Beam commands; never pass a shell string."""
     results = []
     for step in steps:
-        words = shlex.split(step)
-        assert len(words) == 3 and words[0] == "lean-beam", step
-        operation, path = words[1:]
-        assert operation in {"save", "refresh"}, step
+        if surface == "mcp":
+            tool, payload = step.split(" ", 1)
+            args = json.loads(payload)
+            if tool == "lean_save":
+                operation, path = "save", args["path"]
+            elif tool == "lean_sync" and args.get("refresh") is True:
+                operation, path = "refresh", args["path"]
+            else:
+                raise AssertionError(f"unexpected MCP recovery step: {step!r}")
+        else:
+            words = shlex.split(step)
+            assert len(words) == 3 and words[0] == "lean-beam", step
+            operation, path = words[1:]
+            assert operation in {"save", "refresh"}, step
         response = call(operation, path)
         results.append(response)
         if not response.get("ok", True):
@@ -93,9 +108,17 @@ def mcp_client(case, installation, label):
 
 def mcp_call(client, case, operation, path):
     from lib import mcp_text
+    args = {"workspace": mcp_test.workspace_descriptor(case.root), "path": path}
+    if operation == "update":
+        tool_name = "lean_sync"
+    elif operation == "refresh":
+        tool_name = "lean_sync"
+        args["refresh"] = True
+    else:
+        tool_name = "lean_" + operation
     raw = client.modern_request("tools/call", {
-        "name": "lean_" + operation,
-        "arguments": {"workspace": mcp_test.workspace_descriptor(case.root), "path": path},
+        "name": tool_name,
+        "arguments": args,
     })["result"]
     text = mcp_text.extract_tool_text(raw, f"mcp {operation}")
     headers = mcp_text.parse_headers(text)
@@ -108,9 +131,16 @@ def mcp_call(client, case, operation, path):
             if marker in text:
                 block = text.split(marker, 1)[1].split("\n\n", 1)[0]
                 data[list_key] = [line for line in block.splitlines() if line]
+        if "[sync]\n" in text:
+            sync_block = text.split("[sync]\n", 1)[1].split("\n\n", 1)[0]
+            sync_headers = mcp_text.parse_headers(sync_block)
+            data["sync"] = {"readiness": {"save_ready": sync_headers.get("save_ready")}}
         err = {"code": headers.get("error"), "message": headers.get("message", ""), "data": data}
         return {"ok": False, "error": err}
-    return {"ok": True, "result": headers}
+    result = dict(headers)
+    if "save_ready" in headers:
+        result["readiness"] = {"save_ready": headers["save_ready"]}
+    return {"ok": True, "result": result}
 
 
 def prime(case):
@@ -189,8 +219,8 @@ def check_recovery(case, installation, surface, scenario):
     source = 'def a : Nat := "bad"\n' if scenario == "upstream_error" else "def a : Nat := 2\n"
     with session(case, installation, surface) as call:
         error = establish_changed_dependency(case, call, source)
-        data = assert_recovery_error(error)
-        completed = execute_beam_plan(data["recovery_plan"], call)
+        data = assert_recovery_error(error, surface=surface)
+        completed = execute_beam_plan(data["recovery_plan"], call, surface=surface)
         if scenario == "regular":
             assert len(completed) == 2 and all(x["ok"] for x in completed), completed
             assert completed[-1]["result"]["readiness"]["save_ready"] is True, completed[-1]

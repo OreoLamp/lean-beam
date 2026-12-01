@@ -76,7 +76,7 @@ def check_deferred_save(root, scoped):
             # Building while this session is live would leave its sync history stale (#256), so
             # every message offering a Lake build orders it after session cleanup.
             assert_build_after_cleanup(sync["readiness"])
-            assert sync["diagnostics"]["counts"]["error"] == 0, sync
+            assert sync.get("diagnostics", {}).get("counts", {}).get("error", 0) == 0, sync
             for command in ["save", "close-save"]:
                 rejected = beam(root, command, "SaveSmoke/ModuleB.lean", check=False)
                 assert rejected.returncode != 0, rejected.stdout

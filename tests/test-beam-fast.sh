@@ -431,9 +431,9 @@ todo = request({
         "arguments": {
             "path": "TodoSmoke.lean",
             "version": version,
-            "start_line": 13,
+            "start_line": 14,
             "start_character": 0,
-            "end_line": 14,
+            "end_line": 15,
             "end_character": 0,
             "kinds": ["sorry"],
             "workspace": workspace,

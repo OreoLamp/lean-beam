@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from lib.process_watchdog import process_is_running
-from lib.pipe_lines import PipeLineReader
+from beam_test.pipe_lines import PipeLineReader
 from lib.mcp_text import extract_tool_text, parse_headers
 
 from mcp_test_util import (

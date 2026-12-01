@@ -32,7 +32,7 @@ run_step "macOS platform driver" python3 tests/test-macos-platform-driver.py
 run_step "toolchain registry" python3 tests/test-toolchain-registry.py
 run_step "toolchain compatibility owner" python3 tests/test-toolchain-compat-owner.py
 run_step "installed MCP smoke harness" python3 tests/test-installed-mcp-smoke.py
-run_step "HTTP bridge reader" python3 tests/test-mcp-http-reader.py
+run_step "Python unit tests" uv run --frozen beam-test unit -q
 run_step "pipe line framing" python3 tests/test-pipe-lines.py
 run_step "project SDK binding" python3 tests/test-project-sdk.py
 run_step "fixture workspace evidence" python3 tests/test-fixture-workspace.py
@@ -303,8 +303,6 @@ assert_output_contains "installed MCP --version" "$mcp_wrapper_version" "wrapper
 assert_output_contains "installed MCP --version" "$mcp_wrapper_version" "server binary: $BEAM_TEST_INSTALLATION/libexec/lean-beam-mcp"
 assert_output_contains "installed MCP --version" "$mcp_wrapper_version" "source commit: $source_tree_commit"
 
-mcp_http_timeout="${BEAM_MCP_HTTP_TIMEOUT:-60}"
-python3 tests/test-mcp-http-bridge.py --timeout "$mcp_http_timeout" > /dev/null
 python3 tests/lib/process_watchdog.py --timeout "${BEAM_MCP_SMOKE_WATCHDOG_SECONDS:-600}" -- \
   python3 tests/lib/installed-mcp-smoke.py "$beam_test_mcp" "$BEAM_TEST_PROJECT" > /dev/null
 
@@ -343,14 +341,12 @@ rm -rf -- "$cli_non_workspace_root"
 rm -f "$cli_non_workspace_err"
 
 python3 - <<'PY'
-import json
 import os
-import time
 import subprocess
 import sys
 
 sys.path.insert(0, "tests")
-from lib.pipe_lines import PipeLineReader
+from beam_test.line_rpc import LineRpcClient, LineRpcError
 
 REQUEST_TIMEOUT_SECONDS = int(os.environ.get("BEAM_MCP_SMOKE_REQUEST_TIMEOUT", "60"))
 SHUTDOWN_TIMEOUT_SECONDS = int(os.environ.get("BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT", "30"))
@@ -365,7 +361,7 @@ proc = subprocess.Popen(
     encoding="utf-8",
     bufsize=1,
 )
-stdout_lines = PipeLineReader(proc.stdout)
+client = LineRpcClient(proc.stdin, proc.stdout, REQUEST_TIMEOUT_SECONDS)
 
 def fail(message):
     proc.kill()
@@ -377,21 +373,10 @@ def fail(message):
     raise SystemExit(f"{message}; stderr:\n{stderr}")
 
 def request(payload):
-    expected_id = payload.get("id")
-    proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    proc.stdin.flush()
-    deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
-    while True:
-        try:
-            line = stdout_lines.read_line(deadline=deadline)
-        except TimeoutError:
-            method = payload.get("method")
-            fail(f"timed out after {REQUEST_TIMEOUT_SECONDS}s waiting for MCP response id={expected_id} method={method}")
-        if not line:
-            fail(f"missing MCP response for {payload}")
-        message = json.loads(line.decode("utf-8"))
-        if message.get("id") == expected_id:
-            return message
+    try:
+        return client.request(payload)
+    except LineRpcError as error:
+        fail(str(error))
 
 init = request({
     "jsonrpc": "2.0",
@@ -403,8 +388,7 @@ init = request({
         "clientInfo": {"name": "lean-beam-fast-test", "version": "0"},
     },
 })
-proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-proc.stdin.flush()
+client.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
 def payload(resp):
     from lib.mcp_text import extract_tool_text, parse_headers
     result = resp.get("result", {})

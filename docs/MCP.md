@@ -790,8 +790,8 @@ Global `logging/setLevel` belongs only to the legacy `2025-11-25` path. Modern `
 requests carry their log level independently in
 `_meta["io.modelcontextprotocol/logLevel"]`; it is not retained for later calls.
 
-## Testing And Conformance
+## Testing
 
-MCP unit, stdio, SDK, and conformance test suites are listed in [TESTING.md](TESTING.md). Details
-on the test-only Streamable HTTP conformance adapter and alpha suite scope live in
-[internals/MCP_INTERNALS.md](internals/MCP_INTERNALS.md#protocol-revision-changes-and-conformance-adapter).
+MCP unit, stdio, and installed smoke test suites are listed in [TESTING.md](TESTING.md). Protocol
+revision rules live in
+[internals/MCP_INTERNALS.md](internals/MCP_INTERNALS.md#protocol-revision-changes).

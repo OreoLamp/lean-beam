@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from lib.pipe_lines import PipeLineReader
+from beam_test.pipe_lines import PipeLineReader
 
 
 class PipeLinesTest(unittest.TestCase):
@@ -26,10 +26,10 @@ class PipeLinesTest(unittest.TestCase):
     def test_continuous_and_deadline_reads_share_buffer(self):
         with self.pipe() as (reader, writer):
             os.write(writer, b'first\nsecond\nthird\n')
-            with mock.patch('lib.pipe_lines.select.select', return_value=([reader.stream], [], [])):
+            with mock.patch('beam_test.pipe_lines.select.select', return_value=([reader.stream], [], [])):
                 self.assertEqual(reader.read_line(deadline=time.monotonic()+5), b'first\n')
             # A new consumer must inherit read-ahead, rather than wait for new pipe bytes.
-            with mock.patch('lib.pipe_lines.os.read', side_effect=AssertionError('unexpected OS read')):
+            with mock.patch('beam_test.pipe_lines.os.read', side_effect=AssertionError('unexpected OS read')):
                 self.assertEqual(reader.read_line(), b'second\n')
                 self.assertEqual(reader.read_line(deadline=time.monotonic()+5), b'third\n')
 
@@ -45,12 +45,12 @@ class PipeLinesTest(unittest.TestCase):
     def test_split_utf8_is_only_decoded_after_framing(self):
         with self.pipe() as (reader, _):
             chunks = ['λ'.encode()[:1], 'λ'.encode()[1:]+b'\n']
-            with mock.patch('lib.pipe_lines.os.read', side_effect=chunks):
+            with mock.patch('beam_test.pipe_lines.os.read', side_effect=chunks):
                 self.assertEqual(reader.read_line().decode('utf-8'), 'λ\n')
 
     def test_eof_returns_unterminated_tail_once(self):
         with self.pipe() as (reader, _):
-            with mock.patch('lib.pipe_lines.os.read', side_effect=[b'first\ntail', b'']):
+            with mock.patch('beam_test.pipe_lines.os.read', side_effect=[b'first\ntail', b'']):
                 self.assertEqual(reader.read_line(), b'first\n')
                 self.assertEqual(reader.read_line(), b'tail')
                 self.assertEqual(reader.read_line(), b'')

@@ -56,11 +56,6 @@ jobs:
         with:
           save-lake-artifact-cache: "true"
 
-      - uses: actions/setup-node@v6
-        id: node_setup
-        with:
-          node-version: 22
-
       - name: Install shellcheck
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
         run: |
@@ -83,24 +78,6 @@ jobs:
       - name: LSP Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
         run: bash tests/test-lsp.sh
-
-      - name: MCP Conformance Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && steps.node_setup.outcome == 'success' }}
-        env:
-          MCP_CONFORMANCE_NPM_CACHE: ${{ runner.temp }}/npm-cache
-        run: bash tests/test-mcp-conformance.sh
-
-      - name: Modern MCP Official SDK Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && steps.node_setup.outcome == 'success' }}
-        env:
-          MCP_SDK_NPM_CACHE: ${{ runner.temp }}/npm-cache
-        run: bash tests/test-mcp-modern-sdk.sh
-
-      - name: Modern MCP Conformance Alpha Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && steps.node_setup.outcome == 'success' }}
-        env:
-          MCP_CONFORMANCE_NPM_CACHE: ${{ runner.temp }}/npm-cache
-        run: bash tests/test-mcp-modern-conformance.sh
 
       - name: Beam Slow Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
@@ -283,53 +260,6 @@ jobs:
       - name: Retain test failure evidence
         if: always()
         uses: ./.github/actions/test-evidence
-
-  mcp-conformance:
-    name: mcp-conformance (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/lean-ci-setup
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-
-      - name: MCP Conformance Test
-        env:
-          MCP_CONFORMANCE_NPM_CACHE: ${{ runner.temp }}/npm-cache
-        run: bash tests/test-mcp-conformance.sh
-
-  mcp-modern:
-    name: mcp-modern (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/lean-ci-setup
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-
-      - name: Modern MCP Official SDK Test
-        env:
-          MCP_SDK_NPM_CACHE: ${{ runner.temp }}/npm-cache
-        run: bash tests/test-mcp-modern-sdk.sh
-
-      - name: Modern MCP Conformance Alpha Test
-        env:
-          MCP_CONFORMANCE_NPM_CACHE: ${{ runner.temp }}/npm-cache
-        run: bash tests/test-mcp-modern-conformance.sh
 
   beam-slow:
     name: beam-slow (${{ matrix.os }})

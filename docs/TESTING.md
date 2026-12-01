@@ -157,7 +157,8 @@ after tactic evaluation is covered by the same failure and restoration boundary.
 Default Beam entrypoints:
 
 - [tests/test-beam-fast.sh](../tests/test-beam-fast.sh): fast broker stream, barrier, request-contract,
-  MCP projection, HTTP bridge, installed stdio smoke, and toolchain registry/matrix coverage
+  MCP projection, Python unit tests (`uv run beam-test unit`), installed stdio smoke, and
+  toolchain registry/matrix coverage
 - [tests/test-beam-slow.sh](../tests/test-beam-slow.sh): wrapper, MCP stdio stress and
   multi-toolchain workspace coverage, sandbox-wrapper, and save-replay coverage
 - [tests/test-beam-install.sh](../tests/test-beam-install.sh): installer and installed-runtime layout
@@ -186,12 +187,6 @@ Additional Beam lanes:
   `--lean-prefix <SDK>` to check the same trace against several SDKs without rebuilding them.
 - [tests/test-native-toolchain.py](../tests/test-native-toolchain.py) `<SDK-prefix>`: native
   build/install, relocation, installed-runtime, and save/replay qualification for any supplied SDK
-- [tests/test-mcp-conformance.sh](../tests/test-mcp-conformance.sh): external MCP `2025-11-25`
-  conformance scenarios over the local Streamable HTTP bridge
-- [tests/test-mcp-modern-sdk.sh](../tests/test-mcp-modern-sdk.sh): released official TypeScript
-  client interoperability with the real `2026-07-28` stdio server
-- [tests/test-mcp-modern-conformance.sh](../tests/test-mcp-modern-conformance.sh): applicable
-  `2026-07-28` scenarios from the pinned alpha conformance runner over the test-only HTTP bridge
 
 Current Beam coverage includes:
 
@@ -253,8 +248,7 @@ Current Beam coverage includes:
   The cache stays inside the fixture's temporary root. Compiler qualification, installed hashes,
   immutable generation reuse, and failure publication checks remain active; retained artifacts
   are rehashed after the warm and failure cases and must have independent inodes.
-- MCP protocol-family selection, projection, modern and legacy stdio, HTTP bridge, installed smoke, released
-  official-client interoperability, and external legacy/modern conformance coverage
+- MCP protocol-family selection, projection, modern and legacy stdio, and installed smoke coverage
 
 Run the Beam surface when the change touches broker protocol or transport, request/progress/diagnostics streams, daemon session or restart logic, wrapper CLI behavior, installation lookup or construction, install layout, `doctor`, save replay, save barriers, and MCP.
 
@@ -448,8 +442,9 @@ a failed run.
 
 ## Test fixture infrastructure
 
-[PipeLineReader](../tests/lib/pipe_lines.py) keeps one byte buffer for a subprocess stdout stream.
-Fast's embedded client, the HTTP bridge, and the main MCP test client use it. The main client's
+[PipeLineReader](../tests/beam_test/pipe_lines.py) keeps one byte buffer for a subprocess stdout stream.
+Fast's embedded client ([LineRpcClient](../tests/beam_test/line_rpc.py), unit-tested in
+[test_line_rpc.py](../tests/py/test_line_rpc.py)) and the main MCP test client use it. The main client's
 paused manual reads and continuous reader share that buffer. Only one consumer may read at a time;
 starting the background reader transfers consumption without losing read-ahead. A dedicated reader can block on all supported platforms. Deadline reads use POSIX pipe
 readiness. Framing tests cover combined messages, partial UTF-8, deadlines, and unterminated EOF.
@@ -529,9 +524,9 @@ cache directory separately from the elan toolchain cache. It does not override `
 compatibility tests that select another toolchain continue using Lake's toolchain-isolated default
 instead of replaying incompatible native artifacts.
 
-CI uses Node 24-compatible first-party GitHub Actions majors for checkout, setup-node, and cache.
-The MCP SDK and conformance jobs' `node-version` is the JavaScript test runtime and may stay pinned
-separately from the action runtime.
+CI uses Node 24-compatible first-party GitHub Actions majors for checkout and cache. The shared
+Lean setup action installs `uv`; `uv run` then provides the Python version from `.python-version`
+and the locked test dependencies.
 
 ## Native Toolchain Qualification
 
@@ -857,7 +852,6 @@ cases. Full matrix mode remains exhaustive for PRs too.
 | --- | --- | --- |
 | Native processes and filesystems | Native qualification owns portable filesystem/privacy, backend, transport, transaction/publication, prune-lock, manifest, staging, and lookup checks. [test-macos-platform.sh](../tests/test-macos-platform.sh) adds standalone CLI session lifecycle, installed entrypoints, and complete prune guards | Complete fast suite and native qualification |
 | Lean plugin | Complete LSP suite | Complete LSP suite |
-| MCP clients | Existing conformance, official SDK, and modern alpha checks | Same checks |
 | Wrapper and stdio lifecycle | All slow-suite scenarios, with one stdio iteration and one restart cycle | All slow-suite scenarios, with four stdio iterations and three restart cycles |
 | Installation | The slow suite's real pinned/saved-project toolchain construction and loading, focused shell publication checks, native staging and prune guards | Complete installer suite, including all validated SDKs, agent/configuration cases, independent cold rebuilds, and construction/qualification failures |
 | Native distribution and save | Complete pinned native installation/relocation qualification, including save/replay and installed CLI/MCP; slow save/checkpoint cases also run | Same qualification plus full fast and installer coverage |
@@ -878,7 +872,7 @@ retains their overlapping checks.
 
 Each layout runs shell lint once per operating system, separately from the slow suite. The slow
 suite owns the MCP stdio harness, defaulting to four iterations and three restart cycles; the fast
-suite retains protocol, projection, HTTP bridge, and installed stdio smoke coverage. `test-lsp.sh` builds its own prerequisites, so the
+suite retains protocol, projection, and installed stdio smoke coverage. `test-lsp.sh` builds its own prerequisites, so the
 workflow does not run a separate build before it. The local aggregate and default defensive
 validation commands also run shell lint once before their product suites.
 `BEAM_MCP_STDIO_ITERATIONS` and `BEAM_MCP_STDIO_RESTART_CYCLES` select repetitions; the workflow
@@ -944,9 +938,6 @@ The current GitHub Actions workflow maps to the testing surfaces like this:
   The framing, refill and TCP cancellation tests run with
   `lake build beam-transport-test` followed by `.lake/build/bin/beam-transport-test`
   (`.exe` on Windows); both Fast and native qualification execute them under a 30-second watchdog.
-- `mcp-conformance`: [tests/test-mcp-conformance.sh](../tests/test-mcp-conformance.sh)
-- `mcp-modern`: [tests/test-mcp-modern-sdk.sh](../tests/test-mcp-modern-sdk.sh) followed by
-  [tests/test-mcp-modern-conformance.sh](../tests/test-mcp-modern-conformance.sh)
 - `beam-slow`: [tests/test-beam-slow.sh](../tests/test-beam-slow.sh)
 - `beam-install`: [tests/test-beam-install.sh](../tests/test-beam-install.sh)
 - `beam-toolchain-compat`: [tests/test-beam-toolchain-compat.sh](../tests/test-beam-toolchain-compat.sh)

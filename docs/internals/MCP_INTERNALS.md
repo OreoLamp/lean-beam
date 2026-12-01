@@ -127,12 +127,9 @@ cancellation, and execution cleanup never wait for physical output.
 Each TCP connection has one receive owner (`Beam.Broker.Transport.Connection`, using 4096-byte
 lookahead). After a timeout, interruption, or framing error, discard the connection.
 
-## Protocol Revision Changes And Conformance Adapter
+## Protocol Revision Changes
 
 `Beam.Mcp.protocolVersion` is the preferred modern MCP revision, `Beam.Mcp.perRequestProtocolVersions`
 is advertised by discovery and unsupported-version errors, and `Beam.Mcp.legacyProtocolVersion` is the
 initialization-based compatibility revision. Do not add an initialization-only revision to the
 per-request list.
-
-The Streamable HTTP bridge under [tests/mcp_http_bridge.py](../../tests/mcp_http_bridge.py) is a thin
-test/conformance adapter over the stdio executable, not a separate product transport.

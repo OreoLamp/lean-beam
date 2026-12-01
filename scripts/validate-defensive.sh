@@ -382,6 +382,8 @@ log "overlaying current working tree state"
   --exclude='.native-test/' \
   --exclude='.beam/' \
   --exclude='.codex-worktrees/' \
+  --exclude='.venv/' \
+  --exclude='.pytest_cache/' \
   "$repo_root"/ "$clone_root"/
 
 if [ "$print_root" -eq 1 ]; then

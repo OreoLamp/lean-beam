@@ -21,6 +21,12 @@ runs:
         sudo apt-get update
         sudo apt-get install -y clang lld curl bubblewrap
 
+    # `uv run` installs the Python version from `.python-version` and the locked test dependencies.
+    - name: Install uv
+      uses: astral-sh/setup-uv@v7
+      with:
+        enable-cache: true
+
     - name: Install elan
       shell: bash
       run: |

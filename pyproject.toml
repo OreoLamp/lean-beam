@@ -6,18 +6,29 @@ readme = "README.md"
 requires-python = ">=3.15"
 dependencies = []
 
+[project.scripts]
+beam-test = "beam_test.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
 ]
 
-[tool.uv]
-package = false
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "tests"
+module-name = "beam_test"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-python_files = ["test_*.py", "test-*.py"]
-addopts = ["-ra", "--strict-markers", "--strict-config"]
+# Only migrated, import-safe modules live under `tests/py`. Legacy `tests/test-*.py` scripts are
+# not import-safe (several run their whole test at module level), and the `test_*.py` pattern
+# never matches their hyphenated names.
+testpaths = ["tests/py"]
+python_files = ["test_*.py"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 markers = [
     "unit: pure Python/helper tests requiring no Lean runtime or installation",
     "integration: tests requiring a Lean runtime or staged installation",

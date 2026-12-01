@@ -180,7 +180,7 @@ event-ordering contract is tested as an implementation boundary rather than expo
 client protocol.
 
 `lean-beam-mcp` is the experimental stdio MCP entry point. User setup lives in
-[SETUP.md](SETUP.md#mcp-setup); implementation, protocol, tool-list, and conformance notes live in
+[SETUP.md](SETUP.md#mcp-setup); implementation, protocol, and tool-list notes live in
 [MCP.md](MCP.md).
 
 ## Known Limitations
@@ -233,8 +233,7 @@ steps.
 ### MCP
 
 - **Protocol scope:** `lean-beam-mcp` prefers MCP `2026-07-28` and supports `2025-11-25` as a
-  transition target; older revisions are unsupported. The Streamable HTTP bridge is test-only; the
-  product transport is stdio.
+  transition target; older revisions are unsupported. The only transport is stdio.
 - **Cold-load concurrency:** loading a workspace's Lake configuration currently holds the broker's
   shared state lock with no fixed deadline, blocking other workspaces in the same MCP process until
   it settles or the process is stopped.

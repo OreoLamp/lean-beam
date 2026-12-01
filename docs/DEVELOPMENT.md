@@ -1,31 +1,9 @@
 # Development
 
-This repository is AI-first in practice, but the local workflow should work for both humans and AI
-agents.
-
-The primary product entry point is `lean-beam`. The local development harness is for maintainers and
-contributors.
-
-## Current Priorities
-
-Current maintainer priorities are:
-
-- keep README human-facing and release-ready
-- keep maintainer and agent workflow guidance out of README
-- make the harness work well for both humans and AI agents without turning it into public product
-  surface
-- prefer small targeted fixes over broad refactors unless a release-facing doc or workflow problem
-  demands the larger change
-
-## Entry Points
-
-- human user of the project: [README.md](../README.md)
-- human contributor: [CONTRIBUTING.md](../CONTRIBUTING.md)
-- maintainer using local harness workflows: this document
-- AI agent working inside the repo: [AGENTS.md](../AGENTS.md) plus the relevant installed skill doc
-
-If the question is "how do I use the product?", do not start here.
-If the question is "how do I work on the repo safely and efficiently?", start here.
+This document covers Beam's architecture, internal contracts, and optional local maintainer
+tooling, for humans and AI agents alike. It is not a second source of truth for user-visible setup,
+status, or protocol behavior; [CONTRIBUTING.md](../CONTRIBUTING.md#documentation) says which
+document owns those. Priorities and guardrails live in [AGENTS.md](../AGENTS.md).
 
 ## Code Organization
 
@@ -49,31 +27,24 @@ These internal references have no public encoding and do not change numeric vers
 
 ## Local Workflow
 
-Start from the repo root and prefer dedicated worktrees for new tasks:
+Dedicated worktrees keep concurrent work off the primary checkout. The repo includes an optional
+worktree helper for contributors who want it:
 
 ```bash
 ./scripts/codex-harness.sh session start <task-id>
 ```
 
-That keeps new work off the primary checkout and matches the repository's default Codex workflow.
-By default, the harness uses `.codex-worktrees/lean-beam` inside the repo rather than `/tmp` or a
-home-global worktree root.
+By default, it places worktrees under `.codex-worktrees/lean-beam` inside the repo rather than
+`/tmp` or a home-global root. Any other worktree or branch workflow is fine as long as it follows
+[CONTRIBUTING.md](../CONTRIBUTING.md).
 
-Important local scripts:
+Optional local scripts:
 
-- `scripts/codex-harness.sh`: start and manage dedicated task worktrees
-- `scripts/codex-session-start.sh`: lower-level helper used by the harness
+- `scripts/check-upstream-overlap.py`: drift and active upstream PR overlap check (see
+  [CONTRIBUTING.md](../CONTRIBUTING.md#workflow))
+- `scripts/codex-harness.sh` / `scripts/codex-session-start.sh`: optional task-worktree helper
 - `scripts/validate-defensive.sh`: slower guarded validation in a cloned `/tmp` sandbox
 - `scripts/lean-beam`: installed wrapper entry point
-
-Preferred maintainer entrypoints:
-
-- new Codex task: `./scripts/codex-harness.sh session start <task-id>`
-- risky wrapper/install validation: `bash scripts/validate-defensive.sh`
-- public workflow checks: `lean-beam` and the skill docs
-- sandboxed repeated wrapper probes: `lean-beam serve`, then interrupt that foreground
-  process when the probe loop is finished
-- contributor process questions: [CONTRIBUTING.md](../CONTRIBUTING.md)
 
 ## Executable Linking And Runtime Libraries
 
@@ -100,33 +71,6 @@ Bundled Lean distributions reuse the containing SDK's libraries. Checkout instal
 libraries for their frontends and each selected target, which may use different Lean compilers;
 include those files when reporting installation size.
 
-## Human And AI Roles
-
-- README is for humans who want to understand and use the project
-- [docs/SETUP.md](SETUP.md) is the canonical user path for install, supported toolchains, first CLI
-  use, MCP setup, installer locations, and offline notes
-- [docs/TOOLCHAIN_BUNDLING.md](TOOLCHAIN_BUNDLING.md) owns the release-builder commands, packaged
-  layouts, and installation record contract
-- [docs/STATUS.md](STATUS.md) is the public beta scope, limitation, and direction summary
-- [docs/MCP.md](MCP.md) owns MCP implementation, protocol, tool-list, and conformance notes
-- [docs/SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md) owns the exact sync, refresh, save,
-  progress, diagnostics, readiness, and stale-version contract
-- [docs/COMPATIBILITY.md](COMPATIBILITY.md),
-  [validated-lean-toolchains](../validated-lean-toolchains), and
-  [compatible-lean-release-lines](../compatible-lean-release-lines) own compatibility targets
-- skills document the installed workflow surface that agents should follow
-- `AGENTS.md` carries repo-specific agent instructions
-- this document is for maintainers working locally, whether the operator is a human or an AI; do not
-  use it as a second source of truth for user-visible setup, status, or protocol behavior
-- the Codex harness scripts are maintainer tools, not public product surface
-
-## Change Discipline
-
-- prefer the wrapper over raw LSP when the task fits
-- if a subtle behavior changes, add or update a regression test first
-- keep destructive cleanup scoped to owned temp or worktree paths
-- if Lean reports stale or rebuild trouble unexpectedly, stop and surface it explicitly
-
 ## Transactional I/O
 
 Use `Beam.Transaction.run` to execute an operation with prepared rollback and commit-cleanup
@@ -144,21 +88,6 @@ The broker owns canonical checkpoint publication and recovery. Workers serialize
 broker's unique private destinations; failed preparation may leave a partial private family.
 See the [publication implementation](CLOSE_SAVE_MODEL.md#publication-implementation) for ownership,
 cleanup, and cancellation boundaries.
-
-## Common Code Smells
-
-- do not stringify typed errors or responses and later parse the rendered exception text to recover
-  control flow; keep `Response`, `BrokerFailure`, or structured error data typed across
-  async/pending boundaries, and stringify only at transport, CLI, or diagnostic display edges
-- do not add useless backward compatibility support; this pre-stable project has no legacy users, so
-  remove obsolete aliases, inferred envelope shapes, and compatibility branches unless they support
-  an explicitly listed Lean/tooling version or another target named in
-  [Compatibility Policy](COMPATIBILITY.md)
-
-## Compatibility Policy
-
-The compatibility policy is [docs/COMPATIBILITY.md](COMPATIBILITY.md). Development changes that add
-shims, aliases, permissive decoders, or deprecated fields should name the concrete target there.
 
 ## Lean LSP Request Families
 
@@ -584,8 +513,8 @@ The helper waits for an owner handshake before binding its installation or evalu
 code. One process-job scope owns assignment, observation, termination, and the final child wait.
 Its caller receives an observation capability rather than maintaining a separate ownership flag.
 Observation and teardown are serialized: loss of child ownership is permanent, and a capability
-retained past teardown rejects observation before touching the old PID. The caller must not wait
-or kill the raw child separately. Native failures retain their OS error code in `IO.Error`.
+retained past teardown rejects observation and releases its reference to the child and pipes. The caller must not
+wait or kill the raw child separately. Native failures retain their OS error code in `IO.Error`.
 The ownership mutex remains held through final collection. Concurrent observation can wait for
 collection to finish; afterward it rejects the closed scope even if cleanup failed. This does not
 promise prompt polling or cancellation while collection is blocked.
@@ -600,12 +529,12 @@ retains that raw diagnostic evidence, including a rejected reply. It does not es
 or override the separately recorded typed outcome. A completed preparation
 reply can therefore coexist with failed cleanup. The reply does not establish canonical checkpoint
 publication, rollback, or safe retry.
-Output capture starts before the owner handshake and finishes after process cleanup. A failure
-while finishing capture or retiring its publisher cannot replace the retained operation receipt.
-This refers to thrown finalization errors. Best-effort drain observations such as a failed source or
-a pipe still open at the drain deadline remain capture results, not helper cleanup failures.
-This separates the operation from cleanup; it does not aggregate every native close,
-termination, and wait error or change their existing precedence.
+The helper's atomic reply publication commits its operation. If the first lookup misses and the
+leader has exited, the owner checks once more before returning `workerExited` with `newHelper`
+recovery guidance. Output capture starts before the handshake and finishes after process cleanup.
+A returned `sourceFailed` or `pipeStillOpen` is best-effort stdout/stderr evidence. A committed
+success or broker error retains its meaning in either case. An exception finishing capture or
+retiring its publisher is recorded in `outputCleanup`.
 
 The broker finalizes save traces after the artifact worker has acknowledged completion. It hashes
 the private outputs, fills the output descriptors in the target-prepared dependency metadata, and
@@ -619,29 +548,26 @@ hashes across supported versions. Flushing reports buffered I/O failures; it doe
 recovery or a filesystem durability guarantee.
 Cancellation is checked after local trace finalization and again by the final publication guard.
 
-The CLI detaches the daemon's stdin writer immediately after spawning it. Published child handles
-therefore cannot retain that writer; one shared reference owns it until foreground-owner cleanup
-clears the reference and sends EOF. Taking stdin only during cleanup would leave aliases of the
-original child keeping the pipe open. Forced termination uses the existing native child/group
-signalling operation, so it does not depend on detached child handles retaining `setsid` metadata.
-A forced owner cleanup emits a stderr diagnostic; ordinary stop and interruption must exit without
-that fallback. Exit observation and bounded collection still belong to the CLI owner.
-Windows uses `Child.tryWait` on the retained process handle without collecting the child. It
-assigns a non-inheritable kill-on-close Job Object before the handshake; successful job closure requests
-termination of its members, so cleanup waits on the retained child handle without another kill. Failed
-assignment or closure still requires explicit leader termination and waiting. On POSIX
-the helper owns a new session/process group and watches its owner's stdin lease, terminating its
-group on owner loss. The parent observes exit without reaping until it has signalled the retained
-leader and its group. Cleanup terminates the retained leader before its group because cancellation
-can arrive before the child reaches `setsid`. On Darwin, signalling a group whose members are
-already exiting can return `EPERM` before those members become zombies. Cleanup accepts this only
-after a complete kernel query confirms every member is a zombie or has the kernel's `P_WEXIT`
-exit flag. An uncertain or failed query preserves the error. Do not substitute
-the POSIX `Child.tryWait` followed by a PID signal, since that operation reaps the child. These
-mechanisms clean up ordinary
-descendants; POSIX process groups do not contain descendants that deliberately escape their
-session/group. OS process creation and termination are not hard real-time bounds; CI retains its
-external watchdog.
+Beam launches each target Lake helper and each foreground-owned daemon through
+`Beam.OwnedProcess.spawn`. The parent retains the leader until teardown and owns three pipe
+endpoints. Closing the daemon's stdin writer sends EOF once any outstanding write finishes.
+Readers retain their endpoint through each blocking read, so closing a reader concurrently
+prevents future reads and lets the active read finish. Ordinary backend children use Lean's
+`IO.Process.Child`.
+
+On POSIX, `posix_spawn` establishes a new session before the helper or daemon runs. The child
+is the session and process-group leader. Beam observes its exit status with `waitid(WNOWAIT)`,
+signals the retained group, then collects the leader with `waitpid`. On Darwin, signalling
+a group whose last members are exiting can return `EPERM`. Beam accepts that result only when
+a complete kernel query confirms every member is a zombie or has the kernel's `P_WEXIT` flag.
+A descendant that deliberately leaves the group is outside group teardown.
+
+On Windows, `CreateProcessW` assigns the child to a non-inheritable kill-on-close Job Object at
+creation and passes the three standard streams through an explicit handle list. The broker
+serializes helper and ordinary backend creation while those child handles are inheritable. Beam observes
+exit through the original process handle. Closing the job terminates surviving members even
+after the leader has exited. Both platforms retain the original leader's exit status through
+cleanup. The Lake helper waits for the parent's go-ahead before evaluating project code.
 
 The thick part of the broker is request orchestration. For `sync`, `runAt`, `goals`, `runWith`,
 `release`, and `save`, the broker reads the source file, updates the LSP document mirror, waits for
@@ -765,16 +691,22 @@ that generation from `live` to `draining` under the control lock before sending 
 shutdown. A repeated stop observes the committed drain and does not deliver another request; a
 post-commit delivery failure is presentation detail rather than a rollback of the fence. Normal
 holder exit likewise publishes `draining`, closes its pipe, waits for graceful
-teardown, and, after the deadline, terminates the owned process group. It removes only the exact
-generation after owned cleanup completes. A nonzero daemon exit during graceful drain restores the
-exact conservative fence instead of clearing it; a controlled process-group kill that reaps the
-leader completes normal owner cleanup. An unexpected daemon exit preserves its exact live
-descriptor so endpoint observation reports recovery-required state. An unexpected owner exit also
-deliberately leaves the descriptor fenced: startup does not infer complete process-tree exit from
-persisted PIDs. Normal foreground-owner cleanup has a hard deadline because it retains the child
-handle; after abrupt owner death, the daemon closes cooperatively on owner-pipe EOF, but there is no
-independent supervisor imposing that same hard bound. Once
-the operator establishes that the old session is no longer authoritative,
+teardown, and requests group or job termination when the grace period expires. The owner removes
+only its exact draining generation after successful owned cleanup and daemon stderr EOF. The
+collected leader must have exited at zero or have a status consistent with force requested while
+last observed running. On POSIX that means signal death by SIGKILL. Natural exit 137 is a distinct
+outcome. On Windows the owner calls `TerminateJobObject` with a designated exit code and collects
+the original process handle. Another actor can produce the same signal or exit code in that
+interval. Other abnormal exits, failed cleanup and incomplete drains retain the shutdown fence.
+
+After an unexpected leader exit the owner requests teardown of surviving group members, collects
+the leader, and observes stderr separately. Its live descriptor continues to require recovery,
+including after unexpected exit zero. Abrupt owner loss also leaves the descriptor fenced.
+A grace period bounds observation. EOF establishes that the pipe closed, and successful collection
+establishes the leader's exit. Neither gives a deadline for every descendant to settle. POSIX
+cleanup can reach processes that remain in the owned group. When explicit cleanup cannot collect
+a leader immediately after a signaling failure, it reports the failure and transfers the remaining
+wait to a reaper established before launch. Once the operator establishes that the old session is no longer authoritative,
 `lean-beam --root ROOT recover --generation ID` quarantines that exact descriptor without signalling
 any recorded process. Installation control admission runs before endpoint probes or registry
 mutation and compares the recorded daemon path with the invoking executable’s concrete installation
@@ -979,64 +911,17 @@ What this does not promise:
 - it does not promise the daemon will still be alive after all sandboxed wrapper calls have exited
 - the guarantee is narrower: overlapping wrapper requests on the same root should survive correctly
 
-## Recommended Test Order
-
-Beam enables Lake's toolchain-scoped local artifact cache. Cached artifacts are restored into the
-ordinary `.lake/build` layout because the wrapper, installer, and test harnesses consume those
-paths directly. This lets task worktrees reuse unchanged compilation outputs without changing the
-repository's runtime layout contract. For a genuinely cold Beam rebuild, point `LAKE_CACHE_DIR` at
-a fresh temporary directory; Lake's `--no-cache` option controls remote package caches rather than
-this explicit local package cache. Restricted automation that cannot write to the default cache
-inside the elan toolchain can point `LAKE_CACHE_DIR` at a writable directory shared only by builds
-using the same exact compiler. A fixed override also reaches subprocesses that select other
-toolchains, so do not share it across versions. For mixed-toolchain validation without access to
-the default caches, use `LAKE_CACHE_DIR= bash tests/test-beam-fast.sh` (or the relevant suite) to
-keep artifact caches local to each build workspace. The save/checkpoint regression
-suite uses separate fixture packages and disables their artifact caches so a Lake replay cannot
-masquerade as a Beam-written artifact.
-`tests/test-beam-checkpoint-hashes.py` instead gives each case a private `LAKE_CACHE_DIR`; that
-isolates its cache rather than disabling it. Its first unchanged-consumer build is an ordinary
-incremental build, with no intervening cache repair or forced rebuild.
-
-Lake may hard-link executables to its artifact cache. On macOS, dyld can identify that inode by its
-cache path, so a raw cached frontend may fail to find its sibling `lib/lean` libraries. Construction
-and native packaging copy executables into independent files before running them. The application
-startup regression uses that boundary; its cache-linked input simulates the hardlink layout rather
-than running Lake's cache save/restore cycle. See [the application test coverage](TESTING.md#beam-surface)
-for its discovery checks. Do not modify a cache-linked build output in place.
-
-CI restores the artifact cache for every Lean job. In combined macOS mode, `beam-fast` writes the
-Linux cache and `macos-platform` writes the macOS cache. With `BEAM_FULL_MACOS_CI=true`, the
-`beam-fast` matrix writes both.
-Keeping one writer per OS and commit avoids concurrent immutable GitHub cache entries and bounds cache
-growth. CI archives the active root toolchain's exact Lake cache directory separately from the elan
-toolchain cache. It does not override `LAKE_CACHE_DIR`, so compatibility tests that select another
-toolchain continue using Lake's toolchain-isolated default instead of replaying incompatible native
-artifacts.
-
-- LSP request / handle / scenario changes: `bash tests/test-lsp.sh`
-- Beam broker protocol / stream / barrier changes: `bash tests/test-beam-fast.sh`
-- MCP stdio lifecycle / workspace routing: `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60`
-- Beam save replay changes: `bash tests/test-beam-save-olean.sh`
-- Beam wrapper / install / bundle-resolution changes: `bash tests/test-beam-slow.sh`
-- Beam install / runtime layout changes: `bash tests/test-beam-install.sh`
-- supported Lean toolchain changes: `bash tests/test-beam-toolchain-compat.sh <toolchain>`
-- maintainer harness / validation wrapper changes: `bash tests/test-maintainer.sh`
-- risky local install or wrapper validation: `bash scripts/validate-defensive.sh`
-- shell changes: `bash scripts/lint-shell.sh`
-
-Use `bash tests/test-beam.sh` when you want the aggregate default Beam signal.
-Keep the focused scripts as the normal local development loop; the aggregate and slow suites are
-broader CI or pre-release signals, not prerequisites for every targeted change.
-
-CI uses Node 24-compatible first-party GitHub Actions majors for checkout, setup-node, and cache.
-The MCP SDK and conformance jobs' `node-version` is the JavaScript test runtime and may stay pinned
-separately from the action runtime.
-
 ## Upstream Lean API Backlog
 
 Beam carries a few local workarounds for missing or version-skewed Lean/Lake APIs. When upstream
 support lands, prefer deleting the workaround over preserving compatibility branches.
+
+- The owned launcher is a temporary native dependency for Lake helpers and foreground daemons.
+  P1 retirement cards cover the lifecycle and owner-loss facility (ULC-0009), retained POSIX
+  group identity and collection (ULC-0010), Windows job ownership at creation (ULC-0019), and
+  independently closeable pipe endpoints (ULC-0020). When all supported SDKs provide those
+  capabilities, remove the native launcher, its fallback reaper and its source-level harness.
+  Generation checks, reply publication and capture policy belong to Beam.
 
 - Lean file-worker `lake setup-file` progress is currently exposed as ordinary information
   diagnostics with a synthetic file-start range. Beam recognizes Lake build-monitor text such as
@@ -1083,12 +968,12 @@ superseded stable points use local qualification.
 inclusion of the pinned default, and rejection of every unpinned RC. It emits the validated entries
 as a JSON array for the compatibility matrix; the workflow does not maintain another version list.
 
-The remaining shim spans the supported stable releases, 4.36 RC, and pinned nightly development
-target. Re-check it when those targets change and delete obsolete compatibility code rather than
-preserving stale branches.
+The remaining shim spans the supported release lines and pinned nightly development target.
+Re-check it when those targets change and delete obsolete compatibility code rather than preserving
+stale branches.
 
 - `Beam/Broker/LakeSave.lean`: `mkModuleOutputDescrsCompat` selects the supported Lake output
-  descriptor for generated C: 4.34–4.35 require `c`, while 4.36 and nightly-2026-10-13 use
+  descriptor for generated C: 4.34–4.35 require `c`, while 4.36+ and nightly-2026-10-13 use
   optional `c?`. Beam supplies `some c` on that shape because saves write generated C.
 
 Lean v4.34 is the minimum supported release. Save traces use `ModulePreSetup.trace` directly,
@@ -1131,7 +1016,7 @@ tested separately, so this exit-status regression does not depend on signal sche
 
 Lean 4.34–4.35 retain an upstream race between one-shot callback completion and `Signal.stop`.
 The ownership-ordering fixes in [Lean #14793](https://github.com/leanprover/lean4/pull/14793) and
-[Lean #15523](https://github.com/leanprover/lean4/pull/15523) are present in the default 4.36.0-rc1.
+[Lean #15523](https://github.com/leanprover/lean4/pull/15523) are present from 4.36 onward.
 Passing lifecycle tests does not establish race-free one-shot teardown on the older targets;
 backporting those fixes or changing the supported-version floor is separate support-window work.
 
@@ -1237,12 +1122,3 @@ both reject the missing compiler and recover the same runtime after restoration,
 The MCP protocol tests retain creation/admission counters, cancellation, independent workspaces,
 and a controlled drop/recreate race. Native qualification tests selector aliases with live handles,
 generation replacement, and cleanup after provenance becomes unusable in both protocol families.
-
-## Process
-
-For commit, PR, and author identity guidance, see [CONTRIBUTING.md](../CONTRIBUTING.md).
-
-## Output contract follow-ups
-
-See [the output contract follow-up checklist](OUTPUT_CONTRACT_FOLLOWUPS.md) for the planned typed
-payload, diagnostic provenance, resource ownership, and agent-recovery work after #373.

@@ -201,142 +201,38 @@ client, so a failed backend cleanup is reported on the server's stderr.
 
 ## Transport Lifetime
 
-The `lean-beam-mcp` stdio process owns its optional in-process broker runtime. MCP clients do not
-start or attach to a wrapper daemon and do not need a separate `lean-beam serve` owner. The
-first Lean operation that needs broker execution creates the runtime lazily; later descriptors share
-that runtime while the broker remains authoritative for workspace membership. Feedback and cache
-eviction can inspect or update an absent runtime without creating one. `lean_drop_workspace` evicts
-one cached workspace but does not end the stdio session.
+The `lean-beam-mcp` stdio process owns its optional in-process broker runtime; MCP clients do not
+start or attach to a `lean-beam serve` daemon. The first Lean operation creates the runtime lazily,
+and later descriptors share it while the broker remains authoritative for workspace membership.
+`lean_drop_workspace` evicts one cached workspace without ending the stdio session.
 
-Loading a Lean server's Lake configuration currently holds the broker's shared state lock.
-A slow or hung load can therefore block broker-backed tool calls, workspace admission, and stats
-for other workspaces in the same MCP process. This loading step has no fixed response deadline.
-Send `notifications/cancelled` to request [soft cancellation](STATUS.md#soft-cancellation).
-Active loading may need to settle before its resources can be released. `lean_drop_workspace`
-waits for earlier uncancelled requests and does not itself interrupt a stalled load. If loading never settles,
-stop the MCP server through its client or process supervisor and restart it after its owned processes
-have stopped. Cooperative shutdown can also wait on the load; if it cannot finish, use the supervisor's
-process-termination facilities and verify that old worker/helper processes have stopped before
-starting a replacement. Closing a connection or starting another server does not establish cleanup.
-This is a current concurrency limitation; workspaces are not isolated from each other's cold-load latency.
+Key client-visible runtime constraints (see
+[MCP_TRANSPORT_CONTRACT.md](MCP_TRANSPORT_CONTRACT.md) for exact admission, buffer, fence, and
+teardown rules, and [internals/MCP_INTERNALS.md](internals/MCP_INTERNALS.md) for code ownership):
 
-Reuse admission observes the selected installation outside the server-wide runtime mutex. The
-server checks the retained workspace instance again before dispatch and when binding the broker
-handle, so a concurrent drop/recreate cannot apply an old admission to a new workspace. Stdio
-workspace control operations use one global execution fence: they await execution and cleanup of
-earlier admitted, uncancelled requests across workspaces before dropping a workspace. Installation admission
-reads local metadata and paths, without launching selector or compiler probes. Cancellation is checked around admission; rejected or cancelled reuse
-does not replace the retained runtime.
+- **Cold-load lock:** loading a Lean server's Lake configuration currently holds the broker's
+  shared state lock with no fixed deadline, which can block other workspaces in the same MCP
+  process. Send `notifications/cancelled` for [soft cancellation](STATUS.md#soft-cancellation); if
+  loading never settles, stop the MCP server via its client/supervisor and confirm old worker and
+  helper processes have stopped before restarting.
+- **Admission limits (`-32024`):** ordinary requests share `--max-unfinished-requests` slots
+  (default 32, range 1–1024; see [Runtime Setup](#runtime-setup)), counting queued, running, and
+  cancelled-but-unsettled calls. `lean_drop_workspace` and process observation (`beam_version`,
+  `ping`) each have a small 2-slot reserve so stalled ordinary work does not block eviction or
+  observation. Requests exceeding every applicable pool fail immediately with `-32024` without
+  executing.
+- **Output budgets (`-32023`):** normal output shares a 64 MiB buffer (up to 8 MiB per response);
+  reserve pools have dedicated 512 KiB budgets. A completed result that exceeds its frame or output
+  budget returns `-32023` with `data.operation_may_have_completed = true` — committed effects such
+  as saves are not undone, so do not blindly retry. Diagnostic logs keep a bounded per-request
+  prefix (64 records / 256 KiB) and report omissions in `result._meta["lean-beam/output"]` or
+  `error.data["lean-beam/output"]`.
+- **EOF teardown:** EOF on stdin closes admission, cooperatively cancels pending requests, starts
+  broker runtime closure, and drains accepted responses.
 
-The transport reserves space for a small terminal error before accepting work. One writer owns
-stdout. Execution admission is released after operation cleanup, independently of pending delivery.
-An execution admission covers a request from registration until its execution settles: queued,
-running, and client-cancelled but unsettled work all hold one. A client-cancelled call keeps its
-admission until it settles; cancellation alone never frees capacity. Admission is split into pools:
-
-- the ordinary pool holds at most `--max-unfinished-requests` admissions (default 32, range
-  1–1024; see [Runtime Setup](#runtime-setup))
-- `lean_drop_workspace` uses the ordinary pool while it has room, and otherwise a fixed reserve
-  of 2
-- `beam_version` and `ping` use the ordinary pool while it has room, and otherwise
-  a separate fixed reserve of 2, so queued drops cannot starve them
-
-At most `N + 4` requests are therefore admitted at once, where `N` is the ordinary limit. A request
-is charged to the first pool in which both its execution slot and its terminal-reply storage fit,
-and is released from that pool exactly once. If
-ordinary work that never observes cancellation fills the ordinary pool and is cancelled, a drop
-can still be admitted: its backend shutdown stops that work, which then releases its capacity.
-The reserves do not make every stall recoverable. A drop still waits for uncancelled earlier
-calls, does not interrupt a Lake load holding the broker state lock, and cannot deliver its
-response if the client never reads stdout.
-
-Normal output shares a 64 MiB budget; each ordinary admission reserves 4 KiB from it, and an
-encoded successful response may use up to 8 MiB. Reserve-pool admissions take their 4 KiB from
-their own 512 KiB output budget, one for drops and one for observation. A full ordinary output
-budget therefore does not deny recovery, and undelivered drop replies cannot deny observation. A
-reserve-pool response that does not fit its budget receives `-32023`.
-These frame budgets include envelope metadata, the newline, and retained diagnostic labels.
-They do not bound broker computation, input decoding, or result construction.
-
-If a completed result exceeds its frame limit or cannot fit the shared output budget, that request
-receives JSON-RPC error `-32023`. Its `data.operation_may_have_completed` is `true`: the response could
-not be delivered, but effects such as a committed save are not undone. Do not blindly retry an
-operation that may have effects. A missing or cancelled response is likewise not evidence that a
-save did not commit. Delayed output retains neither broker resources nor publication authority
-after operation cleanup. Admission overload instead produces error `-32024` before the
-request executes, when every pool the request may use is full; the client may retry after pending
-work/output drains. Neither condition closes
-other requests or workspaces.
-
-Busy replies and unowned protocol errors use a separate 256 KiB reserve, enough for 64 small
-replies. If this reserve also fills, the input reader waits for output space without holding
-coordinator locks. Admitted workers and the writer continue. Cancellation and EOF later in stdin
-are delayed until input resumes. These limits are internal, not client settings. An envelope whose
-ID cannot fit even the reserved error reply is outside these transport limits and is rejected
-before that request is admitted or begins effects.
-
-Diagnostic and status log notifications preserve a bounded prefix: at most 256 KiB and 64 pending
-records per request, also charged to shared output storage. After overflow, later omissions are
-counted. The final result reports them in `result._meta["lean-beam/output"].diagnostics_omitted`;
-an ordinary JSON-RPC error reports them in
-`error.data["lean-beam/output"].diagnostics_omitted`. The reserved `-32023` fallback instead reports
-incomplete output without an exact omission count; its fixed shape was checked before admission.
-Retained logs precede the response. Progress has one replaceable pending notification of at most
-64 KiB; oversized
-or obsolete progress may be discarded. Responses are never truncated. Cancelled execution retains
-its small terminal reservation until cleanup finishes.
-
-Once the stdin reader observes EOF, the server closes admission and cancels cooperative requests,
-including workspace evictions still queued behind a control fence. It starts broker runtime closure
-before joining outstanding execution, since backend closure may itself release a request. A started
-eviction is protected from client cancellation and must retain a truthful result. Accepted responses
-can continue draining while backend cleanup proceeds. A blocked protocol reply, parse error, or
-progress write cannot prevent this teardown after EOF is observed. Complete rejection-reserve
-saturation can delay observing EOF as described above. Process exit has no fixed bound while synchronous
-stdout writes remain blocked; the client must read or close its pipe to release them.
-
-Workspace-control fences wait for execution and cleanup, independently of stdout delivery. Later
-broker work can therefore execute even if an earlier response remains blocked on stdout. The
-server retires an exact request-ID admission before publishing its terminal response, so a client
-may reuse the ID after observing that response. Completing a write attempt does not establish that
-the client consumed or acknowledged the reply.
-
-CLI ingress has a different transport lifetime: a broker daemon accepts one request per socket
-connection, and disconnecting that connection cancels its exact broker admission. MCP carries many
-overlapping requests on one stdio stream and therefore owns application-level ID routing,
-cancellation, output serialization, and workspace-control fences. Both paths use the same broker
-request dispatcher and runtime teardown boundary.
-
-## Code Ownership
-
-- [Beam/Broker/Protocol.lean](../Beam/Broker/Protocol.lean) owns broker request, response, handle,
-  and stream envelopes.
-- [Beam/Broker/Server.lean](../Beam/Broker/Server.lean) owns workspace runtimes, document state,
-  sessions, metrics, cancellation, and handle invalidation.
-- [Beam/Lean/Operation.lean](../Beam/Lean/Operation.lean) owns curated Lean operations, typed inputs,
-  schemas, and operation-to-broker adapters.
-- [Beam/Workspace/Protocol.lean](../Beam/Workspace/Protocol.lean) owns the public local descriptor
-  and broker-internal lifecycle types.
-- [Beam/Lean/Workspace.lean](../Beam/Lean/Workspace.lean) owns Lean/Lake root validation.
-- [Beam/Mcp/Projection.lean](../Beam/Mcp/Projection.lean) owns MCP tool names, descriptors, and schemas.
-- [Beam/Mcp/Render.lean](../Beam/Mcp/Render.lean) renders MCP tool results and errors as compact plain text for `content[0].text`.
-- [Beam/Output.lean](../Beam/Output.lean) owns the shared normalized CLI/MCP result and error projection.
-- [Beam/Mcp/Protocol.lean](../Beam/Mcp/Protocol.lean) owns the current MCP JSON-RPC helpers.
-- [Beam/Mcp/Application.lean](../Beam/Mcp/Application.lean) composes executable startup, installation
-  identity, exact membership lookup for workspace creation, and admission against the retained
-  runtime description on reuse. It uses the installation adapter directly.
-- [Beam/Version.lean](../Beam/Version.lean) holds pure identity data and rendering; installation
-  discovery belongs to the application adapters.
-- [Beam/Mcp/Server.lean](../Beam/Mcp/Server.lean) owns descriptor resolution, lazy broker-runtime
-  access, the typed protocol-family state machine, and the synchronous protocol-test seam. Runtime
-  resolution and process identity are supplied as explicit application effects. The broker runtime
-  is authoritative for workspace state.
-- [Beam/Mcp/StdioServer.lean](../Beam/Mcp/StdioServer.lean) owns the permanent stdin reader,
-  concurrent coordination, cancellation, cache-control barriers, and serialized output.
-- [tests/lib/installed-mcp-smoke.py](../tests/lib/installed-mcp-smoke.py) verifies installed and
-  native executables through the shared external stdio client in
-  [tests/test-mcp-stdio.py](../tests/test-mcp-stdio.py). Process supervision for this integration
-  check belongs to the test harness.
+Unlike CLI mode (one request per daemon socket connection), MCP carries overlapping requests on one
+stdio stream and therefore owns ID routing, cancellation, output serialization, and
+workspace-control fences on top of the shared broker dispatcher.
 
 ## Public Tools
 
@@ -387,7 +283,7 @@ Changing a launcher's `current` link affects future launches, without retargetin
 Replacing or corrupting a running server's own installation makes identity reporting fail; the
 server cannot adopt the replacement generation. Protocol discovery and workspace drop remain
 available. Restart clients after selecting a new installation, and stop clients before pruning
-their original installation. See the [installed-runtime recovery guidance](SETUP.md#prune-old-installed-state).
+their original installation. See the [installed-runtime recovery guidance](MAINTENANCE.md#prune-old-installed-state).
 
 Read/probe tools (`lean_run_at`, `lean_goals`, `lean_hover`, `lean_definition`, `lean_references`,
 `lean_todo`, `lean_search`) accept an optional `version`. Omitting `version` automatically syncs
@@ -621,46 +517,24 @@ supported legacy revision, `2025-11-25`; the client's proposed revision need not
 
 ## Concurrency, Cancellation, And Shutdown
 
-The server has one permanent stdin reader and one serialized stdout sink. Ordinary tool calls may
-overlap, and responses may arrive out of request order. Clients must correlate exact JSON-RPC IDs;
-string and numeric IDs are distinct.
+Ordinary tool calls may overlap and responses may arrive out of request order; clients must
+correlate exact JSON-RPC IDs (string and numeric IDs are distinct). The server never sends
+JSON-RPC requests to the client (in particular, descriptor resolution never invokes MCP Roots).
 
-A request ID routes to its exact admission until the server commits its terminal outcome, before
-publishing the response. The admission remains retained separately until its terminal write attempt
-finishes, so delivery cleanup still refers to that exact request generation. In the modern
-family, clients may safely reuse the ID after observing the response. A malformed second request
-using an ID that is still active is ignored so it cannot create two indistinguishable terminal
-responses for the same ID.
+- **Cancellation:** `notifications/cancelled` requests
+  [soft cancellation](STATUS.md#soft-cancellation) of active broker work; if cancellation wins the
+  terminal race, no final response is emitted. `lean_drop_workspace` is cancellable while queued,
+  but once it acquires execution ownership it runs to completion because partial eviction cannot be
+  rolled back safely.
+- **Control fences:** `lean_drop_workspace` waits for earlier admitted, uncancelled calls to finish
+  execution and cleanup, and later workspace-bound calls wait for the drop to finish. Cancelling a
+  stuck earlier call releases a waiting drop so backend shutdown can stop it. `beam_version` never
+  waits for the fence.
+- **Shutdown:** EOF on stdin is the transport shutdown in both supported revisions. `lean-beam-mcp`
+  defines no private shutdown request (unlike `lean-beam --root ROOT stop` for CLI daemons).
 
-The server never sends JSON-RPC requests to the client. Under the current protocol it emits only
-responses and request-related notifications. In particular, descriptor resolution never invokes
-MCP Roots.
-
-`notifications/cancelled` requests [soft cancellation](STATUS.md#soft-cancellation) of active broker
-work; it does not establish that the work or its cleanup has finished. If cancellation wins the
-terminal race, no final response is emitted for that request. `lean_drop_workspace` is
-cancellable while queued. After it acquires execution ownership, it is protected from client
-cancellation because partial cache eviction cannot be rolled back safely. Cache
-eviction uses a global execution fence: previously admitted calls across workspaces finish execution
-and cleanup before the drop runs; later workspace-bound calls wait for the drop's execution and
-cleanup and may then recreate the same descriptor. A call the client has cancelled stops fencing
-the drop, even if it has not settled: it keeps its execution admission until it does, and the
-drop's backend shutdown can be what stops it. To evict a workspace whose earlier call is stuck,
-cancel that call; this also releases a drop that is already waiting. A queued drop keeps its
-admission until its fence clears, even if cancelled. `beam_version` never waits
-for the fence. These fences never wait for stdout. Responses may arrive out
-of execution order, including responses to workspace control operations.
-Registration or a progress notification alone does not grant execution ownership.
-
-For both protocol families, the MCP coordinator binds each ordinary tool call to the exact request
-handle produced by broker admission. Cancellation before that binding prevents dispatch;
-cancellation afterward targets that handle directly. The handle becomes inert when its dispatch
-scope ends, so a late cancellation cannot affect a later request even if a broker client request ID
-is reused.
-
-EOF is the transport shutdown in both supported revisions. `lean-beam-mcp` defines no private
-shutdown request. This is separate from `lean-beam --root ROOT stop`, which sends the typed shutdown
-operation directly to a Beam broker daemon.
+For exact request-ID lifecycle, handle binding, fence ordering, and delivery invariants, see
+[MCP_TRANSPORT_CONTRACT.md](MCP_TRANSPORT_CONTRACT.md).
 
 ## Progress And Diagnostic Logs
 
@@ -918,39 +792,6 @@ requests carry their log level independently in
 
 ## Testing And Conformance
 
-- [McpProjectionTest.lean](../tests/lean/BeamTest/Broker/McpProjectionTest.lean) checks the curated
-  tool surface, descriptor schemas, adapters, and normalized results.
-- [McpProtocolTest.lean](../tests/lean/BeamTest/Broker/McpProtocolTest.lean) checks JSON-RPC shapes,
-  protocol-family routing and selection, discovery version scope, metadata validation, result/cache
-  envelopes, descriptor decoding, lifecycle gating, progress, status logs, errors, and diagnostic
-  forwarding.
-- [test-mcp-stdio.py](../tests/test-mcp-stdio.py) checks real modern discovery and direct calls,
-  malformed modern metadata, modern progress and tool-error envelopes, per-request logging, EOF
-  teardown, legacy lifecycle compatibility, lazy first use, canonical aliases, simultaneous cold
-  first use of distinct roots, different toolchains in one process, cross-workspace and
-  cross-process handle rejection, scoped feedback, eviction/recreation, modern and legacy
-  cancellation, response routing, progress, status reporting, and shutdown.
-- [test-mcp-http-bridge.py](../tests/test-mcp-http-bridge.py) checks the local test-only HTTP adapter.
-- [test-mcp-conformance.sh](../tests/test-mcp-conformance.sh) runs the pinned external
-  `2025-11-25` conformance scenarios.
-- [test-mcp-modern-sdk.sh](../tests/test-mcp-modern-sdk.sh) uses a pinned release of the official
-  `@modelcontextprotocol/client` package against the real stdio executable. It checks automatic and
-  pinned modern negotiation, discovery, tool listing, an explicit-workspace Lean call, progress,
-  request-scoped diagnostic logging, and clean process teardown. The script owns the package pin.
-- [test-mcp-modern-conformance.sh](../tests/test-mcp-modern-conformance.sh) runs pinned modern alpha
-  `@modelcontextprotocol/conformance` scenarios that apply to Beam: tool-list structure, Streamable
-  HTTP header validation, and DNS-rebinding protection. This is deliberately labeled an alpha lane
-  until the upstream modern suite is stable; the script owns the package and scenario pins.
-
-The alpha suite's broad `server-stateless` and `caching` scenarios are not product-neutral today.
-They require synthetic diagnostic tools such as `test_missing_capability` and methods that Beam
-does not advertise, including prompts and resources. Beam does not add test-only tools to its
-public surface to satisfy those scenarios. The protocol test, real stdio harness, and official SDK
-test cover Beam's per-request metadata, stateless workspace selection, request-scoped logging, and
-absence of server-to-client requests directly.
-
-The Streamable HTTP bridge is a test adapter over the stdio product, not a separate deployment
-model. Its modern mode validates the headers and HTTP statuses needed by the conformance runner,
-then forwards the same JSON-RPC message to `lean-beam-mcp`; it does not implement a second tool
-surface. Remote and load-balanced deployment requires an explicit transport-safe workspace design
-and must not infer application identity from a connection.
+MCP unit, stdio, SDK, and conformance test suites are listed in [TESTING.md](TESTING.md). Details
+on the test-only Streamable HTTP conformance adapter and alpha suite scope live in
+[internals/MCP_INTERNALS.md](internals/MCP_INTERNALS.md#protocol-revision-changes-and-conformance-adapter).

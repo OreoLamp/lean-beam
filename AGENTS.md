@@ -6,7 +6,7 @@ Keep personal or tool-specific workflow in user-level instruction files (such as
 
 Where to look next:
 
-- branching, commits, changelog, PRs, and which doc owns what: [CONTRIBUTING.md](CONTRIBUTING.md)
+- documentation map and commit workflow: [CONTRIBUTING.md](CONTRIBUTING.md)
 - code quality, test design, and review: [docs/QUALITY_AND_REVIEW.md](docs/QUALITY_AND_REVIEW.md)
 - which test suite to run: [docs/TESTING.md](docs/TESTING.md)
 - architecture and internal contracts: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
@@ -81,13 +81,17 @@ to `skills/lean-beam/references/` and shared MCP guidance to server instructions
 description must still make its effects and important limits clear on its own. Stay within the
 budgets enforced by `tests/test-skill-budget.py` and `BeamTest.Broker.McpProjectionTest`.
 
+The skill owns agent workflow, decisions, and stop conditions; `docs/` owns contracts. Link to the
+owning doc instead of restating it, except for core edit-loop and recovery steps that an offline or
+sandboxed agent must be able to follow standalone.
+
 In agent-facing skill text, prefer exact commands, stop conditions, stdout/stderr behavior, and
 known stale-state recovery paths. Do not describe planned MCP or CLI behavior as if it exists.
 
 ## Working Safely
 
 - pick the focused suite for the change from [the suite table](docs/TESTING.md#choosing-a-suite)
-  and run it before opening a PR
+  and run it before committing
 - prefer the `lean-beam` wrapper over raw LSP when the task fits
 - keep destructive cleanup scoped to owned temp or worktree paths; never run broad `rm -rf`
   against repo-local `.beam`, install caches, or user homes

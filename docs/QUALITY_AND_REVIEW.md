@@ -5,7 +5,7 @@ the whole system, not only across an individual diff: small local additions accu
 structural complexity over time.
 
 This document owns code, test, and review guidance. Product priorities and invariants live in
-[AGENTS.md](../AGENTS.md); workflow, commit, changelog, and pull request rules live in
+[AGENTS.md](../AGENTS.md); the documentation map and commit workflow live in
 [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Counting complexity

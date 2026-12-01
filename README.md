@@ -1,14 +1,14 @@
 # Lean Beam
 
 Lean Beam gives AI agents and other tools an efficient way to work with Lean projects. It exposes
-Lean language-server extensions through a [`lean-beam` CLI](docs/SETUP.md#use-beam-from-a-lean-project)
+Lean language-server extensions through a [`lean-beam` CLI](docs/CLI.md#use-beam-from-a-lean-project)
 and an [MCP server](docs/SETUP.md#mcp-setup), keeping Lean's module context available across requests.
 
 Beam supports:
 
 - **Speculative execution:** try commands and tactics in a file's context without changing its
   source, using [`runAt`](docs/STATUS.md#core-lean-surface). Independent attempts can run concurrently.
-- **Multi-file work:** [checkpoint edited dependencies and refresh their importers](docs/SETUP.md#work-across-files)
+- **Multi-file work:** [checkpoint edited dependencies and refresh their importers](docs/CLI.md#work-across-files)
   so later files can use their changes.
 - **Saving from the running Lean context:** [`save`](docs/SYNC_AND_DIAGNOSTICS.md#command-model)
   writes a module checkpoint from the state already checked by the Lean server, without batch
@@ -82,7 +82,7 @@ Windows support is [experimental](docs/STATUS.md#distribution). Native builds an
 establish an official elan Windows distribution path; that distribution is deferred pending the
 libuv investigation and fixes.
 
-Before updating an existing installation, follow [the upgrade guide](docs/SETUP.md#before-an-upgrade).
+Before updating an existing installation, follow [the upgrade guide](docs/MAINTENANCE.md#before-an-upgrade).
 
 Bundled binaries do not install an agent skill. For bundled Beam, install the
 [Lean agent skill](docs/SETUP.md#install-the-lean-skill-manually) from the matching Beam release,
@@ -111,7 +111,7 @@ build missing Beam components.
 
 Restart your agent client after installation or a registration change so it reloads its server
 configuration. In a new agent session, confirm that the Lean skill is available.
-[Client configuration checks](docs/SETUP.md#inspect-client-configuration) can
+[Client configuration checks](docs/MAINTENANCE.md#inspect-client-configuration) can
 diagnose missing files but cannot prove that a running client loaded the skill.
 From the Lean project, use `lean-beam --version` and `lean-beam doctor` to
 inspect the selected installation and project setup. For bundled commands, use the same
@@ -128,10 +128,12 @@ checking a newly launched command does not establish which version an existing c
 Setup and workflows:
 
 - [Setup](docs/SETUP.md): install Beam, connect an agent, and verify the connection.
+- [CLI usage](docs/CLI.md): run `lean-beam` from a Lean project, work across files, and check CLI
+  output/exit contracts.
 - [Agent workflow](skills/lean-beam/SKILL.md): editing, speculative checks, and module checkpoints;
   [workflow details](skills/lean-beam/references/workflow-details.md) cover the detailed procedures.
-- [Maintenance and recovery](docs/SETUP.md#before-an-upgrade): upgrades, toolchain changes,
-  sessions, and pruning.
+- [Maintenance and recovery](docs/MAINTENANCE.md): client config checks, upgrades, toolchain
+  changes, sessions, and pruning.
 - [Trust and proof confirmation](skills/lean-beam/references/trust-and-validation.md): checkpoints,
   batch builds, and independent proof confirmation.
 

@@ -4,7 +4,7 @@ This is contributor and maintainer documentation. Normal Lean Beam users should 
 this document to install or use the CLI.
 
 CI is the validation record for routine checks. PR descriptions should mention tests only for rare
-local validation that CI cannot represent; see [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests).
+local validation that CI cannot represent; see [CONTRIBUTING.md](../CONTRIBUTING.md#workflow).
 For general test-design principles and Beam's repository risk checklist, see
 [QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md#writing-tests).
 

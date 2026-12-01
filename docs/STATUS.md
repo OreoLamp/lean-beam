@@ -166,7 +166,7 @@ receive one final JSON response for completed broker operations and ordinary ope
 human diagnostics on stderr. Broker failures retain their code and data; local usage errors exit
 `2`, a missing live owner exits `3`, and request interruption exits `130`. Unexpected faults remain
 `internalError`. Check the exit status and the command's output contract; see the
-[CLI error and exit contract](SETUP.md#cli-output-and-lifecycle-reference). Clients that require structured live
+[CLI error and exit contract](CLI.md#cli-output-and-lifecycle-reference). Clients that require structured live
 progress and diagnostics should use MCP. Beam does not install a raw generic broker client. A
 foreground `lean-beam serve` process owns each wrapper daemon. Normal owner exit tears it down;
 abrupt owner loss closes the ownership pipe, requests cooperative shutdown, and leaves the session
@@ -185,273 +185,107 @@ client protocol.
 
 ## Known Limitations
 
+Each item summarizes a current boundary and links to the owning doc for full behavior and recovery
+steps.
+
 ### Toolchains And Bundles
 
-- Lean plugin loading currently depends on `-Dexperimental.module=true`.
-- Lean plugin loading is toolchain-keyed, not toolchain-agnostic.
-- The supported Lean release window is 4.34–4.36; the repository defaults to the 4.36.0-rc1
-  release candidate. Lean 4.28–4.33 are no longer supported.
-- Exact CI-validated toolchains use the latest stable point of each supported stable line plus
-  the pinned RC before its stable release, as listed in
-  [validated-lean-toolchains](../validated-lean-toolchains). Canonical RC and patch variants from
-  [compatible-lean-release-lines](../compatible-lean-release-lines) are admitted separately and
-  must build and pass a local plugin load/elaboration probe for their exact fingerprint.
-  See the [CI map](TESTING.md#ci-map) for Linux coverage and the configurable macOS layout.
-- The supported fast path is the Lean toolchain pinned by this repository's `lean-toolchain`, because
-  the plugin uses internal Lean APIs.
-- MCP sync, probe, and `lean_save` operations can use a target runtime built from
-  a different Lean commit than the MCP server. The target bundle computes Lake server arguments and
-  authors save traces in its own process; live Lake workspace values never cross Lean builds.
-- The installer prebuilds the pinned validated toolchain by default and can prebuild additional
-  validated, release-line-compatible, or explicitly custom toolchains; setup flags and offline notes live in
-  [SETUP.md](SETUP.md).
-- Runtime requests select only complete entries in their concrete installation's recorded target
-  set. Missing targets fail with installer guidance, without candidate execution, runtime builds,
-  downloads, or provider search.
-- Local aliases normalize to canonical Lean executables. Unlinked floating selectors require an
-  exact project pin or explicit local link; admission performs no remote resolution.
-- Each install builds its targets from scratch; Beam keeps no construction cache. Reinstalling a
-  changed target set publishes another immutable generation.
-- Workspace reuse readmits local selection and compares its retained runtime. A change requires
-  dropping and recreating the workspace; an old process cannot adopt a replacement installation
-  record. See [CUSTOM_TOOLCHAINS.md](CUSTOM_TOOLCHAINS.md).
+- **Experimental module flag & toolchain coupling:** Lean plugin loading currently requires
+  `-Dexperimental.module=true` and is keyed to exact Lean builds rather than toolchain-agnostic.
+- **Support window:** Lean 4.34–4.36 (repo default: `4.36.0-rc1`); Lean 4.28–4.33 are unsupported.
+  Exact CI-validated toolchains live in [validated-lean-toolchains](../validated-lean-toolchains);
+  compatible release lines in [compatible-lean-release-lines](../compatible-lean-release-lines).
+- **Prebuilt targets only:** runtime requests select only complete entries in the installation's
+  recorded target set (no runtime builds, downloads, or remote selector resolution). Changing a
+  project's toolchain requires dropping/stopping the workspace and reinstalling or switching
+  installations; see [SETUP.md](SETUP.md), [MAINTENANCE.md](MAINTENANCE.md#changing-the-project-toolchain),
+  and [CUSTOM_TOOLCHAINS.md](CUSTOM_TOOLCHAINS.md).
+- **Cross-toolchain isolation:** MCP can run target runtimes built from a different Lean commit than
+  `lean-beam-mcp`; Lake server arguments and save traces are computed inside the target bundle's
+  own process so live Lake values never cross Lean builds.
 
 ### Runtime And Sandbox Behavior
 
-- In sandboxed agent environments, Beam daemon startup itself may require elevated permissions even
-  when the installed bundle and project-local `.beam` paths resolve correctly.
-- Wrapper sessions use explicit ownership. `lean-beam serve` is the only wrapper command that
-  starts a project daemon; it passes the daemon an inherited pipe and remains alive as the owner.
-  Ordinary wrapper calls only attach to that generation and
-  fail with the exact owner-start command when none is live. Beam chooses the internal loopback
-  endpoint and publishes it only through the session descriptor. Owner EOF shuts down request admission,
-  marks admitted requests for cancellation, and closes backend sessions and the daemon after those
-  requests drain; a backend success that completed before cancellation remains successful. This
-  happens without heartbeat timeouts or filesystem leases and works across PID namespaces because
-  authority does not depend on observing persisted PIDs. Ordinary calls select the descriptor,
-  verify its generation through a bounded greeting on the request's own connection, and only then
-  send the capability-bound operation; lifecycle and diagnostic commands additionally classify
-  bounded root and generation-identity probe results. Each wrapper
-  request carries a random per-generation capability from a mode-`0600` descriptor inside a
-  mode-`0700` session directory. A paused owner retains the session; a killed owner closes the pipe;
-  explicit
-  `lean-beam --root ROOT stop` changes the descriptor to `draining`, and that fence remains until normal
-  owner cleanup has reaped the daemon leader after graceful or process-group teardown. If the daemon
-  instead exits abnormally during that drain, Beam preserves the exact draining descriptor for
-  explicit recovery. Failed cleanup never changes a draining generation back to live.
-  Ordinary lookups take no mutation lock, create no control files, use the frozen workspace
-  configuration, and preserve unsafe session state. A competing owner computes its proposed
-  configuration but cannot replace a mismatched live owner.
-- `lean-beam status` projects internal descriptor observations onto public states: `absent`,
-  `running`, `shutdownUnconfirmed`, `recoveryRequired`, and `unresponsive`. `running` means the selected generation
-  answered an authenticated workspace probe; it does not establish Lean worker readiness.
-  `serve` refuses any existing descriptor without probing its endpoint and directs a matching-root
-  descriptor marked `live` to `status` with `setupError`. `unresponsive` means an endpoint
-  did not validate as the expected generation, including incomplete or malformed replies; it is not
-  proof of producer settlement. Recovery refuses that state and preserves the descriptor.
-  Root inference selects the nearest Lean/Lake project. Automated callers should pass
-  an explicit canonical `--root`; `stop` and `recover` require one. Successful lifecycle commands
-  use one top-level `ok`/`result` envelope; `serve` projects its private backend warm-up onto the
-  public running-session result instead of exposing broker workspace or epoch fields. `stop`
-  acknowledges a newly committed shutdown request as `stopping` and retains committed state in its
-  result when immediate shutdown delivery produces a typed warning. A retained shutdown descriptor
-  means completion is unconfirmed: `status` reports `shutdownUnconfirmed`, and repeated stop, serve,
-  or attachment returns `sessionShutdownUnconfirmed` with an owning-installation `status` remedy.
-  Let cleanup finish and check for `absent` before restarting. This makes no active-cleanup or
-  owner-death inference; a separate owning-installation `recovery_command` is conditional on every
-  original producer stopping. If cleanup does not finish within the caller's waiting budget, inspect
-  the original supervisor rather than inferring settlement from elapsed time.
-- Abnormal or ambiguous state is never reclaimed automatically. The descriptor remains as a fence
-  after an unexpected broker/owner exit; an unexpected broker exit preserves the live descriptor,
-  whose failed connection-establishment probe projects to `recoveryRequired`. After independently
-  establishing that the matching owner, daemon, and every other producer have stopped,
-  `lean-beam --root ROOT recover --generation ID` quarantines
-  that exact descriptor without signalling persisted PIDs. Stop and recovery require the invoking
-  executable to belong to the recorded owning installation, even when its plugin, selector, or
-  provenance is unusable. Opaque or malformed descriptors cannot establish that ownership and must
-  be preserved for operator diagnosis; after independently stopping their original owner, archive
-  them explicitly. Recovery additionally requires a root recorded in the descriptor, so a wrong-root caller using
-  the same session directory cannot quarantine the session. Such a wrong-root selection is reported
-  as `sessionSelectorMismatch`, outside the public lifecycle states.
-- The default authoritative descriptor is `<root>/.beam/beam-daemon.json`, which keeps discovery
-  available inside project-scoped agent sandboxes. An absolute `--session-dir DIR` selects one exact
-  alternate
-  session directory; callers must repeat the same selection for every owner, request, diagnostic,
-  stop, and recovery command. `BEAM_SESSION_ROOT` is the sandbox convenience that derives a
-  per-root subdirectory below an absolute writable base. Uniqueness is per canonical root plus
-  resolved session directory, not globally per root. Beam requires every selected session
-  directory to be account-private (`0700`) before creating its lock or capability descriptor: it
-  creates and privatizes a missing leaf, but accepts an existing path only when it is a real,
-  non-symlinked mode-`0700` directory. It rejects broader existing permissions without changing
-  them. Explicit symbolic-link leaves are rejected before canonicalization, and read-only status or
-  attachment operations revalidate the exact leaf and its permissions without mutating it. The
-  capability-bearing `beam-daemon.json` leaf is likewise rejected when it is a symbolic link or not
-  a regular file; stop and recovery do not read or mutate its target.
-  Wrapper sessions contain exactly one frozen workspace; dynamic workspace mutation remains
-  unavailable in wrapper mode. MCP retains its independent multi-workspace behavior.
-- Deleting the project tree also deletes its default project-local fence. Workflows that may remove
-  and immediately recreate the same canonical path, and need exclusion to survive that operation,
-  should select a stable external `--session-dir`; this tradeoff keeps the default usable from
-  project-scoped agent sandboxes without assuming access to a host-global runtime directory.
-- Wrapper-owned brokers currently use authenticated loopback TCP. The supported trust boundary is
-  one local OS account with a private session directory and descriptor-file permissions; another
-  user who can only discover the port cannot issue requests without the generation capability.
-  Direct `beam-daemon` use is maintainer tooling, not a supported shared-host service.
-  Unix-domain/per-user native IPC remains a possible later transport improvement.
-- A startup failure that reports `operation not permitted` through `.beam/beam-daemon-startup.log` is
-  usually an environment restriction, not a bundle-resolution mismatch.
-- Wrapper daemon startup uses an OS-assigned loopback port and a bounded private typed readiness message;
-  the owner publishes the descriptor only after validating the reported generation and
-  configuration. Daemon stderr is copied to the already-open private startup log only until
-  readiness or a 64-KiB bound, without a shell or a second pathname lookup. A log-sink failure is
-  retained as startup failure while the shared bounded capture continues draining the daemon pipe.
-  Capture cleanup is bounded and reports a still-open pipe instead of waiting indefinitely on a
-  synchronous pipe read; abnormal daemon exits include the retained stderr tail in their diagnostic.
-- Once the Beam daemon is running, a Lean backend handshake failure is returned with the
-  bounded tail of that backend's stderr. This backend diagnostic is separate from the selected
-  session directory's daemon startup log, which covers startup of the Beam daemon process itself.
-- Typed broker transport, invalid-response, and request-timeout failures include registry/log
-  context and, while the selected private session directory still exists, write a JSON incident
-  record below it. Incident kinds are `brokerTransportFailure`, `invalidBrokerResponse`, and
-  `brokerRequestTimeout`; callback/display failures do not create daemon incidents. Beam keeps the
-  latest 50 incident records, and `lean-beam doctor` lists recent incident paths. Incident logging
-  never recreates a deleted project or session directory.
-- `Ctrl-C` is observed across wrapper connect, generation greeting, request send, and response
-  receive. Attached commands watch the first SIGINT; subsequent SIGINTs can terminate a client
-  blocked in diagnostic output. Their TERM/HUP dispositions remain inherited, and their completed
-  response rendering runs after the watcher closes. Interruption closes or abandons that operation's
-  one-request connection without waiting behind a
-  blocked write; the daemon's
-  connection-owned disconnect watcher cancels the exact admitted request without requiring a
-  caller-supplied request ID and is joined when the handler completes. The interrupted client exits
-  `130` with a CLI `requestCancelled` JSON response on stdout; this reports client interruption,
-  not a broker acknowledgement or producer settlement. `lean-beam cancel ID` remains the explicit
-  cross-process cancellation surface. A `cancelled: true` result acknowledges that a matching active
-  request was marked for [soft cancellation](#soft-cancellation); it does not confirm request
-  completion or backend settlement.
-- The foreground owner retains SIGINT and POSIX SIGTERM/SIGHUP handlers from acquisition through
-  daemon cleanup, and its initial request borrows that same stop observation. Repeated signals remain
-  latched without forcing exit. Lock/readiness waits can defer observation; synchronous output or
-  filesystem operations can block, so owner shutdown has no unconditional hard deadline. POSIX
-  SIGHUP handling overrides inherited ignore dispositions such as `nohup`.
-- Wrapper sessions deliberately publish one frozen workspace. Remote workspaces and same-source
-  multi-toolchain mirrors are not implemented yet.
+- **Sandbox permissions:** in sandboxed agent environments, Beam daemon startup (`lean-beam serve`)
+  may require elevated permissions even when installed bundles and `.beam` paths are accessible;
+  `operation not permitted` in `.beam/beam-daemon-startup.log` usually indicates a sandbox
+  restriction rather than a bundle mismatch.
+- **Explicit single-workspace CLI ownership:** `lean-beam serve` is the only wrapper command that
+  starts a daemon, and each CLI session serves one frozen workspace (no dynamic workspace mutation
+  or remote workspaces). Ordinary calls attach to that generation via a capability-bound,
+  mode-`0600` descriptor inside a mode-`0700` session directory (`<root>/.beam` by default, or
+  `--session-dir` / `BEAM_SESSION_ROOT`). See [CLI.md](CLI.md) and
+  [internals/WRAPPER_SESSION.md](internals/WRAPPER_SESSION.md).
+- **No automatic stale-state reclamation:** abnormal exits or unconfirmed shutdowns preserve the
+  session descriptor as a fence (`shutdownUnconfirmed`, `recoveryRequired`, `unresponsive`). After
+  independently confirming all original producers have stopped, use
+  `lean-beam --root ROOT recover --generation ID` (same owning installation and root) to
+  quarantine it; see [MAINTENANCE.md](MAINTENANCE.md#sessions-and-recovery).
+- **Loopback trust boundary:** CLI daemons use authenticated loopback TCP scoped to one local OS
+  account via `0700`/`0600` session permissions; direct `beam-daemon` use is maintainer-only.
+  Deleting the project tree also deletes `<root>/.beam`; use an external `--session-dir` if
+  exclusion must survive directory recreation.
+- **Signal and disconnect cancellation:** `Ctrl-C` on an attached CLI command exits `130` with
+  `requestCancelled` and drops its connection to trigger daemon-side soft cancellation;
+  `lean-beam cancel ID` provides explicit cross-process cancellation. Neither confirms producer
+  settlement (see [Soft Cancellation](#soft-cancellation)).
 
 ### MCP
 
-- `lean-beam-mcp` prefers MCP `2026-07-28` and implements `server/discover`, required per-request
-  protocol metadata, modern result envelopes, cache hints, and request-scoped diagnostic logging.
-  It also supports the initialization-based `2025-11-25` lifecycle as an explicit transition
-  target; older revisions are not advertised or tested.
-- `lean_drop_workspace` and all `lean_*` operation tools require an explicit
-  local workspace descriptor. A later request with the same descriptor recreates its runtime lazily.
-- `lean-beam-mcp` can execute ordinary tool calls concurrently in one process. Responses may arrive
-  out of request order and are routed by exact JSON-RPC ID, with string and numeric IDs kept distinct.
-- The observational tools enumerated in the [MCP tool documentation](MCP.md#public-tools) advertise
-  `annotations.readOnlyHint = true`. Codex MCP registration also sets
-  `supports_parallel_tool_calls = true`, allowing Codex to schedule independent probes
-  concurrently. The annotation describes Beam-managed state and artifacts; it is not an OS sandbox
-  for arbitrary Lean metaprogramming.
-- Additive retained-handle tools advertise `annotations.destructiveHint = false`, while idempotent
-  workspace-drop and document-close tools advertise `annotations.idempotentHint = true`. These
-  remain non-read-only operations; the hints describe Beam-managed effects rather than client
-  approval or scheduling policy.
-- Tool calls that include `_meta.progressToken` receive concise live MCP progress notifications.
-  Updates for one request remain strictly ordered before its final response, while different
-  requests may interleave; clients should use distinct tokens for concurrently active requests.
-  Without a token, fast broker-backed Lean operations, feedback collection, and workspace drops stay
-  quiet; if one enters Lake setup or remains pending for two seconds, it emits at most one structured
-  `beam.status` log with the request id and a progress-token discovery hint when the active legacy or
-  per-request modern log policy admits `notice`. Other local MCP tools do not receive this watchdog.
-- MCP `notifications/cancelled` cooperatively cancels active broker work. Lazy runtime creation and
-  workspace eviction remain serialized. Once admitted, `lean_drop_workspace` ignores client
-  cancellation and returns its terminal result because partial eviction cannot be rolled back
-  safely. Previously admitted, uncancelled calls drain first; a cancelled call that has not settled
-  does not delay the drop, whose backend shutdown can stop it. Later workspace-bound calls wait for
-  eviction to finish and may recreate the same descriptor; `beam_version` does not.
-- MCP stdio admits at most `--max-unfinished-requests` ordinary requests (default 32), counting
-  queued, running, and cancelled-but-unsettled work. `lean_drop_workspace` and process observation
-  (`beam_version`, `ping`) keep small fixed reserves, so cancelled work that never
-  settles cannot block the drop that would stop it; at most `N + 4` requests are admitted at once.
-  Requests beyond every applicable pool receive
-  `-32024` without executing.
-- MCP JSON-RPC envelopes, `tools/call` parameters, and broker operation fields are closed at their
-  current protocol boundaries; undeclared or operation-irrelevant fields are rejected rather than
-  ignored. MCP `_meta` remains open for protocol-defined metadata.
-- Incremental Lean diagnostics are forwarded as `lean.diagnostic` MCP log notifications. Recognized
-  Lake setup/build observations use `beam.status` or tokened progress instead.
-- The Streamable HTTP bridge is test-only; the product entry point remains stdio.
-- Exact protocol behavior and conformance notes live in [MCP.md](MCP.md).
+- **Protocol scope:** `lean-beam-mcp` prefers MCP `2026-07-28` and supports `2025-11-25` as a
+  transition target; older revisions are unsupported. The Streamable HTTP bridge is test-only; the
+  product transport is stdio.
+- **Cold-load concurrency:** loading a workspace's Lake configuration currently holds the broker's
+  shared state lock with no fixed deadline, blocking other workspaces in the same MCP process until
+  it settles or the process is stopped.
+- **Bounded admission and output:** stdio admits at most `--max-unfinished-requests` ordinary
+  requests (default 32) plus small reserves for `lean_drop_workspace` and observation
+  (`beam_version`, `ping`), returning `-32024` on overload and `-32023` when a completed response
+  exceeds output budgets. See [MCP.md](MCP.md#transport-lifetime) and
+  [MCP_TRANSPORT_CONTRACT.md](MCP_TRANSPORT_CONTRACT.md).
+- **Closed protocol schemas:** undeclared or operation-irrelevant fields are rejected at MCP and
+  broker boundaries (`_meta` remains open for protocol-defined metadata). Tool annotations
+  (`readOnlyHint`, `destructiveHint`, `idempotentHint`) describe Beam-managed state, not an OS
+  sandbox for arbitrary Lean metaprogramming.
 
 ### Sync, Save, And Staleness
 
-- Zero-build `lean-beam save` helps checkpoint one module, but it is not a whole-workspace freshness
-  solution. Structured Lake options, dynamic libraries, and plugins are supported when the Lean file
-  worker has already applied them; batch-only `moreLeanArgs` fail with `saveUnsupportedSetup`.
-  Deferred compilation (`compiler.postponeCompile`, including declaration-scoped settings) also
-  rejects zero-build saves; use `lake build` for that pipeline after stopping the session and
-  confirming cleanup. See
-  [SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md#command-model) for readiness and preservation guarantees.
-- Running Lake builds on the workspace while a Beam session has documents open is unsupported.
-  As a temporary safeguard ([#370](https://github.com/leanprover/lean-beam/issues/370)), `save` and
-  `close-save` refuse with `saveImportsChanged` when they observe that a module the Lean file worker
-  loaded may have changed since loading: its Lake trace differs, Beam saved it afterwards, or its
-  trace cannot be located unambiguously. Recover with `refresh` and save again. The check is
-  conservative but not complete: an external rebuild racing the worker's import load can still go
-  unobserved. Stop affected CLI owners and drop any affected MCP workspaces before running Lake,
-  confirm cleanup, and start fresh sessions afterward.
-- Beam does not reload Lake workspace configuration during a running Lean session. Runtime-selection
-  checks can reject a changed `lean-toolchain`; they do not establish that other configuration is
-  unchanged. After editing a lakefile, manifest, package override, `lean-toolchain`, Lean options,
-  plugins, or dynamic libraries, confirm cleanup of affected owners/workspaces before recreating
-  them. Use the [toolchain-change procedure](SETUP.md#changing-the-project-toolchain) when selecting
-  a replacement installation; `lean-beam refresh` does not restart the server.
-- A Beam checkpoint contains the Lean server's accepted environment. Elaborators can
-  distinguish server execution from batch execution, so exceptional custom elaboration can produce
-  an artifact that differs from a fresh `lake build` artifact. Successful checkpoints are normally
-  sufficient during local development. Batch-build evidence should come from a clean CI `lake build`;
-  if no successful clean CI result is available, run the one-time local batch-validation sequence in
-  [SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md#development-checkpoints-and-batch-validation).
-- Beam supports non-adversarial development, not independent proof validation or OS isolation.
-  Checkpoint readiness can include `sorry` warnings. See
-  [trust and proof confirmation](../skills/lean-beam/references/trust-and-validation.md) for the
-  ownership assumptions and separate comparator workflow.
-- After a dependency edit, report it through `update`/`sync`, checkpoint as needed, and refresh affected
-  importers before using their results. Before an external rebuild, stop/drop the owning session
-  and wait for cleanup; recreate it afterward. If an external rebuild bypasses this boundary, `sync`
-  can still report readiness from stale imports. `save` refuses the stale imports it can observe, but
-  a rebuild racing the import load can still publish a checkpoint that incremental `lake build`
-  accepts, even when its proof fails kernel replay. Restarting the session or refreshing
-  affected importers does not repair checkpoints already published. See
+- **Unsupported save setups:** zero-build `save` / `close-save` reject batch-only `moreLeanArgs`
+  (`saveUnsupportedSetup`) and deferred compilation (`compiler.postponeCompile`); stop the session
+  and run `lake build` instead. See [SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md#command-model).
+- **No concurrent Lake builds:** running `lake build` while a Beam session has documents open is
+  unsupported. As a conservative safeguard ([#370](https://github.com/leanprover/lean-beam/issues/370)),
+  `save` refuses with `saveImportsChanged` when loaded imports changed, but a rebuild racing import
+  load can still go unobserved. Stop CLI owners / drop MCP workspaces and confirm cleanup before
+  running Lake; see
   [external-build recovery](../skills/lean-beam/references/trust-and-validation.md#external-builds-and-retained-state).
-- Full file-worker crash recovery ([#339](https://github.com/leanprover/lean-beam/issues/339))
-  is deferred beyond 0.2.0. Recovery currently depends on an explicit worker-failure reply; a crash
-  need not produce one. After an observed failure, use `sync` to reopen the affected file as described
-  in [worker recovery](SYNC_AND_DIAGNOSTICS.md). A request that never receives a failure reply is
-  not covered by that recovery path; stop the session and wait for cleanup before starting a new one.
-- For open files in Lake workspaces, Beam uses Lean's native stale-dependency diagnostic when a synced
-  source change makes an importer need refresh. Beam does not yet implement Lean's dynamic watched-file
-  registration, so external source changes that never pass through `sync` remain outside the current
-  watcher surface.
-- `error.data.stale_direct_deps` recovery hints are still broker-derived metadata. Beam currently
-  uses direct imports returned by Beam's diagnostics barrier request from Lean's accepted header
-  snapshot and combines those imports with broker sync/save history to infer stale direct
-  dependencies and `needs_save`. The planned Lean-side backlog item is to expose structured
-  stale-dependency metadata from Lean's watchdog/file-worker
-  path, so Beam can derive these hints from Lean instead of duplicating that state in the broker.
+- **No live Lake config reload:** Beam does not reload lakefiles, manifests, `lean-toolchain`, or
+  Lean options in a running session; stop/drop and recreate the session after configuration edits
+  (`refresh` does not restart the server).
+- **Development checkpoints vs. batch validation:** checkpoints capture the Lean server's accepted
+  environment and can include `sorry` warnings; exceptional custom elaborators can also differ
+  between server and batch modes. Use clean CI `lake build` (or the local sequence in
+  [SYNC_AND_DIAGNOSTICS.md](SYNC_AND_DIAGNOSTICS.md#development-checkpoints-and-batch-validation))
+  for final proof confirmation; see
+  [trust and proof confirmation](../skills/lean-beam/references/trust-and-validation.md).
+- **Partial file-worker crash recovery:** full crash recovery
+  ([#339](https://github.com/leanprover/lean-beam/issues/339)) is deferred; only crashes that yield
+  an explicit worker-failure reply can recover via `sync` reopen. Otherwise stop/drop the session
+  and restart after cleanup.
+- **Stale-dependency tracking:** Beam does not yet implement Lean's dynamic watched-file
+  registration (external edits bypassing `sync` are outside the watcher surface), and
+  `error.data.stale_direct_deps` is still broker-derived metadata rather than a native Lean signal.
 
 ### Distribution
 
-Windows support is experimental. Native Windows builds and CI exercise the implementation, but
-upstream Lean now includes [libuv 1.53.0](https://github.com/leanprover/lean4/pull/16357).
-Official elan Windows distribution remains deferred until the current containing SDK archive and
-bundled Beam revision are qualified together. Native build or test success alone does not establish
-readiness for that distribution.
-
-- The agent skill ships in the source checkout. Install it with the checkout installer or
-  [copy the complete skill directory manually](SETUP.md#install-the-lean-skill-manually); it is not
-  yet published through a registry or marketplace flow.
-- Rocq goal inspection and its agent skill are available in the separate, frozen [rocq-beam](https://github.com/ejgallego/rocq-beam) project.
+- **Windows is experimental:** native Windows builds and CI run, but official elan Windows
+  distribution remains deferred until the containing Lean SDK archive
+  ([libuv 1.53.0](https://github.com/leanprover/lean4/pull/16357)) and bundled Beam revision are
+  qualified together.
+- **Skill distribution:** the agent skill ships in the source checkout (install via the installer
+  or [manually](SETUP.md#install-the-lean-skill-manually)); no registry/marketplace package yet.
+- **Rocq:** Rocq goal inspection lives in the separate, frozen
+  [rocq-beam](https://github.com/ejgallego/rocq-beam) project.
 
 ## Direction
 
@@ -508,7 +342,7 @@ targets. Next opportunities are:
 
 Signal watcher teardown is an independent cleanup: `Signal.stop` already releases its pending
 promise on 4.34–4.35, despite their stale API documentation. See the
-[compatibility notes](DEVELOPMENT.md#lean-compatibility-shims) and the watcher lifecycle regression
+[compatibility notes](DEVELOPMENT.md#active-leanlake-workarounds-and-shims) and the watcher lifecycle regression
 in `tests/test-interrupt-watcher.py`. The process I/O APIs do not provide cancellable synchronous
 pipe reads, so bounded stderr draining and process cleanup remain necessary.
 

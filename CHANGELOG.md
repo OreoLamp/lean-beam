@@ -101,7 +101,7 @@ experimental and is not an official elan-bundled release target.
 
 Before upgrading, stop existing CLI owners and MCP servers and confirm their cleanup. Install the
 new runtime with every project target you want to retain, then restart clients. Changing a launcher
-does not retarget a running owner. See [setup and recovery](docs/SETUP.md#before-an-upgrade).
+does not retarget a running owner. See [setup and recovery](docs/MAINTENANCE.md#before-an-upgrade).
 
 ### Added
 

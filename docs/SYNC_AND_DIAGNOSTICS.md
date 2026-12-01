@@ -291,7 +291,7 @@ reopens the file within the current server and is not sufficient.
 Beam does recheck runtime admission: a changed project selector or installation can reject reuse.
 This is not general configuration-change detection or live reload. If only the selector changed,
 restoring the retained runtime can restore admission; other configuration edits still require a
-fresh server. See [toolchain-change recovery](SETUP.md#changing-the-project-toolchain).
+fresh server. See [toolchain-change recovery](MAINTENANCE.md#changing-the-project-toolchain).
 
 ## Worker Errors And Document Recovery
 
@@ -411,7 +411,7 @@ The wrapper and daemon communicate through a private broker stream. It carries l
 diagnostics before one terminal response, but its framing and envelopes are implementation details,
 not an installed command-line interface or a supported machine protocol. Maintainers keep its exact
 ordering and correlation contract in the broker stream tests and
-[development guidance](DEVELOPMENT.md#internal-broker-stream-contract).
+[MCP internals](internals/MCP_INTERNALS.md#internal-broker-stream-contract).
 
 Required diagnostic delivery is bounded to 64 pending notifications and 16 MiB of serialized
 pending diagnostic frames per connection. These limits apply to the waiting queue, not the total

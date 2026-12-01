@@ -229,7 +229,7 @@ and can serve projects using different recorded targets from one server. Its pro
 retains the installation record observed at startup.
 
 Follow the [user setup guide](SETUP.md#use-beam-bundled-with-lean) for launch commands and
-[the common CLI workflow](SETUP.md#use-beam-from-a-lean-project) for session ownership and
+[the common CLI workflow](CLI.md#use-beam-from-a-lean-project) for session ownership and
 document-version handling. Save behavior and unsupported batch compilation options are defined
 in [the sync and save contract](SYNC_AND_DIAGNOSTICS.md).
 

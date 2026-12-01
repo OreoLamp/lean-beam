@@ -107,7 +107,7 @@ selection with `recover --generation ID` for the intended generation; recovery q
 its recorded PIDs. `recovery_command` is a separate conditional command: if cleanup cannot finish
 within the caller's waiting budget, perform full supervised cleanup before recovering any remaining
 descriptor. The full
-[session recovery contract](https://github.com/leanprover/lean-beam/blob/main/docs/SETUP.md#sessions-and-recovery)
+[session recovery contract](https://github.com/leanprover/lean-beam/blob/main/docs/MAINTENANCE.md#sessions-and-recovery)
 describes owning-installation commands and shutdown states.
 
 ## Sync And Save Failures

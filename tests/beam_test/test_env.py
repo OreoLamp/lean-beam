@@ -4,15 +4,23 @@
 """Environment policy for test launches. Explicit per-case overrides are applied last."""
 
 import argparse
+import atexit
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import tempfile
 
+
+# Set in every owned environment. A legacy runner started under an aggregate keeps that owner's
+# destinations; started directly, it owns a root of its own.
+OWNED_ROOT = "BEAM_TEST_ENV_ROOT"
 
 _STARTUP = frozenset({
     "BASH_ENV", "ENV", "PYTHONHOME", "PYTHONPATH", "PYTHONOPTIMIZE",
-    "PYTHONPYCACHEPREFIX", "PYTHONUSERBASE", "PYTHONINSPECT",
+    "PYTHONPYCACHEPREFIX", "PYTHONUSERBASE", "PYTHONINSPECT", "PYTHONSAFEPATH",
+    "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONWARNINGS", "PYTHONDEVMODE",
     "PYTEST_ADDOPTS", "PYTEST_PLUGINS",
 })
 _SELECTORS = frozenset({
@@ -47,11 +55,29 @@ def startup_environment(source=None):
     return {key: value for key, value in source.items() if key not in _STARTUP}
 
 
-def prepare_legacy_python():
-    """Guard legacy direct runners before they execute a case or launch any children."""
+def prepare_legacy_python(phase="startup"):
+    """Guard legacy direct runners before they execute a case or launch any children.
+
+    `startup` only removes startup injection. A runner that launches Beam, Lake or the installer
+    declares `execution` or `construction`: run directly, it then applies that policy to its own
+    process under a temporary owned root; under an aggregate that already owns one, it keeps it.
+    """
     require_unoptimized_python()
     for key in _STARTUP:
         os.environ.pop(key, None)
+    if phase == "startup" or os.environ.get(OWNED_ROOT):
+        return
+    if phase not in ("execution", "construction"):
+        raise ValueError(f"unknown test environment phase: {phase!r}")
+    root = Path(tempfile.mkdtemp(prefix="beam-test-env-")).resolve()
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    prepare = (prepare_execution_environment if phase == "execution"
+               else prepare_construction_environment)
+    env = prepare(root)
+    os.environ.clear()
+    os.environ.update(env)
+    # `tempfile` caches its directory on first use; later temporary files belong to the root.
+    tempfile.tempdir = None
 
 
 def _with_overrides(env, overrides):
@@ -119,6 +145,7 @@ def _prepare_owned_environment(root, source, *, execution, overrides):
     if elan_home := selected_elan_home(source):
         env["ELAN_HOME"] = str(elan_home)
     env.update(_owned_paths(root))
+    env[OWNED_ROOT] = str(root)
     for key in ("HOME", "TMPDIR", "XDG_RUNTIME_DIR", "LAKE_CACHE_DIR"):
         Path(env[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
     return _with_overrides(env, overrides)

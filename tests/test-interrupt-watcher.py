@@ -18,7 +18,7 @@ import unittest
 from beam_test.test_env import prepare_legacy_python
 
 if __name__ == "__main__":
-    prepare_legacy_python()
+    prepare_legacy_python("execution")
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

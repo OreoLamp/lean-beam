@@ -12,6 +12,7 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TESTS))
+from beam_test.test_env import prepare_legacy_python  # noqa: E402
 spec = importlib.util.spec_from_file_location("mcp_stdio_tests", TESTS / "test-mcp-stdio.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -157,4 +158,6 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
 
 
 if __name__ == "__main__":
-    check(*sys.argv[1:], env=os.environ.copy())
+    prepare_legacy_python("execution")
+    # `env` holds per-case overrides; the MCP client applies the shared policy first.
+    check(*sys.argv[1:], env={})

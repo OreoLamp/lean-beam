@@ -178,11 +178,12 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
             server = root / "fake-mcp"
             server.write_text(SERVER)
             server.chmod(0o755)
-            env = dict(os.environ, BEAM_MCP_READER_TEST_MODE=mode,
-                       BEAM_MCP_READER_TEST_PID=str(root / "server.pid"),
-                       BEAM_MCP_SMOKE_TIMEOUT=str(SETUP_TIMEOUT),
-                       BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT=str(SHUTDOWN_TIMEOUT))
-            yield server, root, env
+            # Only the fixture's own settings: the MCP client applies them over the shared policy.
+            overrides = {"BEAM_MCP_READER_TEST_MODE": mode,
+                         "BEAM_MCP_READER_TEST_PID": str(root / "server.pid"),
+                         "BEAM_MCP_SMOKE_TIMEOUT": str(SETUP_TIMEOUT),
+                         "BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT": str(SHUTDOWN_TIMEOUT)}
+            yield server, root, overrides
 
     def run_smoke(self, mode, *, trace=False):
         with self.fake_server(mode) as (server, root, env):
@@ -191,7 +192,8 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
             if trace:
                 command.append("--server-trace")
             try:
-                result = run_with_watchdog(command, env=env, timeout=SMOKE_WATCHDOG_TIMEOUT)
+                result = run_with_watchdog(command, env=dict(os.environ, **env),
+                                           timeout=SMOKE_WATCHDOG_TIMEOUT)
             except subprocess.TimeoutExpired as error:
                 phases = sorted(path.name for path in root.glob("*.phase"))
                 self.fail(f"whole smoke fixture watchdog expired; phases={phases}\n"

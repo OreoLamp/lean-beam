@@ -82,6 +82,10 @@ legacy Bash runner from a shell that sets startup hooks, use
 For a direct system-Python runner, `python3 -E tests/test-mcp-stdio.py …` ignores Python startup
 variables before importing the harness. Run migrated Python tests with `uv run beam-test unit`.
 The Python test entrypoints reject optimized execution because it removes test assertions.
+Owned environments carry `BEAM_TEST_ENV_ROOT`. A legacy Python runner that launches Beam, Lake or
+the installer declares its phase: run directly, it owns a temporary root that it removes at exit;
+under an aggregate runner, it keeps that runner's root. Pass `McpClient` only per-case
+overrides in `extra_env`, not a copy of the caller's environment.
 
 ## Race-Test Discipline
 

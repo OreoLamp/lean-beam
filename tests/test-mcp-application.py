@@ -5,6 +5,7 @@
 """MCP discovery must not resolve an unused runtime at application startup."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess

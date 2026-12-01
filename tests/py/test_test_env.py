@@ -131,6 +131,44 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path):
     })
 
 
+LEGACY_RUNNER = """
+import json, os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+from beam_test.test_env import prepare_legacy_python
+prepare_legacy_python(sys.argv[2])
+print(json.dumps({"env": dict(os.environ), "tempdir": tempfile.gettempdir()}))
+"""
+
+
+def run_legacy_runner(phase, env):
+    child = subprocess.run(
+        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), phase], env=env,
+        check=True, capture_output=True, text=True, timeout=10,
+    )
+    return json.loads(child.stdout)
+
+
+def test_direct_legacy_runner_owns_a_root_and_removes_it(tmp_path):
+    ambient = {**startup_environment(), "HOME": str(tmp_path / "ambient home"),
+               "BEAM_SESSION_ROOT": str(tmp_path / "sessions"), "LEAN_BEAM_MCP_TRACE": "1"}
+    ambient.pop("BEAM_TEST_ENV_ROOT", None)
+    observed = run_legacy_runner("execution", ambient)
+    env = observed["env"]
+    root = Path(env["BEAM_TEST_ENV_ROOT"])
+    assert root.name.startswith("beam-test-env-")
+    assert Path(env["HOME"]) == root / "home"
+    assert Path(observed["tempdir"]) == root / "tmp"
+    assert env.keys().isdisjoint({"BEAM_SESSION_ROOT", "LEAN_BEAM_MCP_TRACE"})
+    assert not root.exists(), "the direct runner's owned root outlived the runner"
+
+
+def test_legacy_runner_under_an_aggregate_keeps_its_owner(tmp_path):
+    parent = prepare_execution_environment(tmp_path / "aggregate", startup_environment())
+    observed = run_legacy_runner("construction", parent)["env"]
+    assert observed["BEAM_TEST_ENV_ROOT"] == str(tmp_path / "aggregate")
+    assert Path(observed["HOME"]) == tmp_path / "aggregate/home"
+
+
 @pytest.mark.parametrize(("flags", "extra_env"), [
     (["-O"], {}),
     ([], {"PYTHONOPTIMIZE": "1"}),

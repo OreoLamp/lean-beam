@@ -20,7 +20,7 @@ from lib.process_watchdog import run_with_watchdog
 from beam_test.test_env import prepare_legacy_python
 
 if __name__ == "__main__":
-    prepare_legacy_python()
+    prepare_legacy_python("execution")
 
 REPO = Path(__file__).resolve().parent.parent
 CASES = ["save", "close-save", "save-module", "close-save-module",

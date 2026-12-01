@@ -11,5 +11,7 @@
 .beam/
 __pycache__/
 *.pyc
+/.venv/
+/.pytest_cache/
 /tests/save_olean_project/lake-manifest.json
 /review/

@@ -20,7 +20,7 @@ beam_test_configure_env construction
 # shellcheck source=scripts/shared-lib.sh
 . scripts/shared-lib.sh
 
-tmp_root="$(mktemp -d /tmp/beam-prune-XXXXXX)"
+tmp_root="$(beam_test_mktemp_dir beam-prune)"
 install_root="$tmp_root/install-root"
 versions_root="$install_root/versions"
 current_runtime="$versions_root/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

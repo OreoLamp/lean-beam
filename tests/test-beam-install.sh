@@ -30,7 +30,7 @@ if ! validated_registry_entries="$(beam_test_read_registry_entries validated-lea
   exit 1
 fi
 
-tmp_root="$(mktemp -d /tmp/beam-install-XXXXXX)"
+tmp_root="$(beam_test_mktemp_dir beam-install)"
 declare -a installed_owner_pids=()
 declare -a installed_owner_roots=()
 
@@ -66,6 +66,15 @@ export BEAM_INSTALL_ROOT="$tmp_root/install-root"
 
 mkdir -p "$BEAM_INSTALL_ROOT"
 
+validated_toolchains=()
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  validated_toolchains+=("$line")
+done <<< "$validated_registry_entries"
+# Seed the fixture home's Elan store before the first step. Prune and admission cases already run
+# Lake there; an empty store would download a whole SDK into the fixture.
+preseed_elan_home "$HOME/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"}
+
 run_step "install prune" bash tests/test-beam-prune.sh
 run_step "install publication" bash tests/test-install-publication.sh
 run_step "install lock cleanup" bash tests/test-install-lock.sh
@@ -74,11 +83,6 @@ run_step "installer setup summary" python3 tests/test-install-summary.py
 install_admission_start="$(date +%s)"
 printf '[%s] installer admission and interactive plans\n' "$BEAM_TEST_SUITE"
 
-validated_toolchains=()
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  validated_toolchains+=("$line")
-done <<< "$validated_registry_entries"
 toolchain="$(awk 'NR==1 {print $1}' lean-toolchain)"
 if [ -z "$toolchain" ]; then
   echo "missing pinned Lean toolchain in lean-toolchain" >&2
@@ -951,6 +955,7 @@ run_custom_toolchain_install_test() (
 run_step "install custom toolchain runtime" run_custom_toolchain_install_test
 
 release_pre_all_validated_disk() {
+  remove_tmp_tree "$interactive_install_root"
   remove_tmp_tree "$blocked_staging"
   remove_tmp_tree "$tmp_root/custom-elan"
   remove_tmp_tree "$tmp_root/custom-home"

@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 beam_test_configure_env startup
 . scripts/install-beam.sh
 . tests/lib/assertions.sh
+# shellcheck source=tests/lib/tmp-guards.sh
+. tests/lib/tmp-guards.sh
 
 if [ "${1:-}" = --run-case ]; then
   scenario="$2"
@@ -96,7 +98,7 @@ if [ "${1:-}" = --run-case ]; then
   exit 0
 fi
 
-tmp_root="$(mktemp -d /tmp/beam-install-lock-XXXXXX)"
+tmp_root="$(beam_test_mktemp_dir beam-install-lock)"
 trap 'rm -rf -- "$tmp_root"' EXIT
 
 for case_spec in success:0 publication-failure:72 blocked-release:1 operation-and-release-failure:71 \

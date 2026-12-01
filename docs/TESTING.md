@@ -87,6 +87,13 @@ the installer declares its phase: run directly, it owns a temporary root that it
 under an aggregate runner, it keeps that runner's root. Pass `McpClient` only per-case
 overrides in `extra_env`, not a copy of the caller's environment.
 
+The installer suite and its publication, lock and prune scripts create their temporary trees under
+`/tmp`. Where `/tmp` is a small tmpfs, set `BEAM_TEST_TMP_ROOT` to an existing absolute directory
+outside any Git checkout, for example
+`env -u BASH_ENV -u ENV BEAM_TEST_TMP_ROOT=/var/tmp bash tests/test-beam-install.sh`. The cleanup
+guards in [tmp-guards.sh](../tests/lib/tmp-guards.sh) accept only that root's owned
+`<prefix>-*` trees.
+
 ## Race-Test Discipline
 
 `lake build BeamModel` checks the independent specification library, including proofs for the

@@ -8,19 +8,61 @@ beam_test_realpath() {
   python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
 
+# Parent directory for owned test temp trees: `/tmp` unless BEAM_TEST_TMP_ROOT names another
+# existing absolute directory, for hosts where `/tmp` is a small tmpfs. It must not be inside a
+# source checkout, because installer fixtures copy the checkout.
+beam_test_tmp_root() {
+  local root="${BEAM_TEST_TMP_ROOT:-/tmp}"
+  case "$root" in
+    /*) ;;
+    *)
+      echo "BEAM_TEST_TMP_ROOT must be an absolute path: $root" >&2
+      return 1
+      ;;
+  esac
+  if [ ! -d "$root" ]; then
+    echo "BEAM_TEST_TMP_ROOT is not an existing directory: $root" >&2
+    return 1
+  fi
+  root="$(cd -P "$root" && pwd)"
+  if [ -e "$root/.git" ] || git -C "$root" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    echo "BEAM_TEST_TMP_ROOT must not be inside a Git checkout: $root" >&2
+    return 1
+  fi
+  printf '%s\n' "$root"
+}
+
+# Create an owned temp tree whose name the guards below accept for the same prefix.
+beam_test_mktemp_dir() {
+  local prefix="$1"
+  local root
+  root="$(beam_test_tmp_root)" || return 1
+  mktemp -d "$root/$prefix-XXXXXX"
+}
+
 beam_test_tmp_prefix_matches() {
   if [ "$#" -lt 2 ]; then
     return 1
   fi
   local path="$1"
   shift
-  local prefix
+  local prefix base=""
+  if [ -n "${BEAM_TEST_TMP_ROOT:-}" ]; then
+    base="$(beam_test_tmp_root)" || return 1
+  fi
   for prefix in "$@"; do
     case "$path" in
       /tmp/"$prefix"-*|/tmp/beam-validate-*/tmp/"$prefix"-*)
         return 0
         ;;
     esac
+    if [ -n "$base" ]; then
+      case "$path" in
+        "$base"/"$prefix"-*)
+          return 0
+          ;;
+      esac
+    fi
   done
   return 1
 }

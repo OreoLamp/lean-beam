@@ -11,8 +11,10 @@ cd "$(dirname "$0")/.."
 beam_test_configure_env startup
 . scripts/install-beam.sh
 . tests/lib/assertions.sh
+# shellcheck source=tests/lib/tmp-guards.sh
+. tests/lib/tmp-guards.sh
 
-tmp_root="$(mktemp -d /tmp/beam-install-publication-XXXXXX)"
+tmp_root="$(beam_test_mktemp_dir beam-install-publication)"
 trap 'rm -rf -- "$tmp_root"' EXIT
 physical_root="$(cd -P "$tmp_root" && pwd)"
 mkdir -p "$physical_root/real/install/versions/old/bin" "$physical_root/real/install/versions/new/bin" \

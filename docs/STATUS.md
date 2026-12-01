@@ -67,27 +67,27 @@ in [Compatibility Policy](COMPATIBILITY.md). Exact tool and checkpoint contracts
 - bug-report identity surfaces: `lean-beam --version`, `lean-beam-mcp --version`, and MCP
   `beam_version` for the running server process, including its manifest source revision and retained generation; malformed or replaced records
   fail identity reporting while discovery and cleanup remain available
-- feedback report-card surfaces: `lean-beam feedback-report` and MCP `beam_feedback_report` return
+- feedback report-card surface: `lean-beam feedback-report` (CLI-only) returns
   structured JSON containing pasteable Markdown, metadata, collection warnings, and optional
-  evidence bundle paths without uploading or submitting feedback; CLI output and MCP
-  `include_collected: true` include collected version/stats/open-file context, daemon registry
-  context, and recent daemon incident paths; `confidential: true` instead omits automatically
-  collected project debug context, request/response payloads, and evidence, forces HOME-path
-  redaction, and marks the report as unsuitable for public posting
+  evidence bundle paths without uploading or submitting feedback; output includes collected
+  version/stats/open-file context, daemon registry context, and recent daemon incident paths;
+  `confidential: true` instead omits automatically collected project debug context,
+  request/response payloads, and evidence, forces HOME-path redaction, and marks the report as
+  unsuitable for public posting
 - request-stateless local MCP workspaces: every workspace-bound call carries
   `{"workspace":{"root":"/absolute/project"}}`; runtimes are cached lazily by canonical root,
-  `lean_drop_workspace` evicts one cache, and there is no default workspace, setup tool, startup
-  `--root`, or Roots discovery
-- projected MCP tools for versioned Lean file operations, semantic navigation, todo/code-action
-  workflows, follow-up handles, save/sync operations, version/stats, and feedback report cards; the
-  generated tool list and client semantics are documented in [MCP.md](MCP.md)
+  `lean_drop_workspace` evicts one cache (and idle workspaces/open docs are bounded automatically),
+  and there is no default workspace, setup tool, startup `--root`, or Roots discovery
+- curated 12-tool MCP surface for Lean file sync/readiness, speculative `lean_run_at`, goal
+  inspection, environment search, todo/code-action workflows, semantic navigation, module save,
+  document close, workspace drop, and server identity; exact tool shapes are documented in
+  [MCP_TOOLS.md](MCP_TOOLS.md) and [MCP.md](MCP.md)
 - MCP progress notifications for requests that pass `_meta.progressToken`
-- MCP diagnostic log notifications for incremental Lean diagnostics during `lean_sync`,
-  `lean_refresh`, `lean_save`, and `lean_close_save`, with protocol-era opt-in documented in
+- MCP diagnostic log notifications for incremental Lean diagnostics during `lean_sync` (including
+  `refresh: true`) and `lean_save`, with protocol-era opt-in documented in
   [MCP.md](MCP.md#progress-and-diagnostic-logs)
-- MCP `lean_sync` and `lean_refresh` `diagnostics_in_result` option for clients that need selected
-  current diagnostics replayed in the final structured result instead of collecting only
-  interleaved log notifications
+- MCP `lean_sync` `diagnostics: "all"` and `compact: true` options for selecting non-blocking
+  diagnostics and first-line headline summaries in the final result
 - bundled Lean skills for supported agent clients
 
 ### Coverage
@@ -199,7 +199,7 @@ client protocol.
   See the [CI map](TESTING.md#ci-map) for Linux coverage and the configurable macOS layout.
 - The supported fast path is the Lean toolchain pinned by this repository's `lean-toolchain`, because
   the plugin uses internal Lean APIs.
-- MCP sync, probe, `lean_save`, and `lean_close_save` operations can use a target runtime built from
+- MCP sync, probe, and `lean_save` operations can use a target runtime built from
   a different Lean commit than the MCP server. The target bundle computes Lake server arguments and
   authors save traces in its own process; live Lake workspace values never cross Lean builds.
 - The installer prebuilds the pinned validated toolchain by default and can prebuild additional
@@ -343,9 +343,8 @@ client protocol.
   protocol metadata, modern result envelopes, cache hints, and request-scoped diagnostic logging.
   It also supports the initialization-based `2025-11-25` lifecycle as an explicit transition
   target; older revisions are not advertised or tested.
-- `beam_feedback_report`, `lean_drop_workspace`, and all Lean operation tools require an explicit
-  local workspace descriptor. Dropping a workspace invalidates its proof handles; a later request
-  with the same descriptor recreates its runtime lazily.
+- `lean_drop_workspace` and all `lean_*` operation tools require an explicit
+  local workspace descriptor. A later request with the same descriptor recreates its runtime lazily.
 - `lean-beam-mcp` can execute ordinary tool calls concurrently in one process. Responses may arrive
   out of request order and are routed by exact JSON-RPC ID, with string and numeric IDs kept distinct.
 - The observational tools enumerated in the [MCP tool documentation](MCP.md#public-tools) advertise
@@ -369,10 +368,10 @@ client protocol.
   cancellation and returns its terminal result because partial eviction cannot be rolled back
   safely. Previously admitted, uncancelled calls drain first; a cancelled call that has not settled
   does not delay the drop, whose backend shutdown can stop it. Later workspace-bound calls wait for
-  eviction to finish and may recreate the same descriptor; `beam_version` and `beam_stats` do not.
+  eviction to finish and may recreate the same descriptor; `beam_version` does not.
 - MCP stdio admits at most `--max-unfinished-requests` ordinary requests (default 32), counting
   queued, running, and cancelled-but-unsettled work. `lean_drop_workspace` and process observation
-  (`beam_version`, `beam_stats`, `ping`) keep small fixed reserves, so cancelled work that never
+  (`beam_version`, `ping`) keep small fixed reserves, so cancelled work that never
   settles cannot block the drop that would stop it; at most `N + 4` requests are admitted at once.
   Requests beyond every applicable pool receive
   `-32024` without executing.

@@ -2310,6 +2310,21 @@ private def checkPhase3OutputDetails : IO Unit := do
   let errData := versionErr.data?.getD Json.null
   discard <| requireObjVal "version disagreement data has observed_response" "observed_response" errData
 
+private def checkTodoScannerLiterals : IO Unit := do
+  -- C4 regression table: char literals and raw strings must not desynchronize `sorry` scanning.
+  let charQuote := "def q : Char := '\"'\ndef m : String := \"do not sorry here\"\n"
+  require "char literal '\"' does not swallow following string"
+    (Beam.LSP.Todo.scanSourceTokenSorries charQuote).isEmpty
+  let escapedChar := "def e : Char := '\\''\ndef m : String := \"sorry\"\n"
+  require "escaped char literal '\\'' does not swallow following string"
+    (Beam.LSP.Todo.scanSourceTokenSorries escapedChar).isEmpty
+  let rawStrings := "def a := r\"sorry\"\ndef b := r#\"sorry \"still\" sorry\"#\n"
+  require "raw strings do not produce false sorries"
+    (Beam.LSP.Todo.scanSourceTokenSorries rawStrings).isEmpty
+  let primeAndReal := "def x' := sorry\ndef r := sorry\n"
+  require "prime identifier and real sorry tokens are still found"
+    ((Beam.LSP.Todo.scanSourceTokenSorries primeAndReal).size == 2)
+
 def main : IO Unit := do
   checkToolNames
   checkToolDescriptors
@@ -2332,6 +2347,7 @@ def main : IO Unit := do
   checkTodoNormalization
   checkCodeActionResolveNormalization
   checkPhase3OutputDetails
+  checkTodoScannerLiterals
 
 end BeamTest.Broker.McpProjectionTest
 

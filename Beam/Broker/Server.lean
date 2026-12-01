@@ -499,35 +499,35 @@ private def nextRequestId (session : Session) : Session × RequestID :=
 
 partial def sessionReaderLoop (session : Session) : IO Unit := do
   try
-    let msg ← session.stdout.readLspMessage
-    match msg with
-    | .response id result =>
-        let pending? ← PendingRequestStore.remove session.pending id
-        traceBroker s!"lsp response id={id} matched={pending?.isSome}"
-        if let some pending := pending? then
-          PendingRequest.resolveResponse pending result
-    | .responseError id code message data? =>
-        let pending? ← PendingRequestStore.remove session.pending id
-        traceBroker s!"lsp responseError id={id} matched={pending?.isSome} code={(toJson code).compress} message={message}"
-        if let some pending := pending? then
-          PendingRequest.resolveError pending code message data?
-    | .notification "$/lean/fileProgress" (some param) =>
-        let pending ← PendingRequestStore.snapshot session.pending
-        traceBroker s!"lsp fileProgress pending={pending.size} params={(toJson param).compress}"
-        for req in pending do
-          PendingRequest.observeProgress req param
-    | .notification "textDocument/publishDiagnostics" (some param) =>
-        match (fromJson? (toJson param) : Except String PublishDiagnosticsParams) with
-        | .ok diagnosticParam =>
-            let pending ← PendingRequestStore.snapshot session.pending
-            traceBroker s!"lsp publishDiagnostics pending={pending.size} params={(toJson param).compress}"
-            for req in pending do
-              PendingRequest.observePublishDiagnostics session.root req diagnosticParam
-        | .error _ =>
-            pure ()
-    | _ =>
-        pure ()
-    sessionReaderLoop session
+    while true do
+      let msg ← session.stdout.readLspMessage
+      match msg with
+      | .response id result =>
+          let pending? ← PendingRequestStore.remove session.pending id
+          traceBroker s!"lsp response id={id} matched={pending?.isSome}"
+          if let some pending := pending? then
+            PendingRequest.resolveResponse pending result
+      | .responseError id code message data? =>
+          let pending? ← PendingRequestStore.remove session.pending id
+          traceBroker s!"lsp responseError id={id} matched={pending?.isSome} code={(toJson code).compress} message={message}"
+          if let some pending := pending? then
+            PendingRequest.resolveError pending code message data?
+      | .notification "$/lean/fileProgress" (some param) =>
+          let pending ← PendingRequestStore.snapshot session.pending
+          traceBroker s!"lsp fileProgress pending={pending.size} params={(toJson param).compress}"
+          for req in pending do
+            PendingRequest.observeProgress req param
+      | .notification "textDocument/publishDiagnostics" (some param) =>
+          match (fromJson? (toJson param) : Except String PublishDiagnosticsParams) with
+          | .ok diagnosticParam =>
+              let pending ← PendingRequestStore.snapshot session.pending
+              traceBroker s!"lsp publishDiagnostics pending={pending.size} params={(toJson param).compress}"
+              for req in pending do
+                PendingRequest.observePublishDiagnostics session.root req diagnosticParam
+          | .error _ =>
+              pure ()
+      | _ =>
+          pure ()
   catch e =>
     let (message, termination) ←
       terminateBackendFailure "after startup" e.toString
@@ -915,7 +915,7 @@ private def syncFileSnapshotDetailed
     (snapshot : FileSyncSnapshot) : IO SyncedFileSnapshot := do
   unless snapshot.file.readSeq > 0 do
     throw <| IO.userError "broker source snapshot has no reserved read sequence"
-  let decision := DocumentState.syncFileDecision session.docs snapshot.uri snapshot.file
+  let decision := DocumentState.syncFileDecision session.docs snapshot.uri snapshot.file session.nextEventSeq
   let session ←
     match decision.action with
     | .open | .reopen =>

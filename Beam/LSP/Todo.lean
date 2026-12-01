@@ -287,6 +287,80 @@ private partial def advancePastQuotedIdentifier (source : String) (pos : String.
     else
       advancePastQuotedIdentifier source next
 
+private def hasIdentBoundaryBefore (source : String) (pos : String.Pos.Raw) : Bool :=
+  pos.byteIdx == 0 || !isIdentBoundaryChar ((pos.prev source).get source)
+
+/-- Skip a Lean character literal (`'a'`, `'"'`, `'\''`, `'\n'`, `'\x41'`, `'\u0041'`).
+Returns `none` when `'` is not a well-formed single-line char literal (for example a prime `x'`). -/
+private def advancePastCharLiteral? (source : String) (pos : String.Pos.Raw) :
+    Option String.Pos.Raw :=
+  if pos.atEnd source || pos.get source != '\'' || !hasIdentBoundaryBefore source pos then
+    none
+  else
+    let p1 := pos.next source
+    if p1.atEnd source then
+      none
+    else
+      let c1 := p1.get source
+      if c1 == '\'' || c1 == '\n' || c1 == '\r' then
+        none
+      else if c1 == '\\' then
+        let rec scanEscaped (p : String.Pos.Raw) (fuel : Nat) : Option String.Pos.Raw :=
+          match fuel with
+          | 0 => none
+          | fuel + 1 =>
+              if p.atEnd source then none
+              else
+                let c := p.get source
+                if c == '\'' then some (p.next source)
+                else if c == '\n' || c == '\r' then none
+                else scanEscaped (p.next source) fuel
+        let p2 := p1.next source
+        if p2.atEnd source then none
+        else
+          -- Allow single escaped char (`\'`, `\"`, `\n`) or hex/unicode escape (`\xHH`, `\uHHHH`).
+          scanEscaped (p2.next source) 8
+      else
+        let p2 := p1.next source
+        if !p2.atEnd source && p2.get source == '\'' then
+          some (p2.next source)
+        else
+          none
+
+/-- Skip a Lean raw string literal (`r"..."`, `r#"..."#`, `r##"..."##`, ...). -/
+private partial def advancePastRawString? (source : String) (pos : String.Pos.Raw) :
+    Option String.Pos.Raw :=
+  if pos.atEnd source || pos.get source != 'r' || !hasIdentBoundaryBefore source pos then
+    none
+  else
+    let rec countHashes (p : String.Pos.Raw) (n : Nat) : String.Pos.Raw × Nat :=
+      if !p.atEnd source && p.get source == '#' then
+        countHashes (p.next source) (n + 1)
+      else
+        (p, n)
+    let (afterHashes, hashes) := countHashes (pos.next source) 0
+    if afterHashes.atEnd source || afterHashes.get source != '"' then
+      none
+    else
+      let rec hasClosingHashes (p : String.Pos.Raw) (rem : Nat) : Option String.Pos.Raw :=
+        match rem with
+        | 0 => some p
+        | rem + 1 =>
+            if !p.atEnd source && p.get source == '#' then
+              hasClosingHashes (p.next source) rem
+            else
+              none
+      let rec scan (p : String.Pos.Raw) : String.Pos.Raw :=
+        if p.atEnd source then
+          p
+        else if p.get source == '"' then
+          match hasClosingHashes (p.next source) hashes with
+          | some afterClose => afterClose
+          | none => scan (p.next source)
+        else
+          scan (p.next source)
+      some (scan (afterHashes.next source))
+
 /-
 Sorry detection deliberately combines three overlapping signals:
 
@@ -320,6 +394,10 @@ private partial def collectSourceTokenSorries
     else if pos.get source == '"' then
       collectSourceTokenSorries text requestedRange requestedLspRange
         (advancePastStringLiteral source (pos.next source)) items
+    else if let some nextPos := advancePastCharLiteral? source pos then
+      collectSourceTokenSorries text requestedRange requestedLspRange nextPos items
+    else if let some nextPos := advancePastRawString? source pos then
+      collectSourceTokenSorries text requestedRange requestedLspRange nextPos items
     else if pos.get source == '«' then
       collectSourceTokenSorries text requestedRange requestedLspRange
         (advancePastQuotedIdentifier source (pos.next source)) items
@@ -340,6 +418,12 @@ private partial def collectSourceTokenSorries
         else
           items
       collectSourceTokenSorries text requestedRange requestedLspRange (pos.next source) items
+
+/-- Pure lexical fallback scanner for `sorry` tokens across the whole source, exposed for tests. -/
+def scanSourceTokenSorries (source : String) : Array TodoItem :=
+  let text := FileMap.ofString source
+  let range : Syntax.Range := { start := 0, stop := source.rawEndPos }
+  collectSourceTokenSorries text range (range.toLspRange text)
 
 private def sameTodoLocation (a b : TodoItem) : Bool :=
   a.kind == b.kind && a.range == b.range

@@ -459,7 +459,8 @@ Stop on any failure. After refresh succeeds, inspect `B.lean`'s diagnostics and 
 its returned version for later probes. Refresh reads saved source, so save any edits to `B.lean`
 first. A checkpoint alone does not reload an already-open importer.
 
-For MCP, use `lean_sync` and `lean_save` for `A.lean`, then `lean_refresh` for `B.lean`, passing
+For MCP, use `lean_sync` and `lean_save` for `A.lean`, then `lean_sync` for `B.lean` (auto-refreshes
+after Beam saves a direct import; pass `refresh: true` to force a reload), passing
 that server's same `workspace` on every call. Inspect each result before continuing. CLI commands
 operate on a different runtime and cannot update the MCP workspace's retained state.
 

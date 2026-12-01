@@ -88,18 +88,20 @@ def collectStaleDirectDepHints
   imports.foldl (init := #[]) fun hints moduleName =>
     match history.get? moduleName with
     | some moduleHistory =>
-        if moduleHistory.lastTextChangeEventSeq > targetLastSyncEventSeq ||
+        let contentMatchesSaved :=
+          match moduleHistory.lastLakeTraceHash?, moduleHistory.lastSavedLakeTraceHash? with
+          | some currentHash, some savedHash => currentHash == savedHash
+          | _, _ => false
+        let needsSave :=
+          !contentMatchesSaved &&
+          moduleHistory.lastSaveEventSeq < moduleHistory.lastTextChangeEventSeq
+        if needsSave ||
+            moduleHistory.lastTextChangeEventSeq > targetLastSyncEventSeq ||
             moduleHistory.lastSaveEventSeq > targetLastSyncEventSeq then
-          let contentMatchesSaved :=
-            match moduleHistory.lastLakeTraceHash?, moduleHistory.lastSavedLakeTraceHash? with
-            | some currentHash, some savedHash => currentHash == savedHash
-            | _, _ => false
           hints.push {
             module := moduleName
             path := moduleHistory.path
-            needsSave :=
-              !contentMatchesSaved &&
-              moduleHistory.lastSaveEventSeq < moduleHistory.lastTextChangeEventSeq
+            needsSave
           }
         else
           hints

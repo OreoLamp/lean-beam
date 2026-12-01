@@ -1,10 +1,9 @@
 # Feedback Report Cards
 
-`lean-beam feedback-report` and MCP `beam_feedback_report` produce a structured Beam report card
-for bug reports and project feedback. Both entry points return the report to their caller and may
-write a local bundle; Beam itself does not upload or submit feedback. The surrounding MCP client may
-retain or transmit returned tool output under its own data policy; Beam does not control that client.
-Sharing through [GitHub issues](https://github.com/leanprover/lean-beam/issues),
+`lean-beam feedback-report` (CLI-only) produces a structured Beam report card
+for bug reports and project feedback. It returns the report to the caller and may
+write a local bundle; Beam itself does not upload or submit feedback. Sharing through
+[GitHub issues](https://github.com/leanprover/lean-beam/issues),
 [Lean Zulip](https://leanprover.zulipchat.com), or another channel is a separate action.
 
 The output is JSON with a pasteable Markdown `markdown` field, structured `metadata`, non-fatal
@@ -90,19 +89,8 @@ daemon registry status, startup log tail, and recent daemon incident records.
 
 ## MCP
 
-Call `beam_feedback_report` with the same required fields plus an explicit local workspace
-descriptor. Beam validates that local target even when confidential mode omits project context:
-
-```json
-{
-  "workspace": {"root": "/absolute/path/to/project"},
-  "title": "Short report title",
-  "summary": "What went wrong.",
-  "reproduction": "Concrete commands or steps.",
-  "expected": "Expected behavior.",
-  "actual": "Observed behavior.",
-  "confidential": true
-}
+Feedback report generation is CLI-only (`lean-beam feedback-report`). Use MCP `beam_version` to
+collect the running MCP server's identity, then pass details into `lean-beam feedback-report`.
 ```
 
 MCP returns compact report-card JSON in

@@ -144,8 +144,8 @@ report the problem. Do not turn recovery into a retry loop.
 2. Save the dependencies in `error.data.save_deps` in order, then refresh `error.data.target_path`.
    Stop at the first failed step. Use these fields as arguments and treat the plan's command strings
    as descriptions. With the CLI, run `lean-beam save` and `lean-beam refresh` through the original
-   installation, root, and session selection. With MCP, call `lean_save` and `lean_refresh` using
-   the same `workspace` on every call.
+   installation, root, and session selection. With MCP, call `lean_save` and `lean_sync` with
+   `refresh: true` using the same `workspace` on every call.
 3. Inspect the refreshed diagnostics and `readiness.save_ready` before proceeding. If a step fails,
    saving is unsupported, or the barrier remains blocked, stop retrying and inspect the upstream
    diagnostics and project configuration.
@@ -162,7 +162,7 @@ recovers during its initial synchronization. Reopening invalidates that worker's
 elaborates saved source again; source-level effects can run again.
 
 If a settled request indicates worker trouble without a typed exit, explicit
-`lean-beam refresh PATH` (MCP: `lean_refresh`) resets the tracked document. Check pending-call
+`lean-beam refresh PATH` (MCP: `lean_sync` with `refresh: true`) resets the tracked document. Check pending-call
 ownership first: elapsed time or generic fatal progress alone does not establish worker exit.
 An unresolved close-save still owns its file; cooperative cancellation does not establish
 settlement. Coordinate recovery of the owning session/runtime when needed. See the
@@ -195,6 +195,6 @@ fill a report while the original is pending. Avoid attributing a client approval
 worker without server evidence.
 
 While a call is pending, draft the report locally without invoking another Beam tool. After
-settlement, use `lean-beam feedback-report` or MCP `beam_feedback_report` to prepare it. See
+settlement, use the CLI `lean-beam feedback-report` to prepare it. See
 [feedback reports](feedback.md) for inputs, optional local bundles, and confidentiality rules.
 Review paths, source snippets, and payloads before sharing. Beam returns the report to the caller.

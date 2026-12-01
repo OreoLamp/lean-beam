@@ -58,18 +58,20 @@ lean-beam save MyPkg/Sub/Module.lean
   read queries.
 - Cancellation is soft: interrupting or cancelling does not prove backend work has stopped or undo
   committed effects. Do not remove temporary files solely because the client exited.
-- After an upstream dependency checkpoint changes, call `lean_sync` with `refresh: true` (CLI:
-  `lean-beam refresh`) so the worker reloads upstream checkpoints.
-- `save` checkpoints only that module. It does not validate importers and records the Lean
-  server's environment, which can differ from batch elaboration. A failed or cancelled save can
-  still have committed a checkpoint; inspect `error.data` / `data` before recovery. See
-  [troubleshooting](references/troubleshooting.md#sync-and-save-failures).
+- After `lean_save` updates a direct dependency, `lean_sync` on an importer auto-refreshes once; pass
+  `refresh: true` (CLI: `lean-beam refresh`) to force a reload explicitly.
+- `save` checkpoints only that module. It does not validate importers or catch transitive stale
+  chains (`A ← B ← C`) automatically, and records the server's environment. A failed or cancelled
+  save can still have committed a checkpoint; inspect `error.data` / error output before recovery.
+  See [troubleshooting](references/troubleshooting.md#sync-and-save-failures).
+- On MCP, idle workspaces (default 5 min TTL, max 3 LRU) and idle open docs (max 8 per workspace)
+  are evicted automatically; evicted workspaces and docs reopen transparently on the next call.
 
 ## Choosing A Tool Or Command
 
 | Need | MCP tool | CLI command |
 |---|---|---|
-| Sync file & check readiness | `lean_sync` (`refresh: true`, `diagnostics: "all"`) | `sync`, `refresh`, `update` |
+| Sync file & check readiness | `lean_sync` (`refresh`, `diagnostics: "all"`, `compact: true`) | `sync`, `refresh`, `update` |
 | Try Lean text without editing | `lean_run_at` (`profile: true`) | `run-at FILE VER LINE CHAR TEXT` (`--stdin`, `--profile`) |
 | Proof state at a tactic | `lean_goals` (`mode: "before" \| "after"`) | `goals before\|after FILE VER LINE CHAR` |
 | Search declarations in scope | `lean_search` (`query`, `module_prefix`, `kind`, `limit`) | — |
@@ -78,8 +80,10 @@ lean-beam save MyPkg/Sub/Module.lean
 | Definitions & references | `lean_definition`, `lean_references` (`limit`) | `definition`, `references`, `document-symbols`, `workspace-symbols` |
 | Checkpoint one synced module | `lean_save` | `save`, `close-save` |
 | Close doc / evict workspace | `lean_close`, `lean_drop_workspace` | `close`, `stop` |
-| Diagnostics / handles (CLI) | `beam_version` | `open-files`, `doctor`, `stats`, `run-at-handle`, `run-with`, `release` |
+| Server identity / CLI utilities | `beam_version` | `open-files`, `doctor`, `stats`, `feedback-report`, `run-at-handle`, `run-with`, `release` |
 
+- `lean_sync` attaches enclosing declaration names (`in \`decl\``) to diagnostics; pass
+  `compact: true` for first-line headlines when triaging many errors.
 - `lean_todo` resolves up to 5 lazy code actions in-band and returns compact `{title, edits}`.
   Code actions require a range (whole-line `start_line`/`end_line` or 4-field char range) and run
   on the command at the range end; an empty result does not establish completeness.
@@ -93,6 +97,7 @@ lean-beam save MyPkg/Sub/Module.lean
 `run-at` means "try this Lean text here", not "edit the file here".
 
 - Lines are 1-based; character offsets are 0-based UTF-16 code units. On an empty line only character `0` is valid.
+- Check `basis: tactic | command` in the response header to confirm how Beam interpreted the position.
 - To replace a tactic, probe at its first character after indentation (its before-state).
 - Probes are isolated in elaboration state and can run in parallel, but are not an OS sandbox:
   Lean code may perform IO.
@@ -129,9 +134,8 @@ workspaces; confirm cleanup, then recreate them afterward.
 
 - The probe result should become real source: edit, save, `sync`.
 - Probes stop clarifying the problem: change approach rather than repeating variants.
-- On `syncBarrierIncomplete`, follow [sync barrier recovery](references/troubleshooting.md#sync-barrier-recovery).
-- After dependency checkpoints, refresh importers (`lean_sync` with `refresh: true`); saving alone
-  does not reload them.
+- On `syncBarrierIncomplete`, follow `[recovery_plan]` (MCP) / `error.data.recovery_plan` (CLI) or
+  see [sync barrier recovery](references/troubleshooting.md#sync-barrier-recovery).
 
 For batch evidence, prefer clean CI `lake build` (see [local fallback](references/workflow-details.md#before-a-local-batch-build)).
 Checkpoint readiness can include `sorry` warnings and is not proof acceptance; for independent

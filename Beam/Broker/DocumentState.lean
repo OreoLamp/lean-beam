@@ -218,14 +218,15 @@ newer LSP document versions.
 def syncFileDecision
     (docs : Docs)
     (uri : DocumentUri)
-    (snapshot : FileSnapshot) : SyncFileDecision :=
+    (snapshot : FileSnapshot)
+    (openEventSeq : Nat := 0) : SyncFileDecision :=
   match docs.get? uri with
   | none =>
       let version := 1
       {
         action := .open
         version
-        docs := docs.insert uri (snapshot.toDocState version)
+        docs := docs.insert uri { (snapshot.toDocState version) with lastSyncEventSeq := openEventSeq }
       }
   | some docState =>
       if snapshot.isSupersededBy docState then
@@ -243,7 +244,7 @@ def syncFileDecision
           docs := docs.insert uri {
             (snapshot.toDocState version) with
             checkpointedVersion? := if unchanged then docState.checkpointedVersion? else none
-            lastSyncEventSeq := docState.lastSyncEventSeq
+            lastSyncEventSeq := Nat.max docState.lastSyncEventSeq openEventSeq
           }
         }
       else if docState.rawSourceHash == snapshot.rawSourceHash then

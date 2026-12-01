@@ -379,6 +379,19 @@ private def checkHashBasedNeedsSave : IO Unit := do
   let hintsAfterSaveRevert := collectStaleDirectDepHints #["App.Dep"] 40 h6
   require "revert to saved hash clears needsSave"
     (hintsAfterSaveRevert.size == 1 && hintsAfterSaveRevert[0]!.needsSave == false)
+  -- 5. C2 (#436): opening a fresh importer after a dependency save sets lastSyncEventSeq = openEventSeq,
+  --    so it is not falsely treated as stale, while an unsaved dependency edit still reports needsSave.
+  let openAfterSave := DocumentState.syncFileDecision {} "file:///workspace/App/Main.lean"
+    (DocumentState.FileSnapshot.ofText "import App.Dep\n" default 1) 41
+  let mainAfterSave ← DocumentState.requireDocState openAfterSave.docs "file:///workspace/App/Main.lean"
+  require "fresh open after save is not stale"
+    (collectStaleDirectDepHints #["App.Dep"] mainAfterSave.lastSyncEventSeq h4).isEmpty
+  let openAfterUnsavedEdit := DocumentState.syncFileDecision {} "file:///workspace/App/Main.lean"
+    (DocumentState.FileSnapshot.ofText "import App.Dep\n" default 1) 51
+  let mainAfterEdit ← DocumentState.requireDocState openAfterUnsavedEdit.docs "file:///workspace/App/Main.lean"
+  let hintsUnsaved := collectStaleDirectDepHints #["App.Dep"] mainAfterEdit.lastSyncEventSeq h5
+  require "fresh open after unsaved dep edit still reports needsSave"
+    (hintsUnsaved.size == 1 && hintsUnsaved[0]!.needsSave == true)
 
 def main : IO Unit := do
   checkWorkerFailure

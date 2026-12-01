@@ -434,7 +434,7 @@ append a build command to bypass a failed save or refresh.
 | --- | --- | --- |
 | Check the saved dependency and require `readiness.save_ready` | `lean-beam sync MyPkg/B.lean` | `lean_sync` with `path: "MyPkg/B.lean"` |
 | Checkpoint that dependency | `lean-beam save MyPkg/B.lean` | `lean_save` with the same path |
-| Reload the importer's saved source and imports | `lean-beam refresh MyPkg/A.lean` | `lean_refresh` with `path: "MyPkg/A.lean"` |
+| Reload the importer's saved source and imports | `lean-beam refresh MyPkg/A.lean` | `lean_sync` with `path: "MyPkg/A.lean"` (auto-refreshes after Beam saves a direct import; pass `refresh: true` to force) |
 
 Every MCP call must use the same `workspace: {"root": "/absolute/path/to/project"}`. MCP saves and
 refreshes must run through that server's tools; starting a CLI daemon does not repair its workspace.
@@ -830,8 +830,8 @@ request with the same descriptor recreates the runtime. Before that request, con
 the original server or supervisor; if cleanup failed or remains unconfirmed, stop and coordinate.
 Retain the canonical `workspace` descriptor
 when a Lean operation, non-confidential feedback result, or drop result echoes it; it can still evict
-cached state after the project path or its Lean/Lake markers become unavailable. `beam_version` and
-`beam_stats` are process-wide and accept no descriptor. Exact tool and version semantics live in the
+cached state after the project path or its Lean/Lake markers become unavailable. `beam_version`
+is process-wide and accepts no descriptor. Exact tool and version semantics live in the
 [MCP protocol notes](MCP.md#public-tools).
 
 The executable remains bound to its concrete installation and recorded target set.

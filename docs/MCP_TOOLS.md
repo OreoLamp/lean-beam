@@ -87,14 +87,16 @@ readiness, and return its document version. Never applies speculative text.
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file inside `workspace.root`. |
 | `diagnostics` | `"errors" \| "all"` | no | `"errors"` | `"errors"` reports blocking errors in `[blocking]` only; `"all"` also returns non-blocking warnings/info/hints in `[diagnostics]` (without repeating `[blocking]` entries) and widens live `lean.diagnostic` logs. |
-| `refresh` | `boolean` | no | `false` | When `true`, reopen the tracked document from disk so reloaded upstream checkpoints take effect. |
+| `refresh` | `boolean` | no | `false` | When `true`, reopen the tracked document from disk so reloaded upstream checkpoints take effect. (`lean_sync` also auto-refreshes once when all stale direct imports were already saved by Beam.) |
+| `compact` | `boolean` | no | `false` | When `true`, show only the first line of each diagnostic message plus `(N more lines)`. |
 
 #### Output
 
 Headers: `v<N>`, `save_ready`, `reason` (omitted when ready with the default `ok`), and `counts`
 (non-zero severities). Sections: `[blocking]` lists save- or completion-blocking diagnostics and
 command messages; `[diagnostics]` lists non-blocking diagnostics when `diagnostics: "all"`, without
-repeating `[blocking]` entries.
+repeating `[blocking]` entries. Diagnostics inside a top-level declaration include `in \`<name>\``
+after the range.
 
 #### Example Output
 
@@ -144,22 +146,24 @@ call `lean_sync`.
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file. |
 | `version` | `integer >= 0` | no | auto-sync | Document version. |
-| `line` | `integer >= 0` | yes | — | Zero-based LSP line. |
+| `line` | `integer >= 1` | yes | — | One-based line number. |
 | `character` | `integer >= 0` | yes | — | Zero-based UTF-16 character. |
 | `text` | `string` | yes | — | One Lean command or tactic block (no leading `by` inside a tactic block; Beam does not re-indent). |
 | `profile` | `boolean` | no | `false` | Return an inclusive elaboration timing breakdown (`[profile]`, `[top_spans]`, `[phase_spans]`, `[spans]`). |
 
 #### Output
 
-Headers: `v<N>`, `success`, and `goals: N` when the probe has a proof state (`goals: 0` means it
-closed every goal). Sections, when non-empty: `[messages]`, `[traces]`, `[goals]`, and with
-`profile: true` the `[profile]` summary plus `[top_spans]`, `[phase_spans]`, and `[spans]` tables.
+Headers: `v<N>`, `success`, `basis` (`tactic` or `command`), and `goals: N` when the probe has a
+proof state (`goals: 0` means it closed every goal). Sections, when non-empty: `[messages]`,
+`[traces]`, `[goals]`, and with `profile: true` the `[profile]` summary plus `[top_spans]`,
+`[phase_spans]`, and `[spans]` tables.
 
 #### Example Output
 
 ```text
 v1
 success: true
+basis: tactic
 goals: 0
 ```
 
@@ -191,7 +195,7 @@ Inspect Lean goals before or after a file position.
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file. |
 | `version` | `integer >= 0` | no | auto-sync | Document version. |
-| `line` | `integer >= 0` | yes | — | Zero-based LSP line. |
+| `line` | `integer >= 1` | yes | — | One-based line number. |
 | `character` | `integer >= 0` | yes | — | Zero-based UTF-16 character. |
 | `mode` | `"before" \| "after"` | no | `"before"` | Inspect goals before or after the position. |
 
@@ -234,9 +238,9 @@ resolved code actions) in a file or optional range.
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file. |
 | `version` | `integer >= 0` | no | auto-sync | Document version. |
-| `start_line` | `integer >= 0` | no | whole file | Pass `start_line` + `end_line` for whole lines, all 4 range fields for character precision, or none for the whole file (without code actions). |
+| `start_line` | `integer >= 1` | no | whole file | One-based start line. Pass `start_line` + `end_line` for whole lines, all 4 range fields for character precision, or none for the whole file (without code actions). |
 | `start_character` | `integer >= 0` | no | — | Zero-based UTF-16 start character (requires all 4 range fields). |
-| `end_line` | `integer >= 0` | no | — | Zero-based LSP end line. |
+| `end_line` | `integer >= 1` | no | — | One-based end line. |
 | `end_character` | `integer >= 0` | no | — | Zero-based UTF-16 end character (requires all 4 range fields). |
 | `kinds` | `string[]` | no | all | Subset of `["sorry", "hole", "diagnostic", "code_action", "incomplete_proof"]`; omit or `[]` for all kinds. |
 
@@ -328,7 +332,7 @@ Inspect Lean hover information at a file position.
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file. |
 | `version` | `integer >= 0` | no | auto-sync | Document version. |
-| `line` | `integer >= 0` | yes | — | Zero-based LSP line. |
+| `line` | `integer >= 1` | yes | — | One-based line number. |
 | `character` | `integer >= 0` | yes | — | Zero-based UTF-16 character. |
 
 #### Output
@@ -369,7 +373,7 @@ Find Lean definitions for the symbol at a file position.
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file. |
 | `version` | `integer >= 0` | no | auto-sync | Document version. |
-| `line` | `integer >= 0` | yes | — | Zero-based LSP line. |
+| `line` | `integer >= 1` | yes | — | One-based line number. |
 | `character` | `integer >= 0` | yes | — | Zero-based UTF-16 character. |
 
 #### Output
@@ -405,7 +409,7 @@ Find Lean references for the symbol at a file position. Waits for the file's ref
 | `workspace` | `object` | yes | — | `{"root": "<abs path>"}` |
 | `path` | `string` | yes | — | Path to a `.lean` file. |
 | `version` | `integer >= 0` | no | auto-sync | Document version. |
-| `line` | `integer >= 0` | yes | — | Zero-based LSP line. |
+| `line` | `integer >= 1` | yes | — | One-based line number. |
 | `character` | `integer >= 0` | yes | — | Zero-based UTF-16 character. |
 | `include_declaration` | `boolean` | no | `true` | Include the symbol's declaration location. |
 | `limit` | `integer` | no | `50` | Maximum locations to return (`1..200`). |

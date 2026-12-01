@@ -397,10 +397,8 @@ private def collectSnapshotTaskArtifacts
   if tasks.isEmpty then
     return ([], [], #[])
   let tree := Language.SnapshotTree.mk { diagnostics := .empty } tasks
-  let waitTask ← tree.waitAll
-  -- Force every child snapshot before reading the tree; otherwise theorem proof failures can be
-  -- hidden behind unfinished async tasks.
-  let _ := waitTask.get
+  -- `tree.getAll` blocks on every child snapshot task before collecting messages and traces, so
+  -- async theorem proof failures are never hidden behind unfinished tasks.
   let snapshots := tree.getAll
   let messages := snapshots.foldl (init := []) fun acc snapshot =>
     acc ++ snapshot.diagnostics.msgLog.toList
@@ -416,6 +414,8 @@ projects that enable Mathlib's standard linter set. -/
 private def suppressedCommandProbeLinterOptions : Array Name := #[
   `linter.style.header,
   `linter.style.longLine,
+  `linter.style.whitespace,
+  `linter.style.emptyLine,
   `linter.hashCommand
 ]
 

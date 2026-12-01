@@ -1064,7 +1064,7 @@ private def checkServerBasics : IO Unit := do
     some <| toolCallParams "lean_run_at" <|
       Json.mkObj [
           ("path", toJson "Demo.lean"),
-          ("line", toJson (0 : Nat)),
+          ("line", toJson (1 : Nat)),
           ("character", toJson (0 : Nat))
       ]
   discard <| expectToolErrorCode "bad args" "invalidInput" badArgsResp
@@ -1108,7 +1108,7 @@ private def checkServerBasics : IO Unit := do
       "tools/call" <| some <| toolCallParams "lean_run_at" <| Json.mkObj [
         ("path", toJson "Demo.lean"),
         ("version", toJson (0 : Nat)),
-        ("line", toJson (0 : Nat)),
+        ("line", toJson (1 : Nat)),
         ("character", toJson (0 : Nat)),
         ("text", toJson "rfl"),
         ("workspace", toJson ({ root := "relative/project" } : Beam.Workspace.Descriptor))
@@ -1357,7 +1357,7 @@ private def checkDocumentAdmission : IO Unit := do
     initMcpSession state opts notifications
     for (id, tool, fields) in #[
         (2, "lean_sync", []),
-        (3, "lean_run_at", [("version", toJson (1 : Nat)), ("line", toJson (0 : Nat)),
+        (3, "lean_run_at", [("version", toJson (1 : Nat)), ("line", toJson (1 : Nat)),
           ("character", toJson (0 : Nat)), ("text", toJson "#check Nat")])
       ] do
       let response ← handleRpcRequestWithNotifications state opts notifications
@@ -1373,7 +1373,7 @@ private def checkDocumentAdmission : IO Unit := do
     let mut id := 20
     for path in #["Missing.lean", "notes.txt", "Directory.lean", "Invalid.lean", ""] do
       for (tool, fields) in #[("lean_sync", []),
-          ("lean_run_at", [("version", toJson (1 : Nat)), ("line", toJson (0 : Nat)),
+          ("lean_run_at", [("version", toJson (1 : Nat)), ("line", toJson (1 : Nat)),
             ("character", toJson (0 : Nat)), ("text", toJson "#check Nat")])] do
         let response ← handleRpcRequestWithNotifications state opts notifications
           "source input admission" id "tools/call" <| some <| toolCallParams tool <|
@@ -1595,10 +1595,105 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     catch _ =>
       pure ()
 
+private def checkEvictionOptionsAndPolicy : IO Unit := do
+  let defaults ← expectOk "default MCP options" <| Beam.Mcp.parseOptions {} []
+  require "default workspaceIdleTimeoutSec" (defaults.workspaceIdleTimeoutSec == 300)
+  require "default maxWorkspaces" (defaults.maxWorkspaces == 3)
+  require "default maxOpenDocs" (defaults.maxOpenDocs == 8)
+
+  let custom ← expectOk "custom eviction MCP options" <| Beam.Mcp.parseOptions {} [
+    "--workspace-idle-timeout", "15",
+    "--max-workspaces", "2",
+    "--max-open-docs", "4"
+  ]
+  require "custom workspaceIdleTimeoutSec" (custom.workspaceIdleTimeoutSec == 15)
+  require "custom maxWorkspaces" (custom.maxWorkspaces == 2)
+  require "custom maxOpenDocs" (custom.maxOpenDocs == 4)
+
+  let disabled ← expectOk "disabled eviction MCP options" <| Beam.Mcp.parseOptions {} [
+    "--workspace-idle-timeout", "0",
+    "--max-workspaces", "0",
+    "--max-open-docs", "0"
+  ]
+  require "disabled workspaceIdleTimeoutSec" (disabled.workspaceIdleTimeoutSec == 0)
+  require "disabled maxWorkspaces" (disabled.maxWorkspaces == 0)
+  require "disabled maxOpenDocs" (disabled.maxOpenDocs == 0)
+
+  for badArgs in #[
+      ["--workspace-idle-timeout"], ["--workspace-idle-timeout", "-1"],
+      ["--max-workspaces"], ["--max-workspaces", "abc"],
+      ["--max-open-docs"], ["--max-open-docs", "-5"]
+    ] do
+    match Beam.Mcp.parseOptions {} badArgs with
+    | .ok _ => throw <| IO.userError s!"parseOptions unexpectedly accepted {repr badArgs}"
+    | .error _ => pure ()
+
+  let rootA ← mkTempProjectRoot "lean-beam-mcp-evict-a"
+  let rootB ← mkTempProjectRoot "lean-beam-mcp-evict-b"
+  let state ← Beam.Mcp.Server.ServerState.create
+  try
+    copySaveProjectFixture rootA
+    copySaveProjectFixture rootB
+    let baseOpts ← mcpOptionsWithPlugin
+    let opts : Beam.Mcp.Server.Options := {
+      baseOpts with
+      eviction := {
+        workspaceIdleTimeoutSec := 0
+        maxWorkspaces := 1
+        maxOpenDocs := 1
+      }
+    }
+    let notifications : Beam.Mcp.Server.NotificationSink := { send := fun _ _ => pure () }
+    initMcpSession state opts notifications
+
+    -- 1. Open-doc LRU cap (maxOpenDocs = 1): syncing A then B in rootA evicts A.
+    let syncA ← callLeanSync state opts notifications rootA 10 "SaveSmoke/A.lean"
+    requireJsonBool "evict test sync A" "isError" false (← requireObjVal "syncA" "result" syncA)
+    let syncB ← callLeanSync state opts notifications rootA 11 "SaveSmoke/B.lean"
+    requireJsonBool "evict test sync B" "isError" false (← requireObjVal "syncB" "result" syncB)
+
+    let closeA ← handleRpcRequestWithNotifications state opts notifications "close evicted A" 12
+      "tools/call" <| some <| toolCallParams "lean_close" <|
+        withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/A.lean")]
+    let closeAPayload ← requireToolPayload "close evicted A" (← requireObjVal "closeA" "result" closeA)
+    requireJsonBool "A was already LRU-evicted by maxOpenDocs=1" "closed" false closeAPayload
+
+    let closeB ← handleRpcRequestWithNotifications state opts notifications "close live B" 13
+      "tools/call" <| some <| toolCallParams "lean_close" <|
+        withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/B.lean")]
+    let closeBPayload ← requireToolPayload "close live B" (← requireObjVal "closeB" "result" closeB)
+    requireJsonBool "B remained open under maxOpenDocs=1" "closed" true closeBPayload
+
+    -- 2. Workspace LRU cap (maxWorkspaces = 1): syncing rootB evicts idle rootA.
+    let syncRootB ← callLeanSync state opts notifications rootB 14 "SaveSmoke/A.lean"
+    requireJsonBool "evict test sync rootB" "isError" false (← requireObjVal "syncRootB" "result" syncRootB)
+
+    let dropA ← handleRpcRequestWithNotifications state opts notifications "drop evicted rootA" 15
+      "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootA (Json.mkObj [])
+    let dropAPayload ← requireToolPayload "drop evicted rootA" (← requireObjVal "dropA" "result" dropA)
+    requireJsonBool "rootA was already LRU-evicted by maxWorkspaces=1" "dropped" false dropAPayload
+
+    -- 3. Idle workspace TTL sweeper evicts idle rootB.
+    let evictedCount ← state.evictIdleWorkspaces 1
+    require s!"idle sweeper should evict rootB (evicted={evictedCount})" (evictedCount == 1)
+
+    let dropB ← handleRpcRequestWithNotifications state opts notifications "drop idle-evicted rootB" 16
+      "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootB (Json.mkObj [])
+    let dropBPayload ← requireToolPayload "drop idle-evicted rootB" (← requireObjVal "dropB" "result" dropB)
+    requireJsonBool "rootB was already evicted by idle sweeper" "dropped" false dropBPayload
+  finally
+    state.closeRuntime
+    for dir in #[rootA, rootB] do
+      try
+        if ← dir.pathExists then IO.FS.removeDirAll dir
+      catch _ =>
+        pure ()
+
 def main (args : List String) : IO Unit := do
   match args with
   | ["--drop-failure-tests"] => return ← BeamTest.Broker.McpDropFailureTest.run
   | ["--runtime-admission-tests"] => return ← checkRuntimeAdmissionPolicy
+  | ["--eviction-tests"] => return ← checkEvictionOptionsAndPolicy
   | _ => pure ()
   BeamTest.Broker.McpAdmissionTest.run
   BeamTest.Broker.McpOutputTest.run
@@ -1618,6 +1713,7 @@ def main (args : List String) : IO Unit := do
   checkIdempotentLifecycleTools
   BeamTest.Broker.McpDropFailureTest.run
   checkDiagnosticLogForwarding
+  checkEvictionOptionsAndPolicy
 
 end BeamTest.Broker.McpProtocolTest
 

@@ -119,6 +119,23 @@ structure Message where
   text : String
   deriving FromJson, ToJson
 
+/-- Execution basis selected by `$/lean/runAt` or `$/lean/runWith`. -/
+inductive ExecutionBasis where
+  | tactic
+  | command
+  deriving BEq, Repr
+
+instance : ToJson ExecutionBasis where
+  toJson
+    | .tactic => toJson "tactic"
+    | .command => toJson "command"
+
+instance : FromJson ExecutionBasis where
+  fromJson?
+    | .str "tactic" => pure .tactic
+    | .str "command" => pure .command
+    | j => throw s!"expected execution basis 'tactic' or 'command', got {j.compress}"
+
 /--
 Typed success payload for `$/lean/runAt`.
 
@@ -148,6 +165,7 @@ Current frozen response semantics:
 -/
 structure Result where
   success : Bool := true
+  basis? : Option ExecutionBasis := none
   messages : Array Message := #[]
   traces : Array String := #[]
   profile? : Option Profile.Result := none
@@ -505,7 +523,7 @@ def runCommandText (snap : Snapshots.Snapshot) (text : String) (profile : Bool :
       throw profileGuardMsgsError
     let artifacts ← mkExecutionArtifacts output newMessages newTraces
     checkRequestCancelled
-    let result := { mkExecutionResult error? artifacts with profile? }
+    let result := { mkExecutionResult error? artifacts with basis? := some .command, profile? }
     let nextHandle? :=
       if result.success then
         some <| StoredHandleState.command { snap with cmdState := newState }
@@ -670,7 +688,7 @@ def runTacticText (snapshot : ProofSnapshot) (initialProofState : ProofState) (t
       (if profile then [] else outcome.traces)
     checkRequestCancelled
     let proofState ← outcome.disposition.proofState initialProofState proofSnapshot'
-    let result := { mkExecutionResult outcome.error? artifacts (proofState? := some proofState) with profile? }
+    let result := { mkExecutionResult outcome.error? artifacts (proofState? := some proofState) with basis? := some .tactic, profile? }
     let nextHandle? := outcome.disposition.nextHandleState? result proofSnapshot'
     return (result, nextHandle?)
 

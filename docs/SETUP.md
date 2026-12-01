@@ -307,8 +307,8 @@ resources are limited. Before an external build, establish completed session cle
 in the [local batch-build procedure](../skills/lean-beam/references/workflow-details.md#before-a-local-batch-build).
 Cancelling the client does not establish that dependency preparation has stopped.
 
-Command positions use Lean/LSP coordinates: line and character are zero-based, and character counts
-UTF-16 code units. To probe a tactic replacement, select its first character after indentation
+Command positions use 1-based line numbers and 0-based UTF-16 code-unit character offsets.
+To probe a tactic replacement, select its first character after indentation
 to use its before-state. See [Position Semantics](../skills/lean-beam/references/workflow-details.md#position-semantics)
 for the argument order and a before/after example.
 

@@ -104,7 +104,8 @@ def streamDiagnosticOfDiagnostic
     (root : System.FilePath)
     (uri : DocumentUri)
     (version? : Option Int)
-    (diagnostic : Diagnostic) : StreamDiagnostic := {
+    (diagnostic : Diagnostic)
+    (declarationSpans : Array Beam.LSP.Save.DeclarationSpan := #[]) : StreamDiagnostic := {
   path := diagnosticDisplayPath root uri
   uri
   version?
@@ -112,6 +113,7 @@ def streamDiagnosticOfDiagnostic
   range := diagnostic.fullRange
   message := diagnostic.message
   completionBlocking := isIncompleteBarrierDiagnostic diagnostic
+  declaration? := Beam.LSP.Save.enclosingDeclaration? declarationSpans diagnostic.fullRange
 }
 
 def streamDiagnosticsForReply
@@ -119,9 +121,10 @@ def streamDiagnosticsForReply
     (uri : DocumentUri)
     (version : Nat)
     (diagnosticScope : DiagnosticScope)
-    (diagnostics : Array Diagnostic) : Array StreamDiagnostic :=
+    (diagnostics : Array Diagnostic)
+    (declarationSpans : Array Beam.LSP.Save.DeclarationSpan := #[]) : Array StreamDiagnostic :=
   (filterSyncDiagnostics diagnosticScope diagnostics).map fun diagnostic =>
-    streamDiagnosticOfDiagnostic root uri (some (Int.ofNat version)) diagnostic
+    streamDiagnosticOfDiagnostic root uri (some (Int.ofNat version)) diagnostic declarationSpans
 
 def syncErrorCount (diagnostics : Array Diagnostic) : Nat :=
   diagnostics.foldl (init := 0) fun count diagnostic =>
@@ -138,15 +141,18 @@ structure SyncSaveReadiness where
   saveReadyMessage? : Option String := none
   blockingDiagnostics : Array SyncBlockingDiagnostic := #[]
   blockingCommandMessages : Array SyncBlockingCommandMessage := #[]
+  declarationSpans : Array Beam.LSP.Save.DeclarationSpan := #[]
   deriving Inhabited
 
 private def syncBlockingDiagnosticOfResult
+    (declarationSpans : Array Beam.LSP.Save.DeclarationSpan)
     (diagnostic : Beam.LSP.Save.SaveBlockingDiagnostic) : SyncBlockingDiagnostic := {
   range := diagnostic.range
   severity? := diagnostic.severity?
   message := diagnostic.message
   saveBlocking := diagnostic.saveBlocking
   completionBlocking := diagnostic.completionBlocking
+  declaration? := Beam.LSP.Save.enclosingDeclaration? declarationSpans diagnostic.range
 }
 
 private def syncBlockingCommandMessageOfResult
@@ -163,8 +169,9 @@ def syncSaveReadinessOfResult
     saveReady := result.saveReady
     saveReadyReason := result.saveReadyReason
     saveReadyMessage? := result.saveReadyMessage?
-    blockingDiagnostics := result.blockingDiagnostics.map syncBlockingDiagnosticOfResult
+    blockingDiagnostics := result.blockingDiagnostics.map (syncBlockingDiagnosticOfResult result.declarationSpans)
     blockingCommandMessages := result.blockingCommandMessages.map syncBlockingCommandMessageOfResult
+    declarationSpans := result.declarationSpans
   }
 
 def syncBlockingDiagnosticOfDiagnostic

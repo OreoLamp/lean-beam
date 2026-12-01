@@ -33,6 +33,13 @@ def parseNatArg (name value : String) : CliM Nat := do
     | throw <| CliFailure.argument name value (fun preview => s!"invalid {name} '{preview}'")
   pure n
 
+/-- Parse a 1-based CLI line number and convert it to a 0-based internal LSP line. -/
+def parseLineArg (name value : String) : CliM Nat := do
+  let n ← parseNatArg name value
+  if n == 0 then
+    throw <| CliFailure.argument name value (fun preview => s!"{name} must be a 1-based positive integer, got '{preview}'")
+  pure (n - 1)
+
 def joinTextArgs (args : List String) : Option String :=
   if args.isEmpty then none else some <| String.intercalate " " args
 

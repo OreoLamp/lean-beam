@@ -464,8 +464,8 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
       }
       let owned := (mcpPrivate% Beam.Mcp.Server.OwnedRuntime.mk) broker <|
         ({} : Std.HashMap _ _).insert workspaceId
-          ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) root description 0)
-        |>.insert otherId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) otherRoot description 1)
+          ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) root description 0 0 0 none)
+        |>.insert otherId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) otherRoot description 1 0 0 none)
       ((mcpPrivate% Beam.Mcp.Server.ServerState.runtime) state).atomically do
         set ((mcpPrivate% Beam.Mcp.Server.RuntimeState.active) (some owned))
         (mcpPrivate% Beam.Mcp.Server.ServerState.nextWorkspaceInstance) state |>.set 2

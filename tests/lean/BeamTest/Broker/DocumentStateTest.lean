@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.DocumentState
 import Beam.Broker.DocumentAdmission
+import Beam.Broker.StaleDirectDeps
 import BeamTest.Broker.JsonAssert
 import BeamTest.Broker.DocumentFixture
 
@@ -352,6 +353,33 @@ private def checkPositionBounds : IO Unit := do
     require "a late source read preserves shorter and longer accepted bounds"
       ((current.positionBounds.validate { line := 0, character := 5 }).isOk == valid)
 
+private def checkHashBasedNeedsSave : IO Unit := do
+  let hashA := Lake.Hash.ofText "def x := 1\n"
+  let hashB := Lake.Hash.ofText "def x := 2\n"
+  -- 1. Initial sync establishes baseline saved hash.
+  let h0 : DocumentState.ModuleHistories := {}
+  let h1 := DocumentState.updateModuleHistorySync h0 "App.Dep" "App/Dep.lean" 100 10 (some hashA)
+  -- 2. Edit to B and sync -> needsSave = true.
+  let h2 := DocumentState.updateModuleHistorySync h1 "App.Dep" "App/Dep.lean" 200 20 (some hashB)
+  let hintsEdited := collectStaleDirectDepHints #["App.Dep"] 10 h2
+  require "edited dep needsSave = true"
+    (hintsEdited.size == 1 && hintsEdited[0]!.needsSave == true)
+  -- 3. Revert back to A and sync -> current hash matches baseline saved hash -> needsSave = false!
+  let h3 := DocumentState.updateModuleHistorySync h2 "App.Dep" "App/Dep.lean" 100 30 (some hashA)
+  let hintsReverted := collectStaleDirectDepHints #["App.Dep"] 10 h3
+  require "reverted dep clears needsSave"
+    (hintsReverted.size == 1 && hintsReverted[0]!.needsSave == false)
+  -- 4. Edit to B and save -> needsSave = false; then edit to A -> needsSave = true; revert to B -> needsSave = false!
+  let h4 := DocumentState.updateModuleHistorySave h3 "App.Dep" "App/Dep.lean" 200 40 (some hashB)
+  let h5 := DocumentState.updateModuleHistorySync h4 "App.Dep" "App/Dep.lean" 100 50 (some hashA)
+  let hintsAfterSaveEdit := collectStaleDirectDepHints #["App.Dep"] 40 h5
+  require "edit after save needsSave = true"
+    (hintsAfterSaveEdit.size == 1 && hintsAfterSaveEdit[0]!.needsSave == true)
+  let h6 := DocumentState.updateModuleHistorySync h5 "App.Dep" "App/Dep.lean" 200 60 (some hashB)
+  let hintsAfterSaveRevert := collectStaleDirectDepHints #["App.Dep"] 40 h6
+  require "revert to saved hash clears needsSave"
+    (hintsAfterSaveRevert.size == 1 && hintsAfterSaveRevert[0]!.needsSave == false)
+
 def main : IO Unit := do
   checkWorkerFailure
   checkWorkerFailureAdmissions
@@ -365,6 +393,7 @@ def main : IO Unit := do
   checkLineEndingVersion
   checkMarkSyncedVersion
   checkMarkSavedVersion
+  checkHashBasedNeedsSave
 
 end BeamTest.Broker.DocumentStateTest
 

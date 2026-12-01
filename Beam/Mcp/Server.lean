@@ -32,6 +32,25 @@ private structure OwnedWorkspace where
   root : System.FilePath
   description : Beam.Runtime.Description
   serial : Nat
+  lastActivityNanos : Nat := 0
+  inFlight : Nat := 0
+  evicting? : Option (IO.Promise Unit) := none
+
+private structure EvictionClaim where
+  workspaceId : Beam.Broker.WorkspaceId
+  serial : Nat
+  broker : Beam.Broker.ServerRuntime
+  done : IO.Promise Unit
+
+/-- Memory-bounding policy for MCP workspace runtimes and per-workspace open Lean documents. -/
+structure EvictionPolicy where
+  /-- Idle seconds before evicting a workspace runtime (`0` disables idle TTL eviction). -/
+  workspaceIdleTimeoutSec : Nat := 300
+  /-- Maximum active workspaces before LRU-evicting idle ones (`0` disables the cap). -/
+  maxWorkspaces : Nat := 3
+  /-- Maximum simultaneously open Lean docs per workspace before LRU-closing idle ones (`0` disables). -/
+  maxOpenDocs : Nat := 8
+  deriving BEq, Repr
 
 private structure OwnedRuntime where
   broker : Beam.Broker.ServerRuntime
@@ -131,6 +150,7 @@ structure Options where
     name := Beam.Version.mcpServerName
     mcpProtocol? := some Beam.Version.mcpProtocolVersion
   }
+  eviction : EvictionPolicy := {}
 
 def Internal.traceEnabled (envName : String) : IO Bool := do
   match ← IO.getEnv envName with
@@ -483,55 +503,147 @@ private def freshWorkspace (state : ServerState) (root : System.FilePath)
     (description : Beam.Runtime.Description) : IO OwnedWorkspace := do
   let serial ← state.nextWorkspaceInstance.get
   state.nextWorkspaceInstance.set (serial + 1)
-  pure { root, description, serial }
+  let now ← IO.monoNanosNow
+  pure { root, description, serial, lastActivityNanos := now }
 
 private def cancelledBeforeDispatch : RpcError :=
   RpcError.invalidRequest "request was cancelled before broker dispatch"
 
-private def ensureRuntimeForWorkspace
+private def releaseWorkspaceActivity
+    (state : ServerState)
+    (workspaceId : Beam.Broker.WorkspaceId)
+    (serial : Nat) : IO Unit := do
+  let now ← IO.monoNanosNow
+  state.runtime.atomically do
+    match ← get with
+    | .active (some current) =>
+        if let some workspace := current.workspaces[workspaceId]? then
+          if workspace.serial == serial then
+            let updated := { workspace with
+              inFlight := workspace.inFlight - 1
+              lastActivityNanos := now
+            }
+            set (RuntimeState.active (some { current with
+              workspaces := current.workspaces.insert workspaceId updated }))
+    | .active none | .closed _ => pure ()
+
+private def executeEvictionClaims
+    (state : ServerState)
+    (claims : Array EvictionClaim) : IO Unit := do
+  for claim in claims do
+    try
+      Internal.traceMcp s!"evicting idle workspace id={claim.workspaceId} serial={claim.serial}"
+      discard <| claim.broker.dropWorkspace claim.workspaceId
+    catch _ =>
+      pure ()
+    finally
+      state.runtime.atomically do
+        match ← get with
+        | .active (some current) =>
+            if current.workspaces[claim.workspaceId]?.any (·.serial == claim.serial) then
+              set (RuntimeState.active (some { current with
+                workspaces := current.workspaces.erase claim.workspaceId }))
+        | .active none | .closed _ => pure ()
+      claim.done.resolve ()
+
+/-- Evict all idle workspaces whose last activity is older than `idleTimeoutNanos`. -/
+def ServerState.evictIdleWorkspaces (state : ServerState) (idleTimeoutNanos : Nat) : IO Nat := do
+  if idleTimeoutNanos == 0 then return 0
+  let now ← IO.monoNanosNow
+  let claims : Array EvictionClaim ← state.runtime.atomically do
+    match ← get with
+    | .closed _ | .active none => return #[]
+    | .active (some current) =>
+        let mut workspaces := current.workspaces
+        let mut claims : Array EvictionClaim := #[]
+        for (wsId, ws) in current.workspaces.toList do
+          if ws.inFlight == 0 && ws.evicting?.isNone &&
+              now >= ws.lastActivityNanos && now - ws.lastActivityNanos >= idleTimeoutNanos then
+            let done ← IO.Promise.new
+            workspaces := workspaces.insert wsId { ws with evicting? := some done }
+            claims := claims.push { workspaceId := wsId, serial := ws.serial, broker := current.broker, done }
+        if !claims.isEmpty then
+          set (RuntimeState.active (some { current with workspaces }))
+        return claims
+  executeEvictionClaims state claims
+  return claims.size
+
+private def claimExcessIdleWorkspaces
+    (broker : Beam.Broker.ServerRuntime)
+    (workspaces : Std.HashMap Beam.Broker.WorkspaceId OwnedWorkspace)
+    (keepWorkspaceId : Beam.Broker.WorkspaceId)
+    (maxWorkspaces : Nat) :
+    IO (Std.HashMap Beam.Broker.WorkspaceId OwnedWorkspace × Array EvictionClaim) := do
+  if maxWorkspaces == 0 || workspaces.size <= maxWorkspaces then
+    return (workspaces, #[])
+  let excess := workspaces.size - maxWorkspaces
+  let candidates := workspaces.toList
+    |>.filter (fun (wsId, ws) => wsId != keepWorkspaceId && ws.inFlight == 0 && ws.evicting?.isNone)
+    |>.toArray
+    |>.qsort (fun a b => a.2.lastActivityNanos < b.2.lastActivityNanos)
+  let mut workspaces := workspaces
+  let mut claims : Array EvictionClaim := #[]
+  for (wsId, ws) in candidates do
+    if claims.size >= excess then break
+    let done ← IO.Promise.new
+    workspaces := workspaces.insert wsId { ws with evicting? := some done }
+    claims := claims.push { workspaceId := wsId, serial := ws.serial, broker, done }
+  return (workspaces, claims)
+
+private partial def ensureRuntimeForWorkspace
     (state : ServerState)
     (opts : Options)
     (workspaceId : Beam.Broker.WorkspaceId)
     (root : System.FilePath)
     (isCancelled : IO Bool) : IO (Except RpcError (Beam.Broker.ServerRuntime × System.FilePath × Nat)) := do
+  let maxOpenDocs? := if opts.eviction.maxOpenDocs > 0 then some opts.eviction.maxOpenDocs else none
   -- Only creation mutates the owned runtime. Reuse captures an immutable admission candidate.
-  let candidate : Except RpcError (Beam.Broker.ServerRuntime × OwnedWorkspace × Bool) ←
+  let candidate : Except RpcError (Sum (IO.Promise Unit) (Beam.Broker.ServerRuntime × OwnedWorkspace × Bool × Array EvictionClaim)) ←
       state.runtime.atomically do
       if ← isCancelled then return .error cancelledBeforeDispatch
       match ← get with
       | .closed _ => return .error runtimeClosedError
       | .active (some runtime) =>
           if let some workspace := runtime.workspaces[workspaceId]? then
+            if let some done := workspace.evicting? then
+              return .ok (.inl done)
             unless workspace.root == root do
               return .error <| RpcError.invalidRequest
                 s!"workspace '{workspaceId}' is already initialized for {workspace.root}, not {root}"
-            return .ok (runtime.broker, workspace, true)
+            return .ok (.inr (runtime.broker, workspace, true, #[]))
           let context : Beam.Runtime.Admission := { isCancelled }
           let description ← match ← opts.resolveRuntime context root with
             | .ok description => pure description
             | .error error => return .error error
           if ← isCancelled then return .error cancelledBeforeDispatch
-          match ← runtime.broker.initWorkspaceWithConfig workspaceId (.ofRuntime root description) (some .set) with
+          match ← runtime.broker.initWorkspaceWithConfig workspaceId (.ofRuntime root description maxOpenDocs?) (some .set) with
           | .error failure => return .error <| RpcError.invalidRequest failure.error.message
           | .ok _ =>
               let workspace ← freshWorkspace state root description
-              set (RuntimeState.active (some { runtime with workspaces := runtime.workspaces.insert workspaceId workspace }))
-              return .ok (runtime.broker, workspace, false)
+              let inserted := runtime.workspaces.insert workspaceId workspace
+              let (workspaces, lruClaims) ← claimExcessIdleWorkspaces runtime.broker inserted workspaceId opts.eviction.maxWorkspaces
+              set (RuntimeState.active (some { runtime with workspaces }))
+              return .ok (.inr (runtime.broker, workspace, false, lruClaims))
       | .active none =>
           let context : Beam.Runtime.Admission := { isCancelled }
           let description ← match ← opts.resolveRuntime context root with
             | .ok description => pure description
             | .error error => return .error error
           if ← isCancelled then return .error cancelledBeforeDispatch
-          match ← createRuntimeWithConfig workspaceId (.ofRuntime root description) with
+          match ← createRuntimeWithConfig workspaceId (.ofRuntime root description maxOpenDocs?) with
           | .error error => return .error error
           | .ok broker =>
               let workspace ← freshWorkspace state root description
               set (RuntimeState.active (some ({ broker, workspaces := ({} : Std.HashMap _ _).insert workspaceId workspace } : OwnedRuntime)))
-              return .ok (broker, workspace, false)
-  let (broker, captured, reused) ← match candidate with
+              return .ok (.inr (broker, workspace, false, #[]))
+  let (broker, captured, reused, lruClaims) ← match candidate with
     | .error error => return .error error
-    | .ok candidate => pure candidate
+    | .ok (.inl evictingDone) =>
+        let _ ← IO.wait evictingDone.result?
+        return ← ensureRuntimeForWorkspace state opts workspaceId root isCancelled
+    | .ok (.inr candidate) => pure candidate
+  if !lruClaims.isEmpty then
+    executeEvictionClaims state lruClaims
   if reused then
     let context : Beam.Runtime.Admission := { isCancelled }
     match ← opts.admitRuntime context root captured.description with
@@ -540,7 +652,9 @@ private def ensureRuntimeForWorkspace
   if ← isCancelled then return .error cancelledBeforeDispatch
   -- A direct server caller may drop/recreate while local admission is in progress.
   -- Stdio additionally orders control operations using its existing stream fences.
-  state.runtime.atomically do
+  let now ← IO.monoNanosNow
+  let committed : Except RpcError (Sum (IO.Promise Unit) (Beam.Broker.ServerRuntime × System.FilePath × Nat)) ←
+      state.runtime.atomically do
     let current ← match ← get with
       | .closed _ => return .error runtimeClosedError
       | .active none =>
@@ -548,9 +662,23 @@ private def ensureRuntimeForWorkspace
       | .active (some current) => pure current
     let some workspace := current.workspaces[workspaceId]?
       | return .error <| RpcError.invalidRequest "workspace was dropped during runtime admission; retry"
+    if let some done := workspace.evicting? then
+      return .ok (.inl done)
     unless workspace.serial == captured.serial do
       return .error <| RpcError.invalidRequest "workspace was replaced during runtime admission; retry"
-    pure <| .ok (broker, root, captured.serial)
+    let active := { workspace with
+      inFlight := workspace.inFlight + 1
+      lastActivityNanos := now
+    }
+    set (RuntimeState.active (some { current with
+      workspaces := current.workspaces.insert workspaceId active }))
+    pure <| .ok (.inr (broker, root, captured.serial))
+  match committed with
+  | .error error => return .error error
+  | .ok (.inl evictingDone) =>
+      let _ ← IO.wait evictingDone.result?
+      ensureRuntimeForWorkspace state opts workspaceId root isCancelled
+  | .ok (.inr result) => pure (.ok result)
 
 private def workspaceErrorToOutputError (err : Beam.Workspace.RootError) : OutputError :=
   OutputError.invalidInput err.message
@@ -730,32 +858,35 @@ def Internal.handleToolCall
       | .error err =>
           Internal.traceMcp s!"tools/call runtime failed id={req.id.label} tool={params.name.key}"
           return .error err
-    let emitDiagnostic : Beam.Broker.StreamDiagnostic → IO Unit := fun diagnostic =>
-      match Internal.projectStreamDiagnostic reporter.tool reporter.path? diagnostic with
-      | .setupStatus message => reporter.emitSetupStatus message
-      | .diagnostic => emitDiagnosticLog notifier diagnostic
-    let emitBrokerProgress? : Option (Beam.Broker.SyncFileProgress → IO Unit) :=
-      reporter.progress?.map fun _ => reporter.emitFileProgress
-    Internal.traceMcp s!"tools/call dispatch broker id={req.id.label} tool={params.name.key}"
-    let bindCurrentWorkspace : Beam.Broker.RequestHandle → IO Bool := fun handle => do
-      -- Check again after broker admission. A subsequent drop cancels that exact broker handle.
-      let current ← state.runtime.atomically do
-        pure <| (← get).owned?.any fun runtime =>
-          runtime.workspaces[workspace.workspaceId]?.any (·.serial == workspaceSerial)
-      if current then beforeDispatch handle else pure false
-    let brokerResp ← runtime.dispatchRequestWithHandle brokerReq bindCurrentWorkspace
-      (emitProgress? := emitBrokerProgress?)
-      (emitDiagnostic? := some emitDiagnostic)
-      (output? := output?)
-    Internal.traceMcp
-      s!"tools/call broker returned id={req.id.label} tool={params.name.key} ok={brokerResp.ok}"
-    match normalizeBrokerResponseForRequest brokerReq brokerResp (some root) with
-    | .ok result =>
-        Internal.traceMcp s!"tools/call response ready id={req.id.label} tool={params.name.key}"
-        pure <| .ok <| callToolProjectedResult result
-    | .error err =>
-        Internal.traceMcp s!"tools/call tool error id={req.id.label} tool={params.name.key}"
-        pure <| .ok <| callToolErrorResult err (some root)
+    try
+      let emitDiagnostic : Beam.Broker.StreamDiagnostic → IO Unit := fun diagnostic =>
+        match Internal.projectStreamDiagnostic reporter.tool reporter.path? diagnostic with
+        | .setupStatus message => reporter.emitSetupStatus message
+        | .diagnostic => emitDiagnosticLog notifier diagnostic
+      let emitBrokerProgress? : Option (Beam.Broker.SyncFileProgress → IO Unit) :=
+        reporter.progress?.map fun _ => reporter.emitFileProgress
+      Internal.traceMcp s!"tools/call dispatch broker id={req.id.label} tool={params.name.key}"
+      let bindCurrentWorkspace : Beam.Broker.RequestHandle → IO Bool := fun handle => do
+        -- Check again after broker admission. A subsequent drop cancels that exact broker handle.
+        let current ← state.runtime.atomically do
+          pure <| (← get).owned?.any fun runtime =>
+            runtime.workspaces[workspace.workspaceId]?.any (·.serial == workspaceSerial)
+        if current then beforeDispatch handle else pure false
+      let brokerResp ← runtime.dispatchRequestWithHandle brokerReq bindCurrentWorkspace
+        (emitProgress? := emitBrokerProgress?)
+        (emitDiagnostic? := some emitDiagnostic)
+        (output? := output?)
+      Internal.traceMcp
+        s!"tools/call broker returned id={req.id.label} tool={params.name.key} ok={brokerResp.ok}"
+      match normalizeBrokerResponseForRequest brokerReq brokerResp (some root) with
+      | .ok result =>
+          Internal.traceMcp s!"tools/call response ready id={req.id.label} tool={params.name.key}"
+          pure <| .ok <| callToolProjectedResult result
+      | .error err =>
+          Internal.traceMcp s!"tools/call tool error id={req.id.label} tool={params.name.key}"
+          pure <| .ok <| callToolErrorResult err (some root)
+    finally
+      releaseWorkspaceActivity state workspace.workspaceId workspaceSerial
   finally
     try reporter.finish
     finally

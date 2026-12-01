@@ -92,7 +92,7 @@ lean-beam save MyPkg/Sub/Module.lean
 
 `run-at` means "try this Lean text here", not "edit the file here".
 
-- Positions are zero-based LSP line and UTF-16 character; on an empty line only character `0` is valid.
+- Lines are 1-based; character offsets are 0-based UTF-16 code units. On an empty line only character `0` is valid.
 - To replace a tactic, probe at its first character after indentation (its before-state).
 - Probes are isolated in elaboration state and can run in parallel, but are not an OS sandbox:
   Lean code may perform IO.

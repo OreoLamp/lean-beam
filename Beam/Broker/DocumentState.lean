@@ -46,6 +46,8 @@ structure DocState where
   fileProgress? : Option SyncFileProgress := none
   /-- Broker event sequence of the latest successful sync barrier for this document. -/
   lastSyncEventSeq : Nat := 0
+  /-- Monotonic per-session access sequence used for idle open-document LRU eviction. -/
+  lastAccessSeq : Nat := 0
 
 def DocState.version (doc : DocState) : Nat :=
   doc.acceptedBasis.version
@@ -58,6 +60,10 @@ structure ModuleHistory where
   lastSaveEventSeq : Nat := 0
   /-- Latest raw source hash observed by a successful sync/save for this module. -/
   lastRawSourceHash? : Option UInt64 := none
+  /-- Latest Lake source trace hash observed by a successful sync/save for this module. -/
+  lastLakeTraceHash? : Option Lake.Hash := none
+  /-- Lake source trace hash of the latest saved checkpoint (or initial synced baseline). -/
+  lastSavedLakeTraceHash? : Option Lake.Hash := none
   /-- Broker event sequence of the latest observed source text change after the initial baseline. -/
   lastTextChangeEventSeq : Nat := 0
 
@@ -89,6 +95,12 @@ def recordWorkerErrorForBasis (docs : Docs) (uri : DocumentUri) (expected : Docu
       if basis doc != expected || doc.workerError?.isSome then none
       else some <| docs.insert uri { doc with workerError? := some error }
   | none => none
+
+/-- Record a document access sequence for LRU open-document eviction. -/
+def touchDoc (docs : Docs) (uri : DocumentUri) (accessSeq : Nat) : Docs :=
+  match docs.get? uri with
+  | some doc => docs.insert uri { doc with lastAccessSeq := accessSeq }
+  | none => docs
 
 structure FileSnapshot where
   /-- Saved source text without line-ending normalization. -/
@@ -264,17 +276,25 @@ def updateModuleHistorySync
     (moduleHistory : ModuleHistories)
     (moduleName path : String)
     (rawSourceHash : UInt64)
-    (eventSeq : Nat) : ModuleHistories :=
+    (eventSeq : Nat)
+    (lakeTraceHash? : Option Lake.Hash := none) : ModuleHistories :=
   let history := (moduleHistory.get? moduleName).getD { path }
   let textChanged :=
     match history.lastRawSourceHash? with
     | some lastRawSourceHash => lastRawSourceHash != rawSourceHash
     | none => false
+  let lastSavedLakeTraceHash? :=
+    match history.lastSavedLakeTraceHash?, history.lastRawSourceHash? with
+    | some saved, _ => some saved
+    | none, none => lakeTraceHash?
+    | none, some _ => none
   moduleHistory.insert moduleName {
     history with
     path
     lastSyncEventSeq := eventSeq
     lastRawSourceHash? := some rawSourceHash
+    lastLakeTraceHash? := lakeTraceHash? <|> history.lastLakeTraceHash?
+    lastSavedLakeTraceHash?
     lastTextChangeEventSeq :=
       if textChanged then eventSeq else history.lastTextChangeEventSeq
   }
@@ -283,7 +303,8 @@ def updateModuleHistorySave
     (moduleHistory : ModuleHistories)
     (moduleName path : String)
     (rawSourceHash : UInt64)
-    (eventSeq : Nat) : ModuleHistories :=
+    (eventSeq : Nat)
+    (lakeTraceHash? : Option Lake.Hash := none) : ModuleHistories :=
   let history := (moduleHistory.get? moduleName).getD { path }
   moduleHistory.insert moduleName {
     history with
@@ -291,6 +312,8 @@ def updateModuleHistorySave
     lastSyncEventSeq := eventSeq
     lastSaveEventSeq := eventSeq
     lastRawSourceHash? := some rawSourceHash
+    lastLakeTraceHash? := lakeTraceHash? <|> history.lastLakeTraceHash?
+    lastSavedLakeTraceHash? := lakeTraceHash? <|> history.lastSavedLakeTraceHash?
   }
 
 def markSyncedVersion
@@ -307,6 +330,7 @@ def markSyncedVersion
           match docState.moduleName? with
           | some moduleName =>
               updateModuleHistorySync moduleHistory moduleName path docState.rawSourceHash eventSeq
+                (some docState.lakeTraceHash)
           | none => moduleHistory
         {
           docs := docs.insert uri {
@@ -347,6 +371,7 @@ def markSavedVersion
           match docState.moduleName? with
           | some moduleName =>
               updateModuleHistorySave moduleHistory moduleName path docState.rawSourceHash eventSeq
+                (some docState.lakeTraceHash)
           | none => moduleHistory
         {
           docs := docs.insert uri {

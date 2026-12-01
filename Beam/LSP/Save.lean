@@ -111,6 +111,21 @@ structure SaveBlockingCommandMessage where
   completionBlocking : Bool := false
   deriving FromJson, ToJson
 
+/-- Top-level declaration range and name for attaching enclosing declaration context to diagnostics. -/
+structure DeclarationSpan where
+  name : String
+  range : Lean.Lsp.Range
+  deriving FromJson, ToJson, BEq, Repr
+
+def DeclarationSpan.containsPos (span : DeclarationSpan) (pos : Lean.Lsp.Position) : Bool :=
+  (span.range.start.line < pos.line ||
+    (span.range.start.line == pos.line && span.range.start.character <= pos.character)) &&
+  (pos.line < span.range.«end».line ||
+    (pos.line == span.range.«end».line && pos.character <= span.range.«end».character))
+
+def enclosingDeclaration? (spans : Array DeclarationSpan) (range : Lean.Lsp.Range) : Option String :=
+  (spans.find? (·.containsPos range.start)).map (·.name)
+
 private def optionalField? [FromJson α] (json : Json) (field : String) : Except String (Option α) := do
   match json.getObjVal? field with
   | .ok value =>
@@ -141,6 +156,7 @@ structure SaveReadinessResult where
   saveReadyMessage? : Option String := none
   blockingDiagnostics : Array SaveBlockingDiagnostic := #[]
   blockingCommandMessages : Array SaveBlockingCommandMessage := #[]
+  declarationSpans : Array DeclarationSpan := #[]
   deriving ToJson
 
 instance : FromJson SaveReadinessResult where
@@ -157,6 +173,7 @@ instance : FromJson SaveReadinessResult where
       requiredField (α := Array SaveBlockingDiagnostic) json "blockingDiagnostics"
     let blockingCommandMessages ←
       requiredField (α := Array SaveBlockingCommandMessage) json "blockingCommandMessages"
+    let declarationSpans := (← optionalField? (α := Array DeclarationSpan) json "declarationSpans").getD #[]
     pure {
       version
       textHash
@@ -167,6 +184,7 @@ instance : FromJson SaveReadinessResult where
       saveReadyMessage?
       blockingDiagnostics
       blockingCommandMessages
+      declarationSpans
     }
 
 def mkFilePath (path : String) : System.FilePath :=
@@ -407,6 +425,26 @@ private def deferredCompilationMessage? (state : Elab.Command.State) : Option St
   else
     none
 
+private partial def findDeclIdName? (stx : Syntax) : Option String :=
+  if stx.getKind == ``Lean.Parser.Command.declId then
+    match stx.getArgs[0]? with
+    | some (Syntax.ident _ _ val _) => some val.toString
+    | _ => none
+  else
+    stx.getArgs.findSome? findDeclIdName?
+
+private def collectDeclarationSpans (doc : Lean.Server.FileWorker.EditableDocument) : IO (Array DeclarationSpan) := do
+  let (snaps, _) ← doc.cmdSnaps.getFinishedPrefix
+  let text := doc.meta.text
+  pure <| snaps.foldl (init := #[]) fun acc snap =>
+    match findDeclIdName? snap.stx, snap.stx.getPos?, snap.stx.getTailPos? with
+    | some name, some startPos, some endPos =>
+        acc.push {
+          name
+          range := { start := text.utf8PosToLspPos startPos, «end» := text.utf8PosToLspPos endPos }
+        }
+    | _, _, _ => acc
+
 def collectSaveReadiness
     (doc : Lean.Server.FileWorker.EditableDocument) :
     RequestM
@@ -415,6 +453,7 @@ def collectSaveReadiness
         Array Lean.Widget.InteractiveDiagnostic ×
         Array String) := do
   let diagnostics := Beam.LSP.Lib.userVisibleDiagnostics (← collectCurrentDiagnostics doc)
+  let declarationSpans ← collectDeclarationSpans doc
   let diagnosticErrors := diagnostics.filter (fun diag => diag.severity? == some .error)
   let diagnosticWarnings := diagnostics.filter (fun diag => diag.severity? == some .warning)
   -- Mirror Lean batch/Lake's current save-blocking message gate for the snapshot tree.
@@ -443,6 +482,7 @@ def collectSaveReadiness
       saveReadyReason := saveReadinessNotElaboratedReason
       saveReadyMessage? := some (saveArtifactsErrorMessage diagnosticErrors commandErrors)
       blockingDiagnostics := fallbackBlockingDiagnostics
+      declarationSpans
       : SaveReadinessResult
     }, none, diagnosticErrors, commandErrors)
   let deferredMessage? := deferredCompilationMessage? cmdState
@@ -463,6 +503,7 @@ def collectSaveReadiness
       else deferredMessage?
     blockingDiagnostics := if saveReady then #[] else frontendBlockingDiagnostics
     blockingCommandMessages := saveBlockingCommandMessages deferredMessage?.toArray
+    declarationSpans
   }
   pure (readiness, some cmdState, diagnosticErrors, commandErrors)
 

@@ -10,6 +10,7 @@ import Beam.CommandInvocation
 import Beam.Broker.Errors
 import Beam.Broker.Protocol
 import Beam.Broker.OpenDocs
+import Beam.Broker.StaleDirectDeps
 import Beam.Workspace.Protocol
 import Beam.LSP.Save
 import Beam.LSP.RunAt
@@ -20,6 +21,14 @@ import Beam.LSP.Todo
 open Lean
 
 namespace Beam.Output
+
+/-- Public JSON encoding for an LSP position: 1-based line, 0-based UTF-16 character. -/
+def publicPositionJson (pos : Lean.Lsp.Position) : Json :=
+  Json.mkObj [("line", toJson (pos.line + 1)), ("character", toJson pos.character)]
+
+/-- Public JSON encoding for an LSP range: 1-based lines, 0-based UTF-16 characters. -/
+def publicRangeJson (range : Lean.Lsp.Range) : Json :=
+  Json.mkObj [("start", publicPositionJson range.start), ("end", publicPositionJson range.«end»)]
 
 def documentProgressJson (progress : Beam.Broker.SyncFileProgress) : Json := Json.mkObj <|
   [
@@ -76,12 +85,12 @@ inductive ErrorData where
   | syncError (sync : Beam.Broker.SyncFileResult) (reason? : Option String)
   | saveSetup (reason path : String)
   | saveImportsChanged (sync : Beam.Broker.SyncFileResult) (path : String)
-      (changedImports unresolvedImports recoveryPlan : Array String)
+      (changedImports unresolvedImports : Array String) (recoveryPlan : Array Beam.Broker.RecoveryStep)
   | savedDocumentChanged (saved : Beam.Broker.SaveOleanResult) (currentVersion? : Option Nat)
   | savedFailure (saved : Beam.Broker.SaveOleanResult) (originalData? : Option Json)
   | staleSync (targetPath : String) (staleDirectDeps : Array StaleDirectDep)
       (saveDeps : Array String) (completionBlockingDiagnostics : Array Beam.Broker.SyncBlockingDiagnostic)
-      (recoveryPlan : Array String)
+      (recoveryPlan : Array Beam.Broker.RecoveryStep)
   | cleanupFailure (operation status : String) (error? : Option Json)
       (processJob? temporaryDirectory? outputCapture? : Option String)
       (operationResponse? : Option Json)
@@ -167,6 +176,7 @@ private def proofStateJson (proofState : Beam.LSP.Lib.ProofState) : Json := Json
 
 structure RunAtBrokerResult where
   success : Bool := true
+  basis? : Option Beam.LSP.RunAt.ExecutionBasis := none
   messages : Array Beam.LSP.RunAt.Message := #[]
   traces : Array String := #[]
   handle? : Option Beam.Broker.Handle := none
@@ -183,8 +193,9 @@ private def optionalField? [FromJson α] (json : Json) (name : String) : Except 
 
 instance : FromJson RunAtBrokerResult where
   fromJson? json := do
-    requireOnlyJsonFields "runAt result" #["success", "messages", "traces", "handle", "proofState", "profile"] json
+    requireOnlyJsonFields "runAt result" #["success", "basis", "messages", "traces", "handle", "proofState", "profile"] json
     let success ← json.getObjValAs? Bool "success"
+    let basis? ← optionalField? (α := Beam.LSP.RunAt.ExecutionBasis) json "basis"
     let messages ← json.getObjValAs? (Array Beam.LSP.RunAt.Message) "messages"
     let traces ← json.getObjValAs? (Array String) "traces"
     let handle? ← optionalField? (α := Beam.Broker.Handle) json "handle"
@@ -192,6 +203,7 @@ instance : FromJson RunAtBrokerResult where
     let profile? ← optionalField? (α := Beam.LSP.RunAt.Profile.Result) json "profile"
     pure {
       success
+      basis?
       messages
       traces
       handle?
@@ -306,7 +318,7 @@ private def profileJson (profile : Beam.LSP.RunAt.Profile.Result) : Json :=
     (if span.tag.isEmpty then [] else [("tag", toJson span.tag)]) ++
     [("thread", toJson span.thread), ("start_ms", milliseconds span.startTenthsMs)] ++
     (match span.parent? with | some parent => [("parent", toJson parent)] | none => []) ++
-    (match span.range? with | some range => [("range", toJson range)] | none => [])
+    (match span.range? with | some range => [("range", publicRangeJson range)] | none => [])
   let chainEntry (chain : ProjectedProfileChain) : Json :=
     match chain.inner? with
     | none => profileSummaryEntryJson chain.outer
@@ -326,6 +338,9 @@ private def profileJson (profile : Beam.LSP.RunAt.Profile.Result) : Json :=
 
 private def runAtResultJson (result : RunAtBrokerResult) : Json := Json.mkObj <|
   [("success", toJson result.success)] ++
+  (match result.basis? with
+  | some basis => [("basis", toJson basis)]
+  | none => []) ++
   (if result.messages.isEmpty then [] else [("messages", Json.arr <| result.messages.map runAtMessageJson)]) ++
   (if result.traces.isEmpty then [] else [("traces", toJson result.traces)]) ++
   (match result.proofState? with
@@ -345,25 +360,43 @@ def diagnosticSeverityName : Option Lean.Lsp.DiagnosticSeverity → String
   | some .hint => "hint"
   | none => "unknown"
 
+/-- Condense a diagnostic message to its first line plus an omitted-line count when multiline. -/
+def compactDiagnosticMessage (message : String) : String :=
+  match message.splitOn "\n" with
+  | [] => ""
+  | [single] => single
+  | first :: rest =>
+      let nonEmpty := rest.filter (fun l => !l.trimAscii.toString.isEmpty)
+      if nonEmpty.isEmpty then first
+      else
+        let noun := if rest.length == 1 then "line" else "lines"
+        s!"{first} ({rest.length} more {noun})"
+
 /-- Project a broker diagnostic onto the compact transport-neutral diagnostic representation. -/
-def diagnosticJson (diagnostic : Beam.Broker.StreamDiagnostic) : Json := Json.mkObj <|
+def diagnosticJson (diagnostic : Beam.Broker.StreamDiagnostic) (compact : Bool := false) : Json := Json.mkObj <|
   [
     ("path", toJson diagnostic.path),
     ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
-    ("range", toJson diagnostic.range),
-    ("message", toJson diagnostic.message)
+    ("range", publicRangeJson diagnostic.range),
+    ("message", toJson <| if compact then compactDiagnosticMessage diagnostic.message else diagnostic.message)
   ] ++
+  (match diagnostic.declaration? with
+  | some decl => [("declaration", toJson decl)]
+  | none => []) ++
   (if diagnostic.completionBlocking then [("completion_blocking", toJson true)] else []) ++
   (match diagnostic.saveBlocking? with
   | some true => [("save_blocking", toJson true)]
   | _ => [])
 
-private def blockingDiagnosticJson (diagnostic : Beam.Broker.SyncBlockingDiagnostic) : Json := Json.mkObj <|
+private def blockingDiagnosticJson (diagnostic : Beam.Broker.SyncBlockingDiagnostic) (compact : Bool := false) : Json := Json.mkObj <|
   [
-    ("range", toJson diagnostic.range),
+    ("range", publicRangeJson diagnostic.range),
     ("severity", toJson <| diagnosticSeverityName diagnostic.severity?),
-    ("message", toJson diagnostic.message)
+    ("message", toJson <| if compact then compactDiagnosticMessage diagnostic.message else diagnostic.message)
   ] ++
+  (match diagnostic.declaration? with
+  | some decl => [("declaration", toJson decl)]
+  | none => []) ++
   (if diagnostic.saveBlocking then [("save_blocking", toJson true)] else []) ++
   (if diagnostic.completionBlocking then [("completion_blocking", toJson true)] else [])
 
@@ -406,14 +439,14 @@ private def syncResultJson (result : Beam.Broker.SyncFileResult) : Json :=
     (match diagnosticCountsJson? result.diagnostics.counts with
     | some counts => [("counts", counts)]
     | none => []) ++
-    (if dedupedItems.isEmpty then [] else [("items", Json.arr <| dedupedItems.map diagnosticJson)])
+    (if dedupedItems.isEmpty then [] else [("items", Json.arr <| dedupedItems.map (diagnosticJson · result.compact))])
   let readinessFields :=
     [("save_ready", toJson result.readiness.saveReady)] ++
     (syncShownReason? result).toList.map (("reason", toJson ·)) ++
     (if result.readiness.blockingErrorCount == 0 then []
       else [("blocking_error_count", toJson result.readiness.blockingErrorCount)]) ++
     (if result.readiness.blockingDiagnostics.isEmpty then []
-      else [("blocking_diagnostics", Json.arr <| result.readiness.blockingDiagnostics.map blockingDiagnosticJson)]) ++
+      else [("blocking_diagnostics", Json.arr <| result.readiness.blockingDiagnostics.map (blockingDiagnosticJson · result.compact))]) ++
     (if result.readiness.blockingMessages.isEmpty then []
       else [("blocking_messages", Json.arr <| result.readiness.blockingMessages.map blockingMessageJson)])
   Json.mkObj <|
@@ -490,7 +523,7 @@ def ErrorData.toJson : ErrorData → Json
       Json.mkObj [
         ("sync", syncResultJson sync), ("path", Lean.toJson path),
         ("changed_imports", Lean.toJson changed), ("unresolved_imports", Lean.toJson unresolved),
-        ("recovery_plan", Lean.toJson recovery)
+        ("recovery_plan", Lean.toJson (recovery.map (·.toCliString)))
       ]
   | .savedDocumentChanged saved currentVersion? =>
       Json.mkObj <|
@@ -510,7 +543,7 @@ def ErrorData.toJson : ErrorData → Json
         ]),
         ("save_deps", Lean.toJson saveDeps),
         ("completion_blocking_diagnostics", Json.arr <| completionBlockingDiagnostics.map blockingDiagnosticJson),
-        ("recovery_plan", Lean.toJson recoveryPlan)
+        ("recovery_plan", Lean.toJson (recoveryPlan.map (·.toCliString)))
       ]
   | .cleanupFailure operation status error? processJob? temporaryDirectory? outputCapture? operationResponse? =>
       Json.mkObj <|
@@ -612,7 +645,7 @@ private def projectSaveImportsChangedData (data : Json) : Except String ErrorDat
   let path ← data.getObjValAs? String "path"
   let changed ← data.getObjValAs? (Array String) "changedImports"
   let unresolved ← data.getObjValAs? (Array String) "unresolvedImports"
-  let recovery ← data.getObjValAs? (Array String) "recoveryPlan"
+  let recovery ← data.getObjValAs? (Array Beam.Broker.RecoveryStep) "recoveryPlan"
   unless path == sync.path do throw "save imports path does not match its sync result"
   pure <| .saveImportsChanged sync path changed unresolved recovery
 
@@ -649,7 +682,7 @@ private def projectStaleSyncData (data : Json) : Except String ErrorData := do
   let saveDeps ← data.getObjValAs? (Array String) "saveDeps"
   let diagnostics ← data.getObjValAs? (Array Beam.Broker.SyncBlockingDiagnostic)
     "completionBlockingDiagnostics"
-  let recoveryPlan ← data.getObjValAs? (Array String) "recoveryPlan"
+  let recoveryPlan ← data.getObjValAs? (Array Beam.Broker.RecoveryStep) "recoveryPlan"
   pure <| .staleSync targetPath hints saveDeps diagnostics recoveryPlan
 
 private def projectCleanupFailureData (data : Json) : Except String ErrorData := do
@@ -916,7 +949,7 @@ private def textEditEntryJson (edit : TextEditEntry) : Json := Json.mkObj <|
   | some path => [("path", toJson path)]
   | none => []) ++
   [
-    ("range", toJson edit.range),
+    ("range", publicRangeJson edit.range),
     ("new_text", toJson edit.newText)
   ]
 
@@ -992,10 +1025,10 @@ private def todoItemJson
     (item : Beam.LSP.Todo.TodoItem) : Json := Json.mkObj <|
   [
     ("kind", toJson item.kind),
-    ("range", toJson item.range)
+    ("range", publicRangeJson item.range)
   ] ++
   (match item.runAtPosition? with
-  | some position => [("run_at_position", toJson position)]
+  | some position => [("run_at_position", publicPositionJson position)]
   | none => []) ++
   (match item.message? with
   | some message => [("message", toJson message)]
@@ -1014,7 +1047,7 @@ private def todoResultJson
     (workspaceRoot? : Option System.FilePath)
     (result : Beam.LSP.Todo.TodoResult) : Json := Json.mkObj [
   ("version", toJson result.version),
-  ("range", toJson result.range),
+  ("range", publicRangeJson result.range),
   ("items", Json.arr <| result.items.map (todoItemJson workspaceRoot? result.uri))
 ]
 
@@ -1241,10 +1274,10 @@ private def hoverResultJson (hover? : Option Lean.Lsp.Hover) : Json :=
   | some hover =>
       Json.mkObj <|
         [("contents", toJson hover.contents.value)] ++
-        hover.range?.toList.map (("range", toJson ·))
+        hover.range?.toList.map (("range", publicRangeJson ·))
 
 def LocationEntry.toJson (loc : LocationEntry) : Json :=
-  Json.mkObj [("path", Lean.toJson loc.path), ("range", Lean.toJson loc.range)]
+  Json.mkObj [("path", Lean.toJson loc.path), ("range", publicRangeJson loc.range)]
 
 /-- Typed projected broker payload shared by CLI JSON serialization and MCP plain-text rendering. -/
 inductive ProjectedPayload where

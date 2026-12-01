@@ -11,13 +11,45 @@ open Lean
 
 namespace Beam.Broker
 
-/--
+/-!
 Data used by the supported sync/readiness path to explain stale direct dependencies after a failed
 diagnostics barrier.
 
 This is intentionally scoped to the sync/readiness recovery path rather than exposed as a standalone
 dependency-inspection surface.
 -/
+
+/-- One typed recovery action emitted by broker sync/save errors, rendered per transport surface. -/
+inductive RecoveryStep where
+  | save (path : String)
+  | refresh (path : String)
+  deriving BEq, Repr
+
+namespace RecoveryStep
+
+def toCliString : RecoveryStep → String
+  | .save path => s!"lean-beam save \"{path}\""
+  | .refresh path => s!"lean-beam refresh \"{path}\""
+
+def toMcpString : RecoveryStep → String
+  | .save path => s!"lean_save {path}"
+  | .refresh path => s!"lean_sync {path} (refresh: true)"
+
+end RecoveryStep
+
+instance : ToJson RecoveryStep where
+  toJson
+    | .save path => Json.mkObj [("action", toJson "save"), ("path", toJson path)]
+    | .refresh path => Json.mkObj [("action", toJson "refresh"), ("path", toJson path)]
+
+instance : FromJson RecoveryStep where
+  fromJson? j := do
+    let action ← j.getObjValAs? String "action"
+    let path ← j.getObjValAs? String "path"
+    match action with
+    | "save" => pure (.save path)
+    | "refresh" => pure (.refresh path)
+    | other => throw s!"unrecognized recovery action '{other}'"
 
 structure StaleDirectDepHint where
   module : String
@@ -37,9 +69,9 @@ def staleSyncErrorData
     (hints : Array StaleDirectDepHint)
     (completionBlockingDiagnostics : Array SyncBlockingDiagnostic := #[]) : Json :=
   let saveHints := hints.filter (·.needsSave)
-  let recoveryPlan :=
-    (saveHints.map fun hint => s!"lean-beam save \"{hint.path}\"") ++
-    #[s!"lean-beam refresh \"{targetPath}\""]
+  let recoveryPlan : Array RecoveryStep :=
+    (saveHints.map fun hint => .save hint.path) ++
+    #[.refresh targetPath]
   Json.mkObj [
     ("targetPath", toJson targetPath),
     ("staleDirectDeps", Json.arr <| hints.map staleDirectDepHintJson),
@@ -58,10 +90,16 @@ def collectStaleDirectDepHints
     | some moduleHistory =>
         if moduleHistory.lastTextChangeEventSeq > targetLastSyncEventSeq ||
             moduleHistory.lastSaveEventSeq > targetLastSyncEventSeq then
+          let contentMatchesSaved :=
+            match moduleHistory.lastLakeTraceHash?, moduleHistory.lastSavedLakeTraceHash? with
+            | some currentHash, some savedHash => currentHash == savedHash
+            | _, _ => false
           hints.push {
             module := moduleName
             path := moduleHistory.path
-            needsSave := moduleHistory.lastSaveEventSeq < moduleHistory.lastTextChangeEventSeq
+            needsSave :=
+              !contentMatchesSaved &&
+              moduleHistory.lastSaveEventSeq < moduleHistory.lastTextChangeEventSeq
           }
         else
           hints

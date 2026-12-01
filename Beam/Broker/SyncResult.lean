@@ -62,7 +62,8 @@ def mkSyncFileResult
     (version : Nat)
     (diagnostics : Array Diagnostic)
     (readiness : SyncSaveReadiness)
-    (items? : Option (Array StreamDiagnostic) := none) : SyncFileResult :=
+    (items? : Option (Array StreamDiagnostic) := none)
+    (compact : Bool := false) : SyncFileResult :=
   let diagnostics := Beam.LSP.Lib.userVisibleDiagnostics diagnostics
   let readiness := normalizeSyncSaveReadiness diagnostics readiness
   {
@@ -73,6 +74,7 @@ def mkSyncFileResult
       items?
     }
     readiness := syncResultReadiness diagnostics readiness
+    compact
   }
 
 end Beam.Broker

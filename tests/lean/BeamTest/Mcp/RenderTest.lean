@@ -115,7 +115,7 @@ private def checkSyncAndProgress : IO Unit := do
     ((Beam.Broker.Response.success (toJson dirtySync)).withFileProgress endOnlyProgress)
   requireEq "dirty sync with end-only progress does not fabricate start=0"
     (Beam.Mcp.renderProjectedResponse dirtyProj)
-    "v4\nsave_ready: false\nreason: documentErrors\ncounts: 1 error, 1 warning\nprogress: incomplete (updates=2, range=..25)\n\n[blocking]\n12:4-12:18: error (save_blocking)\n  unknown identifier 'foo'\n\n  expected Nat\n\n[diagnostics]\n4:0-4:5: warning\n  unused variable `x`"
+    "v4\nsave_ready: false\nreason: documentErrors\ncounts: 1 error, 1 warning\nprogress: incomplete (updates=2, range=..25)\n\n[blocking]\n13:4-13:18: error (save_blocking)\n  unknown identifier 'foo'\n\n  expected Nat\n\n[diagnostics]\n5:0-5:5: warning\n  unused variable `x`"
 
   let bothLinesProgress : Beam.Broker.SyncFileProgress := {
     updates := 5, done := false, rangeStartLine? := some 10, rangeEndLine? := some 42
@@ -125,6 +125,27 @@ private def checkSyncAndProgress : IO Unit := do
   requireEq "sync progress with both lines"
     (Beam.Mcp.renderProjectedResponse bothProj)
     "v3\nsave_ready: true\nprogress: incomplete (updates=5, range=10..42)"
+
+  let declCompactSync : Beam.Broker.SyncFileResult := {
+    path := "Main.lean"
+    version := 5
+    compact := true
+    diagnostics := {
+      counts := { error := 1, warning := 1 }
+      items? := some #[{ warningDiag with declaration? := some "myHelper" }]
+    }
+    readiness := {
+      saveReady := false
+      reason := "documentErrors"
+      blockingErrorCount := 1
+      blockingDiagnostics := #[{ blockingDiag with declaration? := some "myTheorem" }]
+    }
+  }
+  let declCompactProj ← expectProjected "compact sync with declarations" (.broker .syncFile)
+    (Beam.Broker.Response.success (toJson declCompactSync))
+  requireEq "compact sync renders declaration names and headline-only messages"
+    (Beam.Mcp.renderProjectedResponse declCompactProj)
+    "v5\nsave_ready: false\nreason: documentErrors\ncounts: 1 error, 1 warning\n\n[blocking]\n13:4-13:18 in `myTheorem`: error (save_blocking)\n  unknown identifier 'foo' (2 more lines)\n\n[diagnostics]\n5:0-5:5 in `myHelper`: warning\n  unused variable `x`"
 
 private def checkSaveReceipt : IO Unit := do
   let sync : Beam.Broker.SyncFileResult := {
@@ -185,6 +206,7 @@ private def checkRunAtAndProfile : IO Unit := do
   }
   let rawRunAt := Json.mkObj [
     ("success", toJson true),
+    ("basis", toJson Beam.LSP.RunAt.ExecutionBasis.tactic),
     ("messages", toJson (#[{ severity := .information, text := "Nat.add : Nat → Nat → Nat" }] : Array Beam.LSP.RunAt.Message)),
     ("traces", toJson (#[] : Array String)),
     ("proofState", toJson ({ goals := #[goal] } : Beam.LSP.Lib.ProofState)),
@@ -194,7 +216,7 @@ private def checkRunAtAndProfile : IO Unit := do
     ((Beam.Broker.Response.success rawRunAt).withDocumentVersion 6)
   requireEq "runAt renders profile top_spans with inner_span, phase_spans, and full raw spans"
     (Beam.Mcp.renderProjectedResponse proj)
-    "v6\nsuccess: true\ngoals: 1\n\n[messages]\ninformation:\n  Nat.add : Nat → Nat → Nat\n\n[goals]\n1:\n  case case1\n  n : Nat\n  ⊢ n = n\n\n[profile]\nelapsed_ms: 12.5\ninitial_threshold_ms: 1\ncollapsed_spans: 1\nomitted_from_top: 0\n\n[top_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\tinner_span\tinner_category\tinner_duration_ms\tinner_tag\tinner_label\n0\tElab.definition.value\t12\telab\tdef foo\t1\tKernel\t8\ttypecheck\tsimp\n\n[phase_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\n1\tKernel\t8\ttypecheck\tsimp\n0\tElab.definition.value\t12\telab\tdef foo\n\n[spans]\nspan\tparent\tthread\tstart_ms\tduration_ms\tcategory\ttag\trange\tlabel\n0\t\t0\t0\t12\tElab.definition.value\telab\t0:0-2:5\tdef foo\n1\t0\t0\t2\t8\tKernel\ttypecheck\t1:2-1:8\tsimp"
+    "v6\nsuccess: true\nbasis: tactic\ngoals: 1\n\n[messages]\ninformation:\n  Nat.add : Nat → Nat → Nat\n\n[goals]\n1:\n  case case1\n  n : Nat\n  ⊢ n = n\n\n[profile]\nelapsed_ms: 12.5\ninitial_threshold_ms: 1\ncollapsed_spans: 1\nomitted_from_top: 0\n\n[top_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\tinner_span\tinner_category\tinner_duration_ms\tinner_tag\tinner_label\n0\tElab.definition.value\t12\telab\tdef foo\t1\tKernel\t8\ttypecheck\tsimp\n\n[phase_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\n1\tKernel\t8\ttypecheck\tsimp\n0\tElab.definition.value\t12\telab\tdef foo\n\n[spans]\nspan\tparent\tthread\tstart_ms\tduration_ms\tcategory\ttag\trange\tlabel\n0\t\t0\t0\t12\tElab.definition.value\telab\t1:0-3:5\tdef foo\n1\t0\t0\t2\t8\tKernel\ttypecheck\t2:2-2:8\tsimp"
 
 private def checkTodo : IO Unit := do
   let docUri := "file:///repo/Demo.lean"
@@ -289,7 +311,7 @@ private def checkTodo : IO Unit := do
   let wholeText := Beam.Mcp.renderProjectedResponse wholeProj
   requireEq "todo shows failed-tactic goals, marks a missing run_at, and JSON-quotes multiline edits"
     wholeText
-    "v2\nitems: 7\n\n[diagnostics]\n1:0-1:5: error\n  type mismatch\n\n3:2-3:9 (run_at none): error\n  simp made no progress\n  h : P\n  ⊢ Q\n\n[holes]\n5:4-5:5:\n  ⊢ P\n\n[sorries]\n8:2-8:7:\n  goal 1:\n    ⊢ P\n\n  goal 2:\n    ⊢ Q\n\n[incomplete_proofs]\n12:0-12:10 (run_at none):\n  ⊢ P\n\n[code_actions]\n2:2-2:7 (run_at 2:7): Try this: refine\n  edit 2:2-2:7 -> \"exact h\"\n  delete 3:0-3:4\n  edit 4:2-4:7 -> \"  intro x\\n  exact x\\n\"\n  edit Other.lean 0:0-0:0 -> \"import Foo\\n\"\n  resource_op: create New.lean\n\n6:0-6:4: Lazy refactor (resolved: false)"
+    "v2\nitems: 7\n\n[diagnostics]\n2:0-2:5: error\n  type mismatch\n\n4:2-4:9 (run_at none): error\n  simp made no progress\n  h : P\n  ⊢ Q\n\n[holes]\n6:4-6:5:\n  ⊢ P\n\n[sorries]\n9:2-9:7:\n  goal 1:\n    ⊢ P\n\n  goal 2:\n    ⊢ Q\n\n[incomplete_proofs]\n13:0-13:10 (run_at none):\n  ⊢ P\n\n[code_actions]\n3:2-3:7 (run_at 3:7): Try this: refine\n  edit 3:2-3:7 -> \"exact h\"\n  delete 4:0-4:4\n  edit 5:2-5:7 -> \"  intro x\\n  exact x\\n\"\n  edit Other.lean 1:0-1:0 -> \"import Foo\\n\"\n  resource_op: create New.lean\n\n7:0-7:4: Lazy refactor (resolved: false)"
 
   let emptyTodo : Beam.LSP.Todo.TodoResult := { uri := docUri, version := 2, range := mkRange 0 0 20 0 }
   let emptyTodoProj ← expectProjected "empty todo" (.broker .todo)
@@ -307,7 +329,7 @@ private def checkHoverSearchLocationsGoalsCloseDrop : IO Unit := do
     ((Beam.Broker.Response.success (toJson (some hover))).withDocumentVersion 2)
   requireEq "hover with markdown"
     (Beam.Mcp.renderProjectedResponse hoverProj)
-    "v2\nrange: 2:0-2:7\n\n```lean\nNat.add : Nat → Nat → Nat\n```"
+    "v2\nrange: 3:0-3:7\n\n```lean\nNat.add : Nat → Nat → Nat\n```"
 
   let emptyHoverProj ← expectProjected "empty hover" (.broker .hover)
     ((Beam.Broker.Response.success Json.null).withDocumentVersion 2)
@@ -344,7 +366,7 @@ private def checkHoverSearchLocationsGoalsCloseDrop : IO Unit := do
     ((Beam.Broker.Response.success (toJson refsRes)).withDocumentVersion 5) (some (System.FilePath.mk "/repo"))
   requireEq "references TSV"
     (Beam.Mcp.renderProjectedResponse refsProj)
-    "v5\nlocations: 10\ntruncated: true\n\n[locations]\npath\trange\nFoo.lean\t1:2-1:6\nBar.lean\t9:0-9:4"
+    "v5\nlocations: 10\ntruncated: true\n\n[locations]\npath\trange\nFoo.lean\t2:2-2:6\nBar.lean\t10:0-10:4"
 
   let emptyGoalsProj ← expectProjected "empty goals" (.broker .goals)
     ((Beam.Broker.Response.success (toJson ({ goals := #[] } : Beam.LSP.Lib.ProofState))).withDocumentVersion 1)
@@ -405,14 +427,34 @@ private def checkErrors : IO Unit := do
         ]]),
         ("saveDeps", toJson (#["App/Dep.lean"] : Array String)),
         ("completionBlockingDiagnostics", toJson (#[blockingDiag] : Array Beam.Broker.SyncBlockingDiagnostic)),
-        ("recoveryPlan", toJson (#["lean_save App/Dep.lean", "lean_sync App/Main.lean (refresh: true)"] : Array String))
+        ("recoveryPlan", toJson (#[Beam.Broker.RecoveryStep.save "App/Dep.lean", .refresh "App/Main.lean"] : Array Beam.Broker.RecoveryStep))
       ]
     }
   }
   let staleErr := Beam.Output.OutputError.fromOperationFailure (.broker .syncFile) staleFailure
   requireEq "syncBarrierIncomplete renders stale_direct_deps and completion_blocking_diagnostics"
     (Beam.Mcp.renderToolError staleErr root)
-    "error: syncBarrierIncomplete\nmessage: sync barrier incomplete\ntarget_path: App/Main.lean\n\n[stale_direct_deps]\nmodule\tpath\tneeds_save\nApp.Dep\tApp/Dep.lean\ttrue\n\n[save_deps]\nApp/Dep.lean\n\n[completion_blocking_diagnostics]\n0:0-0:12: error (completion_blocking)\n  unknown module prefix `Dep`\n\n[recovery_plan]\nlean_save App/Dep.lean\nlean_sync App/Main.lean (refresh: true)"
+    "error: syncBarrierIncomplete\nmessage: sync barrier incomplete\ntarget_path: App/Main.lean\n\n[stale_direct_deps]\nmodule\tpath\tneeds_save\nApp.Dep\tApp/Dep.lean\ttrue\n\n[save_deps]\nApp/Dep.lean\n\n[completion_blocking_diagnostics]\n1:0-1:12: error (completion_blocking)\n  unknown module prefix `Dep`\n\n[recovery_plan]\nlean_save App/Dep.lean\nlean_sync App/Main.lean (refresh: true)"
+
+  -- 2b. Noisy lake setup-file / LEAN_PATH output in staleSync is condensed cleanly
+  let noisyDiag : Beam.Broker.SyncBlockingDiagnostic := {
+    range := mkRange 0 0 0 12
+    severity? := some .error
+    message := "lake setup-file failed:\ninfo: building App.Dep\ntrace: .> LEAN_PATH=/very/long/path lean App/Dep.lean\nerror: App/Dep.lean:3:0: type mismatch"
+    saveBlocking := false
+    completionBlocking := true
+  }
+  let noisyStaleErr := Beam.Output.OutputError.fromOperationFailure (.broker .syncFile) {
+    error := {
+      code := Beam.Broker.BrokerFailureCode.syncBarrierIncomplete.name
+      message := "sync barrier incomplete"
+      data? := some <| Beam.Broker.staleSyncErrorData "App/Main.lean" #[] #[noisyDiag]
+    }
+  }
+  let noisyText := Beam.Mcp.renderToolError noisyStaleErr root
+  require "noisy lake setup-file strips LEAN_PATH and info lines"
+    (!noisyText.contains "LEAN_PATH=" && !noisyText.contains "info: building" &&
+      noisyText.contains "error: App/Dep.lean:3:0: type mismatch")
 
   -- 3. saveImportsChanged renders nested [sync] + list sections
   let sync : Beam.Broker.SyncFileResult := {
@@ -430,7 +472,7 @@ private def checkErrors : IO Unit := do
         ("path", toJson "App/Main.lean"),
         ("changedImports", toJson (#["App.Dep"] : Array String)),
         ("unresolvedImports", toJson (#[] : Array String)),
-        ("recoveryPlan", toJson (#["lean_sync App/Main.lean (refresh: true)"] : Array String))
+        ("recoveryPlan", toJson (#[Beam.Broker.RecoveryStep.refresh "App/Main.lean"] : Array Beam.Broker.RecoveryStep))
       ]
     }
   }
@@ -502,7 +544,7 @@ private def checkResourceOpOptions : IO Unit := do
     pure (Beam.Mcp.renderProjectedResponse proj)
   let expectOp (label line : String) (change : Lean.Lsp.DocumentChange) : IO Unit := do
     requireEq label (← renderOp change)
-      s!"v1\nitems: 1\n\n[code_actions]\n0:0-0:0: File op\n  resource_op: {line}"
+      s!"v1\nitems: 1\n\n[code_actions]\n1:0-1:0: File op\n  resource_op: {line}"
   expectOp "create without options" "create New.lean" (.create { uri := "file:///repo/New.lean" })
   expectOp "create with default options" "create New.lean"
     (.create { uri := "file:///repo/New.lean", options? := some {} })

@@ -177,9 +177,12 @@ class CliErrorsTest(unittest.TestCase):
     def test_bad_numbers_and_enums_precede_project_selection(self):
         for args, detail in [
             (("hover", "Main.lean", "1", "-1", "0"), "-1"),
-            (("run-at", "Main.lean", "one", "0", "0", "#check 1"), "one"),
-            (("todo", "Main.lean", "1", "0", "0", "1", "0", "--kind", "alien"), "alien"),
-            (("goals", "unknown", "Main.lean", "1", "0", "0"), "unknown"),
+            (("hover", "Main.lean", "1", "0", "0"), "1-based positive integer"),
+            (("run-at", "Main.lean", "one", "1", "0", "#check 1"), "one"),
+            (("run-at", "Main.lean", "1", "0", "0", "#check 1"), "1-based positive integer"),
+            (("todo", "Main.lean", "1", "0", "0", "1", "0"), "1-based positive integer"),
+            (("todo", "Main.lean", "1", "1", "0", "2", "0", "--kind", "alien"), "alien"),
+            (("goals", "unknown", "Main.lean", "1", "1", "0"), "unknown"),
         ]:
             with self.subTest(args=args):
                 result = self.invoke(*args)
@@ -194,7 +197,7 @@ class CliErrorsTest(unittest.TestCase):
         self.assertIn("workspace root is not a directory", error["message"])
         self.assertIn(str(root_file), error["message"])
         missing = self.root / "missing-text"
-        result = self.invoke("run-at", "Main.lean", "1", "0", "0", "--text-file", missing)
+        result = self.invoke("run-at", "Main.lean", "1", "1", "0", "--text-file", missing)
         error = self.failure(result, "invalidParams", 2)
         self.assertIn("--text-file", error["message"])
         self.assertIn(str(missing), error["message"])
@@ -240,7 +243,7 @@ class CliErrorsTest(unittest.TestCase):
         self.assertFalse((self.root / ".beam").exists())
 
     def named_input_commands(self, path):
-        return [("--text-file", ("run-at", "Main.lean", "1", "0", "0", "--text-file", path)),
+        return [("--text-file", ("run-at", "Main.lean", "1", "1", "0", "--text-file", path)),
                 ("--handle-file", ("run-with", "Main.lean", "--handle-file", path, "simp"))]
 
     def test_named_input_missing_and_unreadable_files_are_usage_errors(self):
@@ -293,7 +296,7 @@ class CliErrorsTest(unittest.TestCase):
         self.assertIn("invalid handle payload", self.failure(handle, "invalidParams", 2)["message"])
 
     def test_stdin_and_handle_dash_remain_streaming_inputs(self):
-        text = self.invoke("--root", self.root, "run-at", "Main.lean", "1", "0", "0", "--stdin", input="#check Nat")
+        text = self.invoke("--root", self.root, "run-at", "Main.lean", "1", "1", "0", "--stdin", input="#check Nat")
         self.assertIn("Lean", self.failure(text, "invalidParams", 2)["message"])
         handle = self.invoke("run-with", "Main.lean", "-", "simp", input="{}")
         self.assertIn("invalid handle payload", self.failure(handle, "invalidParams", 2)["message"])
@@ -302,7 +305,7 @@ class CliErrorsTest(unittest.TestCase):
         for character, preview in [("x", "x" * 128), ("\x1b", r"\u001b" * 128)]:
             with self.subTest(character=repr(character)):
                 value = character * 100000
-                result = self.invoke("hover", "Main.lean", value, "0", "0")
+                result = self.invoke("hover", "Main.lean", value, "1", "0")
                 error = self.failure(result, "invalidParams", 2)
                 self.assertEqual(error["data"]["argument"],
                                  {"field": "version", "preview": preview, "omitted_chars": len(value) - 128})

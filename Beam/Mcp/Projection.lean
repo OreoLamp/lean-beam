@@ -126,6 +126,7 @@ def serverInstructions : String :=
     "Use an explicit local workspace descriptor on every workspace-bound Beam tool call.",
     Beam.Lean.sourceFileInvariant,
     "Edit and save files with your own tools, then call lean_sync to check readiness; omit version on read queries to sync automatically, or pass version during multi-step positional work to guard against concurrent edits.",
+    "Line numbers are 1-based; character offsets are 0-based UTF-16 code units.",
     "For detailed live updates, clients can pass `tools/call` `_meta.progressToken`; without one,",
     "Beam emits at most one `beam.status` notice when setup or a slow call is detected and the",
     "request's logging policy admits notice-level events."

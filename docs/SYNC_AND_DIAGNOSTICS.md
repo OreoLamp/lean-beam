@@ -95,7 +95,7 @@ The same payload reports `expected_version`, the currently accepted `accepted_ve
 
 The message distinguishes the requested version from the accepted version. It mentions a source
 change on disk only when the request observed one relative to the tracked source.
-Position queries use zero-based LSP lines and UTF-16 character units. Positions beyond the accepted
+Position queries use 1-based lines and 0-based UTF-16 character units. Positions beyond the accepted
 document's line or character bounds return `invalidParams`; valid end-of-line and end-of-file
 positions remain valid. A valid hover query with no information has the underlying LSP value `null`; both the CLI `result`
 and MCP JSON payload return `{"contents": null, "version": N}`.

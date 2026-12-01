@@ -40,6 +40,11 @@ def State.empty : State := ⟨1, []⟩
 def State.isClosing (state : State) (uri : String) : Bool :=
   state.entries.any fun (permit, phase) => permit.uri == uri && phase == .closing
 
+/-- True when any request currently holds an active reading or closing admission for `uri`. -/
+def State.hasActiveAdmission (state : State) (uri : String) : Bool :=
+  state.entries.any fun (permit, phase) =>
+    permit.uri == uri && (phase == .reading || phase == .closing)
+
 def State.admit (state : State) (uri : String) : Except Conflict (State × Permit) :=
   if state.isClosing uri then .error .closing else
     let permit : Permit := ⟨state.nextId, uri⟩

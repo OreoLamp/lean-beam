@@ -110,8 +110,8 @@ def run : IO Unit := do
     }
     let cached := (mcpPrivate% Beam.Mcp.Server.OwnedRuntime.mk) broker <|
       ({} : Std.HashMap _ _)
-        |>.insert failedId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) failedRoot description 0)
-        |>.insert healthyId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) healthyRoot description 1)
+        |>.insert failedId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) failedRoot description 0 0 0 none)
+        |>.insert healthyId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) healthyRoot description 1 0 0 none)
     (runtimeRef state).atomically <| set ((mcpPrivate% Beam.Mcp.Server.RuntimeState.active) (some cached))
     (nextInstanceRef state).set 2
     let resolutions ← IO.mkRef (0 : Nat)

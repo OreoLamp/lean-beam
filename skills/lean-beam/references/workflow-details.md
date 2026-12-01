@@ -164,7 +164,7 @@ the start of the request interval. `start_ms` is the rounded start. In raw spans
 durations, so equal displayed values may appear in either order.
 `parent`, when present, indexes the nearest retained ancestor in this response's `spans` array.
 `range`, when present, is a half-open range in the submitted text,
-using zero-based lines and zero-based UTF-16 character offsets. Its end is exclusive. A range is not
+using 1-based lines and 0-based UTF-16 character offsets. Its end is exclusive. A range is not
 a document position or a guaranteed mapping to a source occurrence. If the source snippet exceeds
 8192 UTF-8 bytes, ranges are omitted. Do not invent ranges for child spans that lack them.
 

@@ -121,8 +121,8 @@ lean-beam sync "Foo.lean"
 
 `lean-beam run-at` uses the text you pass at the position you pass. If layout matters, choose the
 position and text together instead of expecting the wrapper to rewrite indentation for you.
-On a truly empty line, `18 1` would already be out of range; blank lines are still 0-based Lean/LSP
-positions.
+On a truly empty line, `18 1` would already be out of range; line numbers are 1-based and character
+offsets are 0-based UTF-16 code units.
 
 If the speculative text is the version you want to keep, open
 [commit-speculative.md](commit-speculative.md).

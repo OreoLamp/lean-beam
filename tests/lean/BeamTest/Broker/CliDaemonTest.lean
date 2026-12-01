@@ -732,10 +732,10 @@ private def checkWorkspaceOutputPresentation : IO Unit := do
 private def checkCliRecoveryHints : IO Unit := do
   let staleData := Json.mkObj [
     ("targetPath", toJson "SaveSmoke/A.lean"),
-    ("recoveryPlan", toJson #[
-      "lean-beam save \"SaveSmoke/B.lean\"",
-      "lean-beam refresh \"SaveSmoke/A.lean\""
-    ])
+    ("recoveryPlan", toJson (#[
+      Beam.Broker.RecoveryStep.save "SaveSmoke/B.lean",
+      .refresh "SaveSmoke/A.lean"
+    ] : Array Beam.Broker.RecoveryStep))
   ]
   let syncBarrierResp := Beam.Broker.errorResponseFor
     .syncBarrierIncomplete
@@ -780,22 +780,22 @@ private def checkSyncWaitSpecs : IO Unit := do
   require "todo wait action should accept public wrapper label"
     (publicTodoSpec.action == "todo")
   requireSubstring "todo start message should use public wrapper label"
-    "beam: querying todo for Demo.lean:1:0-2:3"
+    "beam: querying todo for Demo.lean:2:0-3:3"
     publicTodoSpec.startMsg
   requireSubstring "todo complete message should use public wrapper label"
-    "beam: todo complete for Demo.lean:1:0-2:3"
+    "beam: todo complete for Demo.lean:2:0-3:3"
     (publicTodoSpec.completeMsg okResp)
   let publicDefinitionSpec := Beam.Cli.leanDefinitionWaitSpec "Demo.lean" 1 2 "definition"
   require "definition wait action should accept public wrapper label"
     (publicDefinitionSpec.action == "definition")
   requireSubstring "definition start message should use public wrapper label"
-    "beam: running definition on Demo.lean:1:2"
+    "beam: running definition on Demo.lean:2:2"
     publicDefinitionSpec.startMsg
   let publicSignatureHelpSpec := Beam.Cli.leanSignatureHelpWaitSpec "Demo.lean" 1 2 "signature-help"
   require "signature-help wait action should accept public wrapper label"
     (publicSignatureHelpSpec.action == "signature-help")
   requireSubstring "signature-help start message should use public wrapper label"
-    "beam: running signature-help on Demo.lean:1:2"
+    "beam: running signature-help on Demo.lean:2:2"
     publicSignatureHelpSpec.startMsg
   let publicDocumentSymbolsSpec := Beam.Cli.leanDocumentSymbolsWaitSpec "Demo.lean" "document-symbols"
   require "document-symbols wait action should accept public wrapper label"
@@ -807,7 +807,7 @@ private def checkSyncWaitSpecs : IO Unit := do
   require "goals wait action should accept public wrapper label"
     (publicGoalsSpec.action == "goals")
   requireSubstring "goals start message should use public wrapper label"
-    "beam: running goals on Demo.lean:1:2"
+    "beam: running goals on Demo.lean:2:2"
     publicGoalsSpec.startMsg
 
   let notReadyResp := Beam.Broker.Response.success <| toJson ({

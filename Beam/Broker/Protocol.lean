@@ -231,6 +231,7 @@ structure RequestPosition extends RequestVersionedFile where
 structure SyncFileRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
   diagnosticsInResult? : Option Bool := none
+  compact? : Option Bool := none
 
 structure CloseRequest extends RequestFile where
   diagnosticScope? : Option DiagnosticScope := none
@@ -464,7 +465,7 @@ private def Op.requestFields (op : Op) : Array String :=
   | .cancel => #["cancelRequestId"]
   | .updateFile => #["path"]
   | .syncFile | .refreshFile =>
-      #["path", "diagnosticScope", "diagnosticsInResult"]
+      #["path", "diagnosticScope", "diagnosticsInResult", "compact"]
   | .close => #["path", "diagnosticScope", "saveArtifacts"]
   | .runAt =>
       #["path", "version", "line", "character", "text", "storeHandle", "profile"]
@@ -514,7 +515,8 @@ private def RequestPayload.jsonFields : RequestPayload → List (String × Json)
   | .syncFile request | .refreshFile request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
-      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult?
+      optionalJsonField "diagnosticsInResult" request.diagnosticsInResult? ++
+      optionalJsonField "compact" request.compact?
   | .close request =>
       request.toRequestFile.jsonFields ++
       optionalJsonField "diagnosticScope" request.diagnosticScope? ++
@@ -644,6 +646,7 @@ instance : FromJson Request where
             toRequestFile := target
             diagnosticScope? := ← optionalField? (α := DiagnosticScope) j "diagnosticScope"
             diagnosticsInResult? := ← optionalField? (α := Bool) j "diagnosticsInResult"
+            compact? := ← optionalField? (α := Bool) j "compact"
           }
           pure <| if op == .syncFile then .syncFile request else .refreshFile request
       | .close => do
@@ -836,23 +839,26 @@ structure SyncBlockingDiagnostic where
   message : String
   saveBlocking : Bool := false
   completionBlocking : Bool := false
+  declaration? : Option String := none
   deriving Inhabited, ToJson, BEq, Repr
 
 instance : FromJson SyncBlockingDiagnostic where
   fromJson? json := do
     requireOnlyJsonFields "sync blocking diagnostic"
-      #["range", "severity", "message", "saveBlocking", "completionBlocking"] json
+      #["range", "severity", "message", "saveBlocking", "completionBlocking", "declaration"] json
     let range ← json.getObjValAs? Lsp.Range "range"
     let severity? ← optionalField? (α := Lsp.DiagnosticSeverity) json "severity"
     let message ← json.getObjValAs? String "message"
     let saveBlocking? ← optionalField? (α := Bool) json "saveBlocking"
     let completionBlocking? ← optionalField? (α := Bool) json "completionBlocking"
+    let declaration? ← optionalField? (α := String) json "declaration"
     pure {
       range
       severity?
       message
       saveBlocking := saveBlocking?.getD false
       completionBlocking := completionBlocking?.getD false
+      declaration?
     }
 
 structure SyncBlockingCommandMessage where
@@ -912,6 +918,7 @@ structure StreamDiagnostic where
   message : String
   saveBlocking? : Option Bool := none
   completionBlocking : Bool := false
+  declaration? : Option String := none
   deriving Inhabited, ToJson
 
 instance : FromJson StreamDiagnostic where
@@ -919,7 +926,7 @@ instance : FromJson StreamDiagnostic where
     requireOnlyJsonFields "stream diagnostic"
       #[
         "path", "uri", "version", "severity", "range", "message", "saveBlocking",
-        "completionBlocking"
+        "completionBlocking", "declaration"
       ] json
     let path ← json.getObjValAs? String "path"
     let uri ← json.getObjValAs? String "uri"
@@ -929,6 +936,7 @@ instance : FromJson StreamDiagnostic where
     let message ← json.getObjValAs? String "message"
     let saveBlocking? ← optionalField? (α := Bool) json "saveBlocking"
     let completionBlocking? ← optionalField? (α := Bool) json "completionBlocking"
+    let declaration? ← optionalField? (α := String) json "declaration"
     pure {
       path
       uri
@@ -938,6 +946,7 @@ instance : FromJson StreamDiagnostic where
       message
       saveBlocking?
       completionBlocking := completionBlocking?.getD false
+      declaration?
     }
 
 structure SyncResultDiagnostics where
@@ -965,6 +974,7 @@ structure SyncFileResult where
   version : Nat
   diagnostics : SyncResultDiagnostics := {}
   readiness : SyncResultReadiness := {}
+  compact : Bool := false
   deriving Inhabited
 
 structure UpdateFileResult where
@@ -1020,20 +1030,23 @@ instance : ToJson SyncFileResult where
         ("version", toJson result.version),
         ("diagnostics", toJson result.diagnostics),
         ("readiness", toJson result.readiness)
-      ]
+      ] ++
+      (if result.compact then [("compact", toJson true)] else [])
 
 instance : FromJson SyncFileResult where
   fromJson? json := do
-    requireOnlyJsonFields "sync result" #["path", "version", "diagnostics", "readiness"] json
+    requireOnlyJsonFields "sync result" #["path", "version", "diagnostics", "readiness", "compact"] json
     let path ← json.getObjValAs? String "path"
     let version ← json.getObjValAs? Nat "version"
     let diagnostics ← json.getObjValAs? SyncResultDiagnostics "diagnostics"
     let readiness ← json.getObjValAs? SyncResultReadiness "readiness"
+    let compact := (← optionalField? (α := Bool) json "compact").getD false
     pure {
       path
       version
       diagnostics
       readiness
+      compact
     }
 
 /-- Stable broker result for a successfully published Lean checkpoint. -/

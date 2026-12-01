@@ -695,12 +695,12 @@ private def checkReadinessBoundary : IO Unit := do
         diagnostic.message.contains "Failed to build module dependencies."))
   let recoveryPlanJson ← requireObjVal "readiness incomplete response data" "recoveryPlan" data
   let recoveryPlan ← expectOk "readiness recovery plan decode"
-    (fromJson? (α := Array String) recoveryPlanJson)
+    (fromJson? (α := Array RecoveryStep) recoveryPlanJson)
   require "readiness recovery plan should save only unsaved dependencies then refresh the target"
     (recoveryPlan == #[
-      "lean-beam save \"SaveSmoke/B.lean\"",
-      "lean-beam save \"SaveSmoke/D.lean\"",
-      "lean-beam refresh \"SaveSmoke/A.lean\""])
+      .save "SaveSmoke/B.lean",
+      .save "SaveSmoke/D.lean",
+      .refresh "SaveSmoke/A.lean"])
 
   for (label, extraHints) in #[("no hints", #[]), ("saved dependency", #[{
       module := "SaveSmoke.C"
@@ -710,9 +710,9 @@ private def checkReadinessBoundary : IO Unit := do
     let emptyPlanData := staleSyncErrorData "SaveSmoke/A.lean" extraHints
     let emptyPlan ← requireObjVal label "recoveryPlan" emptyPlanData
     let emptyPlan ← expectOk s!"{label} recovery plan decode"
-      (fromJson? (α := Array String) emptyPlan)
+      (fromJson? (α := Array RecoveryStep) emptyPlan)
     require s!"{label} recovery plan should refresh only the target"
-      (emptyPlan == #["lean-beam refresh \"SaveSmoke/A.lean\""])
+      (emptyPlan == #[.refresh "SaveSmoke/A.lean"])
 
   let successResp := syncFileSuccessResponse
     (syncResultFor 9 (saveReady := false) (reason := "documentErrors")

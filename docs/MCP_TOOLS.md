@@ -56,14 +56,14 @@ lifecycle, logging, and cancellation are in [MCP.md](MCP.md) and
 - `version` (`integer >= 0`, optional on read/probe tools): document version from `lean_sync` or a
   previous query. Omit to automatically sync the current on-disk file and return its `version`; pass
   it during multi-step positional work to fail fast (`contentModified`) if the file changed.
-- `line` / `character` (`integer >= 0`): zero-based LSP line and zero-based UTF-16 code-unit
-  character offset. On an empty line, only `character: 0` is valid.
+- `line` (`integer >= 1`) / `character` (`integer >= 0`): 1-based line number and 0-based UTF-16
+  code-unit character offset. On an empty line, only `character: 0` is valid.
 
 ### Common Output Shape
 
 Results start with `v<N>`, the document version, when the tool has one, followed by `key: value`
 headers, then optional `[section]` blocks separated by blank lines. Positions are `line:character`
-and ranges `L:C-L:C`, both zero-based LSP coordinates. Lists state their full count and add
+and ranges `L:C-L:C`, with 1-based lines and 0-based UTF-16 characters. Lists state their full count and add
 `truncated: true` only when rows were cut. `progress: incomplete (...)` appears only while
 elaboration is unfinished. Goals are Lean-native strings. See
 [Stable Result Shapes](MCP.md#stable-result-shapes) for the complete rules, including which paths are

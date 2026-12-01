@@ -9,6 +9,7 @@ import Beam.Mcp.Admission
 import Beam.Mcp.Server
 import Beam.Mcp.Stdio
 import Beam.Mcp.StdioOutput
+import Std.Internal.UV.Timer
 
 open Lean
 
@@ -716,9 +717,39 @@ private def Coordinator.handleIncoming
   | .notification notification =>
       coordinator.handleNotification notification
 
+private partial def startIdleWorkspaceSweeper
+    (state : ServerState)
+    (idleTimeoutSec : Nat) : IO (IO Unit) := do
+  if idleTimeoutSec == 0 then
+    return pure ()
+  let idleTimeoutNanos := idleTimeoutSec * 1_000_000_000
+  let intervalMs := Nat.max 200 (Nat.min ((idleTimeoutSec * 1000) / 2) 30_000)
+  let stopPromise : IO.Promise Unit ← IO.Promise.new
+  let timer ← Std.Internal.UV.Timer.mk intervalMs.toUInt64 true
+  let _ ← IO.asTask (prio := Task.Priority.default) do
+    let rec loop : IO Unit := do
+      let tick ← timer.next
+      let outcome ← IO.waitAny [
+        stopPromise.result?.map (fun _ => false),
+        tick.result?.map (fun _ => true)
+      ]
+      if outcome == some true then
+        try
+          let evicted ← state.evictIdleWorkspaces idleTimeoutNanos
+          if evicted > 0 then
+            Internal.traceMcp s!"idle workspace sweeper evicted {evicted} workspace(s)"
+        catch _ =>
+          pure ()
+        loop
+    loop
+  pure do
+    stopPromise.resolve ()
+    Std.Internal.UV.Timer.stop timer
+
 partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Unit := do
   let stdin ← IO.getStdin
   let coordinator ← Coordinator.create limits
+  let stopSweeper ← startIdleWorkspaceSweeper coordinator.state opts.eviction.workspaceIdleTimeoutSec
   let readerDone : IO.Promise (Except IO.Error Unit) ← IO.Promise.new
   let rec loop : IO Unit := do
     let input ← stdin.getLine
@@ -748,7 +779,8 @@ partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Uni
         if !Beam.Mcp.Stdio.isClosedOutputError error then throw error
     | none => throw <| IO.userError "MCP transport completion promise was dropped"
   finally
-    coordinator.closeTransport
+    try stopSweeper
+    finally coordinator.closeTransport
   -- Orderly EOF may drain accepted responses after backend cleanup. Logical failure remains
   -- independently observable if a physical write is stuck; never join that writer on failure.
   let some result ← IO.wait coordinator.output.outcomeTask

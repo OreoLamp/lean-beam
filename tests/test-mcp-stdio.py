@@ -945,7 +945,7 @@ def run_iteration(client, suffix):
             "arguments": {
                 "path": "CommandA.lean",
                 "version": command_version,
-                "line": 0,
+                "line": 1,
                 "character": 2,
                 "text": "#check answerA",
             },
@@ -965,7 +965,7 @@ def run_iteration(client, suffix):
         {
             "path": "PositionEmptyLine.lean",
             "version": version,
-            "line": 1,
+            "line": 2,
             "character": 0,
             "text": f"def mcpProbe{suffix} : Nat :=\n  42",
         },
@@ -978,7 +978,7 @@ def run_iteration(client, suffix):
         {
             "path": "PositionEmptyLine.lean",
             "version": version,
-            "line": 1,
+            "line": 2,
             "character": 0,
             "text": f"def mcpBroken{suffix} : Nat := \"bad\"",
         },
@@ -995,7 +995,7 @@ def run_iteration(client, suffix):
         {
             "path": "GoalSmoke.lean",
             "version": goal_version,
-            "line": 1,
+            "line": 2,
             "character": 2,
             "text": "have htest := (Nat.succ : Nat)",
         },
@@ -1009,7 +1009,7 @@ def run_iteration(client, suffix):
 
     goals_prev = client.call_tool(
         "lean_goals",
-        {"path": "GoalSmoke.lean", "version": goal_version, "line": 1, "character": 2, "mode": "before"},
+        {"path": "GoalSmoke.lean", "version": goal_version, "line": 2, "character": 2, "mode": "before"},
     )
     require(
         "[goals]\n" in goals_prev.get("_raw", "") and "⊢ True" in goals_prev.get("_raw", ""),
@@ -1018,7 +1018,7 @@ def run_iteration(client, suffix):
 
     goals_after = client.call_tool(
         "lean_goals",
-        {"path": "GoalSmoke.lean", "version": goal_version, "line": 1, "character": 2, "mode": "after"},
+        {"path": "GoalSmoke.lean", "version": goal_version, "line": 2, "character": 2, "mode": "after"},
     )
     require(
         goals_after.get("goals") == 0 and "[goals]" not in goals_after.get("_raw", ""),
@@ -1691,7 +1691,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=False
                 f"cross-workspace concurrency update missing version: {other_update}",
             )
             source_lines = (project_root / "McpConcurrency.lean").read_text(encoding="utf-8").splitlines()
-            line = source_lines.index("  trivial")
+            line = source_lines.index("  trivial") + 1
             slow_params = {
                 "name": "lean_run_at",
                 "arguments": {
@@ -2535,7 +2535,7 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
                     updated = tool("lean_sync", {"path": "PipeCleanup.lean"})
                     probe = tool("lean_run_at", {
                         "path": "PipeCleanup.lean", "version": updated["version"],
-                        "line": 1, "character": 2, "text": "rfl",
+                        "line": 2, "character": 2, "text": "rfl",
                     })
                     require(probe.get("success"), f"{family} cycle {cycle}: {probe}")
                     dropped = tool("lean_drop_workspace", {})
@@ -2660,7 +2660,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             for path in [str(file_root), str(root_b / "PositionEmptyLine.lean"),
                          "../project-b/PositionEmptyLine.lean", "outside-link/PositionEmptyLine.lean"]:
                 for tool, fields in [("lean_sync", {}),
-                                     ("lean_run_at", {"version": 1, "line": 0, "character": 0,
+                                     ("lean_run_at", {"version": 1, "line": 1, "character": 0,
                                                       "text": "#check Nat"})]:
                     response = client.request("tools/call", {
                         "name": tool, "arguments": {"path": path, **fields},
@@ -3104,7 +3104,7 @@ def run_output_limit_isolation(repo_root, fixture_root, timeout):
             large = client.send_request("tools/call", with_modern_metadata({
                 "name": "lean_run_at", "arguments": {
                     "path": "McpConcurrency.lean", "version": update["version"],
-                    "line": 2, "character": 0,
+                    "line": 3, "character": 0,
                     "text": "#eval String.ofList (List.replicate (9 * 1024 * 1024) 'x')",
                 },
             }), request_id="oversized-result")
@@ -3112,7 +3112,7 @@ def run_output_limit_isolation(repo_root, fixture_root, timeout):
                 "name": "lean_run_at", "arguments": {
                     "path": "McpConcurrency.lean", "version": peer_update["version"],
                     "workspace": workspace_descriptor(peer),
-                    "line": 2, "character": 0, "text": "#eval 42",
+                    "line": 3, "character": 0, "text": "#eval 42",
                 },
             }), request_id="unaffected-peer")
             limited = client.read_response(large)
@@ -3137,7 +3137,7 @@ def run_admission_overload(repo_root, fixture_root, timeout):
         try:
             client.initialize()
             version = client.call_tool("lean_sync", {"path": "McpConcurrency.lean"})["version"]
-            line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial")
+            line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial") + 1
             params = {"name": "lean_run_at", "arguments": {
                 "path": "McpConcurrency.lean", "version": version,
                 "line": line, "character": 2, "text": "mcp_concurrency_gate",
@@ -3195,7 +3195,7 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
         try:
             client.initialize()
             version = client.call_tool("lean_sync", {"path": "McpConcurrency.lean"})["version"]
-            line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial")
+            line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial") + 1
             stuck_params = {"name": "lean_run_at", "arguments": {
                 "path": "McpConcurrency.lean", "version": version,
                 "line": line, "character": 2, "text": "mcp_unresponsive_gate",
@@ -3281,7 +3281,7 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
             blocker = client.send_request("tools/call", with_modern_metadata({
                 "name": "lean_run_at", "arguments": {
                     "path": "McpConcurrency.lean", "version": version,
-                    "line": 2, "character": 0,
+                    "line": 3, "character": 0,
                     "text": "#eval String.ofList (List.replicate (512 * 1024) 'x')",
                 },
             }), request_id="diagnostic-writer-blocker")
@@ -3363,7 +3363,7 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                         "arguments": {
                             "path": "McpConcurrency.lean",
                             "version": version,
-                            "line": 2,
+                            "line": 3,
                             "character": 0,
                             "text": probe,
                         },
@@ -3392,7 +3392,7 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                         "arguments": {
                             "path": "McpConcurrency.lean",
                             "version": version,
-                            "line": 2,
+                            "line": 3,
                             "character": 0,
                             "text": "#eval 42",
                         },

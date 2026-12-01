@@ -25,18 +25,24 @@ workspace. Once configured, its required process configuration is complete by co
 structure BrokerConfig where
   root : System.FilePath
   lean? : Option LeanBackendConfig := none
+  /-- Optional cap on simultaneously open Lean documents in this workspace (LRU-evicts idle docs). -/
+  maxOpenDocs? : Option Nat := none
   deriving BEq, Inhabited, Repr
 
 namespace BrokerConfig
 
 /-- Pure lowering; the workspace owner retains the corresponding admitted runtime identity. -/
-def ofRuntime (root : System.FilePath) (runtime : Beam.Runtime.Description) : BrokerConfig := {
+def ofRuntime
+    (root : System.FilePath)
+    (runtime : Beam.Runtime.Description)
+    (maxOpenDocs? : Option Nat := none) : BrokerConfig := {
   root
   lean? := some {
     command := runtime.command
     plugin := runtime.plugin
     lakeHelper := runtime.daemonBin
   }
+  maxOpenDocs?
 }
 
 end BrokerConfig

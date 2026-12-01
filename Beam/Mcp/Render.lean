@@ -27,7 +27,7 @@ private def tsvRow (cells : List String) : String :=
   String.intercalate "\t" (cells.map tsvCell)
 
 private def formatPosition (pos : Lean.Lsp.Position) : String :=
-  s!"{pos.line}:{pos.character}"
+  s!"{pos.line + 1}:{pos.character}"
 
 private def formatRange (range : Lean.Lsp.Range) : String :=
   s!"{formatPosition range.start}-{formatPosition range.«end»}"
@@ -78,17 +78,25 @@ private def formatBlockingFlags (saveBlocking completionBlocking : Bool) : Strin
     (if completionBlocking then ["completion_blocking"] else [])
   if flags.isEmpty then "" else s!" ({String.intercalate ", " flags})"
 
-private def renderBlockingDiagnostic (diag : Beam.Broker.SyncBlockingDiagnostic) : String :=
+private def formatDeclSuffix : Option String → String
+  | some decl => s!" in `{decl}`"
+  | none => ""
+
+private def renderBlockingDiagnostic (diag : Beam.Broker.SyncBlockingDiagnostic) (compact : Bool := false) : String :=
   let range := formatRange diag.range
+  let decl := formatDeclSuffix diag.declaration?
   let sev := Beam.Output.diagnosticSeverityName diag.severity?
   let flags := formatBlockingFlags diag.saveBlocking diag.completionBlocking
-  s!"{range}: {sev}{flags}\n{indentBlock 2 diag.message}"
+  let msg := if compact then Beam.Output.compactDiagnosticMessage diag.message else diag.message
+  s!"{range}{decl}: {sev}{flags}\n{indentBlock 2 msg}"
 
-private def renderStreamDiagnostic (diag : Beam.Broker.StreamDiagnostic) : String :=
+private def renderStreamDiagnostic (diag : Beam.Broker.StreamDiagnostic) (compact : Bool := false) : String :=
   let range := formatRange diag.range
+  let decl := formatDeclSuffix diag.declaration?
   let sev := Beam.Output.diagnosticSeverityName diag.severity?
   let flags := formatBlockingFlags (diag.saveBlocking? == some true) diag.completionBlocking
-  s!"{range}: {sev}{flags}\n{indentBlock 2 diag.message}"
+  let msg := if compact then Beam.Output.compactDiagnosticMessage diag.message else diag.message
+  s!"{range}{decl}: {sev}{flags}\n{indentBlock 2 msg}"
 
 private def renderBlockingMessage (msg : Beam.Broker.SyncBlockingCommandMessage) : String :=
   let flags := formatBlockingFlags msg.saveBlocking msg.completionBlocking
@@ -110,14 +118,14 @@ private def syncHeaderAndSections
 
   let mut sections : List String := []
   let blockingItems :=
-    result.readiness.blockingDiagnostics.toList.map renderBlockingDiagnostic ++
+    result.readiness.blockingDiagnostics.toList.map (renderBlockingDiagnostic · result.compact) ++
     result.readiness.blockingMessages.toList.map renderBlockingMessage
   if !blockingItems.isEmpty then
     sections := sections ++ [renderSection "blocking" (String.intercalate "\n\n" blockingItems)]
 
   let dedupedItems := Beam.Output.syncVisibleItems result
   if !dedupedItems.isEmpty then
-    let rendered := dedupedItems.toList.map renderStreamDiagnostic
+    let rendered := dedupedItems.toList.map (renderStreamDiagnostic · result.compact)
     sections := sections ++ [renderSection "diagnostics" (String.intercalate "\n\n" rendered)]
   return (header, sections)
 
@@ -245,7 +253,11 @@ private def renderRunAt
     (progress? : Option Beam.Broker.SyncFileProgress) : String := Id.run do
   let mut header : List String :=
     version?.toList.map (s!"v{·}") ++
-    [s!"success: {result.success}"]
+    [s!"success: {result.success}"] ++
+    (match result.basis? with
+    | some .tactic => ["basis: tactic"]
+    | some .command => ["basis: command"]
+    | none => [])
   if let some ps := result.proofState? then
     header := header ++ [s!"goals: {ps.goals.size}"]
   header := header ++ formatOptionalProgress progress?
@@ -512,6 +524,28 @@ private def workerRecoveryKind : Beam.Broker.WorkerRecovery → String × Option
 private def renderStringListSection (name : String) (items : Array String) : List String :=
   if items.isEmpty then [] else [renderSection name (String.intercalate "\n" items.toList)]
 
+/-- Condense noisy `lake setup-file` / `LEAN_PATH=` build logs in stale-sync blocking diagnostics. -/
+private def condenseSetupFailureMessage (message : String) : String :=
+  if !message.contains "LEAN_PATH=" && !message.contains "lake setup-file" then
+    message
+  else
+    let lines := message.splitOn "\n"
+    let kept := lines.filter fun raw =>
+      let line := raw.trimAscii.toString
+      !line.isEmpty &&
+      !line.contains "LEAN_PATH=" &&
+      !line.startsWith "trace:" &&
+      !line.startsWith "info: "
+    let selected := if kept.isEmpty then lines.take 4 else kept
+    let maxLines := 6
+    if selected.length > maxLines then
+      String.intercalate "\n" (selected.take maxLines ++ [s!"... ({selected.length - maxLines} more lines)"])
+    else
+      String.intercalate "\n" selected
+
+private def renderCompactBlockingDiagnostic (diag : Beam.Broker.SyncBlockingDiagnostic) : String :=
+  renderBlockingDiagnostic { diag with message := condenseSetupFailureMessage diag.message }
+
 /-- Render a structured Beam `OutputError` into compact LLM-native text. -/
 def renderToolError
     (err : Beam.Output.OutputError)
@@ -567,7 +601,7 @@ def renderToolError
           sections := sections ++
             renderStringListSection "changed_imports" changed ++
             renderStringListSection "unresolved_imports" unresolved ++
-            renderStringListSection "recovery_plan" recovery ++
+            renderStringListSection "recovery_plan" (recovery.map (·.toMcpString)) ++
             [renderSection "sync" (renderSync sync)]
       | .savedDocumentChanged saved currentVersion? =>
           header := header ++ ["reason: savedDocumentChanged", "closed: false"]
@@ -589,11 +623,11 @@ def renderToolError
             ]
           sections := sections ++ renderStringListSection "save_deps" saveDeps
           if !completionBlockingDiagnostics.isEmpty then
-            let rendered := completionBlockingDiagnostics.toList.map renderBlockingDiagnostic
+            let rendered := completionBlockingDiagnostics.toList.map renderCompactBlockingDiagnostic
             sections := sections ++ [
               renderSection "completion_blocking_diagnostics" (String.intercalate "\n\n" rendered)
             ]
-          sections := sections ++ renderStringListSection "recovery_plan" recoveryPlan
+          sections := sections ++ renderStringListSection "recovery_plan" (recoveryPlan.map (·.toMcpString))
       | .cleanupFailure operation status error? processJob? temporaryDirectory? outputCapture? operationResponse? =>
           header := header ++ [
             "reason: helperCleanupFailed",

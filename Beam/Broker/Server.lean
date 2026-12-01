@@ -70,6 +70,7 @@ structure Session where
   pending : PendingRequestStore
   nextId : Nat := 1
   nextEventSeq : Nat := 1
+  nextDocAccessSeq : Nat := 1
   moduleHistory : Std.TreeMap String ModuleHistory := {}
   /-- Event sequence of each module's last artifact publication, recorded whether or not its
   document stays tracked. Temporary with the import basis check (issue #370). -/
@@ -955,8 +956,10 @@ private def syncFileSnapshotDetailed
         eventSeq := session.nextEventSeq
         : Beam.LSP.ImportBasis.CaptureParams
       })
+  let accessSeq := session.nextDocAccessSeq
+  let docs := DocumentState.touchDoc decision.docs snapshot.uri accessSeq
   pure {
-    session := { session with docs := decision.docs }
+    session := { session with docs, nextDocAccessSeq := accessSeq + 1 }
     uri := snapshot.uri
     version := decision.version
     changed := decision.action != .unchanged
@@ -1783,6 +1786,27 @@ private def DocumentRef.awaitOutcome
 /-- Fresh synchronization phases may reopen a failed worker using their captured admission.
 Older source reads must not fence newer requests or close their document. Ordinary use rejects
 recorded failures before reaching this path. -/
+private def evictExcessOpenDocs
+    (workspaceId : WorkspaceId)
+    (session : Session)
+    (keepUri : DocumentUri) : M Session := do
+  let state ← get
+  let some workspace := getWorkspace? state workspaceId | return session
+  let some maxDocs := workspace.config.maxOpenDocs? | return session
+  if maxDocs == 0 || session.docs.size <= maxDocs then
+    return session
+  let candidates := session.docs.toList
+    |>.filter (fun (uri, _) => uri != keepUri && !workspace.documents.hasActiveAdmission uri)
+    |>.toArray
+    |>.qsort (fun a b => a.2.lastAccessSeq < b.2.lastAccessSeq)
+  let mut session := session
+  for (uri, _) in candidates do
+    if session.docs.size <= maxDocs then
+      break
+    traceBroker s!"evicting idle open doc uri={uri} openDocs={session.docs.size} maxOpenDocs={maxDocs}"
+    session ← closeFile session uri
+  pure session
+
 private def syncAdmittedFileSnapshot
     (req : WorkspaceRequest) (session : Session) (snapshot : FileSyncSnapshot) :
     M (Except ResponseFailure SyncedFileSnapshot) := do
@@ -1792,7 +1816,9 @@ private def syncAdmittedFileSnapshot
         return .error <| responseFailureFor .contentModified
           "a newer source read was accepted before worker recovery; start a new sync/update request"
       if let .error failure ← fenceDocument req then return .error failure
-  .ok <$> syncFileSnapshotDetailed session snapshot
+  let synced ← syncFileSnapshotDetailed session snapshot
+  let session ← evictExcessOpenDocs req.workspaceId synced.session snapshot.uri
+  pure <| .ok { synced with session }
 
 private def withCurrentMatchingSession
     (server : ServerRuntime)
@@ -2308,7 +2334,7 @@ private def importsChangedFailure
       |>.setObjVal! "path" (toJson relPath)
       |>.setObjVal! "changedImports" (toJson basis.changedImports)
       |>.setObjVal! "unresolvedImports" (toJson basis.unresolvedImports)
-      |>.setObjVal! "recoveryPlan" (toJson #[s!"lean-beam refresh \"{relPath}\""])
+      |>.setObjVal! "recoveryPlan" (toJson (#[RecoveryStep.refresh relPath] : Array RecoveryStep))
   }
 
 /-- Refuse a checkpoint whose loaded imports no longer match those the worker loaded. -/
@@ -2526,7 +2552,7 @@ private def saveOlean
     liftFailureIO <| ensureRequestNotCancelled req.cancelRef?
     saveOleanCore server req path diagnosticScope emitProgress? emitDiagnostic? closeAfter
 
-private def handleSyncFileOp
+private partial def handleSyncFileOp
     (server : ServerRuntime)
     (req : WorkspaceRequest)
     (request : SyncFileRequest)
@@ -2562,6 +2588,12 @@ private def handleSyncFileOp
   withFailureProgress fileProgress? <|
     liftHandlerIO <| started.document.recordProgress fileProgress?
   if barrierOutcome.incomplete then
+    -- When every stale direct dependency has already been saved by Beam (`needsSave == false`),
+    -- automatically refresh once so callers don't have to manually bounce through `refresh: true`.
+    if !refresh && !barrierOutcome.hints.isEmpty && barrierOutcome.hints.all (fun h => !h.needsSave) then
+      liftHandlerIO <| traceBroker
+        s!"sync_file auto-refreshing after saved direct deps uri={started.document.uri}"
+      return ← handleSyncFileOp server req request emitProgress? emitDiagnostic? (refresh := true)
     let targetPath := trackedPathLabel started.document.session.root started.document.uri
     throw <| syncBarrierIncompleteFailure
       started.document.uri started.document.version targetPath barrierOutcome.hints
@@ -2569,12 +2601,13 @@ private def handleSyncFileOp
   let replyDiagnostics? :=
     if request.diagnosticsInResult?.getD false then
       some <| streamDiagnosticsForReply started.document.session.root started.document.uri started.document.version
-        (request.diagnosticScope?.getD .errors) currentDiagnostics
+        (request.diagnosticScope?.getD .errors) currentDiagnostics saveReadiness.declarationSpans
     else
       none
   let resultPath := trackedPathLabel started.document.session.root started.document.uri
   let syncResult :=
     mkSyncFileResult resultPath started.document.version currentDiagnostics saveReadiness replyDiagnostics?
+      (compact := request.compact?.getD false)
   withFailureProgress fileProgress? <|
     started.document.recordCompletedSync
   liftHandlerIO <| traceBroker

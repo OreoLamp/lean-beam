@@ -75,9 +75,9 @@ private def requireSameOperationSurface
 
 /-- Minimal valid MCP arguments for each Lean tool, used to build the production broker request. -/
 private def sampleToolArguments : Beam.Lean.Operation → Json
-  | .runAt => Json.mkObj [("path", toJson ("Demo.lean" : String)), ("line", toJson (0 : Nat)), ("character", toJson (0 : Nat)), ("text", toJson ("rfl" : String))]
+  | .runAt => Json.mkObj [("path", toJson ("Demo.lean" : String)), ("line", toJson (1 : Nat)), ("character", toJson (0 : Nat)), ("text", toJson ("rfl" : String))]
   | .hover | .definition | .references | .goals =>
-      Json.mkObj [("path", toJson ("Demo.lean" : String)), ("line", toJson (0 : Nat)), ("character", toJson (0 : Nat))]
+      Json.mkObj [("path", toJson ("Demo.lean" : String)), ("line", toJson (1 : Nat)), ("character", toJson (0 : Nat))]
   | .search => Json.mkObj [("path", toJson ("Demo.lean" : String)), ("query", toJson ("Nat" : String))]
   | .todo | .sync | .save | .close => Json.mkObj [("path", toJson ("Demo.lean" : String))]
 
@@ -239,7 +239,7 @@ private def checkBrokerRequestAdapters : IO Unit := do
   require "runAt op" (runAtReq.op == .runAt)
   require "runAt path" (runAt.path == "Demo.lean")
   require "runAt version" (runAt.version? == some 12)
-  require "runAt line" (runAt.line == 4)
+  require "runAt line converts 1-based to 0-based" (runAt.line == 3)
   require "runAt character" (runAt.character == 2)
   require "runAt text" (runAt.text == "exact h")
   require "runAt does not store by default" runAt.storeHandle?.isNone
@@ -361,7 +361,8 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | _ => none
   require "todo op" (todoReq.op == .todo)
   require "todo version" (todo.version? == some 14)
-  require "todo range" (todo.range? == todoInput.range?)
+  require "todo range converts 1-based lines to 0-based"
+    (todo.range? == some (.chars { start := { line := 0, character := 0 }, «end» := { line := 7, character := 3 } }))
   require "todo kinds" (todo.kinds? == some #[.sorry, .incompleteProof])
   let todoJson := toJson todoInput
   requireJsonString "todo input json" "path" "Demo.lean" todoJson
@@ -386,8 +387,8 @@ private def checkBrokerRequestAdapters : IO Unit := do
     | .todo request => some request
     | _ => none
   require "line-only todo omits version" lineRange.version?.isNone
-  require "line-only todo uses TodoRange.lines"
-    (lineRange.range? == some (.lines 1 8))
+  require "line-only todo uses TodoRange.lines with 0-based internal lines"
+    (lineRange.range? == some (.lines 0 7))
   let partialRange := (toJson wholeFileInput).setObjVal! "start_line" (toJson 1)
   match Beam.Mcp.leanOperationToBrokerRequest .todo workspaceId (inWorkspace partialRange) with
   | .ok _ => throw <| IO.userError "todo accepted a partial range"
@@ -490,10 +491,10 @@ private def checkBrokerRequestAdapters : IO Unit := do
 private def checkPublicInputDiagnostics : IO Unit := do
   let position := Json.mkObj [
     ("path", toJson "A.lean"), ("version", toJson (1 : Nat)),
-    ("line", toJson (0 : Nat)), ("character", toJson (0 : Nat))]
+    ("line", toJson (1 : Nat)), ("character", toJson (0 : Nat))]
   let run := position.setObjVal! "text" (toJson "#check Nat")
   let missingVersion := Json.mkObj [
-    ("path", toJson "A.lean"), ("line", toJson (0 : Nat)),
+    ("path", toJson "A.lean"), ("line", toJson (1 : Nat)),
     ("character", toJson (0 : Nat)), ("text", toJson "#check Nat")]
   let runNoVersionReq ← expectOk "run_at without version succeeds" <|
     Beam.Lean.Operation.runAt.toBrokerRequest missingVersion
@@ -509,8 +510,17 @@ private def checkPublicInputDiagnostics : IO Unit := do
   let cases : Array (Beam.Lean.Operation × Json × String) := #[
     (.runAt, Json.mkObj [], "path: required value is missing (string expected)"),
     (.runAt, run.setObjVal! "path" (toJson (3 : Nat)), "path: string expected"),
-    (.hover, position.setObjVal! "line" (toJson "0"), "line: non-negative integer expected"),
-    (.hover, position.setObjVal! "line" (toJson (-1 : Int)), "line: non-negative integer expected"),
+    (.runAt, run.setObjVal! "line" (toJson (0 : Nat)), "line: positive integer (1-based line) expected"),
+    (.hover, position.setObjVal! "line" (toJson (0 : Nat)), "line: positive integer (1-based line) expected"),
+    (.hover, position.setObjVal! "line" (toJson "0"), "line: positive integer (1-based line) expected"),
+    (.hover, position.setObjVal! "line" (toJson (-1 : Int)), "line: positive integer (1-based line) expected"),
+    (.definition, position.setObjVal! "line" (toJson (0 : Nat)), "line: positive integer (1-based line) expected"),
+    (.references, position.setObjVal! "line" (toJson (0 : Nat)), "line: positive integer (1-based line) expected"),
+    (.goals, position.setObjVal! "line" (toJson (0 : Nat)), "line: positive integer (1-based line) expected"),
+    (.todo, Json.mkObj [("path", toJson "A.lean"), ("start_line", toJson (0 : Nat)), ("end_line", toJson (1 : Nat))],
+      "start_line: positive integer (1-based line) expected"),
+    (.todo, Json.mkObj [("path", toJson "A.lean"), ("start_line", toJson (1 : Nat)), ("end_line", toJson (0 : Nat))],
+      "end_line: positive integer (1-based line) expected"),
     (.definition, position.setObjVal! "character" (toJson false), "character: non-negative integer expected"),
     (.goals, position.setObjVal! "mode" (toJson "unknown"), "mode: 'before' or 'after' expected"),
     (.references, position.setObjVal! "limit" (toJson (0 : Nat)),
@@ -660,7 +670,7 @@ private def checkCrossSurfaceResultParity : IO Unit := do
   requireJsonString "shared diagnostic severity" "severity" "warning" item
   let range ← requireObjVal "shared diagnostic" "range" item
   let start ← requireObjVal "shared diagnostic range" "start" range
-  requireJsonInt "shared diagnostic range start" "line" 1 start
+  requireJsonInt "shared diagnostic range start" "line" 2 start
   requireJsonInt "shared diagnostic range start" "character" 2 start
 
   let sampleSave : Beam.Broker.SaveOleanResult := {
@@ -1153,7 +1163,7 @@ private def sampleSaveImportsChangedData : Json :=
     |>.setObjVal! "changedImports" (toJson (#[("Old.Dep" : String), "New.Dep"] : Array String))
     |>.setObjVal! "unresolvedImports" (toJson (#[] : Array String))
     |>.setObjVal! "recoveryPlan"
-      (toJson (#[s!"lean-beam refresh \"{sampleSyncResult.path}\""] : Array String))
+      (toJson (#[Beam.Broker.RecoveryStep.refresh sampleSyncResult.path] : Array Beam.Broker.RecoveryStep))
 
 private def representativeBrokerFailure
     (code : Beam.Broker.BrokerFailureCode) : Beam.Mcp.ToolName × Beam.Broker.ResponseFailure := Id.run do
@@ -2264,8 +2274,10 @@ private def checkPhase3OutputDetails : IO Unit := do
       } : Lean.Lsp.LocationLink)])) (some root)
   let linkLocs ← IO.ofExcept <| linkDef.getObjValAs? (Array Json) "locations"
   requireJsonString "definition link path is workspace-relative" "path" "Other.lean" linkLocs[0]!
-  require "definition link uses targetSelectionRange"
-    ((linkLocs[0]!.getObjValAs? Lean.Lsp.Range "range").toOption == some selectionRange)
+  let expectedSelectionRange : Lean.Lsp.Range :=
+    { start := { line := 4, character := 4 }, «end» := { line := 4, character := 8 } }
+  require "definition link uses targetSelectionRange with 1-based lines"
+    ((linkLocs[0]!.getObjValAs? Lean.Lsp.Range "range").toOption == some expectedSelectionRange)
   discard <| expectToolError "definition rejects an unknown result shape" "invalidResult" <|
     normalizeBrokerResponse (.leanOperation .definition)
       (Beam.Broker.Response.success (Json.mkObj [("unexpected", toJson true)]))

@@ -507,7 +507,7 @@ if todo_content.get("items") != 1 or "[sorries]\n" not in todo_raw:
     sys.exit(1)
 
 # A run_at position equal to the range start is implicit; "(run_at none)" would mean none selects it.
-if "\n13:2-13:7:\n" not in todo_raw or "(run_at" in todo_raw:
+if "\n14:2-14:7:\n" not in todo_raw or "(run_at" in todo_raw:
     print(f"unexpected MCP todo run_at position: {todo}", file=sys.stderr)
     proc.kill()
     sys.exit(1)

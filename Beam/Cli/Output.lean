@@ -276,8 +276,8 @@ def responseRecoveryHint? (resp : Response) : Option String := do
   let err ← resp.error?
   if err.code == syncBarrierIncompleteCode then
     let recoveryText? :=
-      match err.data?.bind (jsonStringArrayField? · "recoveryPlan") with
-      | some steps => recoveryPlanText? steps
+      match err.data?.bind fun data => (data.getObjValAs? (Array Beam.Broker.RecoveryStep) "recoveryPlan").toOption with
+      | some steps => recoveryPlanText? (steps.map Beam.Broker.RecoveryStep.toCliString)
       | none => none
     recoveryText?.map fun recoveryText => s!"beam: recovery: {recoveryText}"
   else do

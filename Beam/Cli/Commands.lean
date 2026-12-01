@@ -101,7 +101,7 @@ private def runLeanRunAt
     throw <| CliFailure.usage s!"{action} requires path, version, line, character, and text"
       (commandUsage? action)
   let version ← parseNatArg "version" versionText
-  let line ← parseNatArg "line" lineText
+  let line ← parseLineArg "line" lineText
   let character ← parseNatArg "character" characterText
   let (profile, textArgs) ← parseProfileArg textArgs
   let parsedText ← parseTextArg s!"{action} <path> <version> <line> <character>" textArgs
@@ -288,7 +288,7 @@ private def dispatchCommand (installation : Installation) (opts : CliOptions) : 
         (storeHandle := true)
   | "hover" :: path :: versionText :: line :: character :: [] =>
       let version ← parseNatArg "version" versionText
-      let line ← parseNatArg "line" line
+      let line ← parseLineArg "line" line
       let character ← parseNatArg "character" character
       let root ← projectRoot opts
       let action := "hover"
@@ -298,7 +298,7 @@ private def dispatchCommand (installation : Installation) (opts : CliOptions) : 
           (leanHoverWaitSpec path line character action) opts.jsonOutputFormat
   | "signature-help" :: path :: versionText :: line :: character :: [] =>
       let version ← parseNatArg "version" versionText
-      let line ← parseNatArg "line" line
+      let line ← parseLineArg "line" line
       let character ← parseNatArg "character" character
       let root ← projectRoot opts
       let action := "signature-help"
@@ -308,7 +308,7 @@ private def dispatchCommand (installation : Installation) (opts : CliOptions) : 
           (leanSignatureHelpWaitSpec path line character action) opts.jsonOutputFormat
   | "definition" :: path :: versionText :: line :: character :: [] =>
       let version ← parseNatArg "version" versionText
-      let line ← parseNatArg "line" line
+      let line ← parseLineArg "line" line
       let character ← parseNatArg "character" character
       let root ← projectRoot opts
       let action := "definition"
@@ -318,7 +318,7 @@ private def dispatchCommand (installation : Installation) (opts : CliOptions) : 
           (leanDefinitionWaitSpec path line character action) opts.jsonOutputFormat
   | "references" :: path :: versionText :: line :: character :: extra =>
       let version ← parseNatArg "version" versionText
-      let line ← parseNatArg "line" line
+      let line ← parseLineArg "line" line
       let character ← parseNatArg "character" character
       let includeDeclaration ← parseLeanReferencesArgs extra
       let root ← projectRoot opts
@@ -349,7 +349,7 @@ private def dispatchCommand (installation : Installation) (opts : CliOptions) : 
   | "goals" :: modeText :: path :: versionText :: line :: character :: [] =>
       let mode ← parseLeanGoalsModeArg modeText
       let version ← parseNatArg "version" versionText
-      let line ← parseNatArg "line" line
+      let line ← parseLineArg "line" line
       let character ← parseNatArg "character" character
       let root ← projectRoot opts
       let action := "goals"
@@ -365,11 +365,11 @@ private def dispatchCommand (installation : Installation) (opts : CliOptions) : 
             if [startLine, startCharacter, endLine, endCharacter].all (!·.startsWith "--") then
               pure (some ({
                 start := {
-                  line := ← parseNatArg "startLine" startLine
+                  line := ← parseLineArg "startLine" startLine
                   character := ← parseNatArg "startCharacter" startCharacter
                 }
                 «end» := {
-                  line := ← parseNatArg "endLine" endLine
+                  line := ← parseLineArg "endLine" endLine
                   character := ← parseNatArg "endCharacter" endCharacter
                 }
               } : Lean.Lsp.Range), extra)

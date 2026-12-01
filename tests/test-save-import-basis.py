@@ -17,6 +17,11 @@ import time
 
 from lib.process_watchdog import run_with_watchdog
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -27,8 +32,7 @@ class Case:
         lean = Path(target["lean"])
         self.lake = lean.parent / ("lake.exe" if os.name == "nt" else "lake")
         self.toolchain = target["toolchain"]
-        self.env = dict(os.environ, LAKE_CACHE_DIR=str(base / name / "lake-cache"),
-                        LAKE_ARTIFACT_CACHE="false")
+        self.env = prepare_execution_environment(base / name)
 
     def write(self, files, root=None):
         for name, text in files.items():

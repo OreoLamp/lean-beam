@@ -9,16 +9,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/ci-steps.sh
 . tests/lib/ci-steps.sh
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env construction
 BEAM_TEST_SUITE="${BEAM_TEST_SUITE:-beam-fast}"
 
-beam_fast_state_root="$(mktemp -d "${TMPDIR:-/tmp}/beam-fast-state-XXXXXX")"
+beam_fast_state_root="$(mktemp -d /tmp/beam-fast-state-XXXXXX)"
 # Match the physical paths reported by installed launchers, including macOS /private/var aliases.
 beam_fast_state_root="$(cd "$beam_fast_state_root" && pwd -P)"
 beam_fast_cleanup() {
   rm -rf -- "$beam_fast_state_root"
 }
 trap beam_fast_cleanup EXIT
-export BEAM_SESSION_ROOT="$beam_fast_state_root/sessions"
+beam_test_configure_env construction "$beam_fast_state_root"
 
 run_step "daemon safety checks" bash scripts/check-daemon-safety.sh
 run_step "task priority checks" bash scripts/check-task-priority.sh
@@ -81,6 +84,8 @@ run_quiet_step "build runtime and fixtures" lake build \
   beam-installation-stage-fixture \
   beam-mcp-protocol-test
 
+beam_test_configure_env execution "$beam_fast_state_root"
+export BEAM_SESSION_ROOT="$beam_fast_state_root/sessions"
 export BEAM_TEST_INSTALLATION="$beam_fast_state_root/installation"
 export BEAM_TEST_PROJECT="$beam_fast_state_root/project"
 run_quiet_step "stage installed test runtime" python3 tests/installation_fixture.py \

@@ -13,6 +13,11 @@ import stat
 import subprocess
 import tempfile
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 CLI = REPO / ".lake/build/bin" / ("beam-cli" + EXE)
@@ -51,15 +56,9 @@ def main():
           inspection_cli() as cli):
         root = Path(temporary).resolve()
         home, workspace = root / "home", root / "workspace"
-        home.mkdir()
         workspace.mkdir()
         (workspace / ".git").mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
-        for key in ["CODEX_HOME", "CLAUDE_HOME", "CLAUDE_CONFIG_DIR", "BEAM_CLAUDE_MCP_CONFIG",
-                    "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR",
-                    "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "VIBE_HOME",
-                    "BEAM_AGY_HOME", "BEAM_SESSION_ROOT"]:
-            env.pop(key, None)
+        env = prepare_execution_environment(root)
 
         def inspect(*args, expected=0, environment=None, report=True):
             before = snapshot(root)

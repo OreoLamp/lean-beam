@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from lib.process_watchdog import run_with_watchdog
+from beam_test.test_env import prepare_legacy_python
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -399,4 +400,5 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    prepare_legacy_python()
     unittest.main()

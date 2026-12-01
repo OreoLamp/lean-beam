@@ -14,6 +14,11 @@ import tempfile
 import time
 import unittest
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 HELPER = Path(__file__).parent / "lib" / "process_watchdog.py"
 spec = importlib.util.spec_from_file_location("process_watchdog", HELPER)

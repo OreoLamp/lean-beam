@@ -11,6 +11,11 @@ import tempfile
 
 from mcp_test_util import shared_lib_name
 
+from beam_test.test_env import construction_environment, prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from process_watchdog import run_with_watchdog
 
@@ -20,14 +25,17 @@ EXE = ".exe" if os.name == "nt" else ""
 
 def main():
     prefix = subprocess.run(["lake", "env", "lean", "--print-prefix"], cwd=REPO,
-                            capture_output=True, text=True, check=True, timeout=15).stdout.strip()
+                            env=construction_environment(), capture_output=True, text=True,
+                            check=True, timeout=15).stdout.strip()
     compiler = Path(prefix) / "bin" / ("lean" + EXE)
     fixture = REPO / ".lake/build/bin" / ("beam-daemon-fixture" + EXE)
     plugin = REPO / ".lake/build/lib" / shared_lib_name()
     with tempfile.TemporaryDirectory(prefix="beam-worker-recovery-") as temporary:
+        root = Path(temporary).resolve()
         result = run_with_watchdog(
             [fixture, "--lean-cmd", compiler, "--lean-plugin", plugin,
-             "worker-recovery-test", Path(temporary).resolve()], timeout=180, cwd=REPO)
+             "worker-recovery-test", root], timeout=180, cwd=REPO,
+            env=prepare_execution_environment(root / "test-env"))
         assert result.returncode == 0, (result.stdout, result.stderr)
         print(result.stdout, end="")
 

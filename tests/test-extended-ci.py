@@ -14,6 +14,11 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 spec = importlib.util.spec_from_file_location(
     "extended_ci", Path(__file__).resolve().parents[1] / "scripts/extended-ci.py")

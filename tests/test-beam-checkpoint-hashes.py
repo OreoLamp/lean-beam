@@ -17,6 +17,11 @@ import time
 
 from lib.process_watchdog import run_with_watchdog
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 REPO = Path(__file__).resolve().parent.parent
 CASES = ["save", "close-save", "save-module", "close-save-module",
          "hash-error", "close-hash-error"]

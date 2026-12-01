@@ -15,6 +15,11 @@ from unittest.mock import Mock
 
 from lib.pid_receipts import _windows_api, _windows_read, read_pid_receipt
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 spec = importlib.util.spec_from_file_location(
     "helper_lifetime", Path(__file__).with_name("test-lake-helper-lifetime.py"))
 fixture = importlib.util.module_from_spec(spec)

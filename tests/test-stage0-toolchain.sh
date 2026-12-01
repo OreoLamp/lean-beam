@@ -7,6 +7,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env construction
 # shellcheck source=tests/lib/assertions.sh
 . tests/lib/assertions.sh
 # shellcheck source=tests/lib/tmp-guards.sh
@@ -39,6 +42,7 @@ cleanup() {
   rm -rf -- "$tmp_root"
 }
 trap cleanup EXIT
+beam_test_configure_env construction "$tmp_root"
 
 install_home="$tmp_root/home"
 install_root="$tmp_root/install-root"

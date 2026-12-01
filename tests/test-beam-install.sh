@@ -7,6 +7,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env construction
 . scripts/shared-lib.sh
 # shellcheck source=tests/lib/assertions.sh
 . tests/lib/assertions.sh
@@ -30,10 +33,6 @@ fi
 tmp_root="$(mktemp -d /tmp/beam-install-XXXXXX)"
 declare -a installed_owner_pids=()
 declare -a installed_owner_roots=()
-host_elan_home="${ELAN_HOME:-}"
-if [ -z "$host_elan_home" ] && [ -d "$HOME/.elan" ]; then
-  host_elan_home="$HOME/.elan"
-fi
 
 cleanup() {
   local owner_pid owner_root
@@ -53,7 +52,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export HOME="$tmp_root/home"
+beam_test_configure_env construction "$tmp_root"
+host_elan_home="${ELAN_HOME:-}"
+# Installer cases qualify their own SDK stores or pre-seed them from the host.
+unset ELAN_HOME
 export CODEX_HOME="$tmp_root/codex"
 export CLAUDE_HOME="$tmp_root/claude"
 export PI_CODING_AGENT_DIR="$tmp_root/pi-agent"
@@ -62,7 +64,7 @@ export VIBE_HOME="$tmp_root/vibe"
 export BEAM_AGY_HOME="$tmp_root/agy-home"
 export BEAM_INSTALL_ROOT="$tmp_root/install-root"
 
-mkdir -p "$HOME" "$BEAM_INSTALL_ROOT"
+mkdir -p "$BEAM_INSTALL_ROOT"
 
 run_step "install prune" bash tests/test-beam-prune.sh
 run_step "install publication" bash tests/test-install-publication.sh

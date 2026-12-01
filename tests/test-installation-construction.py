@@ -12,6 +12,11 @@ import shutil
 import subprocess
 import tempfile
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 ROOT = Path(__file__).resolve().parent.parent
 suffix = ".exe" if os.name == "nt" else ""
 fixture = ROOT / ".lake/build/bin" / ("beam-installation-construction-test" + suffix)

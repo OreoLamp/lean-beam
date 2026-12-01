@@ -11,6 +11,11 @@ import subprocess
 import sys
 import tempfile
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 ROOT = Path(__file__).resolve().parent.parent
 suffix = ".exe" if os.name == "nt" else ""
 with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporary:
@@ -23,8 +28,11 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
         command.parent.mkdir(parents=True)
         command.write_text(f'#!/bin/sh\nprintf invoked >> "{calls}"\nexit 99\n')
         command.chmod(0o755)
-    environment = dict(os.environ, ELAN_HOME=str(directory / "elan"),
-                       BEAM_HOME=str(directory / "foreign"), BEAM_TEST_PYTHON=sys.executable)
+    environment = prepare_execution_environment(directory, overrides={
+        "ELAN_HOME": directory / "elan",
+        "BEAM_HOME": directory / "foreign",
+        "BEAM_TEST_PYTHON": sys.executable,
+    })
     elan = shutil.which("elan")
     assert elan, "local link fixtures require elan"
 

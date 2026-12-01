@@ -5,7 +5,6 @@
 """MCP discovery must not resolve an unused runtime at application startup."""
 
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +12,11 @@ import tempfile
 
 from installation_fixture import EXE, stage
 from mcp_test_util import MCP_MODERN_PROTOCOL_VERSION
+
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
 
 
 def check_discovery(executable, directory):
@@ -25,7 +29,7 @@ def check_discovery(executable, directory):
         }},
     }
     missing = directory / "missing"
-    env = dict(os.environ, BEAM_HOME=str(missing))
+    env = prepare_execution_environment(directory, overrides={"BEAM_HOME": missing})
     result = subprocess.run(
         [executable], input=json.dumps(request) + "\n", capture_output=True, text=True,
         encoding="utf-8", env=env, cwd=directory, timeout=15,

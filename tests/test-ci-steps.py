@@ -12,6 +12,11 @@ import sys
 import tempfile
 import unittest
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 STEPS = Path(__file__).resolve().parent / "lib/ci-steps.sh"
 
 

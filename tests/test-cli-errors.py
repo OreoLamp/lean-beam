@@ -15,6 +15,11 @@ import unittest
 
 from installation_fixture import stage
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -37,9 +42,7 @@ class CliErrorsTest(unittest.TestCase):
         cls.installation = installation.resolve()
         cls.cli = installation / "libexec" / ("beam-cli.exe" if os.name == "nt" else "beam-cli")
         cls.fixture = REPO / ".lake/build/bin" / ("beam-cli-daemon-test.exe" if os.name == "nt" else "beam-cli-daemon-test")
-        cls.env = dict(os.environ, BEAM_PROGRESS="0")
-        cls.env.pop("BEAM_SESSION_ROOT", None)
-        cls.env.pop("BEAM_REQUEST_ID", None)
+        cls.env = prepare_execution_environment(cls.root, overrides={"BEAM_PROGRESS": "0"})
 
     def invoke(self, *args, executable=None, timeout=15, input=None, env=None):
         return subprocess.run([str(executable or self.cli), *map(str, args)], cwd=self.root,

@@ -7,6 +7,9 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/test-env.sh
+. "$repo_root/tests/lib/test-env.sh"
+beam_test_configure_env startup
 system_git="$(command -v git)"
 system_mktemp="$(command -v mktemp)"
 system_rm="$(command -v rm)"
@@ -336,10 +339,8 @@ validation_root="$("$system_mktemp" -d /tmp/beam-validate-XXXXXX)"
 expect_owned_validation_root "$validation_root"
 clone_root="$validation_root/clone"
 guard_bin="$validation_root/bin"
-fake_home="$validation_root/home"
 fake_codex_home="$validation_root/codex"
 fake_claude_home="$validation_root/claude"
-fake_tmpdir="$validation_root/tmp"
 
 cleanup() {
   if [ "$keep_root" -eq 1 ]; then
@@ -353,7 +354,7 @@ trap cleanup EXIT
 
 parse_args "$@"
 
-mkdir -p "$guard_bin" "$fake_home" "$fake_codex_home" "$fake_claude_home" "$fake_tmpdir"
+mkdir -p "$guard_bin" "$fake_codex_home" "$fake_claude_home"
 write_guard_wrapper rm "$(command -v rm)"
 write_guard_wrapper mv "$(command -v mv)"
 write_guard_wrapper mktemp "$(command -v mktemp)"
@@ -362,14 +363,12 @@ write_guard_wrapper rmdir "$(command -v rmdir)"
 write_guard_wrapper cp "$(command -v cp)"
 write_guard_wrapper ln "$(command -v ln)"
 
-if [ -z "${ELAN_HOME:-}" ] && [ -d "$HOME/.elan" ]; then
-  export ELAN_HOME="$HOME/.elan"
-fi
-
-export HOME="$fake_home"
+beam_test_configure_env construction "$validation_root"
 export CODEX_HOME="$fake_codex_home"
 export CLAUDE_HOME="$fake_claude_home"
-export TMPDIR="$fake_tmpdir"
+export UV_CACHE_DIR="$validation_root/uv-cache"
+export UV_PYTHON_INSTALL_DIR="$validation_root/uv-python"
+export UV_PROJECT_ENVIRONMENT="$clone_root/.venv"
 export BEAM_VALIDATION_ROOT="$validation_root"
 export PATH="$guard_bin:$PATH"
 

@@ -65,6 +65,7 @@ cleanup() {
   remove_owned_tmp_tree "$tmp_root"
 }
 trap cleanup EXIT
+beam_test_configure_env execution "$tmp_root/test-env"
 
 mkdir -p "$project_root" "$control_root"
 rsync -a --exclude='.beam/' tests/save_olean_project/ "$project_root"/

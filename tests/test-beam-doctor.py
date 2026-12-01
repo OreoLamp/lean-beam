@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
 from installation_fixture import stage
 
 
@@ -36,15 +38,12 @@ class PartialSetupDoctorTest(unittest.TestCase):
         )
         elan.chmod(0o755)
         self.elan_log = self.root / "elan.log"
-        self.env = dict(os.environ)
-        self.env.update(
-            BEAM_HOME=str(REPO_ROOT),
-            HOME=str(self.root / "home"),
-            ELAN_HOME=str(self.root / "elan"),
-            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
-            BEAM_TEST_ELAN_LOG=str(self.elan_log),
-        )
-        self.env.pop("BEAM_SESSION_ROOT", None)
+        self.env = prepare_execution_environment(self.root, overrides={
+            "BEAM_HOME": REPO_ROOT,
+            "ELAN_HOME": self.root / "elan",
+            "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
+            "BEAM_TEST_ELAN_LOG": self.elan_log,
+        })
 
     def doctor(self, *selectors, stdout=subprocess.PIPE, json_output=False, pretty=False, args=()):
         return subprocess.run(
@@ -200,4 +199,5 @@ class PartialSetupDoctorTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    prepare_legacy_python()
     unittest.main()

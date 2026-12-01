@@ -12,11 +12,16 @@ import tempfile
 
 from installation_fixture import EXE, REPO, stage
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
-def invoke(command, *, cwd):
+if __name__ == "__main__":
+    prepare_legacy_python()
+
+
+def invoke(command, *, cwd, env):
     assert set(command) == {"executable", "arguments"}, command
     result = subprocess.run([command["executable"], *command["arguments"]], cwd=cwd,
-                            capture_output=True, text=True, encoding="utf-8", timeout=30)
+                            env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert result.returncode == 0, (result.args, result.returncode, result.stdout, result.stderr)
     return json.loads(result.stdout)
 
@@ -27,6 +32,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="beam remedy invocation-") as temporary:
         scratch = Path(temporary).resolve()
+        env = prepare_execution_environment(scratch)
         supplied = args.native_prefix or os.environ.get("BEAM_TEST_INSTALLATION")
         if supplied:
             installation = Path(supplied).resolve()
@@ -42,7 +48,7 @@ def main():
         commands = invoke({
             "executable": str(fixture),
             "arguments": ["--session-commands", str(installation), str(project), str(control), generation],
-        }, cwd=scratch)
+        }, cwd=scratch, env=env)
         selectors = ["--root", str(project), "--session-dir", str(control)]
         for operation, tail in [("status", ["status"]), ("stop", ["stop"]),
                                 ("recover", ["recover", "--generation", generation])]:
@@ -56,11 +62,11 @@ def main():
             received = invoke({
                 "executable": str(fixture),
                 "arguments": ["--record-invocation", *command["arguments"], ""],
-            }, cwd=scratch)
+            }, cwd=scratch, env=env)
             assert received == [*command["arguments"], ""], received
         # Read-only status is safe for this fixture-owned absent session. Execute the actual
         # owning installation, rather than another lean-beam selected from PATH.
-        status = invoke(commands["status"], cwd=scratch)
+        status = invoke(commands["status"], cwd=scratch, env=env)
         assert status["ok"] and status["result"]["state"] == "absent", status
         assert Path(status["result"]["workspace"]["root"]).samefile(project), status
         assert status["result"]["session_dir"] == str(control), status

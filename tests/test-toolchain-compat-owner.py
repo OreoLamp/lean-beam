@@ -12,6 +12,11 @@ import subprocess
 import tempfile
 import unittest
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKE_OWNER = """

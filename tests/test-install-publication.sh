@@ -6,6 +6,9 @@
 # Exercise publication without building or modifying an installed runtime.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env startup
 . scripts/install-beam.sh
 . tests/lib/assertions.sh
 

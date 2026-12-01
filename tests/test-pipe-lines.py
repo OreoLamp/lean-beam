@@ -12,6 +12,11 @@ from unittest import mock
 
 from beam_test.pipe_lines import PipeLineReader
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 class PipeLinesTest(unittest.TestCase):
     @contextmanager

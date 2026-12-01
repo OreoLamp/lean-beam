@@ -17,6 +17,11 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 ROOT = Path(__file__).resolve().parent.parent
 native_spec = importlib.util.spec_from_file_location("native_qualification", ROOT / "tests/test-native-toolchain.py")
 native = importlib.util.module_from_spec(native_spec)
@@ -25,6 +30,8 @@ RECORDER = '''import json, os, sys
 from pathlib import Path
 kind = Path(sys.argv[0]).name
 args = sys.argv[1:]
+if kind == "python3" and args[:2] == ["-E", "-S"] and Path(args[2]).name == "test_env.py":
+    os.execv(sys.executable, [sys.executable, *args])
 with open(os.environ["BEAM_PROFILE_LOG"], "a") as log:
     log.write(json.dumps({"command": kind, "args": args,
                           "session_root": os.environ.get("BEAM_SESSION_ROOT")}) + "\\n")
@@ -44,10 +51,12 @@ class PlatformDriverTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="beam-profile-driver-")
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
-        (self.root / "tests/lib").mkdir(parents=True)
-        for relative in ["tests/test-macos-platform.sh", "tests/lib/ci-steps.sh"]:
-            shutil.copy2(ROOT / relative, self.root / relative)
+        self.root = Path(self.temporary.name).resolve()
+        for relative in ["tests/test-macos-platform.sh", "tests/lib/ci-steps.sh",
+                         "tests/lib/test-env.sh", "tests/beam_test/test_env.py"]:
+            destination = self.root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name in ["lake", "python3"]:
@@ -67,7 +76,9 @@ class PlatformDriverTest(unittest.TestCase):
                                 env=env, capture_output=True, text=True, timeout=30)
         records = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertTrue(records, result)
-        self.assertFalse(Path(records[0]["session_root"]).parent.exists(), result)
+        self.assertIsNone(records[0]["session_root"], result)
+        session_root = Path(records[1]["session_root"])
+        self.assertFalse(session_root.parent.exists(), result)
         return result, records
 
     def test_platform_boundaries_and_owned_cleanup(self):
@@ -142,10 +153,11 @@ class NativeSourceChecksTest(unittest.TestCase):
         sdk = ROOT / "fixture SDK"
         reached = RuntimeError("source checks reached")
         completed = subprocess.CompletedProcess([], 0, "fixture-commit\n", "")
-        with (mock.patch.object(native, "run", return_value=completed) as run,
+        with (tempfile.TemporaryDirectory(prefix="beam-native-profile-") as scratch,
+              mock.patch.object(native, "run", return_value=completed) as run,
               mock.patch.object(native, "run_ordinary_source_checks", side_effect=reached) as checks):
             with self.assertRaises(RuntimeError) as raised:
-                native.qualify(SimpleNamespace(skip_build=False), sdk, ROOT)
+                native.qualify(SimpleNamespace(skip_build=False), sdk, Path(scratch).resolve())
         self.assertIs(raised.exception, reached)
         checks.assert_called_once()
         ordinary_build = run.call_args_list[-1]

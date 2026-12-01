@@ -7,6 +7,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env construction
 # shellcheck source=tests/lib/wait.sh
 . tests/lib/wait.sh
 # shellcheck source=tests/lib/project-sdk.sh
@@ -417,6 +420,7 @@ cleanup() {
   beam_test_finish_workspace "$result" "$workspace" beam-save-olean
 }
 trap 'cleanup "$?"; exit "$?"' EXIT
+beam_test_configure_env execution "$workspace"
 
 mkdir -p "$evidence"
 for output in "$log1" "$log2" "$log3" "$log4" "$log5" "$log6" \

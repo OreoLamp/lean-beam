@@ -7,6 +7,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env startup
 repo_root="$(pwd)"
 primary_root="$(git worktree list --porcelain | awk '/^worktree / { print $2; exit }')"
 

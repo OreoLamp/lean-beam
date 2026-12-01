@@ -15,6 +15,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("ci_macos", ROOT / "scripts/ci-macos.py")
 coverage = importlib.util.module_from_spec(spec)

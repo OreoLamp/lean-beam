@@ -10,6 +10,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 REPO = Path(__file__).resolve().parents[1]
 
 

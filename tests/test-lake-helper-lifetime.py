@@ -22,6 +22,11 @@ from installation_fixture import EXE, REPO, stage
 from lib.process_watchdog import process_is_running, run_with_watchdog
 from lib.pid_receipts import read_pid_receipt
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 spec = importlib.util.spec_from_file_location("mcp_stdio_tests", REPO / "tests/test-mcp-stdio.py")
 mcp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mcp)
@@ -134,14 +139,6 @@ def hold_helper(pids, label, assert_pending):
     print(label, "held for", time.monotonic() - started, "seconds", flush=True)
 
 
-def child_environment(root):
-    # A killed owner cannot run its temp-directory finally block. Keep those files within this
-    # test's owned root so the outer TemporaryDirectory can remove them after all children stop.
-    temporary = root / "temporary"
-    temporary.mkdir()
-    return dict(os.environ, TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
-
-
 def cleanup_receipts(base, fixture):
     if os.name != "posix" or os.geteuid() == 0:
         print("cleanup receipt permission fault: requires unprivileged POSIX permissions", flush=True)
@@ -159,7 +156,7 @@ def cleanup_receipts(base, fixture):
         with (root / "owner.out").open("w") as stdout, (root / "owner.err").open("w") as stderr:
             owner = subprocess.Popen([str(fixture), str(fixture), "server-env"],
                                      stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, text=True,
-                                     env=child_environment(root))
+                                     env=prepare_execution_environment(root))
             try:
                 owner.stdin.write(json.dumps(request))
                 owner.stdin.close()
@@ -186,7 +183,7 @@ def cleanup_receipts(base, fixture):
                 if receipt.is_file():
                     protected = Path(json.loads(receipt.read_text())["directory"])
                     assert protected.name == "cleanup-denied" and protected.parent.name == "job"
-                    assert protected.parent.parent.parent == root / "temporary", protected
+                    assert protected.parent.parent.parent == root / "tmp", protected
                     # Restore only this fixture's obstacle so outer owned-directory cleanup works.
                     if protected.exists():
                         protected.chmod(0o700)
@@ -208,7 +205,7 @@ def direct(base, compiler, helper):
         # File capture avoids waiting on an unread, platform-sized stdout pipe buffer.
         with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
             owner = subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=stdout,
-                                     stderr=stderr, text=True, env=child_environment(root))
+                                     stderr=stderr, text=True, env=prepare_execution_environment(root))
             owner.stdin.write(json.dumps({"root": str(root)}))
             owner.stdin.close()
             try:
@@ -262,7 +259,7 @@ def through_cli(base, compiler, cli, dependency=None):
         scenarios.extend(signals)
     for scenario in scenarios:
         root = project(base, compiler, "cli-" + scenario)
-        environment = child_environment(root)
+        environment = prepare_execution_environment(root)
         if scenario == "cold-success":
             environment["BEAM_PROGRESS"] = "1"
             (root / "pulse-output").touch()
@@ -395,7 +392,7 @@ def through_mcp(base, compiler, server):
                 (root / "lakefile.lean").write_text(
                     "import Lake\nopen Lake DSL\npackage helper_lifetime_fixture\nlean_lib Main\n", encoding="utf-8")
             client = mcp.McpClient(REPO, root, 10, label=label, server_command=[str(server)],
-                                   shutdown_timeout=5, extra_env=child_environment(root))
+                                   shutdown_timeout=5)
             try:
                 if modern:
                     client.modern_request("server/discover")

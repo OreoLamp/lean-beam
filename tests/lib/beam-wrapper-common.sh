@@ -15,6 +15,9 @@ beam_wrapper_last_owner_pid=""
 . tests/lib/wait.sh
 # shellcheck source=tests/lib/tmp-guards.sh
 . tests/lib/tmp-guards.sh
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env startup
 
 beam_wrapper_require_bins() {
   : "${BEAM_TEST_INSTALLATION:?run tests/test-beam-slow.sh to construct the test installation}"
@@ -459,6 +462,7 @@ beam_wrapper_init() {
   beam_wrapper_managed_pids=()
   beam_wrapper_last_owner_pid=""
   trap beam_wrapper_cleanup EXIT
+  beam_test_configure_env execution "$beam_wrapper_tmp_root"
 }
 
 beam_wrapper_register_root() {

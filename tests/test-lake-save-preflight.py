@@ -11,6 +11,11 @@ import tempfile
 
 from installation_fixture import EXE, REPO, stage
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 def check_preflight(base, compiler, helper, scope):
     root = base / scope
@@ -48,7 +53,7 @@ def check_preflight(base, compiler, helper, scope):
     result = subprocess.run([str(client), str(helper), "prepare-save", "30000"],
                             input=json.dumps(request), capture_output=True, text=True,
                             timeout=40, check=True,
-                            env=dict(os.environ, LAKE_ARTIFACT_CACHE="false"))
+                            env=prepare_execution_environment(root / "test-env"))
     response = json.loads(result.stdout)
     entered = (root / "dependency-entered").exists()
     if scope == "structured":

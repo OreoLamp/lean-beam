@@ -12,6 +12,11 @@ import stat
 import subprocess
 import sys
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 cli, root = Path(sys.argv[1]), Path(sys.argv[2])
 workspace = root / "doctor-workspace"
 workspace.mkdir(exist_ok=True)

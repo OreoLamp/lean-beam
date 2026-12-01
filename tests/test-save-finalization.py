@@ -16,6 +16,11 @@ import time
 
 from mcp_test_util import shared_lib_name
 
+from beam_test.test_env import construction_environment, prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 REPO = Path(__file__).resolve().parent.parent
 WORKSPACE = "save-finalization-test"
 REPLY_CASES = ["remote-invalid-params", "remote-owner-loss", "remote-cancelled",
@@ -140,10 +145,12 @@ def broker(base, lean, plugin, daemon, gate_operation):
                                  "--workspace-id", WORKSPACE, "--lean-cmd", str(lean),
                                  "--lean-plugin", str(selected_plugin)],
                                 cwd=REPO, stdout=log, stderr=log,
-                                env=dict(os.environ, BEAM_TEST_SAVE_GATE_DIR=str(base),
-                                         BEAM_TEST_SAVE_GATE_OP=gate_operation,
-                                         BEAM_PRIVATE_EFFECT_GATE=str(base) if worker_gate else "",
-                                         BEAM_PRIVATE_EFFECT_PHASE="after-serialization" if worker_gate else ""))
+                                env=prepare_execution_environment(base, overrides={
+                                    "BEAM_TEST_SAVE_GATE_DIR": base,
+                                    "BEAM_TEST_SAVE_GATE_OP": gate_operation,
+                                    "BEAM_PRIVATE_EFFECT_GATE": base if worker_gate else "",
+                                    "BEAM_PRIVATE_EFFECT_PHASE": "after-serialization" if worker_gate else "",
+                                }))
         try:
             def ready():
                 assert proc.poll() is None, (base / "daemon.log").read_text()
@@ -272,7 +279,7 @@ def check_case(base, case, lean, plugin, daemon):
         (project / "lean-toolchain").write_text((REPO / "lean-toolchain").read_text())
         (project / "Main.lean").write_text(("module\npublic " if case.startswith("module-") else "") + SOURCE)
         selected_plugin = plugin.with_name(plugin.name.replace("Beam_LSP", "BeamPrivateSaveGate")) if worker_gate else plugin
-        environment = dict(os.environ, BEAM_TEST_SAVE_GATE_DIR=str(base),
+        environment = dict(BEAM_TEST_SAVE_GATE_DIR=str(base),
                            BEAM_TEST_SAVE_GATE_OP=(
                                "prepare-save" if case in WRITE_CASES or case in REPLY_CASES or case in CLEANUP_CASES
                                else "artifacts"),
@@ -285,7 +292,7 @@ def check_case(base, case, lean, plugin, daemon):
                                TEMP=str(helper_temporary))
         subprocess.run([str(daemon), "--lean-cmd", str(lean), "--lean-plugin", str(selected_plugin),
                         "save-owner-test", case, str(project)], cwd=REPO, check=True, timeout=60,
-                       env=environment)
+                       env=prepare_execution_environment(base, overrides=environment))
         return
     before_dispatch = case == "before-dispatch"
     with broker(base, lean, plugin, daemon, "prepare-save" if before_dispatch else "artifacts") as (port, source):
@@ -366,7 +373,8 @@ def main():
     parser.add_argument("--case", choices=CASES)
     parser.add_argument("--keep", type=Path)
     args = parser.parse_args()
-    prefix = Path(subprocess.check_output(["lean", "--print-prefix"], cwd=REPO, text=True).strip())
+    prefix = Path(subprocess.check_output(["lean", "--print-prefix"], cwd=REPO, text=True,
+                                          env=construction_environment()).strip())
     exe = ".exe" if os.name == "nt" else ""
     lean = prefix / "bin" / ("lean" + exe)
     plugin = REPO / ".lake/build/lib" / shared_lib_name()

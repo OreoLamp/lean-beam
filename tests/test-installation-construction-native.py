@@ -17,6 +17,11 @@ import subprocess
 import tempfile
 import time
 
+from beam_test.test_env import prepare_construction_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 ROOT = Path(__file__).resolve().parent.parent
 validation = Path(tempfile.mkdtemp(prefix="beam-construction-native-")).resolve()
 host_elan = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan").resolve()
@@ -28,11 +33,10 @@ for selector in targets:
     source = host_elan / "toolchains" / name
     assert source.is_dir(), source
     (fixture_elan / "toolchains" / name).symlink_to(source, target_is_directory=True)
-home = validation / "home"
-home.mkdir()
-env = dict(os.environ, ELAN_HOME=str(fixture_elan), LAKE_CACHE_DIR="", HOME=str(home),
-           BEAM_INSTALL_ROOT=str(home / ".local/share/beam"), BEAM_BIN_HOME=str(home / ".local/bin"),
-           CODEX_HOME=str(home / ".codex"), CLAUDE_HOME=str(home / ".claude"))
+env = prepare_construction_environment(validation / "env", overrides={
+    "ELAN_HOME": fixture_elan,
+    "LAKE_CACHE_DIR": "",
+})
 
 
 def install(label, *options, ok=True):
@@ -97,6 +101,7 @@ fixture_cache = validation / "lake-cache"
 fixture_cache.mkdir()
 assert not list(fixture_cache.iterdir())
 env["LAKE_CACHE_DIR"] = str(fixture_cache)
+env.pop("LAKE_ARTIFACT_CACHE")
 
 # An upgraded root may still hold an earlier construction cache; the installer neither reads,
 # removes, nor extends it.

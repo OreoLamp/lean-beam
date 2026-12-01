@@ -16,6 +16,11 @@ import time
 
 from installation_fixture import EXE, stage
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("installation_mcp_client", ROOT / "tests/test-mcp-stdio.py")
 stdio = importlib.util.module_from_spec(spec)
@@ -48,8 +53,9 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
     unrelated_lean.write_bytes(fake_elan.read_bytes())
     unrelated_lean.chmod(0o755)
     # The fixture captures its compiler first; constructing with it must not reselect via elan.
-    compiler = stage(g, extra_target=unrelated_lean, constructor_env=dict(os.environ,
-        PATH=str(construction_shim) + os.pathsep + os.environ["PATH"]))
+    compiler = stage(g, extra_target=unrelated_lean, constructor_overrides={
+        "PATH": str(construction_shim) + os.pathsep + os.environ["PATH"],
+    })
     assert not marker.exists(), "construction reselected the captured frontend SDK"
     shutil.copytree(g, h)
     record = json.loads((g / "manifest.json").read_text())
@@ -66,9 +72,12 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
         path = foreign / "bin" / (name + EXE)
         path.write_text(f'#!/bin/sh\nprintf invoked >> "{marker}"\nexit 99\n')
         path.chmod(0o755)
-    env = dict(os.environ, BEAM_HOME=str(foreign),
-               BEAM_SESSION_ROOT=str(directory / "sessions"),
-               PATH=str(foreign / "bin") + os.pathsep + os.environ["PATH"])
+    runtime_overrides = {
+        "BEAM_HOME": foreign,
+        "BEAM_SESSION_ROOT": directory / "sessions",
+        "PATH": str(foreign / "bin") + os.pathsep + os.environ["PATH"],
+    }
+    env = prepare_execution_environment(directory, overrides=runtime_overrides)
     cli_g = g / record["components"]["frontends"]["cli"]
     cli_h = h / record["components"]["frontends"]["cli"]
     mcp = g / record["components"]["frontends"]["mcp"]
@@ -107,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             assert "reinstall" not in failure["message"], failure
             assert not rejected_target.stderr, rejected_target.stderr
             client = stdio.McpClient(directory, project, 30, label=f"external-{phase}",
-                                     server_command=[mcp], extra_env=env)
+                                     server_command=[mcp], extra_env=runtime_overrides)
             try:
                 client.initialize()
                 identity = client.call_tool("beam_version")

@@ -7,16 +7,21 @@
 # qualification owns the portable process, filesystem, manifest, staging, and lookup checks.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env construction
 . tests/lib/ci-steps.sh
 BEAM_TEST_SUITE=macos-platform
 platform_state_root="$(mktemp -d /tmp/beam-macos-platform-XXXXXX)"
 trap 'rm -rf -- "$platform_state_root"' EXIT
-export BEAM_SESSION_ROOT="$platform_state_root/sessions"
+beam_test_configure_env construction "$platform_state_root"
 
 run_step "build platform fixtures" lake build \
   Beam.LSP:shared beam-cli beam-daemon lean-beam-mcp beam-install-runtime \
   beam-lake-helper-client-fixture beam-cli-daemon-test beam-installation-stage-fixture
 
+beam_test_configure_env execution "$platform_state_root"
+export BEAM_SESSION_ROOT="$platform_state_root/sessions"
 run_step "CLI session lifecycle" python3 tests/lib/process_watchdog.py \
   --timeout 90 -- .lake/build/bin/beam-cli-daemon-test
 run_step "installed entrypoints" python3 tests/test-installation-entrypoints.py

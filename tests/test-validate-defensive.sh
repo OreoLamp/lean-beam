@@ -7,6 +7,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env startup
 # shellcheck source=tests/lib/install-fixtures.sh
 . tests/lib/install-fixtures.sh
 
@@ -119,8 +122,10 @@ fi
 fixture_checkout="$fixture_root/ordinary"
 linked_checkout="$fixture_root/linked"
 git -c init.defaultBranch=fixture init -q "$fixture_checkout"
-mkdir -p "$fixture_checkout/scripts"
+mkdir -p "$fixture_checkout/scripts" "$fixture_checkout/tests/lib" "$fixture_checkout/tests/beam_test"
 cp scripts/validate-defensive.sh "$fixture_checkout/scripts/"
+cp tests/lib/test-env.sh "$fixture_checkout/tests/lib/"
+cp tests/beam_test/test_env.py "$fixture_checkout/tests/beam_test/"
 printf '%s\n' 'committed fixture' > "$fixture_checkout/overlay.txt"
 git -C "$fixture_checkout" config user.name 'Original Fixture'
 git -C "$fixture_checkout" config user.email 'original-fixture@example.invalid'

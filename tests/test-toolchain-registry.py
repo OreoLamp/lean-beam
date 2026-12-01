@@ -13,6 +13,11 @@ import subprocess
 import tempfile
 import unittest
 
+from beam_test.test_env import prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 ROOT = Path(__file__).resolve().parent.parent
 PINNED = "leanprover/lean4:v99.2.0-rc1"
@@ -37,6 +42,8 @@ class ToolchainRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="beam-toolchain-consumer-") as tmp:
             root = Path(tmp)
             shutil.copytree(ROOT / "tests/lib", root / "tests/lib")
+            (root / "tests/beam_test").mkdir()
+            shutil.copyfile(ROOT / "tests/beam_test/test_env.py", root / "tests/beam_test/test_env.py")
             shutil.copyfile(ROOT / "tests" / script, root / "tests" / script)
             (root / "scripts").mkdir()
             shutil.copyfile(ROOT / "scripts/shared-lib.sh", root / "scripts/shared-lib.sh")

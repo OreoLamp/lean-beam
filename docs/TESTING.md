@@ -65,6 +65,24 @@ Method-isolated Lean request tests live under
 [tests/lean/BeamTest/LSP/RequestSurfaceTest.lean](../tests/lean/BeamTest/LSP/RequestSurfaceTest.lean)
 remaining as the aggregate request-surface runner.
 
+## Test Environments
+
+[The shared policy](../tests/beam_test/test_env.py) keeps tool discovery, the selected SDK store,
+and compiler and linker inputs for construction. Ordinary runtime launches clear compiler
+overrides and use fixture-owned home, client, temporary, and Lake cache paths. Client and
+installer defaults follow the fixture home. The default wrapper case uses the project's
+`.beam`; a case that exercises an external session root supplies its own path. Apply
+case-specific environment settings after the policy, including any trace flags the case needs.
+The slow and toolchain compatibility suites give Elan a fixture-owned store and reuse SDKs
+already installed on the host when available.
+
+The policy clears shell and Python startup variables before launching children. To start a
+legacy Bash runner from a shell that sets startup hooks, use
+`env -u BASH_ENV -u ENV bash tests/test-beam-fast.sh` (or substitute the focused runner).
+For a direct system-Python runner, `python3 -E tests/test-mcp-stdio.py …` ignores Python startup
+variables before importing the harness. Run migrated Python tests with `uv run beam-test unit`.
+The Python test entrypoints reject optimized execution because it removes test assertions.
+
 ## Race-Test Discipline
 
 `lake build BeamModel` checks the independent specification library, including proofs for the
@@ -709,10 +727,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/test-mcp-stdio.py \
 ```
 
 Set `--server-trace` to add MCP/broker trace lines to the timeout dump, and set
-`LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS=10000` to emit an opt-in broker trace if a
+`BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS=10000` to emit a broker trace if a
 `waitForDiagnostics` barrier is still pending after that many milliseconds. The slow Beam suite
 runs the stdio stress harness with `BEAM_MCP_STDIO_TIMEOUT` defaulting to 60 seconds, enables
-`BEAM_MCP_SERVER_TRACE=1` for the stdio harness by default, and sets the diagnostics-barrier watchdog
+`BEAM_MCP_STDIO_SERVER_TRACE=1` for the stdio harness by default, and sets the diagnostics-barrier watchdog
 to `BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS=10000`. Set `BEAM_MCP_STDIO_SERVER_TRACE=0` only
 when intentionally checking the quiet stderr path. Keep `--timeout 30` for local repro attempts
 unless you are specifically checking the CI budget. Focused wrapper tests, including

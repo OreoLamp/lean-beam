@@ -184,6 +184,7 @@ cleanup() {
   remove_owned_tmp_tree "$tmp2"
 }
 trap cleanup EXIT
+beam_test_configure_env execution "$tmp2/test-env"
 
 for tmp in "$tmp1" "$tmp2"; do
   expect_owned_tmp_dir "$tmp"

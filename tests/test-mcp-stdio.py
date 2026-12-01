@@ -17,6 +17,7 @@ from pathlib import Path
 from lib.process_watchdog import process_is_running
 from beam_test.pipe_lines import PipeLineReader
 from lib.mcp_text import extract_tool_text, parse_headers
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 from mcp_test_util import (
     MCP_LEGACY_PROTOCOL_VERSION,
@@ -103,8 +104,8 @@ def runtime_context_lines():
         "LEAN_NUM_THREADS",
         "LEAN_OPTIONS",
         "BEAM_MCP_STDIO_TIMEOUT",
-        "BEAM_MCP_SERVER_TRACE",
-        "LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS",
+        "BEAM_MCP_STDIO_SERVER_TRACE",
+        "BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS",
         "LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS",
     ):
         lines.append(f"{name}: {os.environ.get(name, '<unset>')}")
@@ -208,7 +209,7 @@ class McpClient:
         self.project_root = project_root
         self.timeout = timeout
         self.label = label
-        self.server_trace = server_trace or env_enabled("BEAM_MCP_SERVER_TRACE")
+        self.server_trace = server_trace or env_enabled("BEAM_MCP_STDIO_SERVER_TRACE")
         self.runtime_context = runtime_context_lines()
         self.state_changed = threading.Condition(threading.RLock())
         self.stdin_lock = threading.Lock()
@@ -232,23 +233,31 @@ class McpClient:
             exe = installation / "bin/lean-beam-mcp"
             require(exe.is_file(), f"missing constructed MCP companion: {exe}")
             cmd = [str(exe)]
-        env = os.environ.copy()
-        if extra_env is not None:
-            env.update({str(key): str(value) for key, value in extra_env.items()})
+        overrides = {}
         if self.server_trace:
-            env["LEAN_BEAM_MCP_TRACE"] = "1"
-            env["LEAN_BEAM_BROKER_TRACE"] = "1"
-        self.proc = subprocess.Popen(
-            cmd,
-            cwd=str(repo_root),
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-        )
+            overrides.update(LEAN_BEAM_MCP_TRACE="1", LEAN_BEAM_BROKER_TRACE="1",
+                             LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS=os.environ.get(
+                                 "BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"))
+        overrides.update(extra_env or {})
+        self.environment_root = tempfile.TemporaryDirectory(prefix="beam-mcp-environment-")
+        try:
+            env = prepare_execution_environment(
+                Path(self.environment_root.name).resolve(), overrides=overrides,
+            )
+            self.proc = subprocess.Popen(
+                cmd,
+                cwd=str(repo_root),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+            )
+        except BaseException:
+            self.environment_root.cleanup()
+            raise
         self.stdout_lines = PipeLineReader(self.proc.stdout)
         self.stdout_read_delay = stdout_read_delay
         self.stdout_thread = None
@@ -359,6 +368,7 @@ class McpClient:
         if self.stdout_thread is not None:
             self.stdout_thread.join(timeout=1)
         self.stderr_thread.join(timeout=1)
+        self.environment_root.cleanup()
         stderr = "\n".join(self.stderr_lines)
         if not self.server_trace:
             require(stderr.strip() == "", f"lean-beam-mcp wrote unexpected stderr:\n{stderr}")
@@ -3673,6 +3683,7 @@ def run_process_identity_snapshot(repo_root, timeout):
 
 
 def main():
+    prepare_legacy_python()
     parser = argparse.ArgumentParser(description="Exercise lean-beam-mcp over stdio.")
     parser.add_argument("--iterations", type=int, default=1)
     parser.add_argument("--restart-cycles", type=int, default=1)

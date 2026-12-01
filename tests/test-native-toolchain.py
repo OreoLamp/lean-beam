@@ -18,6 +18,15 @@ import tempfile
 import time
 import traceback
 
+from beam_test.test_env import (
+    prepare_construction_environment,
+    prepare_execution_environment,
+    prepare_legacy_python,
+)
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 REPO = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -177,12 +186,10 @@ def qualify(args, lean_prefix, scratch):
     build_commit = None
     if not args.skip_build:
         build_commit = run(["git", "rev-parse", "HEAD"]).stdout.strip()
-        build_env = os.environ.copy()
-        for key in ["LAKE_HOME", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_CC", "LEAN_AR"]:
-            build_env.pop(key, None)
-        build_env.update(LEAN=str(lean_prefix / "bin" / f"lean{EXE}"),
-                         LEAN_SYSROOT=str(lean_prefix),
-                         LAKE_CACHE_DIR=str(REPO / ".lake" / "toolchain-cache"))
+        build_env = prepare_construction_environment(scratch / "construction-env", overrides={
+            "LEAN": lean_prefix / "bin" / f"lean{EXE}",
+            "LEAN_SYSROOT": lean_prefix,
+        })
         native_cmake_args = []
         if os.name == "nt":
             # Resolve the full native SDK before Lake prepends the packaged compiler to PATH.
@@ -307,7 +314,9 @@ def qualify(args, lean_prefix, scratch):
         destination.parent.mkdir(parents=True, exist_ok=True)
         copy_file(REPO / relative, destination)
     # Prevent Git from finding the enclosing repo when scratch lives under REPO.
-    install_env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(scratch))
+    install_env = prepare_construction_environment(scratch / "construction-env", overrides={
+        "GIT_CEILING_DIRECTORIES": scratch,
+    })
     run(["cmake", f"-DLEAN_PREFIX={lean_prefix}", f"-DPREFIX={prefix}",
          "-P", install_source / "scripts" / "install-toolchain.cmake"], env=install_env)
     relocated = scratch / "relocated toolchain with spaces λ"
@@ -320,16 +329,12 @@ def qualify(args, lean_prefix, scratch):
     assert metadata["payloadHash"] and metadata["components"]["targets"][0]["leanVersion"]
     if build_commit is not None:
         assert metadata["sourceCommit"] == build_commit, metadata
-    env = os.environ.copy()
-    for key in ["LEAN", "LEAN_SYSROOT", "LAKE_HOME", "LEAN_PATH", "LEAN_SRC_PATH"]:
-        env.pop(key, None)
-    home = scratch / "home"
-    home.mkdir()
-    env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home / "codex"),
-               CLAUDE_HOME=str(home / "claude"), ELAN_HOME=str(scratch / "elan-home"),
-               LAKE_ARTIFACT_CACHE="false",
-               BEAM_HOME=str(scratch / "forbidden-source"),
-               BEAM_PUBLIC_COMMAND="ambient-wrong-name")
+    env = prepare_execution_environment(scratch, overrides={
+        "ELAN_HOME": scratch / "elan-home",
+        "BEAM_HOME": scratch / "forbidden-source",
+        "BEAM_PUBLIC_COMMAND": "ambient-wrong-name",
+    })
+    home = Path(env["HOME"])
     # Apply runtime isolation before exercising any installed entrypoint. Native build tools
     # belong to construction; the bundled Windows runtime needs only the SDK and OS commands.
     if os.name == "nt":

@@ -17,6 +17,7 @@ import pytest
 
 from beam_test import line_rpc, pipe_lines
 from beam_test.line_rpc import LineRpcClient, LineRpcError
+from beam_test.test_env import startup_environment
 
 pytestmark = [
     pytest.mark.unit,
@@ -46,6 +47,7 @@ def fake_server(action, *, timeout_seconds=5):
     )
     proc = subprocess.Popen(
         [sys.executable, "-u", "-c", source],
+        env=startup_environment(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8",
     )

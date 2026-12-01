@@ -44,7 +44,8 @@ elan_toolchain_dir_name() {
 }
 
 host_toolchain_dir_for() {
-  local toolchain="$1"
+  local host_elan_home="$1"
+  local toolchain="$2"
   local normalized=""
   if [ -z "$host_elan_home" ] || [ ! -d "$host_elan_home/toolchains" ]; then
     return 1
@@ -64,9 +65,6 @@ host_toolchain_dir_for() {
 preseed_elan_home() {
   local target_elan_home="$1"
   shift
-  local toolchain=""
-  local host_toolchain_dir=""
-  local target_toolchain_dir=""
 
   case "$BEAM_INSTALL_TEST_PRESEED_ELAN" in
     0|false|False|FALSE|no|No|NO|off|Off|OFF)
@@ -81,15 +79,25 @@ preseed_elan_home() {
   esac
 
   expect_path_within_tmp_root "$target_elan_home"
+  beam_test_seed_elan_home "$target_elan_home" "$host_elan_home" "$BEAM_INSTALL_TEST_PRESEED_ELAN" "$@"
+}
+
+# Borrow SDK directories while keeping Elan's writable store in the caller's fixture.
+beam_test_seed_elan_home() {
+  local target_elan_home="$1"
+  local source_elan_home="$2"
+  local mode="$3"
+  shift 3
+  local toolchain host_toolchain_dir target_toolchain_dir
   mkdir -p "$target_elan_home/toolchains"
   for toolchain in "$@"; do
     [ -n "$toolchain" ] || continue
-    if host_toolchain_dir="$(host_toolchain_dir_for "$toolchain")"; then
+    if host_toolchain_dir="$(host_toolchain_dir_for "$source_elan_home" "$toolchain")"; then
       target_toolchain_dir="$target_elan_home/toolchains/$(basename "$host_toolchain_dir")"
       if [ ! -e "$target_toolchain_dir" ]; then
         ln -s "$host_toolchain_dir" "$target_toolchain_dir"
       fi
-    elif [ "$BEAM_INSTALL_TEST_PRESEED_ELAN" = "require" ]; then
+    elif [ "$mode" = "require" ]; then
       echo "host elan cache is missing $toolchain; install it or set BEAM_INSTALL_TEST_PRESEED_ELAN=auto" >&2
       exit 1
     fi

@@ -7,8 +7,13 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=tests/lib/test-env.sh
+. tests/lib/test-env.sh
+beam_test_configure_env construction
 # shellcheck source=tests/lib/ci-steps.sh
 . tests/lib/ci-steps.sh
+# shellcheck source=tests/lib/install-fixtures.sh
+. tests/lib/install-fixtures.sh
 # shellcheck source=tests/lib/tmp-guards.sh
 . tests/lib/tmp-guards.sh
 # shellcheck source=tests/lib/wait.sh
@@ -64,11 +69,6 @@ trace_reader_stdout="$tmp_env_root/trace-reader.stdout"
 trace_reader_stderr="$tmp_env_root/trace-reader.stderr"
 toolchain_failed=false
 
-if [ -z "${ELAN_HOME:-}" ] && [ -d "$HOME/.elan" ]; then
-  export ELAN_HOME="$HOME/.elan"
-fi
-host_elan_home="${ELAN_HOME:-$HOME/.elan}"
-
 expect_owned_tmp_dir() {
   beam_test_expect_owned_tmp_dir "$1" beam-toolchain-bundles beam-toolchain-env
 }
@@ -90,8 +90,9 @@ cleanup() {
   rm -rf -- "$tmp_bundle_dir" "$tmp_env_root"
 }
 trap cleanup EXIT
+beam_test_configure_env construction "$tmp_env_root"
 
-mkdir -p "$tmp_env_root/home" "$tmp_env_root/codex" "$tmp_env_root/claude"
+mkdir -p "$tmp_env_root/codex" "$tmp_env_root/claude"
 
 tail_file() {
   local label="$1"
@@ -200,9 +201,7 @@ run_target_membership_check() {
     print_toolchain_context "constructed installation is unavailable"
     return 1
   fi
-  stale_wrapper_command=(env "HOME=$tmp_env_root/home" "CODEX_HOME=$tmp_env_root/codex"
-    "CLAUDE_HOME=$tmp_env_root/claude" "ELAN_HOME=$host_elan_home"
-    "$installation/bin/lean-beam" --root "$stale_project_root")
+  stale_wrapper_command=("$installation/bin/lean-beam" --root "$stale_project_root")
   if ! target_lean="$(python3 - "$installation/manifest.json" <<'PYTHON'
 import json
 import sys
@@ -456,7 +455,11 @@ PY
 }
 
 run_step "build compatibility fixtures" run_build
+repo_toolchain="$(cat lean-toolchain)"
+beam_test_seed_elan_home "$HOME/.elan" "${ELAN_HOME:-}" auto "$repo_toolchain" "$toolchain"
+export ELAN_HOME="$HOME/.elan"
 run_step "construct installation for $toolchain" run_installation_construction
+beam_test_configure_env execution "$tmp_env_root"
 run_step "recorded target membership for $toolchain" run_target_membership_check
 run_step "save trace reader $toolchain" run_save_trace_reader
 run_step "module artifact replay $toolchain" run_module_artifact_compat

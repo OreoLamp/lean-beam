@@ -12,6 +12,11 @@ import unittest
 
 from installation_fixture import stage
 
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+
+if __name__ == "__main__":
+    prepare_legacy_python()
+
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -34,17 +39,9 @@ class ClientDoctorTest(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.home = self.root / "home"
         self.workspace = self.root / "workspace"
-        self.home.mkdir()
         self.workspace.mkdir()
         (self.workspace / ".git").mkdir()
-        self.env = os.environ.copy()
-        for key in (
-            "BEAM_HOME", "CODEX_HOME", "CLAUDE_HOME", "CLAUDE_CONFIG_DIR", "BEAM_CLAUDE_MCP_CONFIG",
-            "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR",
-            "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "VIBE_HOME", "BEAM_AGY_HOME",
-        ):
-            self.env.pop(key, None)
-        self.env["HOME"] = str(self.home)
+        self.env = prepare_execution_environment(self.root)
         # Even a --version or mcp list invocation would leave this marker.
         self.executable = self.root / "bin with spaces" / "lean-beam-mcp"
         self.marker = self.root / "unexpected-execution"

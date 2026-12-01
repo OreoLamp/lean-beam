@@ -17,6 +17,7 @@ from pathlib import Path
 tests = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(tests))
 from lib import mcp_text
+from beam_test.test_env import prepare_legacy_python
 spec = importlib.util.spec_from_file_location("beam_mcp_stdio_tests", tests / "test-mcp-stdio.py")
 stdio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stdio)
@@ -105,6 +106,7 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
 
 
 def main():
+    prepare_legacy_python()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server")
     parser.add_argument("project_root", type=Path)

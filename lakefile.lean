@@ -163,6 +163,10 @@ lean_lib BeamPrivateSaveGate where
 lean_lib BeamModel where
   srcDir := "model"
 
+lean_exe "beam-fast-test" where
+  srcDir := "tests/lean"
+  root := `BeamTest.FastTest
+
 lean_exe "beam-system-contract-test" where
   srcDir := "tests/lean"
   root := `BeamTest.SystemContractTest

@@ -16,9 +16,11 @@ cd "$(dirname "$0")/.."
 . tests/lib/assertions.sh
 
 beam_test_require_tools python3 rsync
-alternate_selector="$(cat lean-toolchain)"
-beam_wrapper_admit_installation "$test_invocation_dir" --selector "$alternate_selector" \
+original_selector="$(cat tests/save_olean_project/lean-toolchain)"
+beam_test_admit_installation "$test_invocation_dir" --selector "$original_selector" \
   bin/lean-beam libexec/beam-cli
+alternate_selector="$(beam_test_preflight alternate-target "$BEAM_TEST_INSTALLATION" "$original_selector")"
+beam_script="$BEAM_TEST_INSTALLATION/bin/lean-beam"
 beam_cli="$BEAM_TEST_INSTALLATION/libexec/beam-cli"
 beam_test_require_loopback
 
@@ -928,7 +930,6 @@ if ! cmp -s "$tmp1/before-upgrade-descriptor.json" "$registry"; then
   exit 1
 fi
 
-original_selector="$(cat "$tmp1/lean-toolchain")"
 printf '%s\n' "$alternate_selector" > "$tmp1/lean-toolchain"
 if "$beam_script" --root "$tmp1" stats > "$drift_owner_out" 2> "$drift_owner_err"; then
   echo "expected attachment to reject a changed project target" >&2
@@ -1508,14 +1509,22 @@ if ! grep -Fq "existing mode is 0755, expected 0700" "$tmp2/changed-mode.err"; t
   cat "$tmp2/changed-mode.err" >&2
   exit 1
 fi
-explicit_stop_command="'lean-beam' '--root' '$resolved_tmp2' '--session-dir' '$(beam_test_realpath "$explicit_control")' 'stop'"
 # The descriptor can appear before the foreground owner publishes its guidance.
-if ! wait_for_file_text "$tmp2/explicit-control-owner.err" "$explicit_stop_command" \
+if ! wait_for_file_text "$tmp2/explicit-control-owner.err" "'stop'" \
     "explicit control-directory owner stop command"; then
   echo "expected the foreground owner to print its exact stop command" >&2
   cat "$tmp2/explicit-control-owner.err" >&2
   exit 1
 fi
+python3 - "$tmp2/explicit-control-owner.err" "$resolved_tmp2" "$(beam_test_realpath "$explicit_control")" <<'PY_STOP'
+import shlex
+import sys
+from pathlib import Path
+
+log, root, control = sys.argv[1:]
+command = Path(log).read_text(encoding="utf-8").splitlines()[-1]
+assert shlex.split(command) == ["lean-beam", "--root", root, "--session-dir", control, "stop"], command
+PY_STOP
 if "$beam_script" --root "$tmp2" stats \
     > "$tmp2/default-control-stats.out" 2> "$tmp2/default-control-stats.err"; then
   echo "expected the default and explicit control selections to remain distinct" >&2

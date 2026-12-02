@@ -20,6 +20,33 @@ def require_executable(path, recovery):
         raise SystemExit(f"Missing executable {path}. {recovery}")
 
 
+def _installation_targets(manifest, recovery):
+    try:
+        targets = json.loads(manifest.read_text(encoding="utf-8"))["components"]["targets"]
+        if not isinstance(targets, list) or not all(
+            isinstance(target, dict) and isinstance(target.get("toolchain"), str) for target in targets
+        ):
+            raise ValueError("expected a list of runtimes with toolchain selectors")
+        return targets
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"Cannot read test installation {manifest}: {error}. {recovery}") from None
+
+
+def _require_target(manifest, targets, selector, recovery):
+    matching = [target for target in targets if target["toolchain"] == selector]
+    if len(matching) != 1:
+        raise SystemExit(f"{manifest} must declare exactly one runtime for {selector}. {recovery}")
+    target, = matching
+    try:
+        for component in ("lean", "daemon"):
+            require_executable(manifest.parent / target[component], recovery)
+        plugin = manifest.parent / target["plugin"]
+        if not plugin.is_file():
+            raise SystemExit(f"Missing plugin {plugin} for {selector}. {recovery}")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"Cannot read runtime {selector} from {manifest}: {error}. {recovery}") from None
+
+
 def require_installation(configured, selectors, executables, *, cwd=None):
     selectors = tuple(dict.fromkeys(selectors))
     recovery = ("Set BEAM_TEST_INSTALLATION to a complete installation built for "
@@ -30,21 +57,23 @@ def require_installation(configured, selectors, executables, *, cwd=None):
     for executable in executables:
         require_executable(installation / executable, recovery)
     manifest = installation / "manifest.json"
-    try:
-        targets = json.loads(manifest.read_text(encoding="utf-8"))["components"]["targets"]
-        for selector in selectors:
-            matching = [target for target in targets if target["toolchain"] == selector]
-            if len(matching) != 1:
-                raise SystemExit(f"{manifest} must declare exactly one runtime for {selector}. {recovery}")
-            target, = matching
-            for component in ("lean", "daemon"):
-                require_executable(installation / target[component], recovery)
-            plugin = installation / target["plugin"]
-            if not plugin.is_file():
-                raise SystemExit(f"Missing plugin {plugin} for {selector}. {recovery}")
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise SystemExit(f"Cannot read test installation {manifest}: {error}. {recovery}") from None
+    targets = _installation_targets(manifest, recovery)
+    for selector in selectors:
+        _require_target(manifest, targets, selector, recovery)
     return installation
+
+
+def require_alternate_target(installation, selector):
+    """Choose and validate the first manifest target distinct from the fixture's target."""
+    manifest = installation / "manifest.json"
+    recovery = ("Set BEAM_TEST_INSTALLATION to a complete installation containing the fixture "
+                f"runtime for {selector} and a second runtime for a different toolchain.")
+    targets = _installation_targets(manifest, recovery)
+    alternate = next((target["toolchain"] for target in targets if target["toolchain"] != selector), None)
+    if alternate is None:
+        raise SystemExit(f"{manifest} lacks an alternate runtime for the wrapper drift case. {recovery}")
+    _require_target(manifest, targets, alternate, recovery)
+    return alternate
 
 
 def require_pinned_sdk(toolchain_file):
@@ -83,6 +112,9 @@ def main():
     installation.add_argument("cwd", type=Path)
     installation.add_argument("--selector", required=True, action="append")
     installation.add_argument("executables", nargs="+")
+    alternate = commands.add_parser("alternate-target")
+    alternate.add_argument("installation", type=Path)
+    alternate.add_argument("selector")
     filesystem = commands.add_parser("filesystem")
     filesystem.add_argument("root", type=Path)
     filesystem.add_argument("--symlinks", action="store_true")
@@ -90,6 +122,8 @@ def main():
     if args.command == "installation":
         print(require_installation(os.environ.get("BEAM_TEST_INSTALLATION"), args.selector,
                                    args.executables, cwd=args.cwd))
+    elif args.command == "alternate-target":
+        print(require_alternate_target(args.installation, args.selector))
     else:
         require_fixture_filesystem(args.root, symlinks=args.symlinks)
 

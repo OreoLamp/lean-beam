@@ -24,6 +24,12 @@ if ! command -v bwrap >/dev/null 2>&1; then
   exit 0
 fi
 
+sandbox_args=(--new-session --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc --unshare-pid)
+if ! sandbox_error="$(bwrap "${sandbox_args[@]}" --chdir / -- /bin/true 2>&1)"; then
+  beam_test_host_skip sandbox-wrapper "run on a Linux host that permits bwrap PID namespaces ($sandbox_error)"
+  exit 0
+fi
+
 beam_test_require_tools python3 rsync
 beam_wrapper_admit_installation "$test_invocation_dir" bin/lean-beam
 beam_test_require_loopback
@@ -58,19 +64,13 @@ mkdir -p "$project_root" "$control_root"
 rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$project_root"/
 
 sandbox() {
-  bwrap --new-session --die-with-parent \
-    --ro-bind / / \
-    --dev-bind /dev /dev \
-    --bind "$tmp_root" "$tmp_root" \
-    --proc /proc \
-    --unshare-pid \
-    --chdir "$project_root" \
+  bwrap "${sandbox_args[@]}" --bind "$tmp_root" "$tmp_root" --chdir "$project_root" \
     -- "$@"
 }
 
-if ! sandbox /bin/sh -c 'test -w .' >/dev/null 2>&1; then
-  beam_test_host_skip sandbox-wrapper "run on a Linux host that permits bwrap PID namespaces and writable fixture mounts"
-  exit 0
+if ! sandbox /bin/sh -c 'mkdir .beam-sandbox-write-probe && rmdir .beam-sandbox-write-probe'; then
+  echo "sandbox fixture cannot write to its mounted project: $project_root" >&2
+  exit 1
 fi
 
 sandbox_beam() {

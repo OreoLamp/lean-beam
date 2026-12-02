@@ -1,8 +1,13 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
+import ctypes
+import os
+from pathlib import Path
 import shutil
 import sys
+import tempfile
+import threading
 
 import pytest
 
@@ -16,6 +21,73 @@ def pytest_configure():
         require_unoptimized_python()
     except SystemExit as error:
         pytest.exit(str(error), returncode=2)
+
+
+@pytest.fixture(scope="session")
+def adopt_fixture_descendants():
+    if sys.platform != "linux":
+        yield
+        return
+    # Keep orphaned fixture descendants visible after their original parent exits.
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    pr_set_child_subreaper, pr_get_child_subreaper = 36, 37
+    previous = ctypes.c_int()
+    if prctl(pr_get_child_subreaper, ctypes.byref(previous), 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "could not read child subreaper status")
+    if prctl(pr_set_child_subreaper, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "could not adopt fixture descendants")
+    try:
+        yield
+    finally:
+        if prctl(pr_set_child_subreaper, previous.value, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "could not restore child subreaper status")
+
+
+def _process_resources():
+    if sys.platform != "linux":
+        return set(), set()
+    # Query only this process and its children. The directory used to enumerate FDs
+    # has already closed by the time its transient entry is read.
+    children = set()
+    for path in Path("/proc/self/task").glob("*/children"):
+        try:
+            children.update(map(int, path.read_text().split()))
+        except FileNotFoundError:
+            continue
+    descriptors = set()
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            descriptors.add((int(name), os.readlink(f"/proc/self/fd/{name}")))
+        except FileNotFoundError:
+            continue
+    return children, descriptors
+
+
+@pytest.fixture(autouse=True)
+def settled_unit_resources(request, tmp_path, monkeypatch):
+    """Detect unit test leaks after dependent fixture teardown."""
+    if request.node.get_closest_marker("unit") is None:
+        yield
+        return
+    request.getfixturevalue("adopt_fixture_descendants")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    children_before, fds_before = _process_resources()
+    threads_before = set(threading.enumerate())
+    yield
+    children, fds = _process_resources()
+    threads = set(threading.enumerate()) - threads_before
+    problems = []
+    if remaining := sorted(children - children_before):
+        problems.append(f"fixture children still present: {remaining}")
+    if remaining := sorted(fds - fds_before):
+        problems.append(f"file descriptors still open: {remaining}")
+    if threads:
+        problems.append(f"threads still running: {sorted(thread.name for thread in threads)}")
+    if roots := sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("beam-mcp-environment-*")):
+        problems.append(f"MCP environment roots still present: {roots}")
+    if problems:
+        pytest.fail("\n".join(problems), pytrace=False)
 
 
 @pytest.fixture

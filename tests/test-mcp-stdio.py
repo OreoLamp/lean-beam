@@ -2563,7 +2563,7 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
         )
         client = start_client(
             repo_root, root, timeout, label="diagnostic-overflow",
-            drain_stdout=False, stdout_read_delay=0.02, server_trace=True, stderr_receipt=trace_phase,
+            drain_stdout=False, server_trace=True, stderr_receipt=trace_phase,
         )
         with client:
             update_id = client.send_request("tools/call", with_modern_metadata({
@@ -2572,8 +2572,7 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
             updated = client.read_response(update_id)
             version = tool_payload(expect_result(updated), "diagnostic fixture sync").version
             require(version is not None, f"diagnostic fixture sync missing version: {updated}")
-            # Occupy the sole writer first. This makes overflow deterministic regardless of
-            # platform pipe size or scheduling; reading then resumes at one message per 20 ms.
+            # Keep the sole writer occupied until sync has queued its diagnostics and reply.
             blocker = client.send_request("tools/call", with_modern_metadata({
                 "name": "lean_run_at", "arguments": workspace_arguments(root, {
                     "path": "McpConcurrency.lean", "version": version,
@@ -2586,13 +2585,15 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
                 "name": "lean_sync", "arguments": workspace_arguments(root, {"path": "ManyErrors.lean"}),
             }, log_level="debug"), request_id="many-diagnostics")
             wait_for_trace(client, "terminal response ready", "diagnostic overflow stalled execution", request_id=sync)
+            require(not client.has_stderr_receipt(("stdout write putStr done", blocker)),
+                    "diagnostic writer completed before sync queued its reply")
             client.start_stdout_reader()
             extract_tool_text(expect_result(client.read_response(blocker)), "diagnostic writer blocker")
             result = expect_result(client.read_response(sync))
             extract_tool_text(result, "diagnostic overflow sync")
             output = result.get("_meta", {}).get("lean-beam/output", {})
             require(output.get("diagnostics_omitted", 0) > 0,
-                    f"slow diagnostic reader did not receive an omission report: {output}")
+                    f"blocked diagnostic writer did not produce an omission report: {output}")
             require(diagnostic_log_notifications(client), "no diagnostic prefix was delivered")
             expect_result(modern_request(client, "tools/list"))
             require(client.proc.poll() is None, "diagnostic overflow terminated the MCP server")

@@ -3,7 +3,9 @@
 
 """Exercise MCP completion and disposal with owned fake children."""
 
+import os
 import subprocess
+import sys
 import threading
 import time
 from unittest.mock import Mock
@@ -108,8 +110,10 @@ def test_finish_requires_declared_unanswered_requests(mcp_child):
 
 def test_finish_reports_an_inherited_pipe_and_disposal_preserves_environment(mcp_child, tmp_path):
     descendant = """
+import os
 from pathlib import Path
 import time
+Path("descendant.pid").write_text(str(os.getpid()))
 Path("entered").touch()
 deadline = time.monotonic() + 4
 while not Path("release").exists() and time.monotonic() < deadline:
@@ -122,7 +126,20 @@ while not Path("release").exists() and time.monotonic() < deadline:
         shutdown_timeout=0.05, take_environment_cleanup=lambda: cleanup,
     )
     disposal_started = False
-    try:
+
+    def release_descendant():
+        (tmp_path / "release").touch()
+        try:
+            if not disposal_started:
+                client.close()
+        finally:
+            client.stdout_thread.join(timeout=3)
+            if sys.platform == "linux" and not client.stdout_thread.is_alive():
+                # The unit runner adopts the descendant after its leader exits.
+                if (pid_file := tmp_path / "descendant.pid").exists():
+                    os.waitpid(int(pid_file.read_text()), 0)
+
+    with cleanup_on_exit(release_descendant):
         wait_for_marker(tmp_path / "entered")
         client.close_input(timeout=3)
         assert client.proc.wait(timeout=3) == 0
@@ -131,11 +148,6 @@ while not Path("release").exists() and time.monotonic() < deadline:
         disposal_started = True
         with pytest.raises(RuntimeError, match="cleanup unconfirmed.*stdout") as failure:
             client.close()
-    finally:
-        (tmp_path / "release").touch()
-        if not disposal_started:
-            client.close()
-        client.stdout_thread.join(timeout=3)
     assert not client.stdout_thread.is_alive()
     with pytest.raises(RuntimeError) as repeated:
         client.close()

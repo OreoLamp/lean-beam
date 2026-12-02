@@ -105,34 +105,52 @@ def launch_mcp_client(
 
 # Trace IDs are rendered without type tags and writer IDs are truncated at 128 characters.
 # These receipts are for scenarios that use distinct, short string IDs without spaces.
-_TRACE_PREFIX = r"lean-beam-mcp trace [0-9]+: "
-_TRACE_ID = r"(?P<id>[A-Za-z][A-Za-z0-9_-]{0,126})"
-_TRACE_PHASES = (
-    re.compile(_TRACE_PREFIX + r"(?P<phase>runtime close finished)"),
-    re.compile(
-        _TRACE_PREFIX + r"(?P<phase>request execution started|terminal response ready) id=" + _TRACE_ID
-    ),
-    re.compile(
-        _TRACE_PREFIX + r"(?P<phase>stdout write start) kind=response id="
-        + _TRACE_ID + r" method=<none> chars=[0-9]+"
-    ),
-    re.compile(
-        _TRACE_PREFIX + r"(?P<phase>stdout write putStr done) kind=response id="
-        + _TRACE_ID + r" method=<none>"
-    ),
+_TRACE_PREFIX = re.compile(r"lean-beam-mcp trace [0-9]+:")
+_TRACE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,126}")
+_TRACE_CLOSE = "runtime close finished"
+_TRACE_FRAME = (
+    r" kind=(?:response id=(?P<id>.{0,128}) method=<none>"
+    r"|error id=.{0,128} method=<none>|method id=.{0,128} method=.{0,128})"
 )
+_TRACE_PHASES = {
+    _TRACE_CLOSE: re.compile(""),
+    "request execution started": re.compile(r" id=(?P<id>.*)"),
+    "terminal response ready": re.compile(r" id=(?P<id>.*)"),
+    "stdout write start": re.compile(_TRACE_FRAME + r" chars=[0-9]+"),
+    "stdout write putStr done": re.compile(_TRACE_FRAME),
+}
 
 
 def trace_phase(line):
-    for pattern in _TRACE_PHASES:
-        if match := pattern.fullmatch(line):
-            fields = match.groupdict()
-            return fields["phase"], fields.get("id")
+    header = _TRACE_PREFIX.match(line)
+    if header is None:
+        return None
+    body = line[header.end():]
+    claimed = body.lstrip()
+    for phase, pattern in _TRACE_PHASES.items():
+        if not claimed.startswith(phase):
+            continue
+        match = pattern.fullmatch(claimed[len(phase):])
+        if match is None or body != " " + claimed:
+            raise ValueError(f"malformed MCP trace for {phase!r}: {line}")
+        if phase == _TRACE_CLOSE:
+            return phase, None
+        request_id = match["id"]
+        if request_id is not None and _TRACE_ID.fullmatch(request_id):
+            return phase, request_id
+        return None
     return None
 
 
 def wait_for_trace(client, phase, label, *, request_id=None, seconds=None):
     require(client.server_trace, "trace wait requires tracing to be enabled")
+    if phase not in _TRACE_PHASES:
+        raise ValueError(f"unknown MCP trace phase {phase!r}")
+    if phase == _TRACE_CLOSE:
+        if request_id is not None:
+            raise ValueError(f"MCP trace phase {phase!r} has no request ID")
+    elif type(request_id) is not str or not _TRACE_ID.fullmatch(request_id):
+        raise ValueError(f"MCP trace phase {phase!r} requires a short string request ID, got {request_id!r}")
     deadline = time.monotonic() + (client.timeout if seconds is None else seconds)
     client.wait_for(lambda: client.has_stderr_receipt((phase, request_id)), deadline=deadline, label=label)
 

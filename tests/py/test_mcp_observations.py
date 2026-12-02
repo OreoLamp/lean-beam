@@ -4,6 +4,7 @@
 """Bounded observation and failure reporting over owned MCP fixture pipes."""
 
 import os
+from unittest.mock import Mock
 
 import pytest
 
@@ -41,6 +42,79 @@ def test_phase_receipt_survives_stderr_tail_eviction(mcp_child):
 def test_phase_receipt_has_the_complete_writer_id():
     line = "lean-beam-mcp trace 42: stdout write start kind=response id=request-a-b method=<none> chars=512"
     assert trace_phase(line) == ("stdout write start", "request-a-b")
+
+
+@pytest.mark.parametrize(("phase", "request_id"), [
+    ("terminal response ready", None),
+    ("terminal response ready", 5),
+    ("terminal response ready", "5"),
+    ("terminal response ready", "a" * 128),
+    ("runtime close finished", "request-a"),
+    ("unknown phase", None),
+])
+def test_unobservable_trace_target_is_rejected_before_waiting(phase, request_id):
+    client = Mock(server_trace=True, timeout=1)
+    with pytest.raises(ValueError, match="trace"):
+        wait_for_trace(client, phase, "receipt", request_id=request_id)
+    client.wait_for.assert_not_called()
+
+
+@pytest.mark.parametrize("line", [
+    "lean-beam-mcp trace 42: terminal response ready request-a",
+    "lean-beam-mcp trace 42: request execution started id",
+    "lean-beam-mcp trace 42: stdout write start kind=response id=request-a method=<none>",
+    "lean-beam-mcp trace 42: stdout write putStr done kind=response id=request-a",
+    "lean-beam-mcp trace 42: runtime close finished extra",
+])
+def test_malformed_known_phase_names_the_line(line):
+    with pytest.raises(ValueError, match="malformed MCP trace") as error:
+        trace_phase(line)
+    assert line in str(error.value)
+
+
+def test_trace_parser_leaves_valid_uncorrelatable_lines_alone():
+    assert trace_phase("lean-beam-mcp trace 42: terminal response ready id=5") is None
+    assert trace_phase("lean-beam-mcp trace 42: stdout write start kind=method id=<none> "
+                       "method=notifications/message chars=512") is None
+
+
+def test_report_keeps_the_oldest_request_after_many_completed_pings(mcp_child):
+    with mcp_child("sys.stdin.readline()\nfor _ in range(100): reply()\nsys.stdin.read()") as client:
+        stuck = client.send_request("stalled operation", request_id="stuck")
+        for _ in range(100):
+            client.request("ping")
+        report = client.diagnostic_context().split("recent completed MCP requests:", 1)[0]
+        assert "pending MCP requests (1 total, 0 omitted):" in report
+        assert 'id "stuck": stalled operation' in report
+        client.finish(unanswered=(stuck,))
+
+
+def test_report_counts_omitted_outstanding_requests(mcp_child, monkeypatch):
+    monkeypatch.setattr(mcp_client, "_DIAGNOSTIC_PENDING_COUNT", 2)
+    with mcp_child("sys.stdin.read()") as client:
+        outstanding = [client.send_request(method) for method in ("first", "second", "third")]
+        report = client.diagnostic_context().split("recent completed MCP requests:", 1)[0].splitlines()
+        assert report[-3] == "pending MCP requests (3 total, 1 omitted):"
+        assert report[-2].startswith("  id 1: first ")
+        assert report[-1].startswith("  id 2: second ")
+        client.finish(unanswered=outstanding)
+
+
+@pytest.mark.parametrize(("evidence", "reason"), [
+    (b"lean-beam-mcp trace 42: terminal response ready request-a\n", "malformed MCP trace"),
+    (b"lean-beam-mcp trace 42: terminal response ready id=request-a\n"
+     b"lean-beam-mcp trace 43: terminal response ready id=request-b\n", "phase receipt limit exceeded"),
+])
+def test_stderr_receipt_failure_leaves_the_pipe_draining(mcp_child, tmp_path, monkeypatch, evidence, reason):
+    monkeypatch.setattr(mcp_client, "_STDERR_RECEIPT_COUNT", 1)
+    action = (
+        f"sys.stdin.read(); os.write(2, {evidence!r}); "
+        "os.write(2, b'x' * (256 * 1024) + b'\\n'); Path('drained').touch()"
+    )
+    with mcp_child(action, server_trace=True, stderr_receipt=trace_phase) as client:
+        with pytest.raises(RuntimeError, match=f"failed reading lean-beam-mcp stderr: .*{reason}"):
+            client.finish()
+        assert (tmp_path / "drained").is_file()
 
 
 @pytest.mark.parametrize(("fd", "limit", "stream"), [

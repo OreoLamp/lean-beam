@@ -480,8 +480,10 @@ a failed run.
 The MCP client's paused manual reads and continuous reader share that buffer. Starting the
 background reader transfers consumption without losing read-ahead. Dedicated readers can block
 on all supported platforms. Deadline reads use POSIX pipe readiness.
-[LineRpcClient](../tests/beam_test/line_rpc.py) is the lower-level POSIX fixture for sequential
-JSON-RPC framing. A single deadline covers sending and reading the matching reply.
+
+The pytest unit harness checks for surviving threads and MCP environment roots after
+each case. On Linux it also checks open file descriptors and adopts orphaned fixture
+descendants so it can detect them after their original parent exits.
 
 The save-replay shell fixture binds its commands to the project with
 [beam_test_project_command](../tests/lib/project-sdk.sh). It resolves `lean` or `lake` through Elan

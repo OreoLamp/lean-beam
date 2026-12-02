@@ -4,9 +4,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Init.System.IO
+import Std.Data.HashSet.Basic
 
 /-!
-The fast runner owns selection and reporting. Case modules own their setup and assertions.
+The fast runner validates case IDs and owns selection and reporting.
+Case modules own their setup and assertions.
 Pure checks are functions so registering a case or reading its name does not evaluate it.
 -/
 
@@ -28,6 +30,24 @@ private structure Case (Check : Type) where
 private def pureCases : Array (Case (Unit → Except String Unit)) := #[]
 
 private def runtimeCases : Array (Case (IO Unit)) := #[]
+
+private def isIdWhitespace (char : Char) : Bool :=
+  -- Unicode White_Space, including line separators that would break receipts.
+  let code := char.toNat
+  (0x09 ≤ code && code ≤ 0x0d) || (0x2000 ≤ code && code ≤ 0x200a) ||
+    #[0x20, 0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000].contains code
+
+private def validateCaseIds (ids : Array String) : Except String Unit := do
+  let mut seen : Std.HashSet String := {}
+  for id in ids do
+    if id.isEmpty then
+      throw "case ID is empty"
+    if id.any isIdWhitespace then
+      throw s!"case ID contains whitespace: {id.quote}"
+    let (found, next) := seen.containsThenInsert id
+    if found then
+      throw s!"duplicate case ID: {id.quote}"
+    seen := next
 
 private inductive Selection where
   | all
@@ -65,7 +85,8 @@ private def reject (message : String) : IO UInt32 := do
   return 2
 
 private def runCases (stdout : IO.FS.Stream) (suite : Suite) (cases : Array (Case α))
-    (execute : α → IO Unit) : IO Unit := do
+    (execute : α → IO Unit) : IO (Array String) := do
+  let mut failed := #[]
   for testCase in cases do
     let label := s!"{suite.name} {testCase.id}"
     stdout.putStrLn s!"start {label}"
@@ -74,13 +95,19 @@ private def runCases (stdout : IO.FS.Stream) (suite : Suite) (cases : Array (Cas
     try
       execute testCase.check
     catch error =>
-      throw <| IO.userError s!"{label}: {error}"
+      IO.eprintln s!"FAIL {label}: {error}"
+      failed := failed.push testCase.id
+      continue
     stdout.putStrLn s!"pass {label}"
+  return failed
 
 def main (args : List String) : IO UInt32 := do
   match parseCommand args with
   | .error message => reject message
   | .ok command =>
+    if let .error message := validateCaseIds (pureCases.map (·.id) ++ runtimeCases.map (·.id)) then
+      IO.eprintln message
+      return 2
     let selection : Selection := match command with
       | .list => .all
       | .run selection => selection
@@ -97,13 +124,19 @@ def main (args : List String) : IO UInt32 := do
         stdout.putStrLn s!"runtime {testCase.id}"
       return 0
     | .run _ =>
-      try
-        runCases stdout .pure selectedPure (fun check => IO.ofExcept (check ()))
-        runCases stdout .runtime selectedRuntime (fun check => check)
+      -- Lean enables panic abort when the variable is present, including an empty value.
+      if (← IO.getEnv "LEAN_ABORT_ON_PANIC").isNone then
+        IO.eprintln "Set LEAN_ABORT_ON_PANIC=1 before launching beam-fast-test."
+        return 2
+      let failedPure ← runCases stdout .pure selectedPure (fun check => IO.ofExcept (check ()))
+      let failedRuntime ← runCases stdout .runtime selectedRuntime (fun check => check)
+      let failed := failedPure ++ failedRuntime
+      if failed.isEmpty then
         return 0
-      catch error =>
-        IO.eprintln s!"FAIL {error}"
-        return 1
+      IO.eprintln s!"Failed cases ({failed.size})"
+      for id in failed do
+        IO.eprintln s!"  {id}"
+      return 1
 
 end BeamTest.FastTest
 

@@ -6,6 +6,7 @@
 Callers choose the command, working directory, and environment. Successful
 scenarios call finish to check the exchange. The context manager disposes of
 the child, pipes, and owned environment even if the scenario fails.
+The method encoder preserves supplied JSON values, including null.
 """
 
 import collections
@@ -18,11 +19,13 @@ import threading
 import time
 
 from .cleanup import run_cleanup
-from .mcp_protocol import canonical_request_id, decode_mcp_frame, decode_tracked_message
+from .mcp_protocol import OMITTED, canonical_request_id, decode_mcp_frame, decode_tracked_message
 from .pipe_lines import PipeLineReader
 
 
 def compact_json(value, limit=700):
+    if value is OMITTED:
+        return "<omitted>"
     try:
         text = json.dumps(value, separators=(",", ":"), sort_keys=True)
     except TypeError:
@@ -72,6 +75,15 @@ def notification_summary(notification):
 
 def encode_message(message):
     return (json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+def _method_message(method, params, *, request_id=OMITTED):
+    message = {"jsonrpc": "2.0", "method": method}
+    if request_id is not OMITTED:
+        message["id"] = request_id
+    if params is not OMITTED:
+        message["params"] = params
+    return message
 
 
 class _RequestState(Enum):
@@ -637,7 +649,7 @@ class McpClient:
         self._record_event_locked(f"response id {request_id}: {pending.label} elapsed={elapsed:.3f}s")
         return pending.response
 
-    def send_request(self, method, params=None, *, request_id=None):
+    def send_request(self, method, params=OMITTED, *, request_id=None):
         return self._send_request(method, params, request_id)
 
     def _send_request(self, method, params, request_id, *, reuse=False):
@@ -655,19 +667,16 @@ class McpClient:
             elif previous is not None:
                 raise RuntimeError(f"MCP request id must be fresh, got {request_id!r}")
             self._requests[request_id] = _RequestState.NEVER_SENT
-        message = {"jsonrpc": "2.0", "id": request_id, "method": method}
-        if params is not None:
-            message["params"] = params
-        data = encode_message(message)
+        data = encode_message(_method_message(method, params, request_id=request_id))
         pending = _PendingRequest(request_label(method, params), params, time.monotonic())
         self._send_bytes(data, request_id=request_id, pending=pending)
         return request_id
 
-    def request(self, method, params=None, *, request_id=None):
+    def request(self, method, params=OMITTED, *, request_id=None):
         request_id = self.send_request(method, params, request_id=request_id)
         return self.read_response(request_id)
 
-    def request_reusing_id(self, method, params=None, *, request_id):
+    def request_reusing_id(self, method, params=OMITTED, *, request_id):
         """Exercise deliberate wire ID reuse. The scenario must distinguish successive replies."""
         self._send_request(method, params, request_id, reuse=True)
         return self.read_response(request_id)
@@ -697,9 +706,6 @@ class McpClient:
             self._check_reader_errors()
             return self._pending_request(canonical_request_id(request_id)).response is not None
 
-    def notify(self, method, params=None):
-        message = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            message["params"] = params
+    def notify(self, method, params=OMITTED):
         self._record_event(f"client notification: {method}")
-        self.send_message(message)
+        self.send_message(_method_message(method, params))

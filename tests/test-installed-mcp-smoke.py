@@ -126,11 +126,13 @@ for line in sys.stdin:
         notice = {"jsonrpc": "2.0", "method": "notifications/message",
                   "params": {"level": "notice", "logger": "beam.status",
                              "data": {"message": "lean_sync is still working."}}}
-        lines = ["v1", "save_ready: true"]
+        lines = ["version: true" if mode == "boolean-version" else "v1", "save_ready: true"]
         if mode == "null-progress":
             lines.append("progress: null")
         elif mode == "invalid-progress":
             lines.append("progress: incomplete (updates=zero)")
+        elif mode == "trailing-progress-junk":
+            lines.append("progress: incomplete (updates=0) junk")
         elif mode == "in-progress":
             lines.append("progress: incomplete (updates=0)")
         response = {"jsonrpc": "2.0", "id": 3 if mode.startswith("wrong-id") else 2,
@@ -328,8 +330,10 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
 
     def test_malformed_responses(self):
         for mode, message in [("string-is-error", "lean_sync expected isError=False"),
+                              ("boolean-version", "lean_sync missing version payload"),
                               ("null-progress", "invalid document_progress header"),
                               ("invalid-progress", "invalid document_progress header"),
+                              ("trailing-progress-junk", "invalid document_progress header"),
                               ("invalid-jsonrpc", "expected a JSON-RPC 2.0 object"),
                               ("invalid-result-type", "missing resultType")]:
             with self.subTest(mode=mode):

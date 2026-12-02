@@ -784,6 +784,12 @@ validate and account for replies through the same path as background reads. Use 
 for malformed traffic and `request_reusing_id()` for deliberate reuse of a consumed ID. A reuse
 scenario checks the payload of each distinct operation.
 
+Pass JSON params and tool arguments as the scenario intends to send them. An omitted member and
+an explicit null reach the server differently. Use the builders in
+[mcp_scenarios.py](../tests/beam_test/mcp_scenarios.py) to add workspace or modern metadata when
+the case calls for it. Read rendered headers and bounded sections through
+[mcp_text.py](../tests/beam_test/mcp_text.py).
+
 `BEAM_MCP_SMOKE_TIMEOUT` sets each smoke request's response timeout (60 seconds by default), and
 `BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` sets the completion deadline (30 seconds by default). The suites run the
 smoke client under `tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS`

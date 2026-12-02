@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""Launch MCP test scenarios and provide their request builders and assertions."""
+"""Launch test scenarios and provide opt-in request builders and assertions."""
 
 from contextlib import ExitStack
 import os
@@ -14,8 +14,8 @@ import time
 from .cleanup import cleanup_on_exit
 from .json_wire import same_json_scalar
 from .mcp_client import McpClient
-from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION
-from .mcp_text import extract_tool_text, parse_headers
+from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION, OMITTED
+from .mcp_text import extract_tool_text, parse_tool_text
 from .test_env import prepare_execution_environment
 
 
@@ -72,23 +72,24 @@ def runtime_context_lines():
     return lines
 
 
-def with_modern_metadata(params=None, *, log_level=None):
-    params = dict(params or {})
-    meta = dict(params.get("_meta") or {})
-    meta.update(
-        {
-            "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": {
-                "name": "lean-beam-mcp-test",
-                "version": "0",
-            },
-        }
-    )
+def with_modern_metadata(params=OMITTED, *, log_level=None):
+    params = {} if params is OMITTED else params
+    if not isinstance(params, dict):
+        raise TypeError("modern metadata builder requires an object for params")
+    meta = params.get("_meta", {})
+    if not isinstance(meta, dict):
+        raise TypeError("modern metadata builder requires an object for _meta")
+    generated = {
+        "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "lean-beam-mcp-test", "version": "0"},
+    }
+    log_key = "io.modelcontextprotocol/logLevel"
+    if conflicts := meta.keys() & (generated.keys() | {log_key}):
+        raise ValueError(f"modern metadata builder owns these keys: {sorted(conflicts)}")
     if log_level is not None:
-        meta["io.modelcontextprotocol/logLevel"] = log_level
-    params["_meta"] = meta
-    return params
+        generated[log_key] = log_level
+    return {**params, "_meta": {**meta, **generated}}
 
 
 def _launch(
@@ -132,8 +133,8 @@ def launch_mcp_client(command, *, cwd, timeout, **options) -> McpClient:
     return _launch(McpClient, command, cwd=cwd, timeout=timeout, **options)
 
 
-class LegacyStdioClient(McpClient):
-    """Keep implicit workspace injection for the stdio runner's legacy fixtures."""
+class StdioScenarioClient(McpClient):
+    """Keep the stdio runner's workspace context and observations together."""
 
     def __init__(self, command, *, cwd, timeout, workspace_root, **options):
         self.workspace_root = workspace_root
@@ -162,23 +163,6 @@ class LegacyStdioClient(McpClient):
                 fail(label + "\n" + self._diagnostic_context())
             time.sleep(0.02)
 
-    def send_request(self, method, params=None, *, request_id=None):
-        if self.workspace_root is not None and method == "tools/call" and isinstance(params, dict):
-            tool_name = params.get("name")
-            if isinstance(tool_name, str) and tool_name.startswith("lean_"):
-                params = dict(params)
-                arguments = dict(params.get("arguments") or {})
-                arguments.setdefault(
-                    "workspace",
-                    workspace_descriptor(self.workspace_root),
-                )
-                params["arguments"] = arguments
-        return super().send_request(method, params, request_id=request_id)
-
-    def request_without_workspace(self, method, params):
-        request_id = super().send_request(method, params)
-        return self.read_response(request_id)
-
     def progress_notifications(self, token):
         with self.state_changed:
             notifications = list(self.notifications)
@@ -190,7 +174,7 @@ class LegacyStdioClient(McpClient):
         return rows
 
 
-def modern_request(client, method, params=None, *, request_id=None, log_level=None):
+def modern_request(client, method, params=OMITTED, *, request_id=None, log_level=None):
     return client.request(
         method,
         with_modern_metadata(params, log_level=log_level),
@@ -219,9 +203,9 @@ def initialize(client):
     client.notify("notifications/initialized")
 
 
-def call_tool(client, name, arguments=None):
+def call_tool(client, name, arguments=OMITTED):
     params = {"name": name}
-    if arguments is not None:
+    if arguments is not OMITTED:
         params["arguments"] = arguments
     response = client.request("tools/call", params)
     result = expect_result(response)
@@ -342,13 +326,17 @@ def wait_for_status_log(client, request_id, timeout, label):
 
 
 def tool_payload(result, label="tool result", *, expected_error=False):
-    text = extract_tool_text(result, label, expected_error=expected_error)
-    payload = parse_headers(text)
-    if "error" in payload and "code" not in payload:
-        payload["code"] = payload["error"]
-    payload["_raw"] = text
-    return payload
+    return parse_tool_text(extract_tool_text(result, label, expected_error=expected_error))
 
 
 def workspace_descriptor(root):
     return {"root": str(Path(root).resolve())}
+
+
+def workspace_arguments(root, arguments=OMITTED):
+    arguments = {} if arguments is OMITTED else arguments
+    if not isinstance(arguments, dict):
+        raise TypeError("workspace builder requires an object for arguments")
+    if "workspace" in arguments:
+        raise ValueError("workspace builder requires arguments without workspace")
+    return {**arguments, "workspace": workspace_descriptor(root)}

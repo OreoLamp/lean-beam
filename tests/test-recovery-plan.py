@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 import time
 
-from beam_test import mcp_text
 from beam_test.host_skips import require_loopback
+from beam_test.mcp_text import extract_tool_text, parse_tool_text
 from beam_test.mcp_scenarios import launch_mcp_client, modern_request, workspace_descriptor
 from beam_test.preflight import require_installation
 from beam_test.test_env import legacy_python_environment
@@ -112,26 +112,30 @@ def mcp_call(client, case, operation, path):
         "arguments": args,
     })["result"]
     is_error = raw.get("isError") is True
-    text = mcp_text.extract_tool_text(raw, f"mcp {operation}", expected_error=is_error)
-    headers = mcp_text.parse_headers(text)
+    rendered = parse_tool_text(extract_tool_text(raw, f"mcp {operation}", expected_error=is_error))
     if is_error:
-        data = dict(headers)
+        data = dict(rendered.fields)
         data.pop("error", None)
         data.pop("message", None)
         for list_key in ("save_deps", "changed_imports", "unresolved_imports", "recovery_plan"):
-            marker = f"[{list_key}]\n"
-            if marker in text:
-                block = text.split(marker, 1)[1].split("\n\n", 1)[0]
-                data[list_key] = [line for line in block.splitlines() if line]
-        if "[sync]\n" in text:
-            sync_block = text.split("[sync]\n", 1)[1].split("\n\n", 1)[0]
-            sync_headers = mcp_text.parse_headers(sync_block)
-            data["sync"] = {"readiness": {"save_ready": sync_headers.get("save_ready")}}
-        err = {"code": headers.get("error"), "message": headers.get("message", ""), "data": data}
+            section = rendered.section(list_key)
+            if section is not None:
+                data[list_key] = [line for line in section.split("\n") if line]
+        sync_section = rendered.section("sync")
+        if sync_section is not None:
+            sync_output = parse_tool_text(sync_section)
+            data["sync"] = {"readiness": {"save_ready": sync_output.flag("save_ready")}}
+        err = {
+            "code": rendered.field("error"),
+            "message": rendered.field("message") or "",
+            "data": data,
+        }
         return {"ok": False, "error": err}
-    result = dict(headers)
-    if "save_ready" in headers:
-        result["readiness"] = {"save_ready": headers["save_ready"]}
+    result = dict(rendered.fields)
+    if "save_ready" in rendered.fields:
+        result["readiness"] = {"save_ready": rendered.flag("save_ready")}
+    if rendered.version is not None:
+        result["version"] = rendered.version
     return {"ok": True, "result": result}
 
 
@@ -194,7 +198,7 @@ def session(case, installation, surface):
                 "name": "lean_drop_workspace",
                 "arguments": {"workspace": {"root": str(case.root)}},
             })["result"]
-            dropped_text = mcp_text.extract_tool_text(dropped, "lean_drop_workspace")
+            dropped_text = extract_tool_text(dropped, "lean_drop_workspace")
             assert dropped_text == "dropped: true", dropped
             client.finish(timeout=90)
 

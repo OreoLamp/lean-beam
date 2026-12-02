@@ -13,9 +13,9 @@ import tempfile
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from beam_test import mcp_text  # noqa: E402
 from beam_test.cleanup import cleanup_on_exit  # noqa: E402
 from beam_test.mcp_scenarios import expect_error_code, initialize, launch_mcp_client, modern_request  # noqa: E402
+from beam_test.mcp_text import extract_tool_text, parse_tool_text  # noqa: E402
 from beam_test.test_env import legacy_python_environment  # noqa: E402
 
 
@@ -42,13 +42,12 @@ def sync(client, modern, project):
 
 
 def payload(response):
-    out = mcp_text.parse_headers(mcp_text.extract_tool_text(response["result"]))
-    return out
+    return parse_tool_text(extract_tool_text(response["result"]))
 
 
 def version(response):
-    value = payload(response)["version"]
-    assert isinstance(value, int), response
+    value = payload(response).version
+    assert value is not None, response
     return value
 
 
@@ -103,7 +102,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         assert "Beam installation generation changed" in message, identity
                         assert "restart" in message, identity
                         dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
-                        assert payload(dropped)["dropped"] is True, dropped
+                        assert payload(dropped).flag("dropped") is True, dropped
                         recreated = sync(client, modern, project)
                         message = expect_error_code(recreated, -32600)["message"]
                         assert "generation changed" in message, recreated
@@ -121,7 +120,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     tools = request("tools/list")
                     assert "result" in tools
                     dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
-                    assert payload(dropped)["dropped"] is True, dropped
+                    assert payload(dropped).flag("dropped") is True, dropped
                     client.finish(timeout=30)
             if matching_selectors:
                 project = project_at(base / (era + "-aliases"))
@@ -136,7 +135,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         "path": "Main.lean", "version": retained, "line": 2, "character": 0,
                         "text": "#check answer", "workspace": {"root": str(project)},
                     })
-                    assert payload(probed).get("success") is True, probed
+                    assert payload(probed).flag("success") is True, probed
                     selector_file.write_text(matching_selectors[1] + "\n")
                     after_alias_change = version(sync(client, modern, project))
                     assert after_alias_change == retained
@@ -144,7 +143,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         "path": "Main.lean", "version": retained, "line": 2, "character": 0,
                         "text": "#check answer", "workspace": {"root": str(project)},
                     })
-                    assert payload(continued).get("success") is True, continued
+                    assert payload(continued).flag("success") is True, continued
                     client.finish(timeout=30)
     print("bundled MCP legacy/modern admission, isolation, aliases, generation, and cleanup passed")
 

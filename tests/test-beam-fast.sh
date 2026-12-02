@@ -406,19 +406,17 @@ init = request({
 })
 client.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
 def payload(resp):
-    from beam_test.mcp_text import extract_tool_text, parse_headers
+    from beam_test.mcp_text import extract_tool_text, parse_tool_text
     result = resp.get("result", {})
     text = extract_tool_text(result, "MCP smoke")
-    out = parse_headers(text)
-    out["_raw"] = text
-    return out
+    return parse_tool_text(text)
 
 tools = request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 server_version = request({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "beam_version", "arguments": {}}})
 synced = request({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lean_sync", "arguments": {"path": "TodoSmoke.lean", "workspace": workspace}}})
 synced_content = payload(synced)
-version = synced_content.get("version")
-if not isinstance(version, int):
+version = synced_content.version
+if version is None:
     print(f"expected lean_sync MCP smoke to return a document version: {synced}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
@@ -481,39 +479,41 @@ if tool_names != expected_tools:
     sys.exit(1)
 
 server_version_content = payload(server_version)
-if not server_version_content.get("wrapper", "").endswith("/bin/lean-beam-mcp"):
+wrapper_path = server_version_content.field("wrapper")
+if wrapper_path is None or not wrapper_path.endswith("/bin/lean-beam-mcp"):
     print(f"expected wrapper-launched MCP beam_version to report wrapper path: {server_version}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 expected_commit = subprocess.run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
-if expected_commit and server_version_content.get("source_commit") != expected_commit:
+if expected_commit and server_version_content.field("source_commit") != expected_commit:
     print(f"expected wrapper-launched MCP beam_version to report source_commit={expected_commit}: {server_version}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
-if "source_branch" in server_version_content or "source_dirty" in server_version_content:
+if "source_branch" in server_version_content.fields or "source_dirty" in server_version_content.fields:
     print(f"installed identity must come from its manifest, not a surrounding checkout: {server_version}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
-if server_version_content.get("runtime_active") is not False:
+if server_version_content.flag("runtime_active") is not False:
     print(f"expected pre-sync MCP beam_version to report runtime_active=false: {server_version}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
 todo_content = payload(todo)
-todo_raw = todo_content.get("_raw", "")
-if todo_content.get("items") != 1 or "[sorries]\n" not in todo_raw:
+sorries = todo_content.section("sorries")
+if todo_content.natural("items") != 1 or sorries is None:
     print(f"expected lean_todo MCP smoke to return one sorry item: {todo}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
 # A run_at position equal to the range start is implicit; "(run_at none)" would mean none selects it.
-if "\n14:2-14:7:\n" not in todo_raw or "(run_at" in todo_raw:
+if "14:2-14:7:" not in sorries.split("\n") or "(run_at" in sorries:
     print(f"unexpected MCP todo run_at position: {todo}", file=sys.stderr)
     proc.kill()
     sys.exit(1)
 
 search_content = payload(search)
-if "[hits]\n" not in search_content.get("_raw", "") or "Nat.add_comm" not in search_content.get("_raw", ""):
+hits = search_content.section("hits")
+if hits is None or "Nat.add_comm" not in hits:
     print(f"expected lean_search MCP smoke to find Nat.add_comm: {search}", file=sys.stderr)
     proc.kill()
     sys.exit(1)

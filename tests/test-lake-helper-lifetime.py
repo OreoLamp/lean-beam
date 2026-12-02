@@ -421,10 +421,9 @@ def through_mcp(base, compiler, server):
                 pids = entered(root)
 
                 def raw_output_visible():
-                    assert client.proc.poll() is None, client._diagnostic_context()
-                    assert not client.response_ready(request), client._diagnostic_context()
-                    with client.state_changed:
-                        notifications = list(client.notifications)
+                    assert client.proc.poll() is None, client.diagnostic_context()
+                    assert not client.response_ready(request), client.diagnostic_context()
+                    notifications = client.notifications
                     streams = {"stdout": "", "stderr": ""}
                     for notification in notifications:
                         params = notification.get("params", {})
@@ -442,8 +441,8 @@ def through_mcp(base, compiler, server):
                     # Save preparation reloads Lake too. Keep one real deadline regression,
                     # then prove that cancellation still tears down this long-running helper.
                     def still_preparing():
-                        assert client.proc.poll() is None, client._diagnostic_context()
-                        assert not client.response_ready(request), client._diagnostic_context()
+                        assert client.proc.poll() is None, client.diagnostic_context()
+                        assert not client.response_ready(request), client.diagnostic_context()
 
                     hold_helper(pids, "cold save preparation", still_preparing)
                 if cancel:

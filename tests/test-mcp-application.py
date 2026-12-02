@@ -4,7 +4,6 @@
 
 """MCP discovery must not resolve an unused runtime at application startup."""
 
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +13,7 @@ from installation_fixture import EXE, stage
 
 from beam_test.fixture_files import link_for_test
 from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
+from beam_test.mcp_scenarios import expect_result, launch_mcp_client, with_modern_metadata
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -21,24 +21,18 @@ if __name__ == "__main__":
 
 
 def check_discovery(executable, directory):
-    request = {
-        "jsonrpc": "2.0", "id": 1, "method": "server/discover",
-        "params": {"_meta": {
-            "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": {"name": "beam-application-test", "version": "0"},
-        }},
-    }
     missing = directory / "missing"
-    env = prepare_execution_environment(directory, overrides={"BEAM_HOME": missing})
-    result = subprocess.run(
-        [executable], input=json.dumps(request) + "\n", capture_output=True, text=True,
-        encoding="utf-8", env=env, cwd=directory, timeout=15,
-    )
-    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-    responses = [json.loads(line) for line in result.stdout.splitlines()]
-    response, = [message for message in responses if message.get("id") == 1]
-    assert MCP_MODERN_PROTOCOL_VERSION in response["result"]["supportedVersions"], response
+    overrides = {"BEAM_HOME": missing}
+    with launch_mcp_client([executable], cwd=directory, timeout=15, extra_env=overrides,
+                           label="discovery without runtime admission") as client:
+        request = client.send_request("server/discover", with_modern_metadata())
+        client.close_input()
+        result = expect_result(client.read_response(request))
+        assert MCP_MODERN_PROTOCOL_VERSION in result["supportedVersions"], result
+        client.finish()
+        assert not client.notifications, f"discovery emitted extra messages: {client.notifications}"
+
+    env = prepare_execution_environment(directory, overrides=overrides)
     for flag in ["--lean-cmd", "--lean-plugin", "--beam-cli"]:
         result = subprocess.run([executable, flag, str(missing / "component")],
                                 capture_output=True, text=True, encoding="utf-8",

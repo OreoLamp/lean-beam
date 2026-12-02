@@ -358,107 +358,21 @@ rm -f "$cli_non_workspace_err"
 
 python3 - <<'PY'
 import os
+from pathlib import Path
 import subprocess
 import sys
 
 sys.path.insert(0, "tests")
-from beam_test.line_rpc import LineRpcClient, LineRpcError
-
-REQUEST_TIMEOUT_SECONDS = int(os.environ.get("BEAM_MCP_SMOKE_REQUEST_TIMEOUT", "60"))
-SHUTDOWN_TIMEOUT_SECONDS = int(os.environ.get("BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT", "30"))
-workspace = {"root": os.environ["BEAM_TEST_PROJECT"]}
-
-proc = subprocess.Popen(
-    [os.path.join(os.environ["BEAM_TEST_INSTALLATION"], "bin", "lean-beam-mcp")],
-    stdin=subprocess.PIPE,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    text=True,
-    encoding="utf-8",
-    bufsize=1,
+from beam_test.mcp_scenarios import (
+    call_tool, expect_error_code, expect_result, initialize, launch_mcp_client, require,
+    workspace_arguments,
 )
-client = LineRpcClient(proc.stdin, proc.stdout, REQUEST_TIMEOUT_SECONDS)
 
-def fail(message):
-    proc.kill()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
-    stderr = proc.stderr.read()
-    raise SystemExit(f"{message}; stderr:\n{stderr}")
-
-def request(payload):
-    try:
-        return client.request(payload)
-    except LineRpcError as error:
-        fail(str(error))
-
-init = request({
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "initialize",
-    "params": {
-        "protocolVersion": "2025-11-25",
-        "capabilities": {},
-        "clientInfo": {"name": "lean-beam-fast-test", "version": "0"},
-    },
-})
-client.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
-def payload(resp):
-    from beam_test.mcp_text import extract_tool_text, parse_tool_text
-    result = resp.get("result", {})
-    text = extract_tool_text(result, "MCP smoke")
-    return parse_tool_text(text)
-
-tools = request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-server_version = request({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "beam_version", "arguments": {}}})
-synced = request({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lean_sync", "arguments": {"path": "TodoSmoke.lean", "workspace": workspace}}})
-synced_content = payload(synced)
-version = synced_content.version
-if version is None:
-    print(f"expected lean_sync MCP smoke to return a document version: {synced}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-todo = request({
-    "jsonrpc": "2.0",
-    "id": 4,
-    "method": "tools/call",
-    "params": {
-        "name": "lean_todo",
-        "arguments": {
-            "path": "TodoSmoke.lean",
-            "version": version,
-            "start_line": 14,
-            "start_character": 0,
-            "end_line": 15,
-            "end_character": 0,
-            "kinds": ["sorry"],
-            "workspace": workspace,
-        },
-    },
-})
-search = request({
-    "jsonrpc": "2.0",
-    "id": 8,
-    "method": "tools/call",
-    "params": {
-        "name": "lean_search",
-        "arguments": {
-            "path": "TodoSmoke.lean",
-            "query": "Nat.add_comm",
-            "limit": 5,
-            "workspace": workspace,
-        },
-    },
-})
-raw_tool = request({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "$/lean/runAt", "arguments": {}}})
-if init.get("result", {}).get("protocolVersion") != "2025-11-25":
-    print("MCP initialize did not negotiate the expected protocol version", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-tool_names = {tool.get("name") for tool in tools.get("result", {}).get("tools", [])}
+project = Path(os.environ["BEAM_TEST_PROJECT"])
+server = Path(os.environ["BEAM_TEST_INSTALLATION"]) / "bin/lean-beam-mcp"
+request_timeout = int(os.environ.get("BEAM_MCP_SMOKE_REQUEST_TIMEOUT", "60"))
+shutdown_timeout = int(os.environ.get("BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT", "30"))
+source_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 expected_tools = {
     "beam_version",
     "lean_drop_workspace",
@@ -473,72 +387,41 @@ expected_tools = {
     "lean_save",
     "lean_close",
 }
-if tool_names != expected_tools:
-    print(f"unexpected MCP tool list: {sorted(tool_names)}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
 
-server_version_content = payload(server_version)
-wrapper_path = server_version_content.field("wrapper")
-if wrapper_path is None or not wrapper_path.endswith("/bin/lean-beam-mcp"):
-    print(f"expected wrapper-launched MCP beam_version to report wrapper path: {server_version}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-expected_commit = subprocess.run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
-if expected_commit and server_version_content.field("source_commit") != expected_commit:
-    print(f"expected wrapper-launched MCP beam_version to report source_commit={expected_commit}: {server_version}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-if "source_branch" in server_version_content.fields or "source_dirty" in server_version_content.fields:
-    print(f"installed identity must come from its manifest, not a surrounding checkout: {server_version}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-if server_version_content.flag("runtime_active") is not False:
-    print(f"expected pre-sync MCP beam_version to report runtime_active=false: {server_version}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
+with launch_mcp_client([server], cwd=Path.cwd(), timeout=request_timeout,
+                       shutdown_timeout=shutdown_timeout, label="fast MCP workflow") as client:
+    initialize(client)
+    tools = expect_result(client.request("tools/list"))["tools"]
+    tool_names = {tool["name"] for tool in tools}
+    require(tool_names == expected_tools, f"unexpected MCP tool list: {sorted(tool_names)}")
 
-todo_content = payload(todo)
-sorries = todo_content.section("sorries")
-if todo_content.natural("items") != 1 or sorries is None:
-    print(f"expected lean_todo MCP smoke to return one sorry item: {todo}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
+    identity = call_tool(client, "beam_version", {})
+    wrapper_path = identity.field("wrapper")
+    require(wrapper_path is not None and wrapper_path.endswith("/bin/lean-beam-mcp"), identity.text)
+    require(identity.field("source_commit") == source_commit, identity.text)
+    require("source_branch" not in identity.fields and "source_dirty" not in identity.fields, identity.text)
+    require(identity.flag("runtime_active") is False, identity.text)
 
-# A run_at position equal to the range start is implicit; "(run_at none)" would mean none selects it.
-if "14:2-14:7:" not in sorries.split("\n") or "(run_at" in sorries:
-    print(f"unexpected MCP todo run_at position: {todo}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
+    path = "TodoSmoke.lean"
+    synced = call_tool(client, "lean_sync", workspace_arguments(project, {"path": path}))
+    require(synced.version is not None, f"expected lean_sync to return a document version: {synced.text}")
+    todo = call_tool(client, "lean_todo", workspace_arguments(project, {
+        "path": path, "version": synced.version, "start_line": 14, "start_character": 0,
+        "end_line": 15, "end_character": 0, "kinds": ["sorry"],
+    }))
+    sorries = todo.section("sorries")
+    require(todo.natural("items") == 1 and sorries is not None, todo.text)
+    # A run_at position equal to the range start is implicit.
+    require("14:2-14:7:" in sorries.split("\n") and "(run_at" not in sorries, todo.text)
 
-search_content = payload(search)
-hits = search_content.section("hits")
-if hits is None or "Nat.add_comm" not in hits:
-    print(f"expected lean_search MCP smoke to find Nat.add_comm: {search}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
+    search = call_tool(client, "lean_search", workspace_arguments(project, {
+        "path": path, "query": "Nat.add_comm", "limit": 5,
+    }))
+    hits = search.section("hits")
+    require(hits is not None and "Nat.add_comm" in hits, search.text)
 
-if raw_tool.get("error", {}).get("code") != -32602:
-    print(f"expected raw LSP tool call to be rejected as invalid params: {raw_tool}", file=sys.stderr)
-    proc.kill()
-    sys.exit(1)
-
-proc.stdin.close()
-try:
-    code = proc.wait(timeout=SHUTDOWN_TIMEOUT_SECONDS)
-except subprocess.TimeoutExpired:
-    proc.kill()
-    proc.wait()
-    stderr = proc.stderr.read()
-    print(
-        f"expected MCP smoke server to exit within {SHUTDOWN_TIMEOUT_SECONDS}s after EOF; stderr:\n{stderr}",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-stderr = proc.stderr.read()
-if code != 0:
-    print(f"expected MCP smoke server to exit cleanly, got {code}\nstderr:\n{stderr}", file=sys.stderr)
-    sys.exit(1)
+    expect_error_code(client.request("tools/call", {"name": "$/lean/runAt", "arguments": {}}), -32602)
+    client.finish()
 PY
 
 printf '[%s] installed CLI and MCP contracts finished in %ss\n' \

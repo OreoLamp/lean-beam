@@ -55,7 +55,7 @@ def test_read_response_can_wait_for_a_buffered_reply_after_exit(mcp_child, monke
 
         release = threading.Event()
         observe = client._observe_stdout_line
-        wait = client.state_changed.wait
+        wait = client._state_changed.wait
 
         def delayed_observation(line):
             assert release.wait(3)
@@ -67,7 +67,7 @@ def test_read_response_can_wait_for_a_buffered_reply_after_exit(mcp_child, monke
 
         with cleanup_on_exit(release.set):
             monkeypatch.setattr(client, "_observe_stdout_line", delayed_observation)
-            monkeypatch.setattr(client.state_changed, "wait", wait_for_response)
+            monkeypatch.setattr(client._state_changed, "wait", wait_for_response)
             client.start_stdout_reader()
             assert client.read_response(request)["result"] == "reply"
         client.finish()

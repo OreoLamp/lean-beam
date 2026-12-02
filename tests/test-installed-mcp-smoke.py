@@ -234,7 +234,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
             if request_id is not None and client.response_ready(request_id):
                 self.fail(f"fixture setup returned a complete response before phase {name}")
             if time.monotonic() >= deadline:
-                self.fail(f"fixture setup did not reach phase {name}\n{client._diagnostic_context()}")
+                self.fail(f"fixture setup did not reach phase {name}\n{client.diagnostic_context()}")
             time.sleep(0.01)
         self.assertEqual(marker.read_text(), "" if request_id is None else str(request_id))
 

@@ -3,10 +3,11 @@
 
 """Sequential line-delimited JSON-RPC requests to an owned subprocess."""
 
-import json
+import os
+import select
 import time
 
-from .json_wire import decode_frame, same_json_scalar
+from .json_wire import decode_frame, encode_frame, same_json_scalar
 from .pipe_lines import PipeLineReader
 
 
@@ -15,35 +16,46 @@ class LineRpcError(RuntimeError):
 
 
 class LineRpcClient:
-    """Send one request at a time and wait for the reply with the same id.
+    """Correlate sequential JSON lines over exclusive, caller-owned POSIX pipes.
 
-    Notifications and replies to other ids are skipped. They do not extend the request deadline,
-    which covers the whole wait. The caller owns the process and its streams.
+    One deadline covers writing the frame and reading through messages for other IDs.
+    A failed send can leave a partial frame. The caller must dispose of the exchange.
     """
 
     def __init__(self, stdin, stdout, timeout_seconds):
         self.stdin = stdin
+        os.set_blocking(stdin.fileno(), False)
         self.lines = PipeLineReader(stdout)
         self.timeout_seconds = timeout_seconds
 
-    def notify(self, payload):
-        self.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
-        self.stdin.flush()
+    def _send(self, payload, deadline):
+        remaining = memoryview(encode_frame(payload))
+        while remaining:
+            seconds = deadline - time.monotonic()
+            if seconds <= 0 or not select.select([], [self.stdin], [], seconds)[1]:
+                raise LineRpcError("timed out writing JSON-RPC request; delivery is unconfirmed")
+            try:
+                count = os.write(self.stdin.fileno(), remaining)
+            except BlockingIOError:
+                continue
+            except OSError as error:
+                raise LineRpcError(f"writing JSON-RPC request failed; delivery is unconfirmed: {error}") from error
+            remaining = remaining[count:]
 
     def request(self, payload):
         expected_id = payload.get("id")
-        self.notify(payload)
         deadline = time.monotonic() + self.timeout_seconds
+        self._send(payload, deadline)
         while True:
             try:
                 line = self.lines.read_line(deadline=deadline)
             except TimeoutError:
                 raise LineRpcError(
-                    f"timed out after {self.timeout_seconds}s waiting for MCP response "
+                    f"timed out after {self.timeout_seconds}s waiting for JSON-RPC response "
                     f"id={expected_id} method={payload.get('method')}"
                 ) from None
             if not line:
-                raise LineRpcError(f"missing MCP response for {payload}")
+                raise LineRpcError(f"missing JSON-RPC response for {payload}")
             try:
                 message = decode_frame(line)
             except ValueError as error:

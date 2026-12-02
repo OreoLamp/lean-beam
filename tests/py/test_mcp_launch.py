@@ -58,6 +58,20 @@ def test_trace_off_rejects_explicit_trace_overrides(tmp_path, monkeypatch, varia
         )
 
 
+@pytest.mark.parametrize(("server_trace", "watchdog"), [(False, "<unset>"), (True, "1234")])
+def test_report_uses_effective_trace_settings(tmp_path, monkeypatch, server_trace, watchdog):
+    monkeypatch.setenv("BEAM_MCP_STDIO_SERVER_TRACE", "1")
+    monkeypatch.setenv("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "9999")
+    with launch_mcp_client(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        cwd=tmp_path, timeout=5, server_trace=server_trace, diagnostics_watchdog_ms="1234",
+    ) as client:
+        report = client.diagnostic_context().splitlines()
+        assert f"server_trace: {server_trace}" in report
+        assert f"diagnostics watchdog (ms): {watchdog}" in report
+        client.finish()
+
+
 @pytest.mark.parametrize(("executable", "options", "error"), [
     (sys.executable, {"shutdown_timout": 1}, TypeError),
     ("./missing-test-executable", {}, FileNotFoundError),

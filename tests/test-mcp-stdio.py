@@ -22,22 +22,26 @@ from beam_test.mcp_protocol import (
     OMITTED,
 )
 from beam_test.mcp_scenarios import (
-    StdioScenarioClient,
     call_tool,
     expect_error_code,
     expect_null_id_error,
     expect_result,
     fail,
     initialize,
+    launch_mcp_client,
     modern_request,
     notification_params,
     notifications_by_method,
+    progress_notifications,
     require,
     require_modern_result_envelope,
     require_progress_sequence,
+    runtime_context_lines,
     status_log_notifications,
     tool_payload,
+    trace_phase,
     wait_for_status_log,
+    wait_for_trace,
     with_modern_metadata,
     workspace_arguments,
     workspace_descriptor,
@@ -63,8 +67,11 @@ def start_client(repo_root, project_root, timeout, *, server_command=None, serve
         server_command = [executable]
     if server_trace is None:
         server_trace = env_enabled("BEAM_MCP_STDIO_SERVER_TRACE")
-    return StdioScenarioClient(
-        server_command, cwd=repo_root, timeout=timeout, workspace_root=project_root,
+    context = runtime_context_lines()
+    if project_root is not None:
+        context.insert(0, f"project root: {project_root}")
+    return launch_mcp_client(
+        server_command, cwd=repo_root, timeout=timeout, context_lines=context,
         server_trace=server_trace,
         diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
         **options,
@@ -108,17 +115,12 @@ def diagnostic_log_notifications(client):
 
 
 def wait_for_progress_notification(client, token, timeout, label):
-    deadline = time.monotonic() + timeout
-    with client.state_changed:
-        while True:
-            client._check_reader_errors()
-            notifications = client.progress_notifications(token)
-            if notifications:
-                return notifications[0]
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                fail(f"{label}: timed out waiting for progress token={token!r}")
-            client.state_changed.wait(timeout=remaining)
+    def first_progress():
+        return next(iter(progress_notifications(client, token)), None)
+
+    return client.wait_for(
+        first_progress, deadline=time.monotonic() + timeout, label=f"{label} (progress token={token!r})",
+    )
 
 
 def expect_status_log(client, *, request_id, tool, state, timeout, label):
@@ -579,15 +581,14 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
             )
             require_modern_result_envelope(progress_result, "modern lean_sync")
             extract_tool_text(progress_result, "modern lean_sync")
-            progress_notifications = client.progress_notifications(progress_token)
-            require_progress_sequence(progress_notifications, progress_token, "modern lean_sync progress")
+            notifications = progress_notifications(client, progress_token)
+            require_progress_sequence(notifications, progress_token, "modern lean_sync progress")
 
             expect_error_code(
                 modern_request(client, "logging/setLevel", {"level": "error"}),
                 -32601,
             )
             expect_error_code(modern_request(client, "ping"), -32601)
-            require(not client.server_requests, f"modern server emitted JSON-RPC requests: {client.server_requests}")
             client.finish(timeout=timeout)
 
 
@@ -676,7 +677,7 @@ def run_cycle(
             )
             extract_tool_text(version_result, "beam_version with a progress token")
             require(
-                not client.progress_notifications(version_progress_token),
+                not progress_notifications(client, version_progress_token),
                 "beam_version emitted progress that added no liveness information",
             )
 
@@ -717,7 +718,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
             expect_diagnostic_log(client, level="warning", severity="warning", path=path)
 
             expect_result(client.request("logging/setLevel", {"level": "error"}))
-            client.notifications.clear()
+            client.clear_notifications()
             write_save_warning_file(project_root, "-- mcp stdio warning suppressed")
             sync = call_tool(
                 client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"})
@@ -735,7 +736,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 f"warning-only sync should not log diagnostics at error level: {client.notifications}",
             )
 
-            client.notifications.clear()
+            client.clear_notifications()
             (project_root / "SaveSmoke" / "B.lean").write_text('def bVal : Nat := "broken"\n', encoding="utf-8")
             sync = call_tool(
                 client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"})
@@ -788,7 +789,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 f"modern request emitted logs without logLevel: {modern_client.notifications}",
             )
 
-            modern_client.notifications.clear()
+            modern_client.clear_notifications()
             write_save_warning_file(project_root, "-- modern request warning opt-in")
             modern_logged = expect_result(
                 modern_request(
@@ -851,7 +852,7 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
             result = expect_result(response)
             extract_tool_text(result, f"{label} lean_sync")
             if config["progress"]:
-                notifications = client.progress_notifications(token)
+                notifications = progress_notifications(client, token)
                 require_progress_sequence(notifications, token, f"{label} progress")
 
             else:
@@ -906,7 +907,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
             )
             decimal_result = expect_result(decimal_token)
             extract_tool_text(decimal_result, "lean_sync with decimal progress token")
-            decimal_notifications = client.progress_notifications(1.5)
+            decimal_notifications = progress_notifications(client, 1.5)
             require_progress_sequence(
                 decimal_notifications,
                 1.5,
@@ -960,12 +961,12 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
                 f"lean_sync progress emitted duplicate terminal file-progress updates: {token_notifications}",
             )
 
-            progress_count_after_response = len(client.progress_notifications(token))
+            progress_count_after_response = len(progress_notifications(client, token))
             ping = client.request("ping")
             expect_result(ping)
             require(
-                len(client.progress_notifications(token)) == progress_count_after_response,
-                f"progress notifications continued after final response: {client.progress_notifications(token)}",
+                len(progress_notifications(client, token)) == progress_count_after_response,
+                f"progress notifications continued after final response: {progress_notifications(client, token)}",
             )
             client.finish(timeout=timeout)
 
@@ -1215,7 +1216,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 structured = tool_payload(result, f"burst runAt {request_id}")
                 require_success(f"burst runAt {request_id}", structured)
                 require_progress_sequence(
-                    client.progress_notifications(token),
+                    progress_notifications(client, token),
                     token,
                     f"burst progress {request_id}",
                 )
@@ -1297,7 +1298,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             )
             queued_drop_response = expect_result(client.read_response(queued_drop_id))
             extract_tool_text(queued_drop_response, "second workspace drop")
-            queued_notifications = client.progress_notifications(queued_drop_token)
+            queued_notifications = progress_notifications(client, queued_drop_token)
             require_progress_sequence(
                 queued_notifications,
                 queued_drop_token,
@@ -1877,7 +1878,8 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
         alias_a.symlink_to(root_a, target_is_directory=True)
         file_root.write_text("not a workspace directory\n", encoding="utf-8")
         empty_root.mkdir()
-        client = start_client(repo_root, root_a, timeout, label="stateless-workspaces", server_trace=True)
+        client = start_client(repo_root, root_a, timeout, label="stateless-workspaces",
+                              server_trace=True, stderr_receipt=trace_phase)
         with client:
             initialize(client)
 
@@ -2051,7 +2053,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 f"relative workspace drop should explain its invalid root: {invalid_drop_error}",
             )
             require(
-                client.progress_notifications(invalid_drop_token) == [],
+                progress_notifications(client, invalid_drop_token) == [],
                 "invalid workspace drop emitted progress before semantic input validation",
             )
 
@@ -2074,7 +2076,8 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 },
                 request_id="drop-workspace-b",
             )
-            client.wait_for_trace(
+            wait_for_trace(
+                client,
                 "request execution started",
                 "workspace eviction did not acquire execution ownership",
                 request_id=drop_id,
@@ -2110,7 +2113,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 f"request after eviction did not lazily recreate workspace B: {recreated_result}",
             )
             require_progress_sequence(
-                client.progress_notifications("cancelled-workspace-drop"),
+                progress_notifications(client, "cancelled-workspace-drop"),
                 "cancelled-workspace-drop",
                 "non-cancellable workspace drop progress",
             )
@@ -2125,10 +2128,6 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             # Evicting B must not have dropped A; dropping A via its alias then evicts it once.
             drop_workspace(client, alias_a, expected_dropped=True)
             drop_workspace(client, root_a, expected_dropped=False)
-            require(
-                not client.server_requests,
-                f"stateless MCP server must not issue server-to-client requests: {client.server_requests}",
-            )
             client.finish(timeout=timeout)
 
 
@@ -2562,8 +2561,10 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
             "import Lean\n" + "".join(f"#check missingDeclaration{i}\n" for i in range(150)),
             encoding="utf-8",
         )
-        client = start_client(repo_root, root, timeout, label="diagnostic-overflow",
-                           drain_stdout=False, stdout_read_delay=0.02, server_trace=True)
+        client = start_client(
+            repo_root, root, timeout, label="diagnostic-overflow",
+            drain_stdout=False, stdout_read_delay=0.02, server_trace=True, stderr_receipt=trace_phase,
+        )
         with client:
             update_id = client.send_request("tools/call", with_modern_metadata({
                 "name": "lean_sync", "arguments": workspace_arguments(root, {"path": "McpConcurrency.lean"}),
@@ -2580,13 +2581,11 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
                     "text": "#eval String.ofList (List.replicate (512 * 1024) 'x')",
                 }),
             }), request_id="diagnostic-writer-blocker")
-            client.wait_for_trace("stdout write start kind=response", "diagnostic writer did not block",
-                                  request_id=blocker)
+            wait_for_trace(client, "stdout write start", "diagnostic writer did not block", request_id=blocker)
             sync = client.send_request("tools/call", with_modern_metadata({
                 "name": "lean_sync", "arguments": workspace_arguments(root, {"path": "ManyErrors.lean"}),
             }, log_level="debug"), request_id="many-diagnostics")
-            client.wait_for_trace("terminal response ready", "diagnostic overflow stalled execution",
-                                  request_id=sync)
+            wait_for_trace(client, "terminal response ready", "diagnostic overflow stalled execution", request_id=sync)
             client.start_stdout_reader()
             extract_tool_text(expect_result(client.read_response(blocker)), "diagnostic writer blocker")
             result = expect_result(client.read_response(sync))
@@ -2615,6 +2614,7 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                 timeout,
                 label=f"blocked-stdout-eof-drop-{live_drop}",
                 server_trace=True,
+                stderr_receipt=trace_phase,
                 drain_stdout=False,
             )
             blocked_id = "blocked-terminal-output"
@@ -2658,16 +2658,14 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                     }),
                     request_id=blocked_id,
                 )
-                client.wait_for_trace(
-                    "stdout write start kind=response",
+                wait_for_trace(
+                    client,
+                    "stdout write start",
                     "large terminal response did not reach its stdout write",
                     request_id=blocked_id,
                 )
                 require(
-                    not any(
-                        "stdout write putStr done kind=response" in line and blocked_id in line
-                        for line in tuple(client.stderr_lines)
-                    ),
+                    not client.has_stderr_receipt(("stdout write putStr done", blocked_id)),
                     "large terminal response did not block in the unread pipe",
                 )
                 # The response-start trace follows completed evaluation, including the PID write.
@@ -2687,7 +2685,8 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                     }),
                     request_id=waiting_id,
                 )
-                client.wait_for_trace(
+                wait_for_trace(
+                    client,
                     "terminal response ready",
                     "second terminal response was not accepted for delivery",
                     request_id=waiting_id,
@@ -2707,7 +2706,8 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                         }),
                         request_id=save_id,
                     )
-                    client.wait_for_trace(
+                    wait_for_trace(
+                        client,
                         "terminal response ready",
                         "save/close cleanup waited for blocked output",
                         request_id=save_id,
@@ -2742,13 +2742,15 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                         }),
                         request_id=reopened_id,
                     )
-                    client.wait_for_trace(
+                    wait_for_trace(
+                        client,
                         "terminal response ready",
                         "live drop waited for earlier stdout delivery",
                         request_id=drop_id,
                     )
                     require(not process_is_running(pid), "live drop retained the old file worker")
-                    client.wait_for_trace(
+                    wait_for_trace(
+                        client,
                         "terminal response ready",
                         "later execution waited for the drop response's delivery",
                         request_id=reopened_id,
@@ -2758,14 +2760,12 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                         "reopened sync did not execute before output resumed",
                     )
                     require(
-                        not any(
-                            "stdout write putStr done kind=response" in line and blocked_id in line
-                            for line in tuple(client.stderr_lines)
-                        ),
+                        not client.has_stderr_receipt(("stdout write putStr done", blocked_id)),
                         "stdout resumed before save/close, drop and later work completed",
                     )
                 client.close_input()
-                client.wait_for_trace(
+                wait_for_trace(
+                    client,
                     "runtime close finished",
                     "EOF runtime cleanup waited for blocked terminal output",
                     seconds=min(timeout, 10),

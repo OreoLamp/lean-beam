@@ -7,6 +7,7 @@ from contextlib import ExitStack
 import os
 import platform
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import time
@@ -17,24 +18,6 @@ from .mcp_client import McpClient
 from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION, OMITTED
 from .mcp_text import ToolText, extract_tool_text, parse_tool_text
 from .test_env import prepare_execution_environment
-
-
-CI_TIMEOUT_TRACKER = "https://github.com/leanprover/lean-beam/issues/110"
-CI_TIMEOUT_TRACKER_NOTE = "\n".join(
-    [
-        f"Comment on {CI_TIMEOUT_TRACKER} if this scheduler-sensitive timeout hits an unrelated CI PR.",
-        "Include:",
-        "  - PR URL and branch",
-        "  - failing GitHub Actions run URL and job URL",
-        "  - job name, runner OS/arch, run attempt, and commit SHA",
-        "  - failing test/scenario and this timeout headline",
-        (
-            "  - MCP stdio pending requests, completed requests, server requests, "
-            "notifications, event timeline, stderr/server trace or watchdog lines, and fixture process details"
-        ),
-        "  - rerun URL and whether the rerun passed or reproduced",
-    ]
-)
 
 
 def runtime_context_lines():
@@ -55,20 +38,6 @@ def runtime_context_lines():
             lines.append(f"loadavg: {load1:.2f} {load5:.2f} {load15:.2f}")
         except OSError as err:
             lines.append(f"loadavg: <failed: {err}>")
-    for name in (
-        "GITHUB_ACTIONS",
-        "RUNNER_OS",
-        "RUNNER_ARCH",
-        "RUNNER_NAME",
-        "ImageOS",
-        "LEAN_NUM_THREADS",
-        "LEAN_OPTIONS",
-        "BEAM_MCP_STDIO_TIMEOUT",
-        "BEAM_MCP_STDIO_SERVER_TRACE",
-        "BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS",
-        "LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS",
-    ):
-        lines.append(f"{name}: {os.environ.get(name, '<unset>')}")
     return lines
 
 
@@ -92,8 +61,7 @@ def with_modern_metadata(params=OMITTED, *, log_level=None):
     return {**params, "_meta": {**meta, **generated}}
 
 
-def _launch(
-    create_client,
+def launch_mcp_client(
     command,
     *,
     cwd,
@@ -101,8 +69,10 @@ def _launch(
     server_trace=False,
     diagnostics_watchdog_ms="10000",
     extra_env=None,
+    context_lines=(),
     **transport_options,
-):
+) -> McpClient:
+    """Launch the MCP transport with a fixture-owned child environment."""
     overrides = dict(extra_env or {})
     trace = {
         "LEAN_BEAM_MCP_TRACE": "1",
@@ -121,57 +91,59 @@ def _launch(
     cleanup.callback(shutil.rmtree, environment_root)
     with cleanup_on_exit(cleanup.close):
         env = prepare_execution_environment(environment_root, overrides=overrides)
-        return create_client(
+        settings = (
+            f"diagnostics watchdog (ms): {env.get('LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS', '<unset>')}",
+            f"status delay (ms): {env.get('LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS', '<unset>')}",
+        )
+        return McpClient(
             command, cwd=cwd, env=env, timeout=timeout, server_trace=server_trace,
+            context_lines=(*settings, *context_lines),
             take_environment_cleanup=lambda: cleanup.pop_all().close,
             **transport_options,
         )
 
 
-def launch_mcp_client(command, *, cwd, timeout, **options) -> McpClient:
-    """Create a plain MCP transport with a fixture-owned child environment."""
-    return _launch(McpClient, command, cwd=cwd, timeout=timeout, **options)
+# Trace IDs are rendered without type tags and writer IDs are truncated at 128 characters.
+# These receipts are for scenarios that use distinct, short string IDs without spaces.
+_TRACE_PREFIX = r"lean-beam-mcp trace [0-9]+: "
+_TRACE_ID = r"(?P<id>[A-Za-z][A-Za-z0-9_-]{0,126})"
+_TRACE_PHASES = (
+    re.compile(_TRACE_PREFIX + r"(?P<phase>runtime close finished)"),
+    re.compile(
+        _TRACE_PREFIX + r"(?P<phase>request execution started|terminal response ready) id=" + _TRACE_ID
+    ),
+    re.compile(
+        _TRACE_PREFIX + r"(?P<phase>stdout write start) kind=response id="
+        + _TRACE_ID + r" method=<none> chars=[0-9]+"
+    ),
+    re.compile(
+        _TRACE_PREFIX + r"(?P<phase>stdout write putStr done) kind=response id="
+        + _TRACE_ID + r" method=<none>"
+    ),
+)
 
 
-class StdioScenarioClient(McpClient):
-    """Keep the stdio runner's workspace context and observations together."""
+def trace_phase(line):
+    for pattern in _TRACE_PHASES:
+        if match := pattern.fullmatch(line):
+            fields = match.groupdict()
+            return fields["phase"], fields.get("id")
+    return None
 
-    def __init__(self, command, *, cwd, timeout, workspace_root, **options):
-        self.workspace_root = workspace_root
-        self.runtime_context = runtime_context_lines()
-        _launch(super().__init__, command, cwd=cwd, timeout=timeout, **options)
 
-    def _diagnostic_context(self):
-        workspace = f"project root: {self.workspace_root}\n" if self.workspace_root is not None else ""
-        runtime = "\n".join(f"  {line}" for line in self.runtime_context)
-        return (
-            f"{super()._diagnostic_context()}\n"
-            f"{workspace}runtime context:\n{runtime}\n"
-            f"CI timeout tracker:\n{CI_TIMEOUT_TRACKER_NOTE}"
-        )
+def wait_for_trace(client, phase, label, *, request_id=None, seconds=None):
+    require(client.server_trace, "trace wait requires tracing to be enabled")
+    deadline = time.monotonic() + (client.timeout if seconds is None else seconds)
+    client.wait_for(lambda: client.has_stderr_receipt((phase, request_id)), deadline=deadline, label=label)
 
-    def wait_for_trace(self, fragment, label, *, request_id=None, seconds=None):
-        require(self.server_trace, "trace wait requires tracing to be enabled")
-        deadline = time.monotonic() + (self.timeout if seconds is None else seconds)
-        while True:
-            if any(
-                fragment in line and (request_id is None or request_id in line)
-                for line in tuple(self.stderr_lines)
-            ):
-                return
-            if time.monotonic() >= deadline or self.proc.poll() is not None:
-                fail(label + "\n" + self._diagnostic_context())
-            time.sleep(0.02)
 
-    def progress_notifications(self, token):
-        with self.state_changed:
-            notifications = list(self.notifications)
-        rows = []
-        for notification in notifications_by_method(notifications, "notifications/progress"):
-            params = progress_notification_params(notification, "progress notification")
-            if same_json_scalar(params["progressToken"], token):
-                rows.append(notification)
-        return rows
+def progress_notifications(client, token):
+    rows = []
+    for notification in notifications_by_method(client.notifications, "notifications/progress"):
+        params = progress_notification_params(notification, "progress notification")
+        if same_json_scalar(params["progressToken"], token):
+            rows.append(notification)
+    return rows
 
 
 def modern_request(client, method, params=OMITTED, *, request_id=None, log_level=None):
@@ -312,17 +284,12 @@ def status_log_notifications(client, request_id=None):
 
 
 def wait_for_status_log(client, request_id, timeout, label):
-    deadline = time.monotonic() + timeout
-    with client.state_changed:
-        while True:
-            client._check_reader_errors()
-            notifications = status_log_notifications(client, request_id)
-            if notifications:
-                return notifications[0]
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                fail(f"{label}: timed out waiting for beam.status requestId={request_id!r}")
-            client.state_changed.wait(timeout=remaining)
+    def first_status():
+        return next(iter(status_log_notifications(client, request_id)), None)
+
+    return client.wait_for(
+        first_status, deadline=time.monotonic() + timeout, label=f"{label} (beam.status requestId={request_id!r})",
+    )
 
 
 def tool_payload(result, label="tool result", *, expected_error=False) -> ToolText:

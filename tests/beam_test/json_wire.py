@@ -33,5 +33,9 @@ def decode_frame(line):
     return decode_json(line)
 
 
+def encode_frame(message):
+    return (json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
 def same_json_scalar(actual, expected):
     return type(actual) is type(expected) and actual == expected

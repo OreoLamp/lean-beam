@@ -476,12 +476,12 @@ a failed run.
 
 ## Test fixture infrastructure
 
-[PipeLineReader](../tests/beam_test/pipe_lines.py) keeps one byte buffer for a subprocess stdout stream.
-Fast's embedded client ([LineRpcClient](../tests/beam_test/line_rpc.py), unit-tested in
-[test_line_rpc.py](../tests/py/test_line_rpc.py)) and the main MCP test client use it. The main client's
-paused manual reads and continuous reader share that buffer. Only one consumer may read at a time;
-starting the background reader transfers consumption without losing read-ahead. A dedicated reader can block on all supported platforms. Deadline reads use POSIX pipe
-readiness. Framing tests cover combined messages, partial UTF-8, deadlines, and unterminated EOF.
+[PipeLineReader](../tests/beam_test/pipe_lines.py) keeps one byte buffer per stream.
+The MCP client's paused manual reads and continuous reader share that buffer. Starting the
+background reader transfers consumption without losing read-ahead. Dedicated readers can block
+on all supported platforms. Deadline reads use POSIX pipe readiness.
+[LineRpcClient](../tests/beam_test/line_rpc.py) is the lower-level POSIX fixture for sequential
+JSON-RPC framing. A single deadline covers sending and reading the matching reply.
 
 The save-replay shell fixture binds its commands to the project with
 [beam_test_project_command](../tests/lib/project-sdk.sh). It resolves `lean` or `lake` through Elan
@@ -670,10 +670,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/test-mcp-stdio.py \
 
 That scenario runs `lean_sync` with an explicit workspace descriptor and a progress token, then
 checks the resulting progress notifications. On failure, the
-timeout report includes the client label, pending request parameters, recent completed requests,
-recent server requests received from `lean-beam-mcp`, recent notifications, runner CPU/platform
-context, relevant CI and Lean thread env vars, the stderr tail, and the fixture child's PID
-and working directory.
+timeout report includes the client label, recent pending and completed requests, an event
+timeline with recent notifications, the stderr tail, and the fixture child's PID and working
+directory. It reports the launch's effective trace and watchdog settings and the stdio runner's
+CPU and platform context.
 
 For the same-process concurrency contract, run:
 
@@ -717,12 +717,6 @@ Beam suite runs
 `--scenario multi-toolchain-workspaces` after installing both fixture toolchains and verifies that
 one MCP process keeps both project-specific Lean sessions active.
 
-If this scheduler-sensitive timeout appears on an unrelated CI PR, copy the timeout headline and
-diagnostic excerpt to [#110](https://github.com/leanprover/lean-beam/issues/110) so repeated
-occurrences can be correlated in one place. Include the PR URL and branch, failing run URL, failing
-job URL, job name, runner OS/arch, run attempt, commit SHA, failing test or scenario, relevant
-request/progress or sentinel diagnostics from the log, and the rerun URL plus whether it passed or
-reproduced.
 The optional `--server-trace` flag enables opt-in `lean-beam-mcp` and broker trace lines in that
 stderr tail without changing normal test stderr expectations. To look for scheduler-sensitive
 behavior locally, prefer a low-core or CPU-contended run. On a large local machine, run CPU load in
@@ -759,7 +753,8 @@ unless you are specifically checking the CI budget. Focused wrapper tests, inclu
 
 The fast, installer, and native toolchain suites run `tests/lib/installed-mcp-smoke.py` against
 their installed wrapper or relocated native executable. It shares the external `McpClient` in
-`tests/beam_test/mcp_client.py` with the stdio scenarios. The launcher and request helpers live
+`tests/beam_test/mcp_client.py` with the stdio scenarios, the Fast workflow, and the frontend
+discovery check. The launcher and request helpers live
 in `tests/beam_test/mcp_scenarios.py`. The smoke starts separate servers for MCP `2026-07-28`
 and `2025-11-25` and checks discovery or initialization, an explicitly workspace-bound
 `lean_sync`, the missing-file error
@@ -778,6 +773,11 @@ exchange. Completion closes stdin, waits for the server, drains both output pipe
 requests, exit status, and stderr. Scenarios that deliberately suppress replies or close stdout
 declare those expectations at completion. If a pipe worker survives the disposal deadline, the
 client reports unconfirmed cleanup and retains the owned environment.
+
+The client bounds frame sizes and retained notifications and reports overflow as a test failure.
+Trace scenarios collect matching phase receipts separately so their waits survive stderr tail
+eviction. Scenario waits wake on new observations, and an unsatisfied wait fails on reader
+errors, stdout EOF, or disposal.
 
 Ordinary requests use fresh string or integer IDs. Manual reads with background draining paused
 validate and account for replies through the same path as background reads. Use the raw frame API
@@ -832,8 +832,8 @@ MCP toolsets; both run in the fast suite.
 from fresh and simulated cache-linked inputs. It retains the frontend's shared libraries but removes
 the installation manifest and target runtimes, and points `BEAM_HOME` at a missing directory.
 Discovery must succeed without recreating those paths. The simulated case models the hardlink
-layout, not Lake's actual cache save/restore cycle. The test also checks rejection of the removed
-`--lean-cmd`, `--lean-plugin`, and `--beam-cli` flags.
+layout. Discovery requires one reply, a clean exit, and empty stderr. The test also checks
+rejection of the removed `--lean-cmd`, `--lean-plugin`, and `--beam-cli` flags.
 The CLI daemon test also exercises pure SDK admission: selector aliases, exact installation identity,
 compiler/provenance mismatches, and payload changes. The native installation regression checks that
 an existing owner remains stoppable with malformed provenance.

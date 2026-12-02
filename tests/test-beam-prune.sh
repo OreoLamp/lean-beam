@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -20,7 +21,7 @@ beam_test_configure_env construction
 # shellcheck source=scripts/shared-lib.sh
 . scripts/shared-lib.sh
 
-tmp_root="$(beam_test_mktemp_dir beam-prune)"
+beam_test_mktemp_dir tmp_root beam-prune
 install_root="$tmp_root/install-root"
 versions_root="$install_root/versions"
 current_runtime="$versions_root/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

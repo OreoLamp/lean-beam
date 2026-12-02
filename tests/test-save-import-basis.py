@@ -74,7 +74,8 @@ class Case:
         return error
 
     def untrusted(self, module):
-        assert self.lake_run("build", "--no-build", module, check=False).returncode != 0, module
+        build_result = self.lake_run("build", "--no-build", module, check=False)
+        assert build_result.returncode != 0, module
 
     def trusted(self, module):
         self.lake_run("build", "--no-build", module)

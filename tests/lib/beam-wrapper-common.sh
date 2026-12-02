@@ -418,46 +418,29 @@ beam_wrapper_expect_file() {
   fi
 }
 
-beam_wrapper_is_owned_path() {
-  case "$1" in
-    "$beam_wrapper_tmp_root"|"$beam_wrapper_tmp_root"/*)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-beam_wrapper_remove_owned_tree() {
-  local path="$1"
-  if ! beam_wrapper_is_owned_path "$path"; then
-    echo "refusing to touch unexpected temp path: $path" >&2
-    exit 1
-  fi
-  rm -rf -- "$path"
-}
-
 beam_wrapper_cleanup() {
-  local pid root
+  local pid root failed=0
 
   for pid in ${beam_wrapper_managed_pids[@]+"${beam_wrapper_managed_pids[@]}"}; do
-    kill -INT "$pid" > /dev/null 2>&1 || true
-    wait "$pid" 2>/dev/null || true
+    beam_test_reap_owner "$pid" || failed=1
   done
 
   for root in ${beam_wrapper_managed_roots[@]+"${beam_wrapper_managed_roots[@]}"}; do
-    "$beam_script" --root "$root" stop > /dev/null 2>&1 || true
+    beam_test_stop_session "$beam_script" "$root" || failed=1
   done
 
+  if [ "$failed" -ne 0 ]; then
+    echo "fixture teardown failed; retained $beam_wrapper_tmp_root" >&2
+    return 1
+  fi
   if [ -n "${beam_wrapper_tmp_root:-}" ] && [ -d "$beam_wrapper_tmp_root" ]; then
-    beam_wrapper_remove_owned_tree "$beam_wrapper_tmp_root"
+    beam_test_remove_owned_tmp_tree "$beam_wrapper_tmp_root"
   fi
 }
 
 beam_wrapper_init() {
   beam_wrapper_require_bins
-  beam_wrapper_tmp_root="$(mktemp -d /tmp/beam-wrapper-suite-XXXXXX)"
+  beam_test_mktemp_dir beam_wrapper_tmp_root beam-wrapper-suite
   beam_wrapper_managed_roots=()
   beam_wrapper_managed_pids=()
   beam_wrapper_last_owner_pid=""
@@ -508,26 +491,25 @@ beam_wrapper_start_owner() {
 }
 
 beam_wrapper_prepare_project_root() {
-  local name="$1"
-  local root="$beam_wrapper_tmp_root/$name"
+  local destination_name="$1"
+  local fixture_root="$beam_wrapper_tmp_root/$2"
 
-  mkdir -p "$root"
-  rsync -a --exclude='.beam/' tests/save_olean_project/ "$root"/
-  rm -rf -- "$root/.beam"
-  mkdir -p "$root/.beam"
-  chmod 700 "$root/.beam"
-  beam_wrapper_register_root "$root"
-  printf '%s\n' "$root"
+  mkdir -p "$fixture_root" || return
+  rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$fixture_root"/ || return
+  rm -rf -- "$fixture_root/.beam" || return
+  mkdir -p "$fixture_root/.beam" || return
+  chmod 700 "$fixture_root/.beam" || return
+  beam_wrapper_register_root "$fixture_root"
+  printf -v "$destination_name" '%s' "$fixture_root"
 }
 
 beam_wrapper_prepare_project_root_with_scenario_docs() {
-  local name="$1"
-  local root
-  root="$(beam_wrapper_prepare_project_root "$name")"
-  mkdir -p "$root/tests/scenario/docs"
-  cp tests/scenario/docs/CommandA.lean "$root/tests/scenario/docs/CommandA.lean"
-  cp tests/scenario/docs/SlowPoll.lean "$root/tests/scenario/docs/SlowPoll.lean"
-  printf '%s\n' "$root"
+  local caller_variable="$1" scenario_root
+  beam_wrapper_prepare_project_root scenario_root "$2" || return
+  mkdir -p "$scenario_root/tests/scenario/docs" || return
+  cp tests/scenario/docs/CommandA.lean "$scenario_root/tests/scenario/docs/CommandA.lean" || return
+  cp tests/scenario/docs/SlowPoll.lean "$scenario_root/tests/scenario/docs/SlowPoll.lean" || return
+  printf -v "$caller_variable" '%s' "$scenario_root"
 }
 
 beam_wrapper_mktemp_file() {

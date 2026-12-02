@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/ci-steps.sh
 . tests/lib/ci-steps.sh
@@ -45,6 +46,7 @@ run_step "PID receipt sharing" python3 tests/test-pid-receipts.py
 run_step "CI step logging" python3 tests/test-ci-steps.py
 
 run_quiet_step "defensive validation Git isolation" bash tests/test-validate-defensive.sh
+beam_test_require_loopback
 
 run_quiet_step "build runtime and fixtures" lake build \
   Beam.LSP:shared \

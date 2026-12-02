@@ -22,6 +22,7 @@ from installation_fixture import EXE, REPO, stage
 from lib.process_watchdog import process_is_running, run_with_watchdog
 from lib.pid_receipts import read_pid_receipt
 
+from beam_test.host_skips import host_skip
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -140,8 +141,10 @@ def hold_helper(pids, label, assert_pending):
 
 
 def cleanup_receipts(base, fixture):
-    if os.name != "posix" or os.geteuid() == 0:
-        print("cleanup receipt permission fault: requires unprivileged POSIX permissions", flush=True)
+    if os.name != "posix":
+        return  # The chmod fault is POSIX-only.
+    if os.geteuid() == 0:
+        host_skip("helper-cleanup-permissions", "run as an unprivileged POSIX user")
         return
     responses = [
         {"ok": True, "result": {"env": [], "moreServerArgs": []}},
@@ -355,19 +358,22 @@ def through_cli(base, compiler, cli, dependency=None):
                     stopping = invoke("stop")["result"]
                     assert stopping["state"] == "stopping" and stopping["changed"] is True, stopping
                     assert "warning" not in stopping, stopping
-                    assert owner.wait(timeout=15) == 0, stderr_path.read_text(errors="replace")
+                    owner_status = owner.wait(timeout=15)
+                    assert owner_status == 0, stderr_path.read_text(errors="replace")
                     assert "forcing daemon termination" not in stderr_path.read_text(errors="replace"), \
                         "normal stop must release the owner pipe and let the daemon exit gracefully"
                 elif scenario in signals:
                     owner.send_signal(signals[scenario])
-                    assert owner.wait(timeout=15) == 130, stderr_path.read_text(errors="replace")
+                    owner_status = owner.wait(timeout=15)
+                    assert owner_status == 130, stderr_path.read_text(errors="replace")
                     response = json.loads(stdout_path.read_text(encoding="utf-8"))
                     assert response["ok"] is False, "interrupted cold serve became ready"
                     assert response["error"]["code"] == "requestCancelled", response
                     assert "uncaught exception:" not in stderr_path.read_text(errors="replace")
                     assert "forcing daemon termination" not in stderr_path.read_text(errors="replace"), \
                         "interruption must release the owner pipe and let the daemon exit gracefully"
-                    assert invoke("status")["result"]["state"] == "absent", \
+                    status = invoke("status")
+                    assert status["result"]["state"] == "absent", \
                         "handled termination must not require manual recovery"
                 else:
                     owner.kill()

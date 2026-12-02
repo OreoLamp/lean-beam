@@ -87,6 +87,25 @@ printf 'must not run\\n'
                 result = self.run_shell(f"run_quiet_step leaf {self.command(command_status)}")
                 self.assertEqual(result.returncode, expected, result)
 
+    def test_quiet_step_keeps_named_host_skip(self):
+        result = self.run_shell("run_quiet_step leaf printf 'host skip fixture: unavailable\\nordinary output\\n'")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stderr, "host skip fixture: unavailable\n")
+
+    def test_seed_step_stops_when_a_toolchain_link_fails(self):
+        result = self.run_shell(f"""
+cd {shlex.quote(str(STEPS.parents[2]))}
+. tests/lib/install-fixtures.sh
+mkdir -p "$TMPDIR/source/toolchains/"{{first,second}}
+ln() {{
+  if [ "${{2##*/}}" = first ]; then return 19; fi
+  printf 'must not link later toolchain\\n'
+}}
+run_step seed beam_test_seed_elan_home "$TMPDIR/destination" "$TMPDIR/source" require first second
+""")
+        self.assertEqual(result.returncode, 19, result)
+        self.assertNotIn("must not link later toolchain", result.stdout)
+
     def test_capture_creation_failure_does_not_run_command(self):
         self.env["GITHUB_ACTIONS"] = "true"
         result = self.run_shell(f"""

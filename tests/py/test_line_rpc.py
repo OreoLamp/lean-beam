@@ -76,13 +76,15 @@ def release_tail(proc):
 
 def test_skips_coalesced_notification_before_reply():
     with fake_server(f"os.write(1, {packet(NOTIFICATION, RESPONSE)!r})") as (_, client):
-        assert client.request(REQUEST) == RESPONSE
+        response = client.request(REQUEST)
+        assert response == RESPONSE
 
 
 def test_skips_reply_to_another_id():
     other = dict(RESPONSE, id=8)
     with fake_server(f"os.write(1, {packet(other, RESPONSE)!r})") as (_, client):
-        assert client.request(REQUEST) == RESPONSE
+        response = client.request(REQUEST)
+        assert response == RESPONSE
 
 
 def test_notifications_do_not_reset_the_deadline():

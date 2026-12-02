@@ -8,96 +8,80 @@ beam_test_realpath() {
   python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
 
-# Parent directory for owned test temp trees: `/tmp` unless BEAM_TEST_TMP_ROOT names another
-# existing absolute directory, for hosts where `/tmp` is a small tmpfs. It must not be inside a
-# source checkout, because installer fixtures copy the checkout.
+# Every root is registered in the allocator's shell, before a caller can use it.
+beam_test_owned_tmp_roots=()
+beam_test_owned_tmp_ids=()
+
+beam_test_tmp_id() {
+  python3 -c 'import os,sys; s=os.lstat(sys.argv[1]); print(s.st_dev, s.st_ino)' "$1"
+}
+
 beam_test_tmp_root() {
-  local root="${BEAM_TEST_TMP_ROOT:-/tmp}"
-  case "$root" in
-    /*) ;;
-    *)
-      echo "BEAM_TEST_TMP_ROOT must be an absolute path: $root" >&2
-      return 1
-      ;;
-  esac
-  if [ ! -d "$root" ]; then
-    echo "BEAM_TEST_TMP_ROOT is not an existing directory: $root" >&2
-    return 1
-  fi
-  root="$(cd -P "$root" && pwd)"
-  if [ -e "$root/.git" ] || git -C "$root" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-    echo "BEAM_TEST_TMP_ROOT must not be inside a Git checkout: $root" >&2
-    return 1
-  fi
-  printf '%s\n' "$root"
+  python3 - "${BEAM_TEST_TMP_ROOT:-/tmp}" <<'PYTHON'
+from pathlib import Path
+import sys
+
+requested = Path(sys.argv[1])
+if not requested.is_absolute() or not requested.is_dir():
+    sys.exit(f"BEAM_TEST_TMP_ROOT must be an existing absolute directory: {requested}")
+
+def has_git_layout(path):
+    return (path / "HEAD").is_file() and (path / "objects").is_dir()
+
+def is_checkout(path):
+    marker = path / ".git"
+    if marker.is_file():
+        with marker.open("rb") as stream:
+            return stream.read(8) == b"gitdir: "
+    return has_git_layout(marker) or has_git_layout(path)
+
+root = requested.resolve()
+if any(is_checkout(parent) for parent in (root, *root.parents)):
+    sys.exit(f"BEAM_TEST_TMP_ROOT must not be inside a Git checkout: {root}")
+print(requested if requested == Path("/tmp") else root)
+PYTHON
 }
 
-# Create an owned temp tree whose name the guards below accept for the same prefix.
 beam_test_mktemp_dir() {
-  local prefix="$1"
-  local root
-  root="$(beam_test_tmp_root)" || return 1
-  mktemp -d "$root/$prefix-XXXXXX"
-}
-
-beam_test_tmp_prefix_matches() {
-  if [ "$#" -lt 2 ]; then
-    return 1
-  fi
-  local path="$1"
-  shift
-  local prefix base=""
-  if [ -n "${BEAM_TEST_TMP_ROOT:-}" ]; then
-    base="$(beam_test_tmp_root)" || return 1
-  fi
-  for prefix in "$@"; do
-    case "$path" in
-      /tmp/"$prefix"-*|/tmp/beam-validate-*/tmp/"$prefix"-*)
-        return 0
-        ;;
-    esac
-    if [ -n "$base" ]; then
-      case "$path" in
-        "$base"/"$prefix"-*)
-          return 0
-          ;;
-      esac
-    fi
-  done
-  return 1
+  local result_name="$1" prefix="$2"
+  local base allocated identity
+  base="$(beam_test_tmp_root)" || return
+  allocated="$(mktemp -d "$base/$prefix-XXXXXX")" || return
+  identity="$(beam_test_tmp_id "$allocated")" || return
+  beam_test_owned_tmp_roots+=("$allocated")
+  beam_test_owned_tmp_ids+=("$identity")
+  printf -v "$result_name" '%s' "$allocated"
 }
 
 beam_test_expect_owned_tmp_dir() {
-  if [ "$#" -lt 2 ]; then
-    echo "missing temp guard prefix for: ${1:-<missing>}" >&2
-    exit 1
-  fi
-  local path="$1"
-  shift
-  if beam_test_tmp_prefix_matches "$path" "$@"; then
-    return 0
-  fi
+  local path="$1" owned matched index=0
+  for owned in ${beam_test_owned_tmp_roots[@]+"${beam_test_owned_tmp_roots[@]}"}; do
+    if [ "$path" = "$owned" ] && [ ! -L "$path" ]; then
+      matched="$(beam_test_tmp_id "$path")" || break
+      if [ "$matched" = "${beam_test_owned_tmp_ids[$index]}" ]; then
+        return 0
+      fi
+    fi
+    index=$((index + 1))
+  done
   echo "refusing to touch unexpected temp dir: $path" >&2
   exit 1
 }
 
 beam_test_expect_path_within_owned_tmp_dir() {
-  if [ "$#" -lt 3 ]; then
-    echo "missing temp path guard arguments" >&2
-    exit 1
-  fi
-  local path="$1"
-  local root="$2"
-  shift 2
-  beam_test_expect_owned_tmp_dir "$root" "$@"
-  case "$path" in
-    "$root"|"$root"/*)
-      ;;
-    *)
-      echo "refusing to touch path outside temp root $root: $path" >&2
-      exit 1
-      ;;
-  esac
+  local path="$1" root="$2"
+  beam_test_expect_owned_tmp_dir "$root"
+  python3 - "$path" "$root" <<'PYTHON' || exit 1
+from pathlib import Path
+import sys
+
+path, root = map(Path, sys.argv[1:])
+# A leaf symlink may be unlinked. Never walk through a linked parent outside the fixture.
+if path == root:
+    sys.exit(0)
+if ".." in path.parts or not path.is_relative_to(root) or not path.parent.resolve().is_relative_to(root.resolve()):
+    sys.exit(f"refusing to touch path outside temp root {root}: {path}")
+PYTHON
 }
 
 beam_test_remove_owned_tmp_tree() {

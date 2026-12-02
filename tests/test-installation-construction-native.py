@@ -17,21 +17,26 @@ import subprocess
 import tempfile
 import time
 
-from beam_test.test_env import prepare_construction_environment, prepare_legacy_python
+from beam_test.host_skips import host_skip
+from beam_test.test_env import prepare_construction_environment, prepare_legacy_python, selected_elan_home
 
 if __name__ == "__main__":
-    prepare_legacy_python()
+    prepare_legacy_python("construction")
 
 ROOT = Path(__file__).resolve().parent.parent
-validation = Path(tempfile.mkdtemp(prefix="beam-construction-native-")).resolve()
-host_elan = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan").resolve()
+owned_validation = tempfile.TemporaryDirectory(prefix="beam-construction-native-")
+validation = Path(owned_validation.name).resolve()
+host_elan = selected_elan_home()
+if host_elan is None:
+    raise SystemExit("Set ELAN_HOME to the store containing the two validated SDKs.")
 fixture_elan = validation / "construction-elan"
 (fixture_elan / "toolchains").mkdir(parents=True)
 targets = ["leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0"]
 for selector in targets:
     name = selector.replace("/", "--").replace(":", "---")
     source = host_elan / "toolchains" / name
-    assert source.is_dir(), source
+    if not source.is_dir():
+        raise SystemExit(f"Missing SDK {selector}. Run: elan toolchain install {selector}")
     (fixture_elan / "toolchains" / name).symlink_to(source, target_is_directory=True)
 env = prepare_construction_environment(validation / "env", overrides={
     "ELAN_HOME": fixture_elan,
@@ -151,22 +156,28 @@ def qualification_failing_sdk(original, sdk):
 
 
 # A later target that builds and stages but whose staged plugin fails qualification must not publish.
-failing_name = "qualification-fails"
-failing_sdk = validation / "qualification-fails-sdk"
-qualification_failing_sdk((host_elan / "toolchains" / targets[1].replace("/", "--").replace(":", "---")).resolve(),
-                          failing_sdk)
-subprocess.run(["elan", "toolchain", "link", failing_name, failing_sdk], env=env, check=True,
-               capture_output=True)
-failed = install("reject later plugin qualification (fixture cache)",
-                 "--toolchain", targets[0], "--custom-toolchain", failing_name, ok=False)
-assert failed.returncode != 0, failed.stdout + failed.stderr
-assert f"failed to qualify the Beam runtime for target {failing_name}" in failed.stderr, failed.stderr
-assert "fixture SDK refuses plugin loads" in failed.stderr, failed.stderr
-assert (install_root / "current").resolve() == generation
-assert record_path.read_bytes() == record_bytes
-assert len(list((install_root / "versions").iterdir())) == 1
-assert not list(install_root.glob(".staging-*")), "failed qualification retained a staging tree"
-print("staged-plugin qualification failure on a later target preserved publication", flush=True)
+qualification_sdk = (host_elan / "toolchains" / targets[1].replace("/", "--").replace(":", "---")).resolve()
+with (qualification_sdk / "bin/lake").open("rb") as launcher:
+    launcher_script = launcher.read(2) == b"#!"
+if launcher_script:
+    host_skip("installation-failing-plugin-sdk",
+              "use an SDK with a relocatable native bin/lake for the plugin rejection fixture")
+else:
+    failing_name = "qualification-fails"
+    failing_sdk = validation / "qualification-fails-sdk"
+    qualification_failing_sdk(qualification_sdk, failing_sdk)
+    subprocess.run(["elan", "toolchain", "link", failing_name, failing_sdk], env=env, check=True,
+                   capture_output=True)
+    failed = install("reject later plugin qualification (fixture cache)",
+                     "--toolchain", targets[0], "--custom-toolchain", failing_name, ok=False)
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    assert f"failed to qualify the Beam runtime for target {failing_name}" in failed.stderr, failed.stderr
+    assert "fixture SDK refuses plugin loads" in failed.stderr, failed.stderr
+    assert (install_root / "current").resolve() == generation
+    assert record_path.read_bytes() == record_bytes
+    assert len(list((install_root / "versions").iterdir())) == 1
+    assert not list(install_root.glob(".staging-*")), "failed qualification retained a staging tree"
+    print("staged-plugin qualification failure on a later target preserved publication", flush=True)
 
 # Warm construction and failed qualification must not mutate the immutable installed generation,
 # including through cache-linked build outputs.
@@ -175,4 +186,4 @@ for artifact in record["artifacts"]:
     assert not path.is_symlink() and path.stat().st_nlink == 1, path
     assert hashlib.sha256(path.read_bytes()).hexdigest() == artifact["hash"], path
 
-shutil.rmtree(validation)
+owned_validation.cleanup()

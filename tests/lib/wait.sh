@@ -81,3 +81,20 @@ wait_for_file_text() {
   echo "timed out waiting for $label in $path" >&2
   return 1
 }
+
+
+# Teardown only receives a child that the current runner started. Keep the fixture if it
+# cannot be reaped, and give cooperative shutdown a bounded chance before escalation.
+beam_test_reap_owner() {
+  local owner_pid="$1"
+  kill -INT "$owner_pid" 2>/dev/null || true
+  if ! wait_for_exit "$owner_pid" "fixture owner shutdown" 50 0.1; then
+    kill -KILL "$owner_pid" 2>/dev/null || true
+    wait_for_exit "$owner_pid" "fixture owner forced shutdown" 20 0.1 || return
+  fi
+  wait "$owner_pid" 2>/dev/null || true
+}
+
+beam_test_stop_session() {
+  python3 tests/lib/process_watchdog.py --timeout 12 -- "$1" --root "$2" stop > /dev/null
+}

@@ -119,7 +119,8 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         assert version(sync(client, modern, project)) == retained_version
                     provenance.write_text("{broken provenance")
                     request = client.modern_request if modern else client.request
-                    assert "result" in request("tools/list")
+                    tools = request("tools/list")
+                    assert "result" in tools
                     dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
                     assert payload(dropped)["dropped"] is True, dropped
                     client.close_input()

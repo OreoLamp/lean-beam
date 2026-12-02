@@ -14,6 +14,7 @@ import pytest
 
 from beam_test.test_env import (
     construction_environment,
+    prepare_construction_environment,
     prepare_execution_environment,
     startup_environment,
 )
@@ -135,14 +136,14 @@ LEGACY_RUNNER = """
 import json, os, sys, tempfile
 sys.path.insert(0, sys.argv[1])
 from beam_test.test_env import prepare_legacy_python
-prepare_legacy_python(sys.argv[2])
+prepare_legacy_python(sys.argv[2], overrides=json.loads(sys.argv[3]))
 print(json.dumps({"env": dict(os.environ), "tempdir": tempfile.gettempdir()}))
 """
 
 
-def run_legacy_runner(phase, env):
+def run_legacy_runner(phase, env, overrides=None):
     child = subprocess.run(
-        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), phase], env=env,
+        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), phase, json.dumps(overrides)], env=env,
         check=True, capture_output=True, text=True, timeout=10,
     )
     return json.loads(child.stdout)
@@ -162,11 +163,49 @@ def test_direct_legacy_runner_owns_a_root_and_removes_it(tmp_path):
     assert not root.exists(), "the direct runner's owned root outlived the runner"
 
 
-def test_legacy_runner_under_an_aggregate_keeps_its_owner(tmp_path):
-    parent = prepare_execution_environment(tmp_path / "aggregate", startup_environment())
-    observed = run_legacy_runner("construction", parent)["env"]
-    assert observed["BEAM_TEST_ENV_ROOT"] == str(tmp_path / "aggregate")
-    assert Path(observed["HOME"]) == tmp_path / "aggregate/home"
+def test_stale_owner_marker_does_not_bypass_isolation(tmp_path):
+    ambient = dict(startup_environment(), BEAM_TEST_ENV_ROOT=str(tmp_path / "missing"),
+                   HOME=str(tmp_path / "outside"), BEAM_SESSION_ROOT=str(tmp_path / "sessions"))
+    env = run_legacy_runner("execution", ambient)["env"]
+    assert Path(env["HOME"]) != tmp_path / "outside"
+    assert "BEAM_SESSION_ROOT" not in env
+    assert not (tmp_path / "missing").exists()
+
+
+def test_execution_leaf_normalizes_construction_environment(tmp_path):
+    parent = prepare_construction_environment(tmp_path / "aggregate", overrides={
+        "CC": "construction-compiler", "LEAN_BEAM_MCP_TRACE": "1",
+    })
+    env = run_legacy_runner("execution", parent)["env"]
+    assert Path(env["BEAM_TEST_ENV_ROOT"]).parent == tmp_path / "aggregate/tmp"
+    assert env.keys().isdisjoint({"CC", "LEAN_BEAM_MCP_TRACE"})
+
+
+def test_leaf_can_explicitly_share_the_parent_session_root(tmp_path):
+    parent = prepare_execution_environment(tmp_path / "aggregate")
+    sessions = str(tmp_path / "aggregate/sessions")
+    env = run_legacy_runner("execution", parent, {"BEAM_SESSION_ROOT": sessions})["env"]
+    assert env["BEAM_SESSION_ROOT"] == sessions
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git")
+def test_git_fixture_cannot_redirect_repository_or_index(tmp_path):
+    source, fixture = tmp_path / "source", tmp_path / "fixture"
+    clean = startup_environment()
+    for repo in (source, fixture):
+        subprocess.run(["git", "init", "-q", repo], env=clean, check=True, timeout=10)
+    foreign_index = tmp_path / "foreign-index"
+    env = prepare_execution_environment(tmp_path / "environment", {
+        **clean, "GIT_DIR": str(source / ".git"), "GIT_WORK_TREE": str(source),
+        "GIT_INDEX_FILE": str(foreign_index),
+    })
+    (fixture / "fixture.txt").write_text("fixture bytes", encoding="utf-8")
+    subprocess.run(["git", "-C", fixture, "add", "fixture.txt"], env=env, check=True, timeout=10)
+    result = subprocess.run(["git", "-C", fixture, "ls-files"], env=clean, check=True,
+                            text=True, capture_output=True, timeout=10)
+    assert result.stdout.splitlines() == ["fixture.txt"]
+    assert not (source / ".git/index").exists()
+    assert not foreign_index.exists()
 
 
 @pytest.mark.parametrize(("flags", "extra_env"), [

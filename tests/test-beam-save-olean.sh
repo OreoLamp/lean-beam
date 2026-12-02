@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -88,7 +89,7 @@ mkproj() {
   local dest="$1"
   beam_test_expect_path_within_owned_tmp_dir "$dest" "$workspace" beam-save-olean
   mkdir -p "$dest"
-  rsync -a --exclude='.beam/' tests/save_olean_project/ "$dest"/
+  rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$dest"/
 }
 
 mk_setup_sensitive_proj() {
@@ -353,7 +354,7 @@ dump_save_sentinel_context() {
   dump_file_tail "save stderr" "$save_err"
 }
 
-workspace="$(mktemp -d /tmp/beam-save-olean-XXXXXX)"
+beam_test_mktemp_dir workspace beam-save-olean
 evidence="$workspace/evidence"
 tmp1="$workspace/build"
 tmp2="$workspace/broker"
@@ -390,19 +391,19 @@ save_race_watchdog_ms="${BEAM_SAVE_RACE_WAIT_DIAGNOSTICS_WATCHDOG_MS:-10000}"
 
 cleanup() {
   local result="$1"
-  local root owner_pid
+  local root owner_pid cleanup_failed=0
   for root in "$tmp2" "$tmp3" "$tmp4" "$tmp5" "$tmp6" "$tmp7" "$tmp8"; do
     if [ -d "$root" ]; then
-      beam --root "$root" stop > /dev/null 2>&1 || true
+      beam_test_stop_session "$beam_script" "$root" || cleanup_failed=1
     fi
   done
   for owner_pid in ${beam_owner_pids[@]+"${beam_owner_pids[@]}"}; do
-    kill -INT "$owner_pid" > /dev/null 2>&1 || true
-    wait "$owner_pid" 2>/dev/null || true
+    beam_test_reap_owner "$owner_pid" || cleanup_failed=1
   done
+  if [ "$result" -eq 0 ]; then result="$cleanup_failed"; fi
   if [ "$result" -ne 0 ]; then
     printf '{"exitCode":%s}\n' "$result" > "$evidence/result.json" || true
-    local retained="$PWD/.beam/test-failures/${workspace##*/}"
+    local retained="${BEAM_TEST_EVIDENCE_ROOT:-$workspace/retained}/${workspace##*/}"
     mkdir -p "$evidence/owners" || true
     for root in "$tmp2" "$tmp3" "$tmp4" "$tmp5" "$tmp6" "$tmp7" "$tmp8"; do
       for stream in out err; do

@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 # shellcheck source=tests/lib/beam-wrapper-common.sh
@@ -13,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 platform_system="$(uname -s)"
 if [ "$platform_system" != "Linux" ]; then
-  echo "skipping sandbox wrapper regression on unsupported platform: $platform_system" >&2
+  echo "sandbox wrapper regression is Linux-only ($platform_system)"
   exit 0
 fi
 
@@ -26,8 +27,8 @@ if [ ! -x "$beam_script" ]; then
 fi
 
 if ! command -v bwrap >/dev/null 2>&1; then
-  echo "missing bwrap; cannot run sandbox wrapper regression" >&2
-  exit 1
+  beam_test_host_skip sandbox-wrapper "install bubblewrap (bwrap) to run the sandbox fixture"
+  exit 0
 fi
 
 if ! bwrap --new-session --die-with-parent \
@@ -37,11 +38,11 @@ if ! bwrap --new-session --die-with-parent \
     --proc /proc \
     --unshare-pid \
     -- /bin/sh -c 'exit 0' >/dev/null 2>&1; then
-  echo "skipping sandbox wrapper regression because pid-isolated bwrap is unavailable on this runner" >&2
+  beam_test_host_skip sandbox-wrapper "run on a Linux host that permits bwrap PID namespaces"
   exit 0
 fi
 
-tmp_root="$(mktemp -d /tmp/beam-wrapper-sandbox-owner-XXXXXX)"
+beam_test_mktemp_dir tmp_root beam-wrapper-sandbox-owner
 project_root="$tmp_root/project"
 control_root="$tmp_root/control"
 owner_pid=""
@@ -58,7 +59,7 @@ cleanup() {
       touch "$owner_stop"
     fi
     if ! wait_for_exit "$owner_pid" "sandbox owner cleanup" 100 0.05; then
-      kill "$owner_pid" >/dev/null 2>&1 || true
+      beam_test_reap_owner "$owner_pid" || return
     fi
     wait "$owner_pid" 2>/dev/null || true
   fi
@@ -68,7 +69,7 @@ trap cleanup EXIT
 beam_test_configure_env execution "$tmp_root/test-env"
 
 mkdir -p "$project_root" "$control_root"
-rsync -a --exclude='.beam/' tests/save_olean_project/ "$project_root"/
+rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$project_root"/
 
 sandbox_beam() {
   bwrap --new-session --die-with-parent \

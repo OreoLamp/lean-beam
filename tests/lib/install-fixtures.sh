@@ -17,6 +17,7 @@ beam_test_overlay_install_source() {
     --exclude='.lake/' \
     --exclude='.beam/' \
     --exclude='.codex-worktrees/' \
+    --exclude='.venv/' --exclude='.pytest_cache/' --exclude='.native-test/' \
     "$1"/ "$2"/
 }
 
@@ -89,17 +90,17 @@ beam_test_seed_elan_home() {
   local mode="$3"
   shift 3
   local toolchain host_toolchain_dir target_toolchain_dir
-  mkdir -p "$target_elan_home/toolchains"
+  mkdir -p "$target_elan_home/toolchains" || return
   for toolchain in "$@"; do
     [ -n "$toolchain" ] || continue
     if host_toolchain_dir="$(host_toolchain_dir_for "$source_elan_home" "$toolchain")"; then
       target_toolchain_dir="$target_elan_home/toolchains/$(basename "$host_toolchain_dir")"
       if [ ! -e "$target_toolchain_dir" ]; then
-        ln -s "$host_toolchain_dir" "$target_toolchain_dir"
+        ln -s "$host_toolchain_dir" "$target_toolchain_dir" || return
       fi
     elif [ "$mode" = "require" ]; then
-      echo "host elan cache is missing $toolchain; install it or set BEAM_INSTALL_TEST_PRESEED_ELAN=auto" >&2
-      exit 1
+      echo "host Elan store is missing $toolchain; run: elan toolchain install $toolchain" >&2
+      return 1
     fi
   done
 }
@@ -192,7 +193,7 @@ beam_install_run_with_mcp_stubs() {
   local stub_bin="$1"
   local log_path="$2"
   shift 2
-  preseed_elan_home "$HOME/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"}
+  preseed_elan_home "$HOME/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"} || return
   (
     cd "$source_checkout" || exit
     BEAM_TEST_MCP_STUB_LOG="$log_path" PATH="$stub_bin:$PATH" \
@@ -206,7 +207,7 @@ beam_install_run_interactive_from_source() {
   local install_root="$3"
   local input_text="$4"
   shift 4
-  preseed_elan_home "$install_home/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"}
+  preseed_elan_home "$install_home/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"} || return
   (
     cd "$source_checkout" || exit
     python3 - "$transcript" "$install_home" "$install_root" "$input_text" "$@" <<'PY'

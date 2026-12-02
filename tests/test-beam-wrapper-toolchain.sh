@@ -5,12 +5,13 @@
 # Author: Emilio J. Gallego Arias
 
 set -euo pipefail
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/beam-wrapper-common.sh
 . tests/lib/beam-wrapper-common.sh
 
 beam_wrapper_init
-root="$(beam_wrapper_prepare_project_root toolchain-selection)"
+beam_wrapper_prepare_project_root root toolchain-selection
 real_elan="$(command -v elan)"
 shim="$beam_wrapper_tmp_root/shim"
 mkdir -p "$shim"

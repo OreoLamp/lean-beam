@@ -180,10 +180,13 @@ def cli_owner(case):
 
 
 def establish_changed_dependency(case, call, source):
-    assert call("sync", "W/A.lean")["ok"]
-    assert call("sync", "W/B.lean")["ok"]
+    response = call("sync", "W/A.lean")
+    assert response["ok"]
+    response = call("sync", "W/B.lean")
+    assert response["ok"]
     update_dependency(case, call, source)
-    assert call("sync", "W/A.lean")["ok"]
+    response = call("sync", "W/A.lean")
+    assert response["ok"]
     response = call("sync", "W/B.lean")
     assert not response["ok"], response
     return response["error"]

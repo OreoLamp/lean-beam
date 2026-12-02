@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 # shellcheck source=tests/lib/beam-wrapper-common.sh
@@ -26,8 +27,8 @@ if [ ! -x "$beam_cli" ]; then
   exit 1
 fi
 
-tmp1="$(mktemp -d /tmp/beam-wrapper-daemon-owner-a-XXXXXX)"
-tmp2="$(mktemp -d /tmp/beam-wrapper-daemon-owner-b-XXXXXX)"
+beam_test_mktemp_dir tmp1 beam-wrapper-daemon-owner-a
+beam_test_mktemp_dir tmp2 beam-wrapper-daemon-owner-b
 hold_pid=""
 root_removed="false"
 active_request_pid=""
@@ -122,15 +123,13 @@ stop_hold_process() {
       if [ -f "$registry_path" ]; then
         cat "$registry_path" >&2
       fi
-      kill "$hold_pid" > /dev/null 2>&1 || true
-      wait "$hold_pid" 2>/dev/null || true
+      beam_test_reap_owner "$hold_pid" || return
       hold_pid=""
       return 1
     fi
   fi
   if ! wait_for_exit "$hold_pid" "serve owner" "$owner_cleanup_tries" 0.05; then
-    kill "$hold_pid" > /dev/null 2>&1 || true
-    wait "$hold_pid" 2>/dev/null || true
+    beam_test_reap_owner "$hold_pid" || return
     hold_pid=""
     if [ "$require_clean_exit" = "true" ]; then
       echo "expected serve owner to complete its bounded cleanup after SIGINT" >&2
@@ -157,9 +156,9 @@ stop_hold_process() {
 }
 
 cleanup() {
+  local failed=0
   if [ -n "$busy_pid" ]; then
-    kill "$busy_pid" > /dev/null 2>&1 || true
-    wait "$busy_pid" 2>/dev/null || true
+    beam_test_reap_owner "$busy_pid" || failed=1
     busy_pid=""
   fi
   if [ -n "$busy_port_file" ]; then
@@ -171,16 +170,21 @@ cleanup() {
     paused_daemon_pid=""
   fi
   if [ -n "$active_request_pid" ]; then
-    kill "$active_request_pid" > /dev/null 2>&1 || true
-    wait "$active_request_pid" 2>/dev/null || true
+    beam_test_reap_owner "$active_request_pid" || failed=1
     active_request_pid=""
   fi
-  stop_hold_process
+  stop_hold_process || failed=1
   if [ "$root_removed" != "true" ]; then
-    "$beam_script" --root "$tmp1" stop > /dev/null 2>&1 || true
-    remove_owned_tmp_tree "$tmp1"
+    beam_test_stop_session "$beam_script" "$tmp1" || failed=1
   fi
-  "$beam_script" --root "$tmp2" stop > /dev/null 2>&1 || true
+  beam_test_stop_session "$beam_script" "$tmp2" || failed=1
+  if [ "$failed" -ne 0 ]; then
+    echo "fixture teardown failed; retained $tmp1 and $tmp2" >&2
+    return 1
+  fi
+  if [ "$root_removed" != "true" ]; then
+    remove_owned_tmp_tree "$tmp1" || return
+  fi
   remove_owned_tmp_tree "$tmp2"
 }
 trap cleanup EXIT
@@ -188,7 +192,7 @@ beam_test_configure_env execution "$tmp2/test-env"
 
 for tmp in "$tmp1" "$tmp2"; do
   expect_owned_tmp_dir "$tmp"
-  rsync -a --exclude='.beam/' tests/save_olean_project/ "$tmp"/
+  rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$tmp"/
   remove_tmp_tree_within "$tmp/.beam" "$tmp"
   mkdir -p "$tmp/.beam"
   chmod 700 "$tmp/.beam"
@@ -889,12 +893,21 @@ fi
 # A real target change must reject attachment while preserving the existing session and request.
 other_installation="$tmp2/new installation ' with spaces"
 python3 - "$BEAM_TEST_INSTALLATION" "$other_installation" <<'PYINSTALL'
+import errno
 import os
 import shutil
 import sys
 
-# Immutable installation artifacts can be shared; every path and ownership root is distinct.
-shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, copy_function=os.link)
+def copy_artifact(source, destination):
+    try:
+        return os.link(source, destination)
+    except OSError as error:
+        if error.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK):
+            raise
+        return shutil.copy2(source, destination)
+
+
+shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, copy_function=copy_artifact)
 PYINSTALL
 upgrade_out="$tmp1/upgrade.out"
 upgrade_err="$tmp1/upgrade.err"

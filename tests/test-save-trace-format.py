@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 def check_write_failure(fixture, root):
     if os.name != "posix":
-        print("trace flush failure: skipped (requires POSIX file-size limit)", flush=True)
+        print("trace-flush-file-limit is POSIX-only", flush=True)
         return
     import resource
     import signal

@@ -142,19 +142,47 @@ def check_selected_sdk(sdk):
 
 
 def check_lake_environment(sdk):
+    """Beam must hand the selected Lake a clean environment, not erase the SDK's own launcher.
+
+    A packaged SDK may install bin/lake as a launcher that sets LEAN_CC itself, as Nix-patched
+    toolchains do. The contract is that inherited values never reach Lake, so the variables Lake
+    observes through Beam must equal what the same launcher yields from a clean environment.
+    """
     variables = ["LAKE_HOME", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_CC", "LEAN_AR", "LEAN_ABORT_ON_PANIC"]
+    sentinel = "unrelated-build-override"
     with tempfile.TemporaryDirectory(prefix="beam-construction-env-") as temporary:
-        workspace = Path(temporary)
+        directory = Path(temporary)
         library = "bin/fixture.lib" if os.name == "nt" else "lib/lean/fixture.lib"
-        (workspace / "lakefile.lean").write_text(
+        lakefile = (
             "import Lake\nopen Lake DSL\npackage construction_env\n" +
             "script beamSharedRuntimeFiles do\n" +
-            f"  for key in {json.dumps(variables)} do\n" +
-            "    if (← IO.getEnv key).isSome then throw <| IO.userError s!\"inherited {key}\"\n" +
-            f"  IO.println {json.dumps(json.dumps([library]))}\n  return 0\n", encoding="utf-8")
-        environment = dict(os.environ, **{key: "unrelated-build-override" for key in variables})
-        subprocess.run([fixture, "lake-environment", sdk, workspace],
-                       env=environment, check=True, timeout=60)
+            "  let some observed ← IO.getEnv \"BEAM_TEST_OBSERVED_ENV\"\n" +
+            "    | throw <| IO.userError \"missing BEAM_TEST_OBSERVED_ENV\"\n" +
+            f"  let keys := {json.dumps(variables)}\n" +
+            "  let values ← keys.mapM fun key => do\n" +
+            "    return (key, Lean.toJson (← IO.getEnv key))\n" +
+            "  IO.FS.writeFile observed (Lean.Json.mkObj values).compress\n" +
+            f"  IO.println {json.dumps(json.dumps([library]))}\n  return 0\n")
+
+        def observe(label, command, environment):
+            workspace = directory / label
+            workspace.mkdir()
+            (workspace / "lakefile.lean").write_text(lakefile, encoding="utf-8")
+            observed = directory / f"{label}.json"
+            subprocess.run(command(workspace), env=dict(environment, BEAM_TEST_OBSERVED_ENV=str(observed)),
+                           cwd=workspace, stdout=subprocess.DEVNULL, check=True, timeout=60)
+            return json.loads(observed.read_text(encoding="utf-8"))
+
+        clean = {key: value for key, value in os.environ.items() if key not in variables}
+        baseline = observe("baseline", lambda _: [sdk / "bin" / ("lake" + suffix), "script", "run",
+                                                  "beamSharedRuntimeFiles"], clean)
+        polluted = dict(os.environ, **{key: sentinel for key in variables})
+        through_beam = observe("construction", lambda workspace: [fixture, "lake-environment", sdk,
+                                                                  workspace], polluted)
+        leaked = sorted(key for key, value in through_beam.items() if value == sentinel)
+        assert not leaked, f"construction passed inherited values to Lake: {leaked}"
+        assert through_beam == baseline, \
+            f"construction changed Lake's environment: {through_beam} != SDK baseline {baseline}"
     print("standalone construction uses a clean selected-SDK environment", flush=True)
 
 

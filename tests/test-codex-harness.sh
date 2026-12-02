@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -16,7 +17,7 @@ primary_root="$(git worktree list --porcelain | awk '/^worktree / { print $2; ex
 # shellcheck source=tests/lib/tmp-guards.sh
 . tests/lib/tmp-guards.sh
 
-tmp_root="$(mktemp -d /tmp/beam-codex-harness-XXXXXX)"
+beam_test_mktemp_dir tmp_root beam-codex-harness
 
 override_root_parent="$repo_root/.codex-worktrees/test-codex-harness-$$"
 export BEAM_CODEX_WORKTREE_ROOT="$override_root_parent/worktrees"

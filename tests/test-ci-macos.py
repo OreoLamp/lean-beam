@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from beam_test.test_env import prepare_legacy_python
+from beam_test.test_env import prepare_legacy_python, startup_environment
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -32,19 +32,19 @@ class MacOSCoverageTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "repo with spaces"
         self.root.mkdir()
-        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-                        GIT_CONFIG_PARAMETERS="",
+        self.env = dict(startup_environment(),
                         GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
                         GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
         # Scope every Git subprocess, including the classifier and shallow clones. Automatic
         # maintenance and filesystem monitoring have no place in a temporary history fixture.
         settings = {"maintenance.auto": "false", "gc.auto": "0", "gc.autoDetach": "false",
                     "core.fsmonitor": "false"}
-        self.env["GIT_CONFIG_COUNT"] = str(len(settings))
-        for index, (key, value) in enumerate(settings.items()):
+        inherited_settings = int(self.env["GIT_CONFIG_COUNT"])
+        self.env["GIT_CONFIG_COUNT"] = str(inherited_settings + len(settings))
+        for index, (key, value) in enumerate(settings.items(), start=inherited_settings):
             self.env[f"GIT_CONFIG_KEY_{index}"] = key
             self.env[f"GIT_CONFIG_VALUE_{index}"] = value
-        environment = patch.dict(os.environ, self.env)
+        environment = patch.dict(os.environ, self.env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
         self.git("init", "-q", "--object-format=sha1")

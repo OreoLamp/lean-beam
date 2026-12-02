@@ -65,6 +65,8 @@ def inspect_foreign_owner():
 
 
 def main():
+    if os.name == "posix" and os.geteuid() == 0:
+        raise SystemExit("System permission contracts require an unprivileged user. Rerun without root.")
     with tempfile.TemporaryDirectory(prefix="beam system contracts Ω-") as temporary:
         root = Path(temporary).resolve()
         target = root / "target"
@@ -103,7 +105,6 @@ def main():
             else:
                 raise AssertionError("Windows invalid-name fixture was accepted")
         else:
-            assert os.geteuid() != 0, "permission regression must run without root privileges"
             blocked = root / "blocked"
             blocked.mkdir()
             (blocked / "child").mkdir()

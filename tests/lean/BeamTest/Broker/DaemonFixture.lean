@@ -15,12 +15,15 @@ private structure Fixture where
   command : String := "lean"
   plugin? : Option System.FilePath := none
   configHash : String := "fixture"
+  boundPortFile? : Option System.FilePath := none
   args : List String := []
 
 private def extract (fixture : Fixture) : List String → Except String Fixture
   | [] => pure fixture
   | "--lean-cmd" :: command :: rest => extract { fixture with command } rest
   | "--lean-plugin" :: plugin :: rest => extract { fixture with plugin? := some plugin } rest
+  | "--bound-port-file" :: path :: rest =>
+      extract { fixture with boundPortFile? := some (System.FilePath.mk path) } rest
   | "--config-hash" :: value :: rest =>
       extract { fixture with configHash := value, args := fixture.args ++ ["--config-hash", value] } rest
   | arg :: rest => extract { fixture with args := fixture.args ++ [arg] } rest
@@ -71,3 +74,9 @@ def main (args : List String) : IO Unit := do
   | _ =>
       Beam.Broker.runDaemon (fun root =>
         pure (Beam.Broker.BrokerConfig.ofRuntime root description, fixture.configHash)) fixture.args
+        fun endpoint => do
+          if let some path := fixture.boundPortFile? then
+            let .tcp port := endpoint
+            let pending := path.addExtension "tmp"
+            IO.FS.writeFile pending (toString port)
+            IO.FS.rename pending path

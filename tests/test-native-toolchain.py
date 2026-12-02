@@ -42,6 +42,9 @@ def run(args, *, cwd=REPO, env=None, ok=True, timeout=600):
                             text=True, encoding="utf-8", capture_output=True, timeout=timeout)
     if ok and result.returncode:
         raise AssertionError(f"{args}: {result.returncode}\n{result.stdout}\n{result.stderr}")
+    for line in result.stderr.splitlines():
+        if line.startswith("host skip "):
+            print(line, file=sys.stderr)
     return result
 
 
@@ -518,7 +521,8 @@ def qualify(args, lean_prefix, scratch):
             # Stop uses the recorded owner capability even if current runtime metadata is broken.
             provenance.write_text("{broken provenance")
             call("stop", timeout=10)
-            assert owner.wait(timeout=30) == 0, owner_log.read_text()
+            owner_status = owner.wait(timeout=30)
+            assert owner_status == 0, owner_log.read_text()
         finally:
             original_failure = sys.exc_info()[1]
             try:
@@ -569,7 +573,8 @@ def qualify(args, lean_prefix, scratch):
                         time.sleep(0.1)
                     else:
                         raise AssertionError(postponed_log.read_text())
-                    assert json.loads(call("sync", "Demo.lean").stdout)["ok"]
+                    response = call("sync", "Demo.lean")
+                    assert json.loads(response.stdout)["ok"]
                     unsupported = call("save", "Demo.lean", ok=False)
                     # Retain the actual subprocess failure before JSON decoding can obscure it.
                     evidence = {
@@ -591,7 +596,8 @@ def qualify(args, lean_prefix, scratch):
                     assert trace_path.read_bytes() == prior_trace
                     assert artifact_family() == prior_family
                     call("stop", timeout=10)
-                    assert owner.wait(timeout=30) == 0, postponed_log.read_text()
+                    owner_status = owner.wait(timeout=30)
+                    assert owner_status == 0, postponed_log.read_text()
                 finally:
                     _cleanup_owner(owner, [beam, "--root", project], env=env)
             (project / "lakefile.toml").write_text(config)
@@ -635,7 +641,8 @@ def qualify(args, lean_prefix, scratch):
     run([real_elan, "toolchain", "link", "native-match", relocated], env=link_env)
     run([real_elan, "toolchain", "link", "native-match-second", relocated], env=link_env)
     (project / "lean-toolchain").write_text("native-match\n")
-    assert "target membership: present" in call("doctor").stdout
+    response = call("doctor")
+    assert "target membership: present" in response.stdout
     alias = scratch / "toolchain alias"
     try:
         alias.symlink_to(relocated, target_is_directory=True)
@@ -644,7 +651,8 @@ def qualify(args, lean_prefix, scratch):
     else:
         run([real_elan, "toolchain", "link", "native-alias", alias], env=link_env)
         (project / "lean-toolchain").write_text("native-alias\n")
-        assert "target membership: present" in call("doctor").stdout
+        response = call("doctor")
+        assert "target membership: present" in response.stdout
     run([real_elan, "toolchain", "link", "native-other", lean_prefix], env=link_env)
     (project / "lean-toolchain").write_text("native-other\n")
     mismatch = call("serve", ok=False)
@@ -703,7 +711,7 @@ def write_report(path, report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lean_prefix", type=Path)
-    parser.add_argument("--scratch", type=Path, default=REPO / ".native-test")
+    parser.add_argument("--scratch", type=Path, help="directory in which to retain qualification evidence")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--build-only", action="store_true", help="check native/standalone build isolation only")
     parser.add_argument("--crlf", action="store_true", help="exercise Windows line endings on any host")
@@ -713,8 +721,9 @@ def main(argv=None):
                         help="Windows native SDK system include directory; repeat for multiple directories")
     args = parser.parse_args(argv)
     lean_prefix = args.lean_prefix.resolve()
-    args.scratch.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix="toolchain-", dir=args.scratch.resolve()))
+    if args.scratch is not None:
+        args.scratch.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="beam-toolchain-", dir=args.scratch)).resolve()
     report_path = scratch / "qualification.json"
     report = {
         "lean_prefix": str(lean_prefix),

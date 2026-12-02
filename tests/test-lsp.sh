@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -16,7 +17,7 @@ beam_test_configure_env construction
 lake build Beam.LSP:shared > /dev/null
 lake build BeamTest > /dev/null
 lake build BeamTest.Fixtures.Deps.DepA > /dev/null
-test_env_root="$(mktemp -d /tmp/beam-lsp-XXXXXX)"
+beam_test_mktemp_dir test_env_root beam-lsp
 trap 'beam_test_remove_owned_tmp_tree "$test_env_root" beam-lsp' EXIT
 beam_test_configure_env execution "$test_env_root"
 python3 tests/lsp-coverage/check.py

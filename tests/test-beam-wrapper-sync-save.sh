@@ -6,14 +6,15 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/beam-wrapper-common.sh
 . tests/lib/beam-wrapper-common.sh
 
 beam_wrapper_init
 
-lifecycle_root="$(beam_wrapper_prepare_project_root sync-save)"
-standalone_root="$(beam_wrapper_prepare_project_root standalone-save)"
+beam_wrapper_prepare_project_root lifecycle_root sync-save
+beam_wrapper_prepare_project_root standalone_root standalone-save
 beam_wrapper_start_owner "$lifecycle_root"
 beam_wrapper_start_owner "$standalone_root"
 

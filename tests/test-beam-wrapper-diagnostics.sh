@@ -6,18 +6,19 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/beam-wrapper-common.sh
 . tests/lib/beam-wrapper-common.sh
 
 beam_wrapper_init
 
-broken_root="$(beam_wrapper_prepare_project_root diagnostics-broken)"
-guard_msgs_io_stderr_root="$(beam_wrapper_prepare_project_root diagnostics-guard-msgs-io-stderr)"
-warn_root="$(beam_wrapper_prepare_project_root diagnostics-warn)"
-warn_full_root="$(beam_wrapper_prepare_project_root diagnostics-warn-full)"
-stale_root="$(beam_wrapper_prepare_project_root diagnostics-stale)"
-renamed_stale_root="$(beam_wrapper_prepare_project_root diagnostics-renamed-stale)"
+beam_wrapper_prepare_project_root broken_root diagnostics-broken
+beam_wrapper_prepare_project_root guard_msgs_io_stderr_root diagnostics-guard-msgs-io-stderr
+beam_wrapper_prepare_project_root warn_root diagnostics-warn
+beam_wrapper_prepare_project_root warn_full_root diagnostics-warn-full
+beam_wrapper_prepare_project_root stale_root diagnostics-stale
+beam_wrapper_prepare_project_root renamed_stale_root diagnostics-renamed-stale
 
 beam_wrapper_start_owner "$broken_root"
 beam_wrapper_start_owner "$guard_msgs_io_stderr_root"

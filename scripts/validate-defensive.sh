@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=tests/lib/test-env.sh
 . "$repo_root/tests/lib/test-env.sh"

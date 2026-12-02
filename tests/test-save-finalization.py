@@ -16,6 +16,7 @@ import time
 
 from mcp_test_util import shared_lib_name
 
+from beam_test.host_skips import host_skip, require_loopback
 from beam_test.test_env import construction_environment, prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -137,11 +138,11 @@ def broker(base, lean, plugin, daemon, gate_operation):
     (project / "lean-toolchain").write_text((REPO / "lean-toolchain").read_text())
     source = project / "Main.lean"
     source.write_text(SOURCE)
-    with socket.socket() as unused:
-        unused.bind(("127.0.0.1", 0))
-        port = unused.getsockname()[1]
+    bound_port = base / "bound-port"
+    port = None
     with (base / "daemon.log").open("w") as log:
-        proc = subprocess.Popen([str(daemon), "--root", str(project), "--port", str(port),
+        proc = subprocess.Popen([str(daemon), "--root", str(project), "--port", "0",
+                                 "--bound-port-file", str(bound_port),
                                  "--workspace-id", WORKSPACE, "--lean-cmd", str(lean),
                                  "--lean-plugin", str(selected_plugin)],
                                 cwd=REPO, stdout=log, stderr=log,
@@ -154,18 +155,16 @@ def broker(base, lean, plugin, daemon, gate_operation):
         try:
             def ready():
                 assert proc.poll() is None, (base / "daemon.log").read_text()
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=.1):
-                        return True
-                except OSError:
-                    return False
+                return bound_port.is_file()
             wait_until(ready, 15, "broker listener")
+            port = int(bound_port.read_text(encoding="utf-8"))
+            assert 0 < port < 65536, port
             yield port, source
         finally:
             (base / "release").touch()
             # Keep daemon/backend in the external watchdog's group. Helper jobs have their
             # own broker-owned groups and terminate on owner-pipe loss; the gate is bounded.
-            if proc.poll() is None:
+            if proc.poll() is None and port is not None:
                 try:
                     request(port, "shutdown", wait_seconds=3)
                 except (OSError, AssertionError, ValueError):
@@ -207,14 +206,16 @@ def closing_case(base, case, lean, plugin, daemon):
                     assert not response["ok"], (case, op, response)
                     assert response["error"]["code"] == "contentModified", response
                     assert response["error"]["data"]["reason"] == "documentClosing", response
-                assert tracked(port)["version"] == initial["version"]
+                observed_document = tracked(port)
+                assert observed_document["version"] == initial["version"]
                 # The reservation is per canonical document, not per workspace or save mutex.
                 (source.parent / "Other.lean").write_text("def other : Nat := 42\n")
                 ok(request(port, "sync_file", path="Other.lean", wait_seconds=10))
                 if case in ("cancel-close", "cancel-failed-close", "cancel-before-dispatch"):
                     # The gate holds preparation before canonical commit.
                     assert_checkpoint_unchanged(prior)
-                    assert ok(request(port, "cancel", cancelRequestId="closing-save"))["cancelled"]
+                    cancellation = ok(request(port, "cancel", cancelRequestId="closing-save"))
+                    assert cancellation["cancelled"]
                     if case != "cancel-before-dispatch":
                         try:
                             pending.result(timeout=.1)
@@ -242,7 +243,8 @@ def closing_case(base, case, lean, plugin, daemon):
                 assert response["error"]["code"] == "requestCancelled", response
             if spec and case in ("cancel-close", "cancel-failed-close", "failed-close"):
                 assert_private_cleaned(spec, source.parent)
-            assert tracked(port)["checkpointed"] is True, response
+            observed_document = tracked(port)
+            assert observed_document["checkpointed"] is True, response
             # Precommit failure releases admission and retains the live document/handle.
             ok(request(port, "run_with", path="Main.lean", handle=seed["handle"], text="trivial"))
             (base / "enabled").unlink()
@@ -253,9 +255,11 @@ def closing_case(base, case, lean, plugin, daemon):
             assert_canonical_present(result["saved"])
             if spec:
                 assert_private_cleaned(spec, source.parent)
-        assert tracked(port) is None
+        observed_document = tracked(port)
+        assert observed_document is None
         # A fresh caller is free to reopen after closure.
-        assert ok(request(port, "sync_file", path="Main.lean"))["version"] == 1
+        reopened = ok(request(port, "sync_file", path="Main.lean"))
+        assert reopened["version"] == 1
     print(f"save finalization ({case}): passed", flush=True)
 
 
@@ -267,8 +271,10 @@ def check_case(base, case, lean, plugin, daemon):
     if case in OWNER_CASES:
         # A real chmod-based removal failure needs an unprivileged POSIX account.
         # Portable outcome tests cover the same cleanup receipt on other hosts.
-        if case in CLEANUP_CASES and (os.name != "posix" or os.geteuid() == 0):
-            print(f"{case}: skipped (requires unprivileged POSIX permissions)")
+        if case in CLEANUP_CASES and os.name != "posix":
+            return  # The chmod fault is POSIX-only.
+        if case in CLEANUP_CASES and os.geteuid() == 0:
+            host_skip(case, "run as an unprivileged POSIX user")
             return
         project = base / "project"
         project.mkdir()
@@ -329,7 +335,8 @@ def check_case(base, case, lean, plugin, daemon):
                     seed = ok(request(port, "run_at", path="Main.lean", version=version,
                                       line=2, character=2, text="skip", storeHandle=True))
                     handle = seed["handle"]
-                    assert tracked(port)["checkpointed"] is False
+                    observed_document = tracked(port)
+                    assert observed_document["checkpointed"] is False
                 (base / "release").touch()
                 response = pending.result(timeout=35)
             finally:
@@ -341,7 +348,8 @@ def check_case(base, case, lean, plugin, daemon):
             assert result["closed"] is True
             assert_canonical_present(result["saved"])
             assert_private_cleaned(spec, source.parent)
-            assert tracked(port) is None
+            observed_document = tracked(port)
+            assert observed_document is None
         elif case == "drop":
             assert not response["ok"] and response["error"]["code"] == "contentModified", response
             assert "saved" not in (response["error"].get("data") or {}), response
@@ -373,6 +381,8 @@ def main():
     parser.add_argument("--case", choices=CASES)
     parser.add_argument("--keep", type=Path)
     args = parser.parse_args()
+    if args.case is None or args.case not in OWNER_CASES:
+        require_loopback()
     prefix = Path(subprocess.check_output(["lean", "--print-prefix"], cwd=REPO, text=True,
                                           env=construction_environment()).strip())
     exe = ".exe" if os.name == "nt" else ""

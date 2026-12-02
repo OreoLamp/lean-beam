@@ -17,6 +17,8 @@ if __name__ == "__main__":
     prepare_legacy_python()
 
 ROOT = Path(__file__).resolve().parent.parent
+if os.name == "posix" and os.geteuid() == 0:
+    raise SystemExit("Installation lookup permissions require an unprivileged user. Rerun without root.")
 suffix = ".exe" if os.name == "nt" else ""
 with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporary:
     directory = Path(temporary).resolve()
@@ -86,7 +88,6 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
         locked_handle = kernel.CreateFileW(str(unreadable), 0x80000000, 0, None, 3, 0x80, None)
         assert locked_handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
     else:
-        assert os.geteuid() != 0, "selector permission regression must run without root privileges"
         unreadable.parent.chmod(0)
     try:
         run_lookup()

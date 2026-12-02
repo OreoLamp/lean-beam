@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
+from beam_test.host_skips import host_skip
 from beam_test.test_env import prepare_legacy_python
 
 if __name__ == "__main__":
@@ -93,6 +94,29 @@ script beamSharedRuntimeFiles do
 '''
 
 
+def is_launcher_script(path):
+    with open(path, "rb") as handle:
+        return handle.read(2) == b"#!"
+
+
+def check_launcher_rejected(directory, original, source, environment):
+    """The adapter relocates one Lake file; a launcher script must be refused before any build."""
+    root = directory / "launcher"
+    root.mkdir()
+    sdk, _ = prepare_sdk(root, original)
+    (sdk / "bin/lake").unlink()
+    # A working launcher, so SDK fingerprinting succeeds and only the adapter can refuse it.
+    (sdk / "bin/lake").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(str(original / "bin/lake"))} "$@"\n', encoding="utf-8")
+    (sdk / "bin/lake").chmod(0o755)
+    build = root / "build"
+    rejected = run([FIXTURE, "nonstandard-target", sdk, source, build, root / "staged"],
+                   cwd=ROOT, env=environment)
+    assert rejected.returncode != 0, rejected.stdout + rejected.stderr
+    assert "to be the Lake executable, not a launcher script" in rejected.stderr, rejected.stderr
+    assert not (build / "lake-home").exists(), "rejected launcher still produced a private Lake home"
+
+
 def main():
     assert os.name != "nt", "nonstandard standalone SDK layouts are supported only on POSIX"
     environment = os.environ.copy()
@@ -103,6 +127,18 @@ def main():
                                            env=environment, text=True).strip()).resolve()
     with tempfile.TemporaryDirectory(prefix="beam-nonstandard-sdk-") as temporary:
         directory = Path(temporary).resolve()
+        launcher_source = directory / "launcher source"
+        launcher_source.mkdir()
+        (launcher_source / "lakefile.lean").write_text("import Lake\nopen Lake DSL\npackage beam\n",
+                                                       encoding="utf-8")
+        check_launcher_rejected(directory, original, launcher_source, environment)
+        if is_launcher_script(original / "bin/lake"):
+            # The adaptation premise is a relocatable Lake executable; this SDK cannot supply one.
+            host_skip("nonstandard-sdk-adapter",
+                      f"host SDK {original / 'bin/lake'} is a launcher script (for example a "
+                      "Nix-patched toolchain), so it cannot model a nonstandard development SDK")
+            print("nonstandard SDK launcher rejection passed; adapter build skipped on this host")
+            return
         sdk, modules = prepare_sdk(directory, original)
         assert modules.resolve() != (sdk / "lib/lean").resolve()
         assert not (sdk / "lib/lean/Lake.olean").exists()

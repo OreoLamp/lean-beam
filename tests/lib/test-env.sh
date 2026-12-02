@@ -17,10 +17,18 @@ beam_test_configure_env() {
         IFS= read -r -d '' test_env_key || break
         unset "$test_env_key" || return 1
         ;;
-      done) return 0 ;;
+      done) umask 022; return 0 ;;
       *) break ;;
     esac
   done < <(python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/test_env.py" "$@")
   echo "could not configure the Beam test environment" >&2
   return 1
+}
+
+beam_test_host_skip() {
+  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/host_skips.py" "$@"
+}
+
+beam_test_require_loopback() {
+  beam_test_host_skip loopback
 }

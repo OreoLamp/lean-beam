@@ -3602,7 +3602,7 @@ private def emitWrapperReady
 
 /-- Shipped applications must supply installation admission; argv cannot select components. -/
 def runDaemon (resolve : System.FilePath → IO (BrokerConfig × String))
-    (args : List String) : IO Unit := do
+    (args : List String) (onBound : Transport.Endpoint → IO Unit := fun _ => pure ()) : IO Unit := do
   let opts ← IO.ofExcept <| parseCliOptions {} args
   let some root := opts.root?
     | throw <| IO.userError "missing Beam daemon --root PATH"
@@ -3644,6 +3644,7 @@ def runDaemon (resolve : System.FilePath → IO (BrokerConfig × String))
     match mode with
     | .wrapper identity _ => emitWrapperReady resources.transport identity
     | .standalone _ => pure ()
+    onBound resources.transport.endpoint
     acceptLoop resources.runtime resources.transport
 
 end Beam.Broker

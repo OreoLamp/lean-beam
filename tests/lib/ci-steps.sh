@@ -53,6 +53,7 @@ _beam_test_capture_step() {
   log="$(mktemp "${TMPDIR:-/tmp}/beam-step-log-XXXXXX")" || return "$?"
   if "$@" > "$log" 2>&1; then
     rc=0
+    grep '^host skip ' "$log" >&2 || true
   else
     rc=$?
     printf '[%s] %s failed with exit status %s\n' "${BEAM_TEST_SUITE:-beam-test}" "$label" "$rc" >&2

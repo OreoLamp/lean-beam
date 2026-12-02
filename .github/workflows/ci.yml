@@ -82,6 +82,7 @@ jobs:
       - name: Beam Slow Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
         env:
+          BEAM_TEST_EVIDENCE_ROOT: ${{ github.workspace }}/.beam/test-failures
           BEAM_MCP_STDIO_ITERATIONS: ${{ needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' && '1' || '4' }}
           BEAM_MCP_STDIO_RESTART_CYCLES: ${{ needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' && '1' || '3' }}
         run: bash tests/test-beam-slow.sh
@@ -94,7 +95,7 @@ jobs:
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
         run: |
           lean_prefix="$(lean --print-prefix)"
-          python3 tests/test-native-toolchain.py "$lean_prefix" --crlf
+          python3 tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf
 
       - name: Retain native qualification evidence
         if: always()
@@ -180,12 +181,12 @@ jobs:
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             elan toolchain install leanprover/lean4:v4.34.1
             previous_prefix="$(elan run leanprover/lean4:v4.34.1 lean --print-prefix)"
-            python tests/test-native-toolchain.py "$lean_prefix" --crlf --previous-lean-prefix "$previous_prefix"
+            python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf --previous-lean-prefix "$previous_prefix"
           elif [ "${{ runner.os }}" = "Windows" ]; then
             native_include="$(python -c 'from pathlib import Path; import shutil; print(Path(shutil.which("clang")).resolve().parent.parent / "include")')"
-            python tests/test-native-toolchain.py "$lean_prefix" --crlf --native-system-include-dir "$native_include"
+            python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf --native-system-include-dir "$native_include"
           else
-            python tests/test-native-toolchain.py "$lean_prefix" --crlf
+            python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf
           fi
 
       - name: Retain native qualification evidence
@@ -274,6 +275,8 @@ jobs:
       - uses: ./.github/actions/lean-ci-setup
 
       - name: Beam Slow Test
+        env:
+          BEAM_TEST_EVIDENCE_ROOT: ${{ github.workspace }}/.beam/test-failures
         run: bash tests/test-beam-slow.sh
 
       - name: Retain test failure evidence

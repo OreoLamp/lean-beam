@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 # shellcheck source=tests/lib/ci-steps.sh
@@ -15,12 +16,13 @@ cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
 beam_test_configure_env construction
+beam_test_require_loopback
 # shellcheck source=tests/lib/install-fixtures.sh
 . tests/lib/install-fixtures.sh
 
 BEAM_TEST_SUITE="${BEAM_TEST_SUITE:-beam-slow}"
 
-tmp_env_root="$(mktemp -d /tmp/beam-daemon-env-XXXXXX)"
+beam_test_mktemp_dir tmp_env_root beam-daemon-env
 
 cleanup() {
   beam_test_remove_owned_tmp_tree "$tmp_env_root" beam-daemon-env
@@ -43,7 +45,7 @@ run_step "build" lake build \
   beam-install-runtime
 
 beam_test_configure_env construction "$tmp_env_root"
-beam_test_seed_elan_home "$HOME/.elan" "${ELAN_HOME:-}" auto "$toolchain" "$fixture_toolchain"
+beam_test_seed_elan_home "$HOME/.elan" "${ELAN_HOME:-}" require "$toolchain" "$fixture_toolchain"
 export ELAN_HOME="$HOME/.elan"
 run_step "construct complete test installation" env \
   BEAM_INSTALL_ROOT="$tmp_env_root/install-root" BEAM_BIN_HOME="$tmp_env_root/bin" \

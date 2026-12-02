@@ -41,7 +41,24 @@ _RUNTIME_OVERRIDES = frozenset({
 _COMPILER_OVERRIDES = frozenset({
     "AR", "AS", "CC", "CXX", "CPPFLAGS", "CFLAGS", "CXXFLAGS", "LDFLAGS", "RANLIB",
 })
-_CONSTRUCTION_OVERRIDES = _STARTUP | _SELECTORS | _CLIENT_LOCATIONS | _RUNTIME_OVERRIDES
+_CONSTRUCTION_OVERRIDES = _SELECTORS | _CLIENT_LOCATIONS | _RUNTIME_OVERRIDES
+
+_GIT_FIXTURE_CONFIG = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "core.hooksPath",
+    "GIT_CONFIG_VALUE_0": os.devnull,
+    "GIT_TEMPLATE_DIR": "",
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_TERMINAL_PROMPT": "0",
+}
+
+
+def git_fixture_environment(source):
+    """Keep Git fixture commands bound to the repository and config selected by the test."""
+    return {**{key: value for key, value in source.items() if not key.startswith("GIT_")},
+            **_GIT_FIXTURE_CONFIG}
 
 
 def require_unoptimized_python():
@@ -52,28 +69,34 @@ def require_unoptimized_python():
 def startup_environment(source=None):
     """Keep the caller's environment except for shell and Python startup injection."""
     source = os.environ if source is None else source
-    return {key: value for key, value in source.items() if key not in _STARTUP}
+    env = git_fixture_environment(source)
+    for key in _STARTUP | {"CDPATH"}:
+        env.pop(key, None)
+    env.update(LC_ALL="en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8", PYTHONUTF8="1")
+    return env
 
 
-def prepare_legacy_python(phase="startup"):
+def prepare_legacy_python(phase="startup", *, overrides=None):
     """Guard legacy direct runners before they execute a case or launch any children.
 
     `startup` only removes startup injection. A runner that launches Beam, Lake or the installer
-    declares `execution` or `construction`: run directly, it then applies that policy to its own
-    process under a temporary owned root; under an aggregate that already owns one, it keeps it.
+    declares `execution` or `construction` and reapplies that phase at entry. An aggregate root
+    provides an existing TMPDIR in which the leaf can allocate its own root.
     """
     require_unoptimized_python()
-    for key in _STARTUP:
-        os.environ.pop(key, None)
-    if phase == "startup" or os.environ.get(OWNED_ROOT):
-        return
-    if phase not in ("execution", "construction"):
+    if os.name == "posix":
+        os.umask(0o022)
+    startup = startup_environment()
+    if phase == "startup":
+        env = _with_overrides(startup, overrides)
+    elif phase in ("execution", "construction"):
+        root = Path(tempfile.mkdtemp(prefix="beam-test-env-")).resolve()
+        atexit.register(shutil.rmtree, root)
+        prepare = (prepare_execution_environment if phase == "execution"
+                   else prepare_construction_environment)
+        env = prepare(root, startup, overrides=overrides)
+    else:
         raise ValueError(f"unknown test environment phase: {phase!r}")
-    root = Path(tempfile.mkdtemp(prefix="beam-test-env-")).resolve()
-    atexit.register(shutil.rmtree, root, ignore_errors=True)
-    prepare = (prepare_execution_environment if phase == "execution"
-               else prepare_construction_environment)
-    env = prepare(root)
     os.environ.clear()
     os.environ.update(env)
     # `tempfile` caches its directory on first use; later temporary files belong to the root.
@@ -91,10 +114,10 @@ def _with_overrides(env, overrides):
 
 def construction_environment(source=None, *, overrides=None):
     """Keep host tool discovery, compiler/linker flags, and OS settings for construction."""
-    source = os.environ if source is None else source
     env = {
-        key: value for key, value in source.items()
-        if key not in _CONSTRUCTION_OVERRIDES and not key.startswith("LEAN_BEAM_")
+        key: value for key, value in startup_environment(source).items()
+        if key not in _CONSTRUCTION_OVERRIDES
+        and not key.startswith("LEAN_BEAM_")
     }
     # Lake's default can be inside the selected SDK. A cache test can opt in with an owned path.
     env["LAKE_ARTIFACT_CACHE"] = "false"

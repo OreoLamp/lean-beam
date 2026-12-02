@@ -110,7 +110,9 @@ fail, then builds a small target through the production construction adapter, st
 and qualifies the staged plugin. It also checks that discarding the build directory leaves the SDK's
 linked modules untouched. This regression qualifies
 the layout adapter; a complete stage0 compiler build still needs the smoke below. Nonstandard
-standalone SDK layouts remain unsupported on Windows.
+standalone SDK layouts remain unsupported on Windows. The POSIX adapter needs a native
+`bin/lake` that can be copied into the private Lake home. Launcher scripts that depend on
+sibling executables are rejected for this layout.
 
 ## Stage0 smoke
 

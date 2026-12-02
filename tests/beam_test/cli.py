@@ -33,5 +33,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="beam-test-unit-") as root:
         return subprocess.call(
             [sys.executable, "-m", "pytest", "-m", "unit", *rest], cwd=ROOT,
-            env=prepare_execution_environment(Path(root).resolve()),
+            env=prepare_execution_environment(
+                Path(root).resolve(), overrides={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+            ),
         )

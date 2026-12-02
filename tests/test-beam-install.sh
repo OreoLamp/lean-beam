@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -23,32 +24,34 @@ beam_test_configure_env construction
 . tests/lib/toolchain-registry.sh
 
 BEAM_TEST_SUITE="${BEAM_TEST_SUITE:-install}"
-BEAM_INSTALL_TEST_PRESEED_ELAN="${BEAM_INSTALL_TEST_PRESEED_ELAN:-auto}"
+BEAM_INSTALL_TEST_PRESEED_ELAN="${BEAM_INSTALL_TEST_PRESEED_ELAN:-require}"
 
 if ! validated_registry_entries="$(beam_test_read_registry_entries validated-lean-toolchains)"; then
   echo "failed to read validated Lean toolchain registry" >&2
   exit 1
 fi
 
-tmp_root="$(beam_test_mktemp_dir beam-install)"
+beam_test_mktemp_dir tmp_root beam-install
 declare -a installed_owner_pids=()
 declare -a installed_owner_roots=()
 
 cleanup() {
-  local owner_pid owner_root
+  local owner_pid owner_root cleanup_failed=0
   if [ -x "${installed_lean_beam:-}" ]; then
     for owner_root in ${installed_owner_roots[@]+"${installed_owner_roots[@]}"}; do
-      "$installed_lean_beam" --root "$owner_root" stop > /dev/null 2>&1 || true
+      beam_test_stop_session "$installed_lean_beam" "$owner_root" || cleanup_failed=1
     done
   fi
   for owner_pid in ${installed_owner_pids[@]+"${installed_owner_pids[@]}"}; do
     if kill -0 "$owner_pid" 2>/dev/null; then
-      kill -INT "$owner_pid" 2>/dev/null || true
+      beam_test_reap_owner "$owner_pid" || cleanup_failed=1
     fi
-    wait "$owner_pid" 2>/dev/null || true
   done
-  expect_owned_tmp_dir "$tmp_root"
-  rm -rf -- "$tmp_root"
+  if [ "$cleanup_failed" -ne 0 ]; then
+    echo "fixture teardown failed; retained $tmp_root" >&2
+    return 1
+  fi
+  beam_test_remove_owned_tmp_tree "$tmp_root"
 }
 trap cleanup EXIT
 
@@ -905,6 +908,9 @@ run_custom_toolchain_install_test() (
   local custom_installed_payload_id=""
   local custom_project_root=""
   local custom_doctor_out=""
+  local custom_owner_pid=""
+
+  trap 'if [ -n "$custom_owner_pid" ]; then beam_test_reap_owner "$custom_owner_pid"; fi' EXIT
 
   mkdir -p "$custom_elan_home" "$custom_install_home" "$custom_install_root"
   preseed_elan_home "$custom_elan_home" "$toolchain"
@@ -934,7 +940,7 @@ run_custom_toolchain_install_test() (
   assert_no_construction_state "$custom_install_root"
 
   custom_project_root="$tmp_root/custom-project"
-  rsync -a --exclude='.beam/' tests/save_olean_project/ "$custom_project_root"/
+  rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$custom_project_root"/
   printf '%s\n' "$custom_toolchain" > "$custom_project_root/lean-toolchain"
   custom_doctor_out="$(ELAN_HOME="$custom_elan_home" "$custom_installed_lean_beam" --root "$custom_project_root" doctor)"
   assert_doctor_contains "custom toolchain" "$custom_doctor_out" "project target: $custom_toolchain"
@@ -947,19 +953,20 @@ run_custom_toolchain_install_test() (
   if ! wait_for_file_text "$custom_owner_err" "serving Beam session" "custom-toolchain session owner" 600 0.1; then
     exit 1
   fi
-  ELAN_HOME="$custom_elan_home" "$custom_installed_lean_beam" --root "$custom_project_root" stop > /dev/null
+  ELAN_HOME="$custom_elan_home" beam_test_stop_session "$custom_installed_lean_beam" "$custom_project_root"
   wait_for_exit "$custom_owner_pid" "custom-toolchain session owner" 120 0.1
   wait "$custom_owner_pid"
+  custom_owner_pid=""
 )
 
 run_step "install custom toolchain runtime" run_custom_toolchain_install_test
 
 release_pre_all_validated_disk() {
-  remove_tmp_tree "$interactive_install_root"
-  remove_tmp_tree "$blocked_staging"
-  remove_tmp_tree "$tmp_root/custom-elan"
-  remove_tmp_tree "$tmp_root/custom-home"
-  remove_tmp_tree "$tmp_root/custom-install-root"
+  remove_tmp_tree "$interactive_install_root" || return
+  remove_tmp_tree "$blocked_staging" || return
+  remove_tmp_tree "$tmp_root/custom-elan" || return
+  remove_tmp_tree "$tmp_root/custom-home" || return
+  remove_tmp_tree "$tmp_root/custom-install-root" || return
   remove_tmp_tree "$tmp_root/custom-project"
 }
 
@@ -968,7 +975,7 @@ run_step "release install temp trees before all-validated" release_pre_all_valid
 run_step "install all validated targets" run_install_from_source --all-validated
 
 run_construction_native_test() (
-  cd "$source_checkout"
+  cd "$source_checkout" || exit
   ELAN_HOME="$HOME/.elan" python3 tests/test-installation-construction-native.py
 )
 
@@ -1575,7 +1582,7 @@ assert_file "$installed_version_root/manifest.json"
 remove_tmp_tree "$source_checkout"
 
 project_root="$tmp_root/external-project"
-rsync -a --exclude='.beam/' tests/save_olean_project/ "$project_root"/
+rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$project_root"/
 project_toolchain="$(awk 'NR==1 {print $1}' "$project_root/lean-toolchain")"
 if [ -z "$project_toolchain" ]; then
   echo "missing Lean toolchain in external install smoke project" >&2
@@ -1621,7 +1628,7 @@ if [ -d "$project_root/.beam" ]; then
 fi
 
 unavailable_project_root="$tmp_root/external-project-unavailable"
-rsync -a --exclude='.beam/' tests/save_olean_project/ "$unavailable_project_root"/
+rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$unavailable_project_root"/
 unavailable_target="beam-test-unavailable-$(basename "$tmp_root")"
 printf '%s\n' "$unavailable_target" > "$unavailable_project_root/lean-toolchain"
 unavailable_shim="$tmp_root/unavailable-selector-bin"
@@ -1718,7 +1725,7 @@ remove_tmp_file "$stale_sync_out"
 remove_tmp_file "$stale_sync_err"
 
 project_root_standalone="$tmp_root/external-project-standalone"
-rsync -a --exclude='.beam/' tests/save_olean_project/ "$project_root_standalone"/
+rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$project_root_standalone"/
 
 cat > "$project_root_standalone/StandaloneSaveSmoke.lean" <<'EOF'
 import SaveSmoke.B

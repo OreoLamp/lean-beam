@@ -21,7 +21,7 @@ def copySaveProjectFixture (dest : System.FilePath) : IO Unit := do
     cmd := "rsync"
     -- Local wrapper/install tests may leave an ignored runtime cache in this source fixture. It is
     -- neither fixture input nor safe to duplicate into every isolated broker test project.
-    args := #["-a", "--exclude", ".beam/", s!"{src.toString}/", s!"{dest.toString}/"]
+    args := #["-a", "--exclude", ".beam/", "--exclude", ".lake/", s!"{src.toString}/", s!"{dest.toString}/"]
   }
   if out.exitCode != 0 then
     throw <| IO.userError s!"failed to copy save_olean_project fixture\n{out.stderr}"

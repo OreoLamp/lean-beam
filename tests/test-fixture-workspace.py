@@ -23,19 +23,24 @@ TEMP_ROOT = Path(os.environ['BEAM_VALIDATION_ROOT']) / 'tmp' \
 
 
 class FixtureWorkspaceTest(unittest.TestCase):
-    def finish(self, path, status, *, prefix='beam-fixture-workspace', failed_cleanup=False):
+    def finish(self, path, status, *, owned=True, failed_cleanup=False):
         script = '''
 set -eu
 . "$1"
+if [ "$4" = owned ]; then
+    beam_test_owned_tmp_roots=("$2")
+    beam_test_owned_tmp_ids=("$(beam_test_tmp_id "$2")")
+fi
 '''
         if failed_cleanup:
             script += 'beam_test_remove_owned_tmp_tree() { return 57; }\n'
         script += '''
-trap 'fixture_status=$?; beam_test_finish_workspace "$fixture_status" "$2" "$4"; exit "$?"' EXIT
+trap 'fixture_status=$?; beam_test_finish_workspace "$fixture_status" "$2"; exit "$?"' EXIT
 exit "$3"
 '''
         return subprocess.run(['bash', '-c', script, 'workspace-test', str(HELPER), str(path),
-                               str(status), prefix], cwd=ROOT, text=True, capture_output=True, timeout=5)
+                               str(status), "owned" if owned else "unowned"],
+                              cwd=ROOT, text=True, capture_output=True, timeout=5)
 
     def test_success_removes_owned_workspace(self):
         with tempfile.TemporaryDirectory(prefix='beam-fixture-workspace-', dir=TEMP_ROOT) as directory:
@@ -125,14 +130,15 @@ else:
                          FIXTURE_WORKSPACE_RECEIPT=str(receipt),
                          FIXTURE_SCENARIO_LOGS=json.dumps(names),
                          FIXTURE_BLOCK_EXPORT='1' if export_fails else '0',
-                         FIXTURE_EVIDENCE_ROOT=str(ROOT / '.beam/test-failures'),
+                         BEAM_TEST_EVIDENCE_ROOT=str(root / 'exported evidence'),
+                         FIXTURE_EVIDENCE_ROOT=str(root / 'exported evidence'),
                          FIXTURE_REAL_CP=shutil.which('cp')),
                 text=True, capture_output=True, timeout=30)
             self.assertTrue(receipt.is_file(), result.stderr)
             workspace = Path(receipt.read_text())
             self.assertEqual(workspace.parent.resolve(), TEMP_ROOT.resolve())
             self.assertTrue(workspace.name.startswith('beam-save-olean-'))
-            packet = ROOT / '.beam/test-failures' / workspace.name
+            packet = root / 'exported evidence' / workspace.name
             self.addCleanup(shutil.rmtree, workspace, True)
             self.addCleanup(shutil.rmtree, packet, True)
             if export_fails:
@@ -151,13 +157,53 @@ else:
             self.assertEqual(json.loads((evidence / 'result.json').read_text()), {'exitCode':23})
 
     def test_unowned_path_is_rejected_without_changes(self):
-        with tempfile.TemporaryDirectory(prefix='unrelated-workspace-', dir=TEMP_ROOT) as directory:
+        with tempfile.TemporaryDirectory(prefix='beam-fixture-workspace-', dir=TEMP_ROOT) as directory:
             path = Path(directory)
             (path / 'keep').write_text('keep')
-            result = self.finish(path, 0)
+            result = self.finish(path, 0, owned=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('refusing to touch', result.stderr)
             self.assertEqual((path / 'keep').read_text(), 'keep')
+
+    def test_descendant_guard_rejects_escape_and_allows_unlinking_the_leaf(self):
+        with tempfile.TemporaryDirectory(prefix='beam-guard-fixture-', dir=TEMP_ROOT) as directory:
+            result = subprocess.run(
+                ["bash", "-ec", """
+                    . "$1"
+                    export BEAM_TEST_TMP_ROOT="$2"
+                    beam_test_mktemp_dir owned beam-guard
+                    mkdir "$2/sibling"
+                    ln -s "$2/sibling" "$owned/link"
+                    for target in "$owned/../sibling" "$owned/link/sentinel"; do
+                        if (beam_test_expect_path_within_owned_tmp_dir "$target" "$owned"); then
+                            exit 99
+                        fi
+                    done
+                    beam_test_remove_tmp_tree_within_owned_tmp_dir "$owned/link" "$owned"
+                    test ! -L "$owned/link"
+                    test -d "$2/sibling"
+                """, "guard", str(HELPER), directory],
+                cwd=ROOT, text=True, capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_project_creation_registers_the_root_in_its_callers_shell(self):
+        with tempfile.TemporaryDirectory(prefix='beam-wrapper-fixture-', dir=TEMP_ROOT) as directory:
+            result = subprocess.run(
+                ["bash", "-ec", """
+                    . tests/lib/beam-wrapper-common.sh
+                    export BEAM_TEST_TMP_ROOT="$1"
+                    beam_test_mktemp_dir beam_wrapper_tmp_root beam-wrapper-suite
+                    beam_wrapper_prepare_project_root project fixture
+                    beam_test_stop_session() { printf '%s\\n' "$2"; }
+                    beam_wrapper_cleanup
+                    test ! -e "$project"
+                """, "guard", directory],
+                cwd=ROOT, text=True, capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            self.assertEqual(Path(result.stdout.strip()).name, "fixture")
 
 
 if __name__ == '__main__':

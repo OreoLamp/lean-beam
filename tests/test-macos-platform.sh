@@ -6,6 +6,7 @@
 # Standalone checks supplementing native qualification in the macOS PR profile. Native
 # qualification owns the portable process, filesystem, manifest, staging, and lookup checks.
 set -euo pipefail
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh

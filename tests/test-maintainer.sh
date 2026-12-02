@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -15,7 +16,7 @@ python3 tests/test-extended-ci.py
 python3 tests/test-toolchain-compat-owner.py
 
 if [ -n "$(git status --short --untracked-files=no)" ]; then
-  echo "[maintainer] skipping tests/test-codex-harness.sh because the current checkout has tracked edits" >&2
+  beam_test_host_skip codex-harness "use a clean checkout to exercise task creation"
 else
   bash tests/test-codex-harness.sh
 fi

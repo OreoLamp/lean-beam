@@ -16,6 +16,7 @@ import time
 
 from installation_fixture import EXE, stage
 
+from beam_test.host_skips import host_skip
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -25,6 +26,43 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("installation_mcp_client", ROOT / "tests/test-mcp-stdio.py")
 stdio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stdio)
+
+
+# The only search path Beam links into its executables (lakefile.lean beamSharedRuntimeLinkArgs).
+BEAM_ELF_RUNPATH = "$ORIGIN/../lib/lean"
+# Loader overrides precede an executable's own search path; they are caller policy, not closure.
+LOADER_OVERRIDES = ["LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+                    "DYLD_INSERT_LIBRARIES"]
+
+
+def elf_search_path(executable):
+    """Return an ELF executable's RUNPATH/RPATH entries, or None where this host cannot read them."""
+    readelf = shutil.which("readelf")
+    if not sys.platform.startswith("linux") or readelf is None:
+        return None
+    result = subprocess.run([readelf, "-d", executable], text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    entries = []
+    for line in result.stdout.splitlines():
+        if "(RUNPATH)" in line or "(RPATH)" in line:
+            entries += line.partition("[")[2].rstrip().removesuffix("]").split(":")
+    return entries
+
+
+def host_search_path_shadowing(executable, library):
+    """Name search-path entries a host compiler wrapper added that also provide `library`.
+
+    Some host compilers (for example the Nix cc-wrapper) add an rpath for every -L directory at link
+    time. Beam cannot portably remove those entries, but its own entry must still come first.
+    """
+    entries = elf_search_path(executable)
+    if entries is None or entries == [BEAM_ELF_RUNPATH]:
+        return []
+    assert entries and entries[0] == BEAM_ELF_RUNPATH, \
+        f"{executable} does not search its own runtime first: {entries}"
+    origin = str(executable.resolve().parent)
+    return [entry for entry in entries[1:]
+            if (Path(entry.replace("$ORIGIN", origin)) / library.name).exists()]
 
 
 def run(command, *arguments, env, cwd, ok=True, input=None):
@@ -219,17 +257,25 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
     # Frontends and each separately compiled target carry independent shared-library closure.
     # Removing the selected core must fail even while the original SDK remains available.
     core = "libleanshared" + (".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so")
+    closure_env = {key: value for key, value in env.items() if key not in LOADER_OVERRIDES}
     for executable, arguments, library in [
         (cli_g, ["--version"], g / ("libexec" if os.name == "nt" else "lib/lean") / core),
         (mcp, ["--version"], g / ("libexec" if os.name == "nt" else "lib/lean") / core),
         (daemon, ["build-info"], daemon.parent / core if os.name == "nt" else daemon.parent.parent / "lib/lean" / core),
     ]:
         assert library.is_file(), f"missing constructed runtime library: {library}"
-        run(executable, *arguments, env=env, cwd=project)
+        run(executable, *arguments, env=closure_env, cwd=project)
+        shadowing = host_search_path_shadowing(executable, library)
+        if shadowing:
+            host_skip(f"shared-library-closure:{executable.name}",
+                      f"the host linker added RUNPATH entries that also provide {core}: "
+                      f"{', '.join(shadowing)}; Beam's own entry is first, so an intact installation "
+                      "still loads its own copy, but removing that copy cannot fail here")
+            continue
         parked = library.with_name(library.name + ".parked")
         library.rename(parked)
         try:
-            run(executable, *arguments, env=env, cwd=project, ok=False)
+            run(executable, *arguments, env=closure_env, cwd=project, ok=False)
         finally:
             parked.rename(library)
     doctor = run(cli_g, "--root", str(project), "doctor", env=env, cwd=project)
@@ -305,7 +351,8 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                 else:
                     (h / "manifest.json").write_text("broken provenance\n", encoding="utf-8")
                 run(cli_h, "--root", str(project), "stop", env=env, cwd=project)
-                assert owner.wait(timeout=30) == 0, owner_log.read_text()
+                owner_status = owner.wait(timeout=30)
+                assert owner_status == 0, owner_log.read_text()
             finally:
                 if owner.poll() is None:
                     run(cli_h, "--root", str(project), "stop", env=env, cwd=project)

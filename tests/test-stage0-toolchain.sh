@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -22,16 +23,16 @@ host_home="$HOME"
 host_elan_home="${ELAN_HOME:-$host_home/.elan}"
 
 if [ ! -d "$host_elan_home" ]; then
-  echo "skip: no host elan home found for $toolchain; set ELAN_HOME to run this smoke" >&2
+  beam_test_host_skip stage0-toolchain "set ELAN_HOME to the store containing $toolchain"
   exit 0
 fi
 
 if ! ELAN_HOME="$host_elan_home" elan run "$toolchain" lean --version >/dev/null 2>&1; then
-  echo "skip: elan toolchain is not available: $toolchain" >&2
+  beam_test_host_skip stage0-toolchain "link the installed stage0 SDK as $toolchain"
   exit 0
 fi
 
-tmp_root="$(mktemp -d /tmp/beam-stage0-smoke-XXXXXX)"
+beam_test_mktemp_dir tmp_root beam-stage0-smoke
 
 expect_owned_tmp_dir() {
   beam_test_expect_owned_tmp_dir "$1" beam-stage0-smoke
@@ -56,7 +57,7 @@ HOME="$install_home" \
   BEAM_INSTALL_ROOT="$install_root" \
   bash scripts/install-beam.sh --dont-ask --custom-toolchain "$toolchain" >/dev/null
 
-rsync -a --exclude='.beam/' tests/save_olean_project/ "$project_root"/
+rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$project_root"/
 printf '%s\n' "$toolchain" > "$project_root/lean-toolchain"
 
 doctor_out="$(ELAN_HOME="$host_elan_home" \

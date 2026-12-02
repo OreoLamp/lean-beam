@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -44,8 +45,8 @@ if ! beam_test_read_registry_entries validated-lean-toolchains > /dev/null; then
   exit 1
 fi
 
-tmp_bundle_dir="$(mktemp -d /tmp/beam-toolchain-bundles-XXXXXX)"
-tmp_env_root="$(mktemp -d /tmp/beam-toolchain-env-XXXXXX)"
+beam_test_mktemp_dir tmp_bundle_dir beam-toolchain-bundles
+beam_test_mktemp_dir tmp_env_root beam-toolchain-env
 build_stdout="$tmp_env_root/build.stdout"
 build_stderr="$tmp_env_root/build.stderr"
 bundle_stdout="$tmp_env_root/construction.stdout"
@@ -243,7 +244,7 @@ run_save_trace_reader() {
 prepare_stale_diagnostic_project() {
   rm -rf -- "$stale_project_root"
   mkdir -p "$stale_project_root"
-  rsync -a --exclude='.beam/' tests/save_olean_project/ "$stale_project_root"/
+  rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$stale_project_root"/
   printf '%s\n' "$toolchain" > "$stale_project_root/lean-toolchain"
   rm -rf -- "$stale_project_root/.beam"
   mkdir -p "$stale_project_root/.beam"
@@ -456,7 +457,7 @@ PY
 
 run_step "build compatibility fixtures" run_build
 repo_toolchain="$(cat lean-toolchain)"
-beam_test_seed_elan_home "$HOME/.elan" "${ELAN_HOME:-}" auto "$repo_toolchain" "$toolchain"
+beam_test_seed_elan_home "$HOME/.elan" "${ELAN_HOME:-}" require "$repo_toolchain" "$toolchain"
 export ELAN_HOME="$HOME/.elan"
 run_step "construct installation for $toolchain" run_installation_construction
 beam_test_configure_env execution "$tmp_env_root"

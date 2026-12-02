@@ -75,6 +75,15 @@ private def copyExecutable (src dst : System.FilePath) : IO Unit := do
   let rx : IO.AccessRight := {read := true, write := false, execution := true}
   IO.setAccessRights dst ⟨x, rx, rx⟩
 
+/-- The private Lake home relocates exactly one file. A launcher script (as installed by some
+package managers) would resolve its companions relative to the copy and run nothing usable. -/
+private def requireNativeLakeExecutable (lake : System.FilePath) : IO Unit := do
+  let header ← IO.FS.withFile lake .read fun handle => handle.read 2
+  if header == "#!".toUTF8 then
+    throw <| IO.userError <|
+      s!"nonstandard Lean libdir toolchains require {lake} to be the Lake executable, " ++
+      "not a launcher script"
+
 /-- Development SDKs keep their libraries outside `lib/lean`; give Lake a private home that links
 to them. The links point into the toolchain, so discarding the build must not follow them. -/
 private def prepareNonstandardLakeHome
@@ -82,6 +91,7 @@ private def prepareNonstandardLakeHome
   if System.Platform.isWindows then
     throw <| IO.userError
       "nonstandard Lean libdir toolchains are not supported by the standalone runtime construction on Windows"
+  requireNativeLakeExecutable (leanPrefix / "bin" / "lake")
   let lakeHome := buildDir / "lake-home"
   let lakeBuildDir := lakeHome / ".lake" / "build"
   let binDir := lakeBuildDir / "bin"

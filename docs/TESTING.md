@@ -82,9 +82,10 @@ legacy Bash runner from a shell that sets startup hooks, use
 For a direct system-Python runner, `python3 -E tests/test-mcp-stdio.py …` ignores Python startup
 variables before importing the harness. Run migrated Python tests with `uv run beam-test unit`.
 The Python test entrypoints reject optimized execution because it removes test assertions.
-Owned environments carry `BEAM_TEST_ENV_ROOT`. A legacy Python runner that launches Beam, Lake or
-the installer declares its phase: run directly, it owns a temporary root that it removes at exit;
-under an aggregate runner, it keeps that runner's root. Pass `McpClient` only per-case
+Owned environments carry `BEAM_TEST_ENV_ROOT`. A legacy Python runner applies its declared phase
+at entry. Under an aggregate it allocates its root inside the aggregate's temporary directory.
+Git fixture processes clear inherited repository selectors, user config, templates and hooks.
+Explicit test settings are applied after that baseline. Pass `McpClient` only per-case
 overrides in `extra_env`, not a copy of the caller's environment.
 
 The installer suite and its publication, lock and prune scripts create their temporary trees under
@@ -92,7 +93,9 @@ The installer suite and its publication, lock and prune scripts create their tem
 outside any Git checkout, for example
 `env -u BASH_ENV -u ENV BEAM_TEST_TMP_ROOT=/var/tmp bash tests/test-beam-install.sh`. The cleanup
 guards in [tmp-guards.sh](../tests/lib/tmp-guards.sh) accept only that root's owned
-`<prefix>-*` trees.
+trees registered at allocation. Missing Elan SDKs cause the install and slow fixture seeding
+steps to report the required selector. A host skip names the case and its prerequisite. Quiet
+steps still print these records. CI and `BEAM_TEST_FORBID_HOST_SKIPS=1` reject them.
 
 ## Race-Test Discipline
 
@@ -486,7 +489,8 @@ the replay oracle. Selection failure is an error, with no fallback to an ambient
 
 The save-replay fixture uses one owned scratch workspace. It stops and collects its owners before
 removing successful scratch state. Failure preserves the workspace and copies a small evidence
-packet to `.beam/test-failures/`: compiler commands and revisions, the installation manifest,
+packet to its retained-evidence directory, or to `BEAM_TEST_EVIDENCE_ROOT` when supplied.
+The packet includes compiler commands and revisions, the installation manifest,
 scenario/owner logs, and the trace/setup/hash records captured before exact-target replay. Scenario
 logs remain in the workspace through assertion failures and are removed only with successful
 workspace cleanup. The workspace tests use `$BEAM_VALIDATION_ROOT/tmp` under defensive validation
@@ -584,8 +588,8 @@ Windows qualification also checks that rejecting a non-private session directory
 DACL, sentinel bytes, and directory entries. Owner shutdown attempts are bounded and preserve an
 existing scenario failure; the separate helper-lifetime tests check descendant settlement.
 
-Each invocation prints its unique scratch directory under `.native-test/` (`--scratch` overrides
-the parent). Its `qualification.json` records SDK and Beam identity, source dirty status, platform,
+Each invocation prints its unique temporary scratch directory. Pass `--scratch` to choose
+the parent directory. Its `qualification.json` records SDK and Beam identity, source dirty status, platform,
 and test options. The result starts as `running`, becomes `passed` or `failed` on completion, and
 may remain `running` after interruption. Reports are published by atomic replacement. A failed
 update preserves the previous complete record; failure to publish the final success report fails

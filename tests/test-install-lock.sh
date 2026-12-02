@@ -5,6 +5,7 @@
 
 # Run the real installer lifecycle with construction and publication replaced by local fixtures.
 set -euo pipefail
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
@@ -98,8 +99,8 @@ if [ "${1:-}" = --run-case ]; then
   exit 0
 fi
 
-tmp_root="$(beam_test_mktemp_dir beam-install-lock)"
-trap 'rm -rf -- "$tmp_root"' EXIT
+beam_test_mktemp_dir tmp_root beam-install-lock
+trap 'beam_test_remove_owned_tmp_tree "$tmp_root"' EXIT
 
 for case_spec in success:0 publication-failure:72 blocked-release:1 operation-and-release-failure:71 \
     staging-failure:73 staging-cleanup-failure:73 pid-release-failure:1 retry-release:0 \

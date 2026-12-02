@@ -6,15 +6,16 @@
 
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/beam-wrapper-common.sh
 . tests/lib/beam-wrapper-common.sh
 
 beam_wrapper_init
 
-primary_root="$(beam_wrapper_prepare_project_root runtime-primary)"
-other_root="$(beam_wrapper_prepare_project_root runtime-other)"
-signal_root="$(beam_wrapper_prepare_project_root_with_scenario_docs runtime-signal)"
+beam_wrapper_prepare_project_root primary_root runtime-primary
+beam_wrapper_prepare_project_root other_root runtime-other
+beam_wrapper_prepare_project_root_with_scenario_docs signal_root runtime-signal
 
 run_sigint_probe() {
   local project_root="$1"

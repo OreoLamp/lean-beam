@@ -436,7 +436,11 @@ def through_mcp(base, compiler, server):
                             streams[data["source"]] += data["text"]
                     return "α" in streams["stdout"] and "β" in streams["stderr"]
 
-                wait_for(raw_output_visible, "MCP hid live helper output until completion")
+                client.wait_for(
+                    raw_output_visible,
+                    deadline=time.monotonic() + 10,
+                    label="live MCP helper stdout and stderr notifications",
+                )
                 if modern and scenario == "save-cancel-drop":
                     # Save preparation reloads Lake too. Keep one real deadline regression,
                     # then prove that cancellation still tears down this long-running helper.

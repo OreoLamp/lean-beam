@@ -15,7 +15,7 @@ import time
 from .cleanup import cleanup_on_exit
 from .json_wire import same_json_scalar
 from .mcp_client import McpClient
-from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION, OMITTED
+from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION, MCP_TRACE_HEADER, OMITTED
 from .mcp_text import ToolText, extract_tool_text, parse_tool_text
 from .test_env import prepare_execution_environment
 
@@ -105,7 +105,6 @@ def launch_mcp_client(
 
 # Trace IDs are rendered without type tags and writer IDs are truncated at 128 characters.
 # These receipts are for scenarios that use distinct, short string IDs without spaces.
-_TRACE_PREFIX = re.compile(r"lean-beam-mcp trace [0-9]+:")
 _TRACE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,126}")
 _TRACE_CLOSE = "runtime close finished"
 _TRACE_FRAME = (
@@ -122,7 +121,7 @@ _TRACE_PHASES = {
 
 
 def trace_phase(line):
-    header = _TRACE_PREFIX.match(line)
+    header = MCP_TRACE_HEADER.match(line)
     if header is None:
         return None
     body = line[header.end():]

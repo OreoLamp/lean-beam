@@ -2793,16 +2793,10 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                 client.finish(timeout=timeout)
 
 
-def require_clean_exit_after_closed_stdout(client, message, label):
+def require_clean_exit_after_closed_stdout(client, message):
     client.proc.stdout.close()
     client.send_message(message)
     client.finish(timeout=5, stdout_closed=True)
-    if client.server_trace:
-        unexpected = [line for line in client.stderr_lines if not line.startswith("lean-beam-mcp trace ")]
-        require(
-            not unexpected,
-            f"lean-beam-mcp wrote unexpected non-trace stderr during {label}:\n" + "\n".join(unexpected),
-        )
 
 
 def run_closed_stdout_regression(repo_root, fixture_root, timeout):
@@ -2815,6 +2809,7 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
             timeout,
             label="closed-stdout-initialize",
             drain_stdout=False,
+            trace_only_stderr=True,
         )
         with initialize_client:
             require_clean_exit_after_closed_stdout(
@@ -2825,7 +2820,6 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
                     "method": "initialize",
                     "params": initialize_params(),
                 },
-                "initialize response",
             )
 
         control_client = start_client(
@@ -2834,6 +2828,7 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
             timeout,
             label="closed-stdout-control",
             drain_stdout=False,
+            trace_only_stderr=True,
         )
         with control_client:
             initialize(control_client)
@@ -2853,7 +2848,6 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
                         },
                     },
                 },
-                "workspace-control response",
             )
 
 

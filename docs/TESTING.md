@@ -772,15 +772,17 @@ Use the client as a context manager for disposal and call `finish()` to verify a
 exchange. Completion closes stdin, waits for the server, drains both output pipes, and checks
 requests, exit status, and stderr. Scenarios that deliberately suppress replies or close stdout
 declare those expectations at completion. If a pipe worker survives the disposal deadline, the
-client reports unconfirmed cleanup and retains the owned environment.
+client reports unconfirmed cleanup and retains the owned environment. Fixtures that spawn
+detached descendants with redirected pipes own their settlement.
 
 The client bounds frame sizes and retained notifications and reports overflow as a test failure.
 Trace scenarios collect matching phase receipts separately so their waits survive stderr tail
-eviction. Scenario waits wake on new observations, and an unsatisfied wait fails on reader
-errors, stdout EOF, or disposal.
+eviction. Trace-only scenarios record unexpected stderr independently of that tail. Scenario waits
+wake on new observations, and an unsatisfied wait fails on reader errors, stdout EOF, or disposal.
 
 Ordinary requests use fresh string or integer IDs. Manual reads with background draining paused
-validate and account for replies through the same path as background reads. Use the raw frame API
+validate and account for replies through the same path as background reads. Manual reads check
+reader errors around each bounded stdout read. Use the raw frame API
 for malformed traffic and `request_reusing_id()` for deliberate reuse of a consumed ID. A reuse
 scenario checks the payload of each distinct operation.
 

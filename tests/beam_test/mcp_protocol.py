@@ -3,11 +3,14 @@
 
 """MCP revisions and validation of frames at the test transport boundary."""
 
+import re
+
 from .json_wire import decode_frame
 
 MCP_LEGACY_PROTOCOL_VERSION = "2025-11-25"
 MCP_MODERN_PROTOCOL_VERSION = "2026-07-28"
 MCP_PUBLIC_CACHE_TTL_MS = 60 * 60 * 1000
+MCP_TRACE_HEADER = re.compile(r"lean-beam-mcp trace [0-9]+:")
 OMITTED = object()
 
 

@@ -4,10 +4,18 @@
 """Decode JSON wire data with unambiguous object members and standard literals."""
 
 import json
+import math
 
 
 def _reject_constant(token):
     raise ValueError(f"non-JSON constant {token}")
+
+
+def _finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON number {token}")
+    return value
 
 
 def _unique_members(pairs):
@@ -22,14 +30,18 @@ def _unique_members(pairs):
 def decode_json(data):
     return json.loads(
         data.decode("utf-8"),
+        parse_float=_finite_float,
         parse_constant=_reject_constant,
         object_pairs_hook=_unique_members,
     )
 
 
 def decode_frame(line):
+    """Decode a single LF-terminated JSON frame."""
     if not line.endswith(b"\n"):
         raise ValueError("unterminated JSON frame")
+    if line.find(b"\n", 0, -1) != -1:
+        raise ValueError("multiple lines in JSON frame")
     return decode_json(line)
 
 

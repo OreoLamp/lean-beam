@@ -54,6 +54,14 @@ def test_finish_accepts_an_explicit_nonzero_exit(mcp_child):
         client.finish(expected_exit=7)
 
 
+def test_finish_reports_crash_with_an_outstanding_request(mcp_child):
+    with mcp_child("sys.stdin.readline(); sys.exit(7)") as client:
+        client.send_request("interrupted operation", request_id="crashed")
+        with pytest.raises(RuntimeError, match="exited with code 7, expected 0") as failure:
+            client.finish()
+        assert 'id "crashed": interrupted operation' in str(failure.value)
+
+
 def test_stalled_eof_requires_forced_disposal(mcp_child, tmp_path, monkeypatch):
     with mcp_child("reply(); sys.stdin.read(); Path('eof').touch(); time.sleep(20)") as client:
         assert client.request("fixture")["result"] == "reply"

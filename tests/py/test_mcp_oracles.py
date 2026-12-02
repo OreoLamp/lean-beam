@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from beam_test.json_wire import decode_json
+from beam_test.json_wire import decode_frame, decode_json
 from beam_test.mcp_protocol import decode_tracked_message
 from beam_test.mcp_scenarios import expect_error_code, expect_null_id_error, require_progress_sequence
 from beam_test.mcp_text import extract_tool_text
@@ -21,10 +21,18 @@ pytestmark = pytest.mark.unit
     (b'{"result":NaN}', "non-JSON constant NaN"),
     (b'{"result":Infinity}', "non-JSON constant Infinity"),
     (b'{"result":-Infinity}', "non-JSON constant -Infinity"),
+    (b'{"result":1e309}', "non-finite JSON number"),
+    (b'{"result":-1e309}', "non-finite JSON number"),
 ])
 def test_strict_json_rejects_ambiguous_values(data, problem):
     with pytest.raises(ValueError, match=problem):
         decode_json(data)
+
+
+@pytest.mark.parametrize("data", [b"{}\n\n", b"{\n}\n"])
+def test_json_frame_requires_exactly_one_line(data):
+    with pytest.raises(ValueError, match="multiple lines in JSON frame"):
+        decode_frame(data)
 
 
 @pytest.mark.parametrize(("frame", "problem"), [

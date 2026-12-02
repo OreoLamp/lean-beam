@@ -4,8 +4,7 @@
 """Own the MCP subprocess and its line-oriented request/reply transport.
 
 Callers choose the command, working directory, and environment. Successful
-scenarios call finish to check the exchange. The context manager disposes of
-the child, pipes, and owned environment even if the scenario fails.
+scenarios call finish to check the exchange.
 The method encoder preserves supplied JSON values, including null.
 Outstanding requests carry reply and diagnostic state. The ID history reserves
 IDs before sending and preserves their disposition after settlement.
@@ -23,7 +22,7 @@ import time
 
 from .cleanup import run_cleanup
 from .json_wire import encode_frame
-from .mcp_protocol import OMITTED, canonical_request_id, decode_mcp_frame, decode_tracked_message
+from .mcp_protocol import MCP_TRACE_HEADER, OMITTED, canonical_request_id, decode_mcp_frame, decode_tracked_message
 from .pipe_lines import PipeLineReader
 
 
@@ -121,17 +120,47 @@ class _Send:
 
 
 @dataclass(frozen=True, slots=True)
+class _DiagnosticRows:
+    rows: tuple
+    total: int
+
+    def heading(self, title):
+        return f"{title} ({self.total} total, {self.total - len(self.rows)} omitted):"
+
+
+class _DiagnosticTail:
+    """Keep the newest records and count every append, including records that were evicted."""
+
+    def __init__(self, limit):
+        self.rows = collections.deque(maxlen=limit)
+        self.total = 0
+
+    def append(self, row):
+        self.rows.append(row)
+        self.total += 1
+
+    def snapshot(self):
+        return _DiagnosticRows(tuple(self.rows), self.total)
+
+
+@dataclass(frozen=True, slots=True)
 class _DiagnosticSnapshot:
     now: float
-    pending: tuple
-    pending_count: int
-    completed: tuple
-    events: tuple
-    stderr: tuple
+    pending: _DiagnosticRows
+    completed: _DiagnosticRows
+    events: _DiagnosticRows
+    stderr: _DiagnosticRows
     last_notification_at: float | None
 
 
 class McpClient:
+    """Settle the leader and inherited pipes before releasing the owned environment.
+
+    Fixtures that spawn detached descendants with redirected pipes own their
+    settlement. The Linux unit suite detects surviving descendants through its
+    subreaper.
+    """
+
     def __init__(
         self,
         command,
@@ -141,6 +170,7 @@ class McpClient:
         timeout,
         label="mcp-client",
         server_trace=False,
+        trace_only_stderr=False,
         drain_stdout=True,
         shutdown_timeout=5,
         take_environment_cleanup=None,
@@ -151,6 +181,8 @@ class McpClient:
         self.timeout = timeout
         self.label = label
         self.server_trace = server_trace
+        self._trace_only_stderr = trace_only_stderr
+        self._first_non_trace_stderr = None
         self._context_lines = tuple(_abbreviate(line, _DIAGNOSTIC_TEXT) for line in context_lines)
         self._stderr_receipt = stderr_receipt
         self._stderr_receipts = set()
@@ -172,13 +204,13 @@ class McpClient:
         self.stdout_eof = False
         self.stderr_error = None
         self.stderr_eof = False
-        self._completed_requests = collections.deque(maxlen=20)
+        self._completed_requests = _DiagnosticTail(20)
         self._notifications = []
         self._notification_bytes = 0
-        self._event_log = collections.deque(maxlen=80)
+        self._event_log = _DiagnosticTail(80)
         self.started_at = time.monotonic()
         self.last_notification_at = None
-        self._stderr_lines = collections.deque(maxlen=80)
+        self._stderr_lines = _DiagnosticTail(80)
         self.shutdown_timeout = shutdown_timeout
         self.stdin_thread = None
         self.stdout_thread = None
@@ -304,8 +336,14 @@ class McpClient:
         """Read one raw JSON frame without interpreting it as tracked traffic."""
         seconds = self.timeout if timeout is None else timeout
         with self._stdout_reader(raw=True):
+            with self._state_changed:
+                self._check_reader_errors()
             try:
-                line = self.stdout_lines.read_line(deadline=time.monotonic() + seconds)
+                try:
+                    line = self.stdout_lines.read_line(deadline=time.monotonic() + seconds)
+                finally:
+                    with self._state_changed:
+                        self._check_reader_errors()
             except TimeoutError:
                 raise RuntimeError(label + "\n" + self.diagnostic_context()) from None
         if not line:
@@ -330,8 +368,13 @@ class McpClient:
 
     def _observe_stderr_line(self, line):
         text = line.decode("utf-8").removesuffix("\n").removesuffix("\r")
+        summary = _abbreviate(text, _DIAGNOSTIC_TEXT)
         with self._state_changed:
-            self._stderr_lines.append(_abbreviate(text, _DIAGNOSTIC_TEXT))
+            self._stderr_lines.append(summary)
+            if self._trace_only_stderr and self._first_non_trace_stderr is None:
+                header = MCP_TRACE_HEADER.match(text)
+                if header is None or not text.startswith(" ", header.end()):
+                    self._first_non_trace_stderr = summary
         if self._stderr_receipt is None:
             return
         receipt = self._stderr_receipt(text)
@@ -411,7 +454,7 @@ class McpClient:
     @property
     def stderr_lines(self):
         with self._state_changed:
-            return tuple(self._stderr_lines)
+            return tuple(self._stderr_lines.rows)
 
     def has_stderr_receipt(self, receipt):
         if self._stderr_receipt is None:
@@ -464,6 +507,11 @@ class McpClient:
         if not self.stderr_eof:
             raise RuntimeError("MCP stderr reader stopped without observing EOF")
 
+        if status != expected_exit:
+            raise RuntimeError(
+                f"lean-beam-mcp exited with code {status}, expected {expected_exit}\n"
+                f"{self.diagnostic_context()}"
+            )
         with self._state_changed:
             unresolved = {request_id for request_id, state in self._request_history.items()
                           if state is _RequestState.UNANSWERED}
@@ -481,13 +529,13 @@ class McpClient:
                     f"MCP requests still pending at finish: {unresolved}. "
                     f"Expected only these unanswered requests: {expected}"
                 )
-        if status != expected_exit:
+        if not self.server_trace and self._stderr_lines.total:
+            raise RuntimeError("lean-beam-mcp wrote unexpected stderr:\n" + "\n".join(self.stderr_lines))
+        if self._first_non_trace_stderr is not None:
             raise RuntimeError(
-                f"lean-beam-mcp exited with code {status}, expected {expected_exit}\n"
-                f"{self.diagnostic_context()}"
+                f"lean-beam-mcp wrote unexpected non-trace stderr for {self.label!r}: "
+                f"{self._first_non_trace_stderr!r}"
             )
-        if not self.server_trace and self._stderr_lines:
-            raise RuntimeError("lean-beam-mcp wrote unexpected stderr:\n" + "\n".join(self._stderr_lines))
         with self._state_changed:
             for request_id in expected:
                 self._outstanding.pop(request_id, None)
@@ -591,9 +639,9 @@ class McpClient:
                 for request_id, request in islice(self._outstanding.items(), _DIAGNOSTIC_PENDING_COUNT)
             )
             return _DiagnosticSnapshot(
-                time.monotonic(), pending, len(self._outstanding),
-                tuple(self._completed_requests), tuple(self._event_log),
-                tuple(self._stderr_lines), self.last_notification_at,
+                time.monotonic(), _DiagnosticRows(pending, len(self._outstanding)),
+                self._completed_requests.snapshot(), self._event_log.snapshot(),
+                self._stderr_lines.snapshot(), self.last_notification_at,
             )
 
     def diagnostic_context(self):
@@ -606,31 +654,30 @@ class McpClient:
             f"request timeout: {self.timeout}s",
             f"server_trace: {self.server_trace}",
             *self._context_lines,
-            f"pending MCP requests ({snapshot.pending_count} total, "
-            f"{snapshot.pending_count - len(snapshot.pending)} omitted):",
+            snapshot.pending.heading("pending MCP requests"),
         ]
         lines.extend(
             f"  id {compact_json(request_id, 128)}: {label} age={snapshot.now - started:.3f}s frame={preview}"
-            for request_id, label, started, preview in snapshot.pending
+            for request_id, label, started, preview in snapshot.pending.rows
         )
-        if not snapshot.pending:
+        if not snapshot.pending.rows:
             lines.append("  <none>")
-        lines.append("recent completed MCP requests:")
+        lines.append(snapshot.completed.heading("recent completed MCP requests"))
         lines.extend(
             f"  id {compact_json(request_id, 128)}: {label} in {elapsed:.3f}s"
-            for request_id, label, elapsed in snapshot.completed
+            for request_id, label, elapsed in snapshot.completed.rows
         )
-        if not snapshot.completed:
+        if not snapshot.completed.rows:
             lines.append("  <none>")
         last = snapshot.last_notification_at
         last_notification = "<none>" if last is None else f"{snapshot.now - last:.3f}s ago"
-        lines.append(f"MCP event timeline (last notification: {last_notification}):")
+        lines.append(snapshot.events.heading(f"MCP event timeline (last notification: {last_notification})"))
         lines.extend(
             f"  +{at - self.started_at:.3f}s ({snapshot.now - at:.3f}s ago): {label}"
-            for at, label in snapshot.events
+            for at, label in snapshot.events.rows
         )
-        lines.append("lean-beam-mcp stderr tail:")
-        lines.extend(snapshot.stderr or ("  <empty>",))
+        lines.append(snapshot.stderr.heading("lean-beam-mcp stderr tail"))
+        lines.extend(snapshot.stderr.rows or ("  <empty>",))
         return "\n".join(lines)
 
     def wait_for(self, predicate, *, deadline, label):
@@ -676,6 +723,7 @@ class McpClient:
         raise RuntimeError(f"unknown MCP request id {request_id!r}")
 
     def read_response(self, expected_id, timeout=None):
+        """Manual reads check stream health before and after each bounded stdout read."""
         expected_id = canonical_request_id(expected_id)
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         with self._stdout_reader() as manual:

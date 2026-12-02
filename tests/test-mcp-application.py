@@ -28,7 +28,9 @@ def check_discovery(executable, directory):
         request = client.send_request("server/discover", with_modern_metadata())
         client.close_input()
         result = expect_result(client.read_response(request))
-        assert MCP_MODERN_PROTOCOL_VERSION in result["supportedVersions"], result
+        versions = result.get("supportedVersions") if isinstance(result, dict) else None
+        assert isinstance(versions, list) and all(isinstance(version, str) for version in versions), result
+        assert MCP_MODERN_PROTOCOL_VERSION in versions, result
         client.finish()
         assert not client.notifications, f"discovery emitted extra messages: {client.notifications}"
 

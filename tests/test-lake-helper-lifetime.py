@@ -5,7 +5,6 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -23,15 +22,13 @@ from lib.process_watchdog import process_is_running, run_with_watchdog
 from lib.pid_receipts import read_pid_receipt
 
 from beam_test.host_skips import host_skip, require_loopback
+from beam_test.mcp_scenarios import McpScenarioClient, with_modern_metadata
 from beam_test.preflight import require_executable, require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
     prepare_legacy_python()
 
-spec = importlib.util.spec_from_file_location("mcp_stdio_tests", REPO / "tests/test-mcp-stdio.py")
-mcp = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mcp)
 
 
 def wait_for(predicate, label, seconds=10):
@@ -399,8 +396,7 @@ def through_mcp(base, compiler, server):
             if scenario == "save-cancel-drop":
                 (root / "lakefile.lean").write_text(
                     "import Lake\nopen Lake DSL\npackage helper_lifetime_fixture\nlean_lib Main\n", encoding="utf-8")
-            client = mcp.McpClient(REPO, root, 10, label=label, server_command=[str(server)],
-                                   shutdown_timeout=5)
+            client = McpScenarioClient([server], cwd=REPO, timeout=10, label=label)
             try:
                 if modern:
                     client.modern_request("server/discover")
@@ -417,7 +413,7 @@ def through_mcp(base, compiler, server):
                 params = {"name": "lean_save" if scenario == "save-cancel-drop" else "lean_sync", "arguments": {
                     "workspace": {"root": str(root)}, "path": "Main.lean"}}
                 if modern:
-                    params = mcp.with_modern_metadata(params, log_level="info")
+                    params = with_modern_metadata(params, log_level="info")
                 request = client.send_request("tools/call", params)
                 pids = entered(root)
 

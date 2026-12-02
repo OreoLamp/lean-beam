@@ -5,16 +5,15 @@
 """MCP discovery must not resolve an unused runtime at application startup."""
 
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
 from installation_fixture import EXE, stage
-from mcp_test_util import MCP_MODERN_PROTOCOL_VERSION
 
 from beam_test.fixture_files import link_for_test
+from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":

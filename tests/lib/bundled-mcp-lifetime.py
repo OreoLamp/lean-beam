@@ -3,29 +3,27 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 """A bundled MCP workspace retains its generation and readmits before every Lean operation."""
 
-import importlib.util
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 
-TESTS = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(TESTS))
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from beam_test import mcp_text  # noqa: E402
+from beam_test.mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION  # noqa: E402
+from beam_test.mcp_scenarios import McpScenarioClient  # noqa: E402
 from beam_test.test_env import legacy_python_environment  # noqa: E402
-spec = importlib.util.spec_from_file_location("mcp_stdio_tests", TESTS / "test-mcp-stdio.py")
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
 
 
 def connect(server, project, env, modern, label):
-    client = module.McpClient(project, project, 30, label=label,
-                              server_command=[str(server)], extra_env=env)
+    client = McpScenarioClient([server], cwd=project, timeout=30, label=label, extra_env=env)
     if modern:
         response = client.modern_request("server/discover")
     else:
         response = client.request("initialize", {
-            "protocolVersion": "2025-11-25", "capabilities": {},
+            "protocolVersion": MCP_LEGACY_PROTOCOL_VERSION, "capabilities": {},
             "clientInfo": {"name": "runtime-generation-test", "version": "0"},
         })
         client.notify("notifications/initialized")
@@ -45,7 +43,6 @@ def sync(client, modern, project):
 
 
 def payload(response):
-    from lib import mcp_text
     out = mcp_text.parse_headers(mcp_text.extract_tool_text(response["result"]))
     return out
 
@@ -164,5 +161,5 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
 
 if __name__ == "__main__":
     with legacy_python_environment("execution"):
-        # `env` holds per-case overrides; the MCP client applies the shared policy first.
+        # `env` holds per-case overrides. The scenario launcher applies the shared policy first.
         check(*sys.argv[1:], env={})

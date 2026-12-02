@@ -6,7 +6,6 @@
 """Exercise an installed MCP executable through the shared external stdio client."""
 
 import argparse
-import importlib.util
 import json
 import os
 import sys
@@ -14,82 +13,87 @@ import tempfile
 from pathlib import Path
 
 
-tests = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(tests))
-from lib import mcp_text
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from beam_test import mcp_text
+from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
+from beam_test.mcp_scenarios import (
+    McpScenarioClient,
+    expect_result,
+    require,
+    require_modern_result_envelope,
+)
 from beam_test.test_env import prepare_legacy_python
-spec = importlib.util.spec_from_file_location("beam_mcp_stdio_tests", tests / "test-mcp-stdio.py")
-stdio = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(stdio)
 
 
 def smoke(server, project_root, source, unsupported_sources, *, modern, server_trace):
     timeout = float(os.environ.get("BEAM_MCP_SMOKE_TIMEOUT", "60"))
     shutdown_timeout = float(os.environ.get("BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT", "30"))
-    client = stdio.McpClient(
-        project_root, project_root, timeout, label="installed-mcp-smoke",
-        server_command=[server], shutdown_timeout=min(shutdown_timeout, 5),
-        server_trace=server_trace,
+    client = McpScenarioClient(
+        [server], cwd=project_root, timeout=timeout, label="installed-mcp-smoke",
+        shutdown_timeout=min(shutdown_timeout, 5), server_trace=server_trace,
+        diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
     )
     try:
         try:
             request = client.modern_request if modern else client.request
             if modern:
-                discovery = stdio.expect_result(request("server/discover"))
-                stdio.require_modern_result_envelope(discovery, "server/discover")
-                stdio.require(
-                    discovery.get("supportedVersions") == [stdio.MCP_MODERN_PROTOCOL_VERSION],
+                discovery = expect_result(request("server/discover"))
+                require_modern_result_envelope(discovery, "server/discover")
+                require(
+                    discovery.get("supportedVersions") == [MCP_MODERN_PROTOCOL_VERSION],
                     f"unexpected discovery response: {discovery}",
                 )
             else:
                 client.initialize()
-            sync = stdio.expect_result(request("tools/call", {
+            sync = expect_result(request("tools/call", {
                 "name": "lean_sync",
                 "arguments": {"path": source, "workspace": {"root": str(project_root)}},
             }))
             if modern:
-                stdio.require_modern_result_envelope(sync, "lean_sync")
-            stdio.require(sync.get("isError") is False, f"expected lean_sync success: {sync}")
+                require_modern_result_envelope(sync, "lean_sync")
+            require(sync.get("isError") is False, f"expected lean_sync success: {sync}")
             sync_text = mcp_text.extract_tool_text(sync, "lean_sync")
             headers = mcp_text.parse_headers(sync_text)
-            stdio.require(isinstance(headers.get("version"), int),
+            require(isinstance(headers.get("version"), int),
                           f"lean_sync missing version payload: {sync}")
             progress_val = headers.get("progress")
             if progress_val is not None:
-                stdio.require(
+                require(
                     isinstance(progress_val, str) and progress_val.startswith("incomplete (updates="),
                     f"invalid document_progress header: {sync}",
                 )
                 updates_str = progress_val.split("updates=", 1)[1].split(",", 1)[0].split(")", 1)[0]
-                stdio.require(updates_str.isdigit(), f"invalid document_progress header: {sync}")
+                require(updates_str.isdigit(), f"invalid document_progress header: {sync}")
                 progress_summary = {"done": False, "updates": int(updates_str)}
             else:
                 progress_summary = {"done": True, "updates": 0}
 
             # Check the normal tool error path, rather than a separate CLI path preflight.
             missing = "__beam_mcp_smoke_missing__.lean"
-            stdio.require(not (project_root / missing).exists(), f"smoke fixture exists: {missing}")
-            failure = stdio.expect_result(request("tools/call", {
+            require(not (project_root / missing).exists(), f"smoke fixture exists: {missing}")
+            failure = expect_result(request("tools/call", {
                 "name": "lean_sync",
                 "arguments": {"path": missing, "workspace": {"root": str(project_root)}},
             }))
             if modern:
-                stdio.require_modern_result_envelope(failure, "missing-file lean_sync")
-            stdio.require(failure.get("isError") is True, f"missing file was accepted: {failure}")
+                require_modern_result_envelope(failure, "missing-file lean_sync")
+            require(failure.get("isError") is True, f"missing file was accepted: {failure}")
             error = mcp_text.parse_headers(mcp_text.extract_tool_text(failure, "missing-file error"))
-            stdio.require(error.get("error") == "invalidParams", f"unexpected missing-file error code: {failure}")
-            stdio.require(missing in str(error.get("message", "")), f"missing-file error omitted path: {failure}")
+            require(error.get("error") == "invalidParams", f"unexpected missing-file error code: {failure}")
+            require(missing in str(error.get("message", "")), f"missing-file error omitted path: {failure}")
             for path in unsupported_sources:
-                failure = stdio.expect_result(request("tools/call", {
+                failure = expect_result(request("tools/call", {
                     "name": "lean_sync",
                     "arguments": {"path": path, "workspace": {"root": str(project_root)}},
                 }))
                 if modern:
-                    stdio.require_modern_result_envelope(failure, "unsupported-source lean_sync")
-                stdio.require(failure.get("isError") is True,
+                    require_modern_result_envelope(failure, "unsupported-source lean_sync")
+                require(failure.get("isError") is True,
                               f"unsupported source was accepted: {failure}")
                 error = mcp_text.parse_headers(mcp_text.extract_tool_text(failure, "unsupported-source error"))
-                stdio.require(error.get("error") == "invalidParams",
+                require(error.get("error") == "invalidParams",
                               f"unexpected unsupported-source error code: {failure}")
             client.close_input()
             code = client.wait_for_exit_after_eof(shutdown_timeout)
@@ -101,7 +105,7 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
             print("\n".join(client.stderr_lines)[-65536:], file=sys.stderr)
         raise
     stderr = "\n".join(client.stderr_lines)
-    stdio.require(code == 0, f"lean-beam-mcp exited with code {code}\n{stderr}")
+    require(code == 0, f"lean-beam-mcp exited with code {code}\n{stderr}")
     return progress_summary
 
 

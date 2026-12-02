@@ -6,7 +6,6 @@
 """Exercise the installed MCP smoke reader with a real notification-producing pipe."""
 
 from contextlib import contextmanager
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,14 @@ import unittest
 from unittest.mock import patch
 
 from lib.process_watchdog import run_with_watchdog
+from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
+from beam_test.mcp_scenarios import (
+    McpScenarioClient,
+    expect_result,
+    require_modern_result_envelope,
+    wait_for_status_log,
+    with_modern_metadata,
+)
 from beam_test.test_env import prepare_legacy_python
 
 
@@ -36,9 +43,6 @@ SMOKE_WATCHDOG_TIMEOUT = (
     + DIAGNOSTIC_BUDGET + WATCHDOG_RESERVE
 )
 
-spec = importlib.util.spec_from_file_location("smoke_reader_stdio", REPO / "tests/test-mcp-stdio.py")
-stdio = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(stdio)
 
 SERVER = f"#!/usr/bin/env python3\nFIXTURE_LIFETIME = {SMOKE_WATCHDOG_TIMEOUT + WATCHDOG_RESERVE}\n" + '''
 import json
@@ -227,16 +231,15 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
     @contextmanager
     def reader(self, mode, modern):
         with self.fake_server(mode) as (server, root, env):
-            client = stdio.McpClient(
-                root, root, SETUP_TIMEOUT, label="smoke-reader-fixture",
-                server_command=[sys.executable, str(server)], extra_env=env,
-                shutdown_timeout=SHUTDOWN_TIMEOUT,
+            client = McpScenarioClient(
+                [sys.executable, str(server)], cwd=root, timeout=SETUP_TIMEOUT,
+                label="smoke-reader-fixture", extra_env=env, shutdown_timeout=SHUTDOWN_TIMEOUT,
             )
             try:
                 if modern:
-                    discovery = stdio.expect_result(client.modern_request("server/discover"))
-                    stdio.require_modern_result_envelope(discovery, "fixture discovery")
-                    self.assertEqual(discovery.get("supportedVersions"), [stdio.MCP_MODERN_PROTOCOL_VERSION])
+                    discovery = expect_result(client.modern_request("server/discover"))
+                    require_modern_result_envelope(discovery, "fixture discovery")
+                    self.assertEqual(discovery.get("supportedVersions"), [MCP_MODERN_PROTOCOL_VERSION])
                 else:
                     client.initialize()
                 self.wait_phase(client, root, "setup", 1)
@@ -260,7 +263,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
         params = {"name": "lean_sync", "arguments": {
             "path": "PositionEmptyLine.lean", "workspace": {"root": str(root)}}}
         if modern:
-            params = stdio.with_modern_metadata(params)
+            params = with_modern_metadata(params)
         return client.send_request("tools/call", params)
 
     def assert_response_timeout(self, client, request_id):
@@ -314,7 +317,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 request_id = self.send_sync(client, root, modern)
                 with self.assertRaisesRegex(AssertionError, "fixture setup .*before phase partial"):
                     self.wait_phase(client, root, "partial", request_id)
-                result = stdio.expect_result(client.read_response(request_id))
+                result = expect_result(client.read_response(request_id))
                 self.assertIs(result.get("isError"), False)
 
     def test_stderr_flood_drains_before_quiet_assertion(self):
@@ -362,7 +365,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
             with self.subTest(modern=modern), self.reader("notifications", modern) as (client, root):
                 request_id = self.send_sync(client, root, modern)
                 self.wait_phase(client, root, "notifications", request_id)
-                stdio.wait_for_status_log(client, None, SETUP_TIMEOUT, "fixture notification setup")
+                wait_for_status_log(client, None, SETUP_TIMEOUT, "fixture notification setup")
                 self.assert_response_timeout(client, request_id)
                 self.assertIsNone(client.proc.poll(), "notification fault ended before cleanup")
 
@@ -370,7 +373,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
         for modern in [True, False]:
             with self.subTest(modern=modern), self.reader("teardown-stall", modern) as (client, root):
                 request_id = self.send_sync(client, root, modern)
-                result = stdio.expect_result(client.read_response(request_id))
+                result = expect_result(client.read_response(request_id))
                 self.assertIs(result.get("isError"), False)
                 client.close_input()
                 self.wait_phase(client, root, "eof")

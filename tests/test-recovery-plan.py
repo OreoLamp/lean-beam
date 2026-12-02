@@ -12,16 +12,16 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
+from beam_test import mcp_text
 from beam_test.host_skips import require_loopback
+from beam_test.mcp_scenarios import McpScenarioClient, workspace_descriptor
 from beam_test.preflight import require_installation
 from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "tests"))
 
 def load_test_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -30,7 +30,6 @@ def load_test_module(name, path):
     return module
 
 basis = load_test_module("save_import_basis", REPO / "tests/test-save-import-basis.py")
-mcp_test = load_test_module("mcp_stdio", REPO / "tests/test-mcp-stdio.py")
 Case = basis.Case
 
 GOOD_FILES = {
@@ -99,20 +98,8 @@ def cli_call(case, operation, path):
     return case.beam(operation, path)
 
 
-def mcp_client(case, installation, label):
-    client = mcp_test.McpClient(
-        REPO,
-        case.root,
-        timeout=90,
-        label=label,
-        server_command=[installation / "bin/lean-beam-mcp"],
-    )
-    return client
-
-
 def mcp_call(client, case, operation, path):
-    from lib import mcp_text
-    args = {"workspace": mcp_test.workspace_descriptor(case.root), "path": path}
+    args = {"workspace": workspace_descriptor(case.root), "path": path}
     if operation == "update":
         tool_name = "lean_sync"
     elif operation == "refresh":
@@ -197,7 +184,9 @@ def session(case, installation, surface):
         with cli_owner(case):
             yield lambda operation, path: cli_call(case, operation, path)
     else:
-        client = mcp_client(case, installation, "recovery-plan")
+        client = McpScenarioClient(
+            [installation / "bin/lean-beam-mcp"], cwd=REPO, timeout=90, label="recovery-plan",
+        )
         try:
             yield lambda operation, path: mcp_call(client, case, operation, path)
             dropped = client.modern_request("tools/call", {

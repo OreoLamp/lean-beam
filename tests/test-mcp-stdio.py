@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 
 import argparse
-import collections
 import concurrent.futures
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -14,58 +12,31 @@ import threading
 import time
 from pathlib import Path
 
-from lib.process_watchdog import process_is_running
-from beam_test.pipe_lines import PipeLineReader
-from lib.mcp_text import extract_tool_text, parse_headers
-from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 from beam_test.host_skips import host_skip, require_loopback
-from beam_test.preflight import require_installation
-
-from mcp_test_util import (
+from beam_test.mcp_client import request_id_key
+from beam_test.mcp_protocol import (
     MCP_LEGACY_PROTOCOL_VERSION,
     MCP_MODERN_PROTOCOL_VERSION,
     MCP_PUBLIC_CACHE_TTL_MS,
+)
+from beam_test.mcp_scenarios import (
+    McpScenarioClient,
+    expect_error_code,
+    expect_result,
     fail,
     notification_params,
     notifications_by_method,
-    progress_messages,
     require,
-    require_document_progress_range,
-    save_warning_text,
-    shared_lib_name,
+    require_modern_result_envelope,
+    status_log_notifications,
+    tool_payload,
+    wait_for_status_log,
+    with_modern_metadata,
+    workspace_descriptor,
 )
-
-
-CI_TIMEOUT_TRACKER = "https://github.com/leanprover/lean-beam/issues/110"
-CI_TIMEOUT_TRACKER_NOTE = "\n".join(
-    [
-        f"Comment on {CI_TIMEOUT_TRACKER} if this scheduler-sensitive timeout hits an unrelated CI PR.",
-        "Include:",
-        "  - PR URL and branch",
-        "  - failing GitHub Actions run URL and job URL",
-        "  - job name, runner OS/arch, run attempt, and commit SHA",
-        "  - failing test/scenario and this timeout headline",
-        (
-            "  - MCP stdio pending requests, completed requests, server requests, "
-            "notifications, event timeline, stderr/server trace or watchdog lines, and process snapshot"
-        ),
-        "  - rerun URL and whether the rerun passed or reproduced",
-    ]
-)
-
-
-def compact_json(value, limit=700):
-    try:
-        text = json.dumps(value, separators=(",", ":"), sort_keys=True)
-    except TypeError:
-        text = repr(value)
-    if len(text) <= limit:
-        return text
-    return text[: limit - 3] + "..."
-
-
-def short_value(value, limit=120):
-    return compact_json(value, limit=limit)
+from beam_test.preflight import require_installation
+from beam_test.test_env import prepare_legacy_python
+from lib.process_watchdog import process_is_running
 
 
 def env_enabled(name):
@@ -75,43 +46,24 @@ def env_enabled(name):
     return value.lower() not in ("", "0", "false", "no", "off")
 
 
+def start_client(repo_root, project_root, timeout, *, server_command=None, server_trace=None, **options):
+    if server_command is None:
+        installation = Path(os.environ["BEAM_TEST_INSTALLATION"])
+        executable = installation / "bin/lean-beam-mcp"
+        require(executable.is_file(), f"missing constructed MCP companion: {executable}")
+        server_command = [executable]
+    if server_trace is None:
+        server_trace = env_enabled("BEAM_MCP_STDIO_SERVER_TRACE")
+    return McpScenarioClient(
+        server_command, cwd=repo_root, timeout=timeout, workspace_root=project_root,
+        server_trace=server_trace,
+        diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
+        **options,
+    )
+
+
 def copy_project_fixture(source, target):
     shutil.copytree(source, target, ignore=shutil.ignore_patterns(".beam", ".lake"))
-
-
-def runtime_context_lines():
-    lines = [
-        f"platform: {platform.platform()}",
-        f"machine: {platform.machine()}",
-        f"python: {platform.python_implementation()} {platform.python_version()}",
-        f"os.cpu_count: {os.cpu_count()}",
-    ]
-    if hasattr(os, "sched_getaffinity"):
-        try:
-            lines.append(f"sched_getaffinity: {len(os.sched_getaffinity(0))}")
-        except OSError as err:
-            lines.append(f"sched_getaffinity: <failed: {err}>")
-    if hasattr(os, "getloadavg"):
-        try:
-            load1, load5, load15 = os.getloadavg()
-            lines.append(f"loadavg: {load1:.2f} {load5:.2f} {load15:.2f}")
-        except OSError as err:
-            lines.append(f"loadavg: <failed: {err}>")
-    for name in (
-        "GITHUB_ACTIONS",
-        "RUNNER_OS",
-        "RUNNER_ARCH",
-        "RUNNER_NAME",
-        "ImageOS",
-        "LEAN_NUM_THREADS",
-        "LEAN_OPTIONS",
-        "BEAM_MCP_STDIO_TIMEOUT",
-        "BEAM_MCP_STDIO_SERVER_TRACE",
-        "BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS",
-        "LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS",
-    ):
-        lines.append(f"{name}: {os.environ.get(name, '<unset>')}")
-    return lines
 
 
 def format_duration_stats(values):
@@ -127,574 +79,18 @@ def format_duration_stats(values):
     )
 
 
-def request_label(method, params):
-    label = method
-    if method == "tools/call" and isinstance(params, dict):
-        tool_name = params.get("name")
-        if isinstance(tool_name, str):
-            label = f"{method} {tool_name}"
-        arguments = params.get("arguments")
-        details = []
-        if isinstance(arguments, dict):
-            for key in ("path", "root", "mode"):
-                if key in arguments:
-                    details.append(f"{key}={short_value(arguments[key], 80)}")
-        meta = params.get("_meta")
-        if isinstance(meta, dict) and "progressToken" in meta:
-            details.append(f"progressToken={short_value(meta['progressToken'], 80)}")
-        if details:
-            label = f"{label} ({', '.join(details)})"
-    return label
-
-
-def notification_summary(notification):
-    method = notification.get("method")
-    params = notification.get("params")
-    if method == "notifications/progress" and isinstance(params, dict):
-        return (
-            f"{method} token={short_value(params.get('progressToken'), 80)} "
-            f"progress={short_value(params.get('progress'), 40)} "
-            f"message={short_value(params.get('message'), 180)}"
-        )
-    if method == "notifications/message" and isinstance(params, dict):
-        return (
-            f"{method} level={short_value(params.get('level'), 40)} "
-            f"logger={short_value(params.get('logger'), 80)} "
-            f"data={compact_json(params.get('data'), 240)}"
-        )
-    return compact_json(notification, limit=300)
-
-
-def request_id_key(request_id):
-    if isinstance(request_id, str):
-        return ("string", request_id)
-    if isinstance(request_id, bool) or not isinstance(request_id, int):
-        fail(f"MCP request id must be a string or integer, got {request_id!r}")
-    return ("number", request_id)
-
-
-def with_modern_metadata(params=None, *, log_level=None):
-    params = dict(params or {})
-    meta = dict(params.get("_meta") or {})
-    meta.update(
-        {
-            "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": {
-                "name": "lean-beam-mcp-test",
-                "version": "0",
-            },
-        }
-    )
-    if log_level is not None:
-        meta["io.modelcontextprotocol/logLevel"] = log_level
-    params["_meta"] = meta
-    return params
-
-
-class McpClient:
-    def __init__(
-        self,
-        repo_root,
-        project_root,
-        timeout,
-        *,
-        label="mcp-client",
-        server_trace=False,
-        drain_stdout=True,
-        stdout_read_delay=0,
-        extra_env=None,
-        server_command=None,
-        shutdown_timeout=5,
-    ):
-        self.repo_root = repo_root
-        self.project_root = project_root
-        self.timeout = timeout
-        self.label = label
-        self.server_trace = server_trace or env_enabled("BEAM_MCP_STDIO_SERVER_TRACE")
-        self.runtime_context = runtime_context_lines()
-        self.state_changed = threading.Condition(threading.RLock())
-        self.stdin_lock = threading.Lock()
-        self.next_id = 0
-        self.server_requests = collections.deque(maxlen=20)
-        self.pending_requests = {}
-        self.responses = {}
-        self.stdout_error = None
-        self.stdout_eof = False
-        self.completed_requests = collections.deque(maxlen=20)
-        self.notifications = []
-        self.event_log = collections.deque(maxlen=80)
-        self.started_at = time.monotonic()
-        self.last_notification_at = None
-        self.stderr_lines = collections.deque(maxlen=80)
-        self.shutdown_timeout = shutdown_timeout
-        if server_command is not None:
-            cmd = [str(part) for part in server_command]
-        else:
-            installation = Path(os.environ["BEAM_TEST_INSTALLATION"])
-            exe = installation / "bin/lean-beam-mcp"
-            require(exe.is_file(), f"missing constructed MCP companion: {exe}")
-            cmd = [str(exe)]
-        overrides = {}
-        if self.server_trace:
-            overrides.update(LEAN_BEAM_MCP_TRACE="1", LEAN_BEAM_BROKER_TRACE="1",
-                             LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS=os.environ.get(
-                                 "BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"))
-        overrides.update(extra_env or {})
-        self.environment_root = tempfile.TemporaryDirectory(prefix="beam-mcp-environment-")
-        try:
-            env = prepare_execution_environment(
-                Path(self.environment_root.name).resolve(), overrides=overrides,
-            )
-            self.proc = subprocess.Popen(
-                cmd,
-                cwd=str(repo_root),
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                bufsize=1,
-            )
-        except BaseException:
-            self.environment_root.cleanup()
-            raise
-        self.stdout_lines = PipeLineReader(self.proc.stdout)
-        self.stdout_read_delay = stdout_read_delay
-        self.stdout_thread = None
-        if drain_stdout:
-            self.start_stdout_reader()
-        self.stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
-        self.stderr_thread.start()
-        self._record_event(f"process started pid={self.proc.pid}")
-
-    def start_stdout_reader(self):
-        require(self.stdout_thread is None, "MCP stdout reader is already running")
-        self.stdout_thread = threading.Thread(target=self._drain_stdout, daemon=True)
-        self.stdout_thread.start()
-
-    def _drain_stdout(self):
-        try:
-            while line := self.stdout_lines.read_line():
-                if self.stdout_read_delay:
-                    time.sleep(self.stdout_read_delay)
-                try:
-                    message = json.loads(line.decode("utf-8"))
-                except json.JSONDecodeError as err:
-                    raise RuntimeError(f"stdout line is not valid JSON: {err}: {line!r}") from err
-                require(message.get("jsonrpc") == "2.0", f"bad JSON-RPC message: {message}")
-                if "method" in message and "id" in message:
-                    self.handle_server_request(message)
-                    continue
-                with self.state_changed:
-                    if "method" in message:
-                        self.last_notification_at = time.monotonic()
-                        self.notifications.append(message)
-                        self._record_event_locked(
-                            f"server notification: {notification_summary(message)}"
-                        )
-                    else:
-                        response_id = message.get("id")
-                        response_key = request_id_key(response_id)
-                        require(
-                            response_key in self.pending_requests,
-                            f"received response for unknown request id {response_id}: {message}",
-                        )
-                        require(
-                            response_key not in self.responses,
-                            f"received duplicate response id {response_id}: {message}",
-                        )
-                        self.responses[response_key] = message
-                        self.state_changed.notify_all()
-            with self.state_changed:
-                self.stdout_eof = True
-                self.state_changed.notify_all()
-        except Exception as err:
-            with self.state_changed:
-                self.stdout_error = str(err)
-                self.state_changed.notify_all()
-
-    def read_stdout_message(self, label, *, timeout=None):
-        """Read while automatic draining is paused; later draining inherits the same buffer."""
-        require(self.stdout_thread is None, "MCP stdout already has a background reader")
-        seconds = self.timeout if timeout is None else timeout
-        try:
-            line = self.stdout_lines.read_line(deadline=time.monotonic() + seconds)
-        except TimeoutError:
-            fail(label + "\n" + self._diagnostic_context())
-        require(line, "MCP closed stdout: " + label + "\n" + self._diagnostic_context())
-        try:
-            return json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            fail(f"invalid MCP stdout while {label}: {error}: {line!r}")
-
-    def _drain_stderr(self):
-        try:
-            for line in self.proc.stderr:
-                self.stderr_lines.append(line.rstrip("\n"))
-        except Exception as err:
-            self.stderr_lines.append(f"<stderr drain failed: {err}>")
-
-    def wait_for_trace(self, fragment, label, *, request_id=None, seconds=None):
-        require(self.server_trace, "trace wait requires tracing to be enabled")
-        deadline = time.monotonic() + (self.timeout if seconds is None else seconds)
-        while True:
-            if any(
-                fragment in line and (request_id is None or request_id in line)
-                for line in tuple(self.stderr_lines)
-            ):
-                return
-            if time.monotonic() >= deadline or self.proc.poll() is not None:
-                fail(label + "\n" + self._diagnostic_context())
-            time.sleep(0.02)
-
-    def _record_event(self, label):
-        with self.state_changed:
-            self._record_event_locked(label)
-
-    def _record_event_locked(self, label):
-        self.event_log.append({"at": time.monotonic(), "label": label})
-
-    def close(self):
-        if self.proc.poll() is None:
-            try:
-                self.close_input()
-            except Exception:
-                self.proc.kill()
-        try:
-            self.proc.wait(timeout=self.shutdown_timeout)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait(timeout=self.shutdown_timeout)
-        if self.stdout_thread is not None:
-            self.stdout_thread.join(timeout=1)
-        self.stderr_thread.join(timeout=1)
-        self.environment_root.cleanup()
-        stderr = "\n".join(self.stderr_lines)
-        if not self.server_trace:
-            require(stderr.strip() == "", f"lean-beam-mcp wrote unexpected stderr:\n{stderr}")
-
-    def send_message(self, message):
-        require(self.proc.poll() is None, "lean-beam-mcp exited before request")
-        line = json.dumps(message, separators=(",", ":"))
-        with self.stdin_lock:
-            self.proc.stdin.write(line + "\n")
-            self.proc.stdin.flush()
-
-    def handle_server_request(self, request):
-        method = request.get("method")
-        request_id = request.get("id")
-        with self.state_changed:
-            self._record_event_locked(f"server request id {request_id}: {method}")
-            self.server_requests.append(
-                {
-                    "id": request_id,
-                    "method": method,
-                    "params": request.get("params"),
-                    "received": time.monotonic(),
-                }
-            )
-        fail(f"lean-beam-mcp emitted forbidden server request {method!r}: {request}")
-
-    def _request_label(self, request_id):
-        pending = self.pending_requests.get(request_id_key(request_id))
-        if pending is None:
-            return "<unknown request>"
-        return pending["label"]
-
-    def _client_context(self):
-        return "\n".join(
-            [
-                f"client label: {self.label}",
-                f"project root: {self.project_root}",
-                f"process pid: {self.proc.pid}",
-                "runtime context:",
-                *[f"  {line}" for line in self.runtime_context],
-            ]
-        )
-
-    def _pending_requests_summary(self):
-        now = time.monotonic()
-        lines = []
-        for _request_key, pending in sorted(self.pending_requests.items()):
-            request_id = pending["id"]
-            age = now - pending["started"]
-            lines.append(
-                f"  id {request_id}: {pending['label']} age={age:.3f}s "
-                f"params={compact_json(pending.get('params'), 500)}"
-            )
-        return "\n".join(lines) if lines else "  <none>"
-
-    def _completed_requests_summary(self):
-        completed = "\n".join(
-            f"  id {entry['id']}: {entry['label']} in {entry['elapsed']:.3f}s"
-            for entry in self.completed_requests
-        )
-        return completed or "  <none>"
-
-    def _server_requests_summary(self):
-        now = time.monotonic()
-        lines = []
-        for entry in self.server_requests:
-            age = now - entry["received"]
-            lines.append(
-                f"  id {entry['id']}: {entry['method']} age={age:.3f}s "
-                f"params={compact_json(entry.get('params'), 300)}"
-            )
-        return "\n".join(lines) if lines else "  <none>"
-
-    def _notifications_summary(self):
-        rows = self.notifications[-12:]
-        if not rows:
-            return "  <none>"
-        return "\n".join(f"  {notification_summary(notification)}" for notification in rows)
-
-    def _event_timeline_summary(self):
-        now = time.monotonic()
-        if not self.event_log:
-            return "  <none>"
-        return "\n".join(
-            f"  +{entry['at'] - self.started_at:.3f}s "
-            f"({now - entry['at']:.3f}s ago): {entry['label']}"
-            for entry in self.event_log
-        )
-
-    def _last_notification_summary(self):
-        if self.last_notification_at is None:
-            return "last notification: <none>"
-        return f"last notification: {time.monotonic() - self.last_notification_at:.3f}s ago"
-
-    def _process_snapshot(self):
-        try:
-            out = subprocess.run(
-                ["ps", "-ef"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-        except Exception as err:
-            return f"<ps failed: {err}>"
-        needles = [
-            "lean-beam-mcp",
-            "beam-daemon",
-            "beam-daemon-smo",
-            "lean --server",
+def save_warning_text(marker):
+    return "\n".join(
+        [
+            "def bVal : Nat := 1",
+            "",
+            "set_option linter.unusedVariables true in",
+            "theorem warnOnly (n : Nat) : True := by",
+            "  trivial",
+            "",
+            marker,
         ]
-        lines = [
-            line
-            for line in out.stdout.splitlines()
-            if any(needle in line for needle in needles)
-        ]
-        return "\n".join(lines[-40:]) if lines else "<no Beam/Lean processes found>"
-
-    def _diagnostic_context(self):
-        stderr_tail = "\n".join(self.stderr_lines)
-        return (
-            f"MCP client context:\n{self._client_context()}\n"
-            f"pending MCP requests:\n{self._pending_requests_summary()}\n"
-            f"recent completed MCP requests:\n{self._completed_requests_summary()}\n"
-            f"recent server requests received from lean-beam-mcp:\n"
-            f"{self._server_requests_summary()}\n"
-            f"recent notifications:\n{self._notifications_summary()}\n"
-            f"MCP event timeline ({self._last_notification_summary()}):\n"
-            f"{self._event_timeline_summary()}\n"
-            f"CI timeout tracker:\n{CI_TIMEOUT_TRACKER_NOTE}\n"
-            f"lean-beam-mcp stderr tail:\n{stderr_tail or '  <empty>'}\n"
-            f"process snapshot:\n{self._process_snapshot()}"
-        )
-
-    def _timeout_message(self, expected_id):
-        label = self._request_label(expected_id)
-        pending = self.pending_requests.get(request_id_key(expected_id))
-        elapsed = time.monotonic() - pending["started"] if pending is not None else 0.0
-        return (
-            f"timed out waiting for MCP response id {expected_id} ({label}) "
-            f"for client {self.label!r} after {elapsed:.3f}s\n"
-            f"{self._diagnostic_context()}"
-        )
-
-    def read_response(self, expected_id, timeout=None):
-        require(self.stdout_thread is not None, "MCP stdout reader is disabled")
-        response_key = request_id_key(expected_id)
-        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
-        with self.state_changed:
-            while response_key not in self.responses:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    fail(self._timeout_message(expected_id))
-                if self.stdout_error is not None:
-                    fail(f"failed reading lean-beam-mcp stdout: {self.stdout_error}")
-                if self.stdout_eof:
-                    fail(f"lean-beam-mcp closed stdout before response id {expected_id}")
-                if self.proc.poll() is not None:
-                    stderr = "\n".join(self.stderr_lines)
-                    fail(f"lean-beam-mcp exited early with code {self.proc.returncode}\n{stderr}")
-                self.state_changed.wait(timeout=min(remaining, 0.1))
-            response = self.responses.pop(response_key)
-            pending = self.pending_requests.pop(response_key, None)
-            if pending is not None:
-                elapsed = time.monotonic() - pending["started"]
-                self.completed_requests.append(
-                    {
-                        "id": expected_id,
-                        "label": pending["label"],
-                        "elapsed": elapsed,
-                    }
-                )
-                self._record_event_locked(
-                    f"response id {expected_id}: {pending['label']} elapsed={elapsed:.3f}s"
-                )
-            return response
-
-    def send_request(self, method, params=None, *, request_id=None, inject_workspace=True):
-        if inject_workspace and method == "tools/call" and isinstance(params, dict):
-            tool_name = params.get("name")
-            if isinstance(tool_name, str) and tool_name.startswith("lean_"):
-                params = dict(params)
-                arguments = dict(params.get("arguments") or {})
-                arguments.setdefault(
-                    "workspace",
-                    {"root": str(self.project_root.resolve())},
-                )
-                params["arguments"] = arguments
-        with self.state_changed:
-            if request_id is None:
-                self.next_id += 1
-                request_id = self.next_id
-            request_key = request_id_key(request_id)
-            require(
-                request_key not in self.pending_requests and request_key not in self.responses,
-                f"duplicate pending MCP request id {request_id!r}",
-            )
-            label = request_label(method, params)
-            self.pending_requests[request_key] = {
-                "id": request_id,
-                "label": label,
-                "method": method,
-                "params": params,
-                "started": time.monotonic(),
-            }
-            self._record_event_locked(f"request id {request_id}: {label}")
-        message = {"jsonrpc": "2.0", "id": request_id, "method": method}
-        if params is not None:
-            message["params"] = params
-        self.send_message(message)
-        return request_id
-
-    def request(self, method, params=None, *, request_id=None, inject_workspace=True):
-        request_id = self.send_request(
-            method,
-            params,
-            request_id=request_id,
-            inject_workspace=inject_workspace,
-        )
-        return self.read_response(request_id)
-
-    def modern_request(self, method, params=None, *, request_id=None, log_level=None):
-        return self.request(
-            method,
-            with_modern_metadata(params, log_level=log_level),
-            request_id=request_id,
-        )
-
-    def close_input(self):
-        if self.proc.stdin and not self.proc.stdin.closed:
-            self.proc.stdin.close()
-
-    def wait_for_exit_after_eof(self, timeout):
-        try:
-            return self.proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            fail(
-                f"timed out waiting {timeout:.1f}s for lean-beam-mcp to exit after EOF\n"
-                f"{self._diagnostic_context()}"
-            )
-
-    def response_ready(self, request_id):
-        with self.state_changed:
-            return request_id_key(request_id) in self.responses
-
-    def forget_request(self, request_id):
-        request_key = request_id_key(request_id)
-        with self.state_changed:
-            require(
-                request_key not in self.responses,
-                f"request id {request_id!r} unexpectedly received a response",
-            )
-            self.pending_requests.pop(request_key, None)
-
-    def notify(self, method, params=None):
-        message = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            message["params"] = params
-        self._record_event(f"client notification: {method}")
-        self.send_message(message)
-
-    def initialize(self):
-        response = self.request(
-            "initialize",
-            {
-                "protocolVersion": MCP_LEGACY_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "lean-beam-mcp-test", "version": "0"},
-            },
-        )
-        result = expect_result(response)
-        require(
-            result.get("protocolVersion") == MCP_LEGACY_PROTOCOL_VERSION,
-            f"server negotiated unexpected protocol version: {result}",
-        )
-        tools = result.get("capabilities", {}).get("tools")
-        require(isinstance(tools, dict), f"initialize did not advertise tools capability: {result}")
-        logging = result.get("capabilities", {}).get("logging")
-        require(isinstance(logging, dict), f"initialize did not advertise logging capability: {result}")
-        self.notify("notifications/initialized")
-
-    def call_tool(self, name, arguments=None):
-        params = {"name": name}
-        if arguments is not None:
-            params["arguments"] = arguments
-        response = self.request("tools/call", params)
-        result = expect_result(response)
-        require(result.get("isError") is not True, f"tool {name} returned MCP tool error: {result}")
-        return tool_payload(result, f"tool {name}")
-
-    def progress_notifications(self, token):
-        with self.state_changed:
-            notifications = list(self.notifications)
-        rows = []
-        for notification in notifications_by_method(notifications, "notifications/progress"):
-            params = notification_params(notification, "notifications/progress", "progress notification")
-            if params.get("progressToken") == token:
-                rows.append(notification)
-        return rows
-
-
-def expect_result(response):
-    if "error" in response:
-        fail(f"unexpected JSON-RPC error response: {response}")
-    result = response.get("result")
-    require(result is not None, f"missing JSON-RPC result: {response}")
-    return result
-
-
-def expect_error_code(response, code):
-    error = response.get("error")
-    require(isinstance(error, dict), f"expected JSON-RPC error response, got {response}")
-    require(error.get("code") == code, f"expected JSON-RPC error code {code}, got {response}")
-    return error
-
-
-def require_modern_result_envelope(result, label):
-    require(result.get("resultType") == "complete", f"{label} missing resultType: {result}")
-    server_info = result.get("_meta", {}).get("io.modelcontextprotocol/serverInfo")
-    require(
-        isinstance(server_info, dict) and server_info.get("name") == "lean-beam-mcp",
-        f"{label} missing serverInfo: {result}",
-    )
+    ) + "\n"
 
 
 def write_save_warning_file(project_root, marker):
@@ -708,34 +104,6 @@ def diagnostic_log_notifications(client):
         if params.get("logger") == "lean.diagnostic":
             rows.append(notification)
     return rows
-
-
-def status_log_notifications(client, request_id=None):
-    rows = []
-    for notification in notifications_by_method(client.notifications, "notifications/message"):
-        params = notification_params(notification, "notifications/message", "status log notification")
-        if params.get("logger") != "beam.status":
-            continue
-        data = params.get("data")
-        if request_id is not None and (
-            not isinstance(data, dict) or data.get("requestId") != request_id
-        ):
-            continue
-        rows.append(notification)
-    return rows
-
-
-def wait_for_status_log(client, request_id, timeout, label):
-    deadline = time.monotonic() + timeout
-    with client.state_changed:
-        while True:
-            notifications = status_log_notifications(client, request_id)
-            if notifications:
-                return notifications[0]
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                fail(f"{label}: timed out waiting for beam.status requestId={request_id!r}")
-            client.state_changed.wait(timeout=min(remaining, 0.05))
 
 
 def wait_for_progress_notification(client, token, timeout, label):
@@ -798,25 +166,12 @@ def expect_error_message_contains(response, code, needle):
     return error
 
 
-def tool_payload(result, label="tool result"):
-    text = extract_tool_text(result, label)
-    payload = parse_headers(text)
-    if "error" in payload and "code" not in payload:
-        payload["code"] = payload["error"]
-    payload["_raw"] = text
-    return payload
-
-
 def expect_tool_error_code(response, code):
     result = expect_result(response)
     require(result.get("isError") is True, f"expected MCP tool error result, got {response}")
     structured = tool_payload(result, "tool error")
     require(structured.get("code") == code, f"expected tool error code {code}, got {response}")
     return structured
-
-
-def workspace_descriptor(root):
-    return {"root": str(Path(root).resolve())}
 
 
 def workspace_cache_key(root):
@@ -900,6 +255,41 @@ def drop_workspace(client, root, *, expected_dropped=True):
     return structured
 
 
+def progress_messages(notifications):
+    return [
+        notification_params(notification, "notifications/progress", "progress notification").get("message")
+        for notification in notifications
+    ]
+
+
+def require_document_progress_range(structured, label):
+    progress = structured.get("document_progress")
+    require(isinstance(progress, dict), f"{label}: missing document_progress metadata: {structured}")
+    updates = progress.get("updates")
+    require(
+        type(updates) is int and updates >= 0,
+        f"{label}: invalid document_progress updates: {progress}",
+    )
+    done = progress.get("done")
+    require(type(done) is bool, f"{label}: invalid document_progress done: {progress}")
+    require("line" not in progress, f"{label}: document_progress should not expose line: {progress}")
+    require("totalLines" not in progress, f"{label}: document_progress should not expose totalLines: {progress}")
+    range_end = progress.get("range_end_line")
+    if range_end is not None:
+        require(
+            type(range_end) is int and range_end >= 1,
+            f"{label}: invalid document_progress range_end_line: {progress}",
+        )
+    range_start = progress.get("range_start_line")
+    if range_start is not None:
+        require(
+            type(range_start) is int
+            and range_start >= 1
+            and (range_end is None or range_start <= range_end),
+            f"{label}: invalid document_progress range_start_line: {progress}",
+        )
+
+
 def require_progress_sequence(notifications, token, label):
     # Fast work may finish before the writer sends optional progress. Gated callers of
     # wait_for_progress_notification test liveness while execution is still outstanding.
@@ -944,7 +334,7 @@ def run_iteration(client, suffix):
     command_update = client.call_tool("lean_sync", {"path": "CommandA.lean"})
     command_version = command_update.get("version")
     require(isinstance(command_version, int), f"CommandA sync did not return a version: {command_update}")
-    command_path = client.project_root / "CommandA.lean"
+    command_path = client.workspace_root / "CommandA.lean"
     command_text = command_path.read_text(encoding="utf-8")
     command_path.write_text(f"{command_text}\n-- mcp stale-version {suffix}\n", encoding="utf-8")
     command_changed = client.call_tool("lean_sync", {"path": "CommandA.lean"})
@@ -1058,7 +448,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-modern-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(repo_root, project_root, timeout, label="modern-protocol")
+        client = start_client(repo_root, project_root, timeout, label="modern-protocol")
         try:
             discovery = expect_result(client.modern_request("server/discover"))
             require_modern_result_envelope(discovery, "server/discover")
@@ -1252,7 +642,7 @@ def run_cycle(
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(
+        client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -1339,7 +729,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-diagnostic-logs-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(repo_root, project_root, timeout, label="diagnostic-logging")
+        client = start_client(repo_root, project_root, timeout, label="diagnostic-logging")
         try:
             client.initialize()
             write_save_warning_file(project_root, "-- mcp stdio diagnostic log")
@@ -1413,7 +803,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
         finally:
             client.close()
 
-        modern_client = McpClient(repo_root, project_root, timeout, label="modern-diagnostic-logging")
+        modern_client = start_client(repo_root, project_root, timeout, label="modern-diagnostic-logging")
         try:
             write_save_warning_file(project_root, "-- modern request without log opt-in")
             modern_silent = expect_result(
@@ -1466,12 +856,12 @@ FOCUSED_SYNC_SCENARIOS = {
 }
 
 
-def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, server_trace=False):
+def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, server_trace=None):
     config = FOCUSED_SYNC_SCENARIOS[scenario]
     with tempfile.TemporaryDirectory(prefix=f"lean-beam-mcp-{scenario}-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(
+        client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -1518,11 +908,11 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
             client.close()
 
 
-def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_trace=False, label_prefix="progress"):
+def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_trace=None, label_prefix="progress"):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-progress-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(
+        client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -1662,7 +1052,7 @@ CONCURRENT_DISPATCH_SCENARIO = "concurrent-dispatch"
 MULTI_TOOLCHAIN_SCENARIO = "multi-toolchain-workspaces"
 
 
-def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=False):
+def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-concurrent-dispatch-") as tmp:
         tmp_root = Path(tmp)
         project_root = tmp_root / "project"
@@ -1671,7 +1061,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=False
         release_path = tmp_root / "gate-release"
         copy_project_fixture(fixture_root, project_root)
         copy_project_fixture(fixture_root, other_project_root)
-        client = McpClient(
+        client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -2095,7 +1485,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=False
         # regression here so protocol-envelope changes cannot silently lose exact cancellation.
         started_path.unlink(missing_ok=True)
         release_path.unlink(missing_ok=True)
-        modern_client = McpClient(
+        modern_client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -2211,11 +1601,11 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=False
             modern_client.close()
 
 
-def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=False):
+def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-concurrent-first-use-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(
+        client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -2298,13 +1688,13 @@ def require_active_lean_workspaces(client, roots, label):
         )
 
 
-def run_concurrent_multi_workspace_first_use(repo_root, fixture_root, timeout, server_trace=False):
+def run_concurrent_multi_workspace_first_use(repo_root, fixture_root, timeout, server_trace=None):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-concurrent-workspaces-") as tmp:
         tmp_root = Path(tmp)
         roots = [tmp_root / "project-a", tmp_root / "project-b"]
         for root in roots:
             copy_project_fixture(fixture_root, root)
-        client = McpClient(
+        client = start_client(
             repo_root,
             roots[0],
             timeout,
@@ -2319,7 +1709,7 @@ def run_concurrent_multi_workspace_first_use(repo_root, fixture_root, timeout, s
             client.close()
 
 
-def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trace=False):
+def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trace=None):
     current_toolchain = (repo_root / "lean-toolchain").read_text(encoding="utf-8").strip()
     fixture_toolchain = (fixture_root / "lean-toolchain").read_text(encoding="utf-8").strip()
     require(
@@ -2403,7 +1793,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
             f"different toolchains resolved to the same target Lake helper: {configs}",
         )
 
-        client = McpClient(
+        client = start_client(
             repo_root,
             roots[0],
             timeout,
@@ -2515,7 +1905,7 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
             copy_project_fixture(fixture_root, root)
             (root / "PipeCleanup.lean").write_text(
                 "theorem pipeCleanup : 1 = 1 := by\n  rfl\n", encoding="utf-8")
-            client = McpClient(repo_root, root, timeout, label=f"workspace-pipes-{family}")
+            client = start_client(repo_root, root, timeout, label=f"workspace-pipes-{family}")
             try:
                 if modern:
                     expect_result(client.modern_request("server/discover"))
@@ -2582,14 +1972,13 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
         alias_a.symlink_to(root_a, target_is_directory=True)
         file_root.write_text("not a workspace directory\n", encoding="utf-8")
         empty_root.mkdir()
-        client = McpClient(repo_root, root_a, timeout, label="stateless-workspaces", server_trace=True)
+        client = start_client(repo_root, root_a, timeout, label="stateless-workspaces", server_trace=True)
         try:
             client.initialize()
 
-            missing = client.request(
+            missing = client.request_without_workspace(
                 "tools/call",
                 {"name": "lean_sync", "arguments": {"path": "PositionEmptyLine.lean"}},
-                inject_workspace=False,
             )
             missing_error = expect_tool_error_code(missing, "invalidInput")
             require(
@@ -2762,10 +2151,9 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 "invalid workspace drop emitted progress before semantic input validation",
             )
 
-            missing_drop = client.request(
+            missing_drop = client.request_without_workspace(
                 "tools/call",
                 {"name": "lean_drop_workspace", "arguments": {}},
-                inject_workspace=False,
             )
             missing_drop_error = expect_tool_error_code(missing_drop, "invalidInput")
             require(
@@ -3025,7 +2413,7 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
         with tempfile.TemporaryDirectory(prefix=f"lean-beam-mcp-{case['name']}-") as tmp:
             project_root = Path(tmp) / "project"
             copy_project_fixture(fixture_root, project_root)
-            client = McpClient(repo_root, project_root, timeout, label=f"lifecycle-{case['name']}")
+            client = start_client(repo_root, project_root, timeout, label=f"lifecycle-{case['name']}")
             try:
                 for action in case["actions"]:
                     if "notify" in action:
@@ -3041,7 +2429,7 @@ def run_blank_line_regression(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-blank-line-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(
+        client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -3088,7 +2476,7 @@ def run_legacy_eof_teardown(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-legacy-eof-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = McpClient(repo_root, project_root, timeout, label="legacy-eof-teardown")
+        client = start_client(repo_root, project_root, timeout, label="legacy-eof-teardown")
         try:
             client.initialize()
             client.close_input()
@@ -3104,7 +2492,7 @@ def run_output_limit_isolation(repo_root, fixture_root, timeout):
         peer = Path(tmp) / "peer"
         copy_project_fixture(fixture_root, root)
         copy_project_fixture(fixture_root, peer)
-        client = McpClient(repo_root, root, timeout, label="output-limit-isolation")
+        client = start_client(repo_root, root, timeout, label="output-limit-isolation")
         try:
             update = tool_payload(expect_result(client.modern_request("tools/call", {
                 "name": "lean_sync", "arguments": {"path": "McpConcurrency.lean"},
@@ -3145,7 +2533,7 @@ def run_admission_overload(repo_root, fixture_root, timeout):
         started = Path(tmp) / "started"
         release = Path(tmp) / "release"
         copy_project_fixture(fixture_root, root)
-        client = McpClient(repo_root, root, timeout, label="admission-overload", extra_env={
+        client = start_client(repo_root, root, timeout, label="admission-overload", extra_env={
             "BEAM_MCP_GATE_STARTED": started, "BEAM_MCP_GATE_RELEASE": release,
         })
         try:
@@ -3199,7 +2587,7 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
         started = Path(tmp) / "started"
         release = Path(tmp) / "release"
         copy_project_fixture(fixture_root, root)
-        client = McpClient(
+        client = start_client(
             repo_root, root, timeout, label="recovery-capacity",
             server_command=[exe, "--max-unfinished-requests", "2"],
             extra_env={"BEAM_MCP_GATE_STARTED": started, "BEAM_MCP_GATE_RELEASE": release},
@@ -3279,7 +2667,7 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
             "import Lean\n" + "".join(f"#check missingDeclaration{i}\n" for i in range(150)),
             encoding="utf-8",
         )
-        client = McpClient(repo_root, root, timeout, label="diagnostic-overflow",
+        client = start_client(repo_root, root, timeout, label="diagnostic-overflow",
                            drain_stdout=False, stdout_read_delay=0.02, server_trace=True)
         try:
             update_id = client.send_request("tools/call", with_modern_metadata({
@@ -3331,7 +2719,7 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
             pid_path = Path(tmp) / "file-worker.pid"
             reopened_marker = Path(tmp) / "queued-sync-executed"
             copy_project_fixture(fixture_root, project_root)
-            client = McpClient(
+            client = start_client(
                 repo_root,
                 project_root,
                 timeout,
@@ -3576,7 +2964,7 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-closed-stdout-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        initialize_client = McpClient(
+        initialize_client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -3594,7 +2982,7 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
             "initialize response",
         )
 
-        control_client = McpClient(
+        control_client = start_client(
             repo_root,
             project_root,
             timeout,
@@ -3657,7 +3045,7 @@ def run_process_identity_snapshot(repo_root, timeout):
         original = manifest.read_text()
         expected_source = json.loads(original)["sourceCommit"]
         server = installation / "bin/lean-beam-mcp"
-        client = McpClient(repo_root, home, timeout, label="process identity",
+        client = start_client(repo_root, home, timeout, label="process identity",
                            server_command=[str(server)], extra_env={"BEAM_HOME": str(home / "foreign")})
         try:
             client.initialize()
@@ -3676,7 +3064,7 @@ def run_process_identity_snapshot(repo_root, timeout):
         finally:
             client.close()
         manifest.unlink()
-        client = McpClient(repo_root, home, timeout, label="unavailable process metadata",
+        client = start_client(repo_root, home, timeout, label="unavailable process metadata",
                            server_command=[str(server)])
         try:
             client.initialize()
@@ -3734,6 +3122,7 @@ def main():
     parser.add_argument(
         "--server-trace",
         action="store_true",
+        default=None,
         help="enable opt-in lean-beam-mcp and broker stderr trace output",
     )
     args = parser.parse_args()

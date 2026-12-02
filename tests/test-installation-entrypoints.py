@@ -3,7 +3,6 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 """Shipped entry points cannot select foreign components or attach across installations."""
 
-import importlib.util
 import json
 import os
 import shlex
@@ -17,15 +16,13 @@ import time
 from installation_fixture import EXE, stage
 
 from beam_test.host_skips import host_skip
+from beam_test.mcp_scenarios import McpScenarioClient, expect_error_code
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
     prepare_legacy_python()
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("installation_mcp_client", ROOT / "tests/test-mcp-stdio.py")
-stdio = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(stdio)
 
 
 # The only search path Beam links into its executables (lakefile.lean beamSharedRuntimeLinkArgs).
@@ -152,14 +149,15 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             assert "restore or link its exact Lean installation, then retry" in failure["message"], failure
             assert "reinstall" not in failure["message"], failure
             assert not rejected_target.stderr, rejected_target.stderr
-            client = stdio.McpClient(directory, project, 30, label=f"external-{phase}",
-                                     server_command=[mcp], extra_env=runtime_overrides)
+            client = McpScenarioClient(
+                [mcp], cwd=directory, timeout=30, label=f"external-{phase}", extra_env=runtime_overrides,
+            )
             try:
                 client.initialize()
                 identity = client.call_tool("beam_version")
                 assert identity["beam_home"] == str(g), identity
                 assert identity["runtime_active"] is False, identity
-                denied = stdio.expect_error_code(client.request("tools/call", {
+                denied = expect_error_code(client.request("tools/call", {
                     "name": "lean_sync", "arguments": {
                         "workspace": {"root": str(unavailable_project)}, "path": "Smoke.lean"}}), -32600)
                 assert "unavailable locally" in denied["message"], denied

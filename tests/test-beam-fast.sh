@@ -406,7 +406,7 @@ init = request({
 })
 client.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
 def payload(resp):
-    from lib.mcp_text import extract_tool_text, parse_headers
+    from beam_test.mcp_text import extract_tool_text, parse_headers
     result = resp.get("result", {})
     text = extract_tool_text(result, "MCP smoke")
     out = parse_headers(text)

@@ -760,9 +760,11 @@ unless you are specifically checking the CI budget. Focused wrapper tests, inclu
 [the Beam test setup](#beam-surface).
 
 The fast, installer, and native toolchain suites run `tests/lib/installed-mcp-smoke.py` against
-their installed wrapper or relocated native executable. It reuses the external `McpClient` from
-`tests/test-mcp-stdio.py`, starts separate servers for MCP `2026-07-28` and `2025-11-25`, and checks
-discovery or initialization, an explicitly workspace-bound `lean_sync`, the missing-file error
+their installed wrapper or relocated native executable. It shares the external `McpClient` in
+`tests/beam_test/mcp_client.py` with the stdio scenarios. Launch settings and request fixtures live
+in `tests/beam_test/mcp_scenarios.py`. The smoke starts separate servers for MCP `2026-07-28`
+and `2025-11-25` and checks discovery or initialization, an explicitly workspace-bound
+`lean_sync`, the missing-file error
 path, and zero exit after stdin EOF. Valid sync progress need not have `done: true`; diagnostics
 and artifact readiness have separate sync/save coverage. Quiet runs require empty stderr; the
 native driver also repeats the check with server tracing enabled.

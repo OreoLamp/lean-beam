@@ -22,6 +22,7 @@ from beam_test.test_env import (
     prepare_construction_environment,
     prepare_execution_environment,
     prepare_legacy_python,
+    validate_scratch_base,
 )
 
 if __name__ == "__main__":
@@ -723,7 +724,13 @@ def main(argv=None):
     lean_prefix = args.lean_prefix.resolve()
     if args.scratch is not None:
         args.scratch.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix="beam-toolchain-", dir=args.scratch)).resolve()
+        base = args.scratch.resolve()
+    else:
+        try:
+            base = validate_scratch_base(os.environ.get("BEAM_TEST_TMP_ROOT") or tempfile.gettempdir())
+        except ValueError as error:
+            parser.error(str(error))
+    scratch = Path(tempfile.mkdtemp(prefix="beam-toolchain-", dir=base)).resolve()
     report_path = scratch / "qualification.json"
     report = {
         "lean_prefix": str(lean_prefix),
@@ -748,7 +755,7 @@ def main(argv=None):
         print(json.dumps(report, indent=2), flush=True)
         write_report(report_path, {**report, "result": "running"})
         qualify(args, lean_prefix, scratch)
-    except Exception as failure:
+    except BaseException as failure:
         outcome = {
             **report,
             "result": "failed",
@@ -766,11 +773,15 @@ def main(argv=None):
             write_report(report_path, outcome)
         except OSError as error:
             print(f"could not write qualification report: {error}", file=sys.stderr)
+        print(f"retained native qualification scratch: {scratch}", file=sys.stderr, flush=True)
         raise
     else:
         write_report(report_path, {**report, "result": "passed",
                                   "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
-        print(f"native qualification report: {report_path}", flush=True)
+        if args.scratch is None:
+            shutil.rmtree(scratch)
+        else:
+            print(f"native qualification report: {report_path}", flush=True)
 
 
 if __name__ == "__main__":

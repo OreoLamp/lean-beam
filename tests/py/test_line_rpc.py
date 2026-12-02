@@ -53,7 +53,8 @@ def fake_server(action, *, timeout_seconds=5):
     )
     try:
         # Establish setup separately from any intentionally short request deadline.
-        assert proc.stderr.readline() == "fixture ready\n", "fake child was not ready"
+        ready = proc.stderr.readline()
+        assert ready == "fixture ready\n", "fake child was not ready"
         yield proc, LineRpcClient(proc.stdin, proc.stdout, timeout_seconds)
     finally:
         proc.stdin.close()

@@ -293,9 +293,9 @@ assert_no_construction_state() {
 }
 
 run_install_from_source() {
-  preseed_elan_home "$HOME/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"}
+  preseed_elan_home "$HOME/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"} || return
   (
-    cd "$source_checkout"
+    cd "$source_checkout" || exit
     bash scripts/install-beam.sh --dont-ask "$@" > /dev/null
   )
 }

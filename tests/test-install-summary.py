@@ -11,10 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("construction")
+from beam_test.test_env import legacy_python_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -115,4 +112,5 @@ manual_mcp_targets=("OpenCode: lean-beam")
 
 
 if __name__ == "__main__":
-    unittest.main()
+    with legacy_python_environment("construction"):
+        unittest.main()

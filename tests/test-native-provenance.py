@@ -17,10 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("execution")
+from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -453,14 +450,15 @@ class NativeQualificationReportTest(unittest.TestCase):
         spec.loader.exec_module(self.native)
         self.arguments = [str(self.scratch / "SDK"), "--scratch", str(self.scratch)]
 
-    def invoke(self, *options):
+    def invoke(self, *options, retain=True):
         output = io.StringIO()
         with (
             redirect_stdout(output),
             redirect_stderr(output),
             mock.patch.object(self.native, "run", side_effect=self.observe),
         ):
-            self.native.main([*self.arguments, *options])
+            arguments = self.arguments if retain else self.arguments[:1]
+            self.native.main([*arguments, *options])
 
     def observe(self, args):
         args = [str(arg) for arg in args]
@@ -470,7 +468,28 @@ class NativeQualificationReportTest(unittest.TestCase):
 
     def reports(self):
         return [json.loads(path.read_text(encoding="utf-8"))
-                for path in self.scratch.glob("toolchain-*/qualification.json")]
+                for path in self.scratch.glob("beam-toolchain-*/qualification.json")]
+
+    def test_default_success_removes_the_allocated_scratch(self):
+        allocated = []
+        with (
+            mock.patch.dict(os.environ, BEAM_TEST_TMP_ROOT=str(self.scratch)),
+            mock.patch.object(self.native, "qualify", side_effect=lambda _, __, root: allocated.append(root)),
+        ):
+            self.invoke(retain=False)
+        root, = allocated
+        self.assertEqual(root.parent, self.scratch.resolve())
+        self.assertFalse(root.exists())
+
+    def test_default_failure_retains_the_report(self):
+        with (
+            mock.patch.dict(os.environ, BEAM_TEST_TMP_ROOT=str(self.scratch)),
+            mock.patch.object(self.native, "qualify", side_effect=RuntimeError("qualification failed")),
+            self.assertRaisesRegex(RuntimeError, "qualification failed"),
+        ):
+            self.invoke(retain=False)
+        report, = self.reports()
+        self.assertEqual(report["result"], "failed")
 
     def test_failed_run_and_successful_rerun_keep_distinct_evidence(self):
         failure = RuntimeError("native qualification failed")
@@ -589,4 +608,5 @@ class ClientDoctorExecutableTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    with legacy_python_environment("execution"):
+        unittest.main()

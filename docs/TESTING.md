@@ -367,19 +367,21 @@ The user-facing installer behavior, write locations, MCP registration paths, and
 are documented in [SETUP.md](SETUP.md). The notes below cover maintainer test fixtures and
 offline validation knobs.
 
-`tests/test-beam-install.sh` uses fresh fake homes, so first runs may otherwise download Lean
-toolchains repeatedly. By default it opportunistically pre-seeds each fake `ELAN_HOME` with symlinks
-to matching toolchains already present in the host elan cache. Set
-`BEAM_INSTALL_TEST_PRESEED_ELAN=0` to force fully fresh fake homes, or set
-`BEAM_INSTALL_TEST_PRESEED_ELAN=require` when working on a slow/offline connection and you want the
-test to fail fast if an exact validated toolchain is missing from the host cache.
+The installer, slow, and compatibility suites seed fake `ELAN_HOME` stores with symlinks to the
+exact toolchains already present in the host Elan store. They require those SDKs by default and
+report how to install a missing SDK. For the installer suite, set
+`BEAM_INSTALL_TEST_PRESEED_ELAN=0` to exercise fresh Elan stores and explicitly allow toolchain
+downloads.
 
 Installer tests should keep filesystem side effects inside their fake homes and owned temp roots.
 Use [tests/lib/install-fixtures.sh](../tests/lib/install-fixtures.sh) for installer-specific
 fixtures and [tests/lib/tmp-guards.sh](../tests/lib/tmp-guards.sh) for generic shell-test cleanup
-guards. New tests that remove temp paths should declare their expected `/tmp` prefix explicitly and
-use the guard helpers instead of raw `rm -rf`; the helpers also allow the nested
-`/tmp/beam-validate-*/tmp/...` layout used by [scripts/validate-defensive.sh](../scripts/validate-defensive.sh).
+guards. Allocate deletable roots with `beam_test_mktemp_dir output_var prefix` in the shell that
+will clean them up. The allocator registers each directory's identity in that shell. Use the same
+root with the cleanup helpers, which also verify resolved parent paths when removing a descendant.
+Set `BEAM_TEST_TMP_ROOT` to an existing absolute directory outside a Git checkout to relocate
+these fixtures. [Defensive validation](../scripts/validate-defensive.sh) supplies its nested
+scratch base through the same setting.
 
 The installer and compatibility tests read toolchain registries through
 [tests/lib/toolchain-registry.sh](../tests/lib/toolchain-registry.sh). The reader trims surrounding
@@ -409,7 +411,7 @@ beam_test_read_registry_entries validated-lean-toolchains |
     elan toolchain install "$toolchain"
   done
 
-BEAM_INSTALL_TEST_PRESEED_ELAN=require bash tests/test-beam-install.sh
+bash tests/test-beam-install.sh
 ```
 
 The save suite also runs [tests/test-beam-deferred-save.py](../tests/test-beam-deferred-save.py).
@@ -588,8 +590,10 @@ Windows qualification also checks that rejecting a non-private session directory
 DACL, sentinel bytes, and directory entries. Owner shutdown attempts are bounded and preserve an
 existing scenario failure; the separate helper-lifetime tests check descendant settlement.
 
-Each invocation prints its unique temporary scratch directory. Pass `--scratch` to choose
-the parent directory. Its `qualification.json` records SDK and Beam identity, source dirty status, platform,
+Each invocation prints its unique temporary scratch directory. By default, the runner uses
+`BEAM_TEST_TMP_ROOT` or the system temporary directory and removes its scratch on success.
+Pass `--scratch` to choose a parent directory and retain scratch after a successful run.
+The `qualification.json` file records SDK and Beam identity, source dirty status, platform,
 and test options. The result starts as `running`, becomes `passed` or `failed` on completion, and
 may remain `running` after interruption. Reports are published by atomic replacement. A failed
 update preserves the previous complete record; failure to publish the final success report fails
@@ -597,7 +601,7 @@ the command. Failure-report I/O preserves the original test error.
 
 Failed SDK probes retain earlier observations. Failure reports include the traceback and captured
 subprocess timeout output; commands are printed as they run, and command failures include captured
-stdout/stderr. Scratch directories remain available for diagnosis, and reruns create new directories.
+stdout/stderr. Failed runs retain their scratch for diagnosis, and reruns create new directories.
 Native CI jobs, including the combined macOS job, retain reports and owner/runtime logs on success
 or failure, including `.beam` JSON records, without uploading SDK copies or build outputs.
 [test-native-provenance.py](../tests/test-native-provenance.py) covers report failure paths alongside

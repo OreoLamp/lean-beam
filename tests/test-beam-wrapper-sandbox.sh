@@ -31,17 +31,6 @@ if ! command -v bwrap >/dev/null 2>&1; then
   exit 0
 fi
 
-if ! bwrap --new-session --die-with-parent \
-    --ro-bind / / \
-    --dev-bind /dev /dev \
-    --bind /tmp /tmp \
-    --proc /proc \
-    --unshare-pid \
-    -- /bin/sh -c 'exit 0' >/dev/null 2>&1; then
-  beam_test_host_skip sandbox-wrapper "run on a Linux host that permits bwrap PID namespaces"
-  exit 0
-fi
-
 beam_test_mktemp_dir tmp_root beam-wrapper-sandbox-owner
 project_root="$tmp_root/project"
 control_root="$tmp_root/control"
@@ -71,16 +60,25 @@ beam_test_configure_env execution "$tmp_root/test-env"
 mkdir -p "$project_root" "$control_root"
 rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$project_root"/
 
-sandbox_beam() {
+sandbox() {
   bwrap --new-session --die-with-parent \
     --ro-bind / / \
     --dev-bind /dev /dev \
-    --bind /tmp /tmp \
+    --bind "$tmp_root" "$tmp_root" \
     --proc /proc \
     --unshare-pid \
     --chdir "$project_root" \
-    -- /usr/bin/env BEAM_SESSION_ROOT="$control_root" \
-      "$beam_script" --root "$project_root" "$@"
+    -- "$@"
+}
+
+if ! sandbox /bin/sh -c 'test -w .' >/dev/null 2>&1; then
+  beam_test_host_skip sandbox-wrapper "run on a Linux host that permits bwrap PID namespaces and writable fixture mounts"
+  exit 0
+fi
+
+sandbox_beam() {
+  sandbox /usr/bin/env BEAM_SESSION_ROOT="$control_root" \
+    "$beam_script" --root "$project_root" "$@"
 }
 
 wait_for_registry() {
@@ -138,40 +136,39 @@ sandbox_owner() {
   local paused="$tmp_root/$name.paused"
   local resume="$tmp_root/$name.resume"
 
-  bwrap --new-session --die-with-parent \
-    --ro-bind / / \
-    --dev-bind /dev /dev \
-    --bind /tmp /tmp \
-    --proc /proc \
-    --unshare-pid \
-    --chdir "$project_root" \
-    -- /bin/bash -lc \
-      "export BEAM_SESSION_ROOT='$control_root'; \
-       '$beam_script' --root '$project_root' serve >'$out' 2>'$err' & \
-       wrapper_pid=\$!; \
-       (paused=false; \
-        while kill -0 \"\$wrapper_pid\" 2>/dev/null; do \
-          if [ -f '$pause' ] && [ \"\$paused\" = false ]; then \
-            kill -STOP \"\$wrapper_pid\"; paused=true; touch '$paused'; \
-          fi; \
-          if [ -f '$resume' ] && [ \"\$paused\" = true ]; then \
-            kill -CONT \"\$wrapper_pid\"; paused=false; \
-          fi; \
-          if [ -f '$kill_marker' ]; then \
-            [ \"\$paused\" = false ] || kill -CONT \"\$wrapper_pid\"; \
-            kill -KILL \"\$wrapper_pid\"; exit 0; \
-          fi; \
-          if [ -f '$stop' ]; then \
-            [ \"\$paused\" = false ] || kill -CONT \"\$wrapper_pid\"; \
-            kill -INT \"\$wrapper_pid\"; exit 0; \
-          fi; \
-          sleep 0.05; \
-        done) & \
-       controller_pid=\$!; \
-       set +e; wait \"\$wrapper_pid\" 2>/dev/null; status=\$?; set -e; \
-       kill \"\$controller_pid\" 2>/dev/null || true; \
-       wait \"\$controller_pid\" 2>/dev/null || true; \
-       exit \"\$status\"" &
+  sandbox /usr/bin/env BEAM_SESSION_ROOT="$control_root" /bin/bash -c '
+    beam_script="$1" project_root="$2" out="$3" err="$4"
+    pause="$5" paused_marker="$6" resume="$7" kill_marker="$8" stop="$9"
+    "$beam_script" --root "$project_root" serve >"$out" 2>"$err" &
+    wrapper_pid=$!
+    (
+      paused=false
+      while kill -0 "$wrapper_pid" 2>/dev/null; do
+        if [ -f "$pause" ] && [ "$paused" = false ]; then
+          kill -STOP "$wrapper_pid"; paused=true; touch "$paused_marker"
+        fi
+        if [ -f "$resume" ] && [ "$paused" = true ]; then
+          kill -CONT "$wrapper_pid"; paused=false
+        fi
+        if [ -f "$kill_marker" ]; then
+          [ "$paused" = false ] || kill -CONT "$wrapper_pid"
+          kill -KILL "$wrapper_pid"; exit 0
+        fi
+        if [ -f "$stop" ]; then
+          [ "$paused" = false ] || kill -CONT "$wrapper_pid"
+          kill -INT "$wrapper_pid"; exit 0
+        fi
+        sleep 0.05
+      done
+    ) &
+    controller_pid=$!
+    wait "$wrapper_pid" 2>/dev/null
+    status=$?
+    kill "$controller_pid" 2>/dev/null || true
+    wait "$controller_pid" 2>/dev/null || true
+    exit "$status"
+  ' sandbox-owner "$beam_script" "$project_root" "$out" "$err" \
+    "$pause" "$paused" "$resume" "$kill_marker" "$stop" &
 
   owner_pid="$!"
   owner_stop="$stop"

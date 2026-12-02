@@ -181,7 +181,8 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
                               env=environment, capture_output=True, text=True, timeout=15)
     assert executed.returncode == 0, (executed.args, executed.stdout, executed.stderr)
     arguments = (checkout / "remedy-arguments").read_bytes().split(b"\0")
-    assert arguments.pop() == b"", arguments
+    terminator = arguments.pop()
+    assert terminator == b"", arguments
     assert [argument.decode("utf-8") for argument in arguments] == [
         remedy["installRoot"], "--toolchain", "leanprover/lean4:v4.35.0",
         "--custom-toolchain", "retained'alias", "--custom-toolchain", "requested'alias"]

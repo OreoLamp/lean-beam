@@ -16,10 +16,7 @@ import sys
 import tempfile
 import time
 
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("execution")
+from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
@@ -277,4 +274,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with legacy_python_environment("execution"):
+        main()

@@ -15,10 +15,7 @@ import sys
 import threading
 import unittest
 
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("execution")
+from beam_test.test_env import legacy_python_environment
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -505,4 +502,5 @@ class OutputFailureTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    with legacy_python_environment("execution"):
+        unittest.main()

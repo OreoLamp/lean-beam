@@ -22,10 +22,7 @@ import time
 
 from mcp_test_util import shared_lib_name
 
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("execution")
+from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -145,4 +142,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with legacy_python_environment("execution"):
+        main()

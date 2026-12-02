@@ -17,29 +17,8 @@ beam_test_tmp_id() {
 }
 
 beam_test_tmp_root() {
-  python3 - "${BEAM_TEST_TMP_ROOT:-/tmp}" <<'PYTHON'
-from pathlib import Path
-import sys
-
-requested = Path(sys.argv[1])
-if not requested.is_absolute() or not requested.is_dir():
-    sys.exit(f"BEAM_TEST_TMP_ROOT must be an existing absolute directory: {requested}")
-
-def has_git_layout(path):
-    return (path / "HEAD").is_file() and (path / "objects").is_dir()
-
-def is_checkout(path):
-    marker = path / ".git"
-    if marker.is_file():
-        with marker.open("rb") as stream:
-            return stream.read(8) == b"gitdir: "
-    return has_git_layout(marker) or has_git_layout(path)
-
-root = requested.resolve()
-if any(is_checkout(parent) for parent in (root, *root.parents)):
-    sys.exit(f"BEAM_TEST_TMP_ROOT must not be inside a Git checkout: {root}")
-print(requested if requested == Path("/tmp") else root)
-PYTHON
+  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/test_env.py" \
+    scratch-base "${BEAM_TEST_TMP_ROOT:-/tmp}"
 }
 
 beam_test_mktemp_dir() {

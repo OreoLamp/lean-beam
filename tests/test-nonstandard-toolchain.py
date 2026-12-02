@@ -12,10 +12,7 @@ import subprocess
 import tempfile
 
 from beam_test.host_skips import host_skip
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("execution")
+from beam_test.test_env import legacy_python_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / ".lake/build/bin/beam-installation-construction-test"
@@ -195,4 +192,5 @@ initialize
 
 
 if __name__ == "__main__":
-    main()
+    with legacy_python_environment("execution"):
+        main()

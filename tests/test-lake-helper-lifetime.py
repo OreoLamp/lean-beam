@@ -346,7 +346,8 @@ def through_cli(base, compiler, cli, dependency=None):
                                 header = incoming.readline()
                                 assert header, "wrapper daemon closed before returning its framed error"
                                 return json.loads(incoming.read(int(header)))
-                            assert receive()["schemaVersion"] == 1
+                            first_frame = receive()
+                            assert first_frame["schemaVersion"] == 1
                             connection.sendall(b"16777217\n")
                             error = receive()["payload"]["error"]
                             assert error["code"] == "internalError", error
@@ -453,7 +454,8 @@ def through_mcp(base, compiler, server):
                     # Suppressed cancelled requests never become a later broker operation.
                     assert not client.response_ready(request), client._diagnostic_context()
                 client.close_input()
-                assert client.wait_for_exit_after_eof(5) == 0
+                status = client.wait_for_exit_after_eof(5)
+                assert status == 0
                 stopped(pids)
                 print("owned helper MCP:", label, "passed", flush=True)
             finally:

@@ -18,117 +18,9 @@ import tempfile
 import time
 
 from beam_test.host_skips import host_skip
-from beam_test.test_env import prepare_construction_environment, prepare_legacy_python, selected_elan_home
-
-if __name__ == "__main__":
-    prepare_legacy_python("construction")
+from beam_test.test_env import legacy_python_environment, prepare_construction_environment, selected_elan_home
 
 ROOT = Path(__file__).resolve().parent.parent
-owned_validation = tempfile.TemporaryDirectory(prefix="beam-construction-native-")
-validation = Path(owned_validation.name).resolve()
-host_elan = selected_elan_home()
-if host_elan is None:
-    raise SystemExit("Set ELAN_HOME to the store containing the two validated SDKs.")
-fixture_elan = validation / "construction-elan"
-(fixture_elan / "toolchains").mkdir(parents=True)
-targets = ["leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0"]
-for selector in targets:
-    name = selector.replace("/", "--").replace(":", "---")
-    source = host_elan / "toolchains" / name
-    if not source.is_dir():
-        raise SystemExit(f"Missing SDK {selector}. Run: elan toolchain install {selector}")
-    (fixture_elan / "toolchains" / name).symlink_to(source, target_is_directory=True)
-env = prepare_construction_environment(validation / "env", overrides={
-    "ELAN_HOME": fixture_elan,
-    "LAKE_CACHE_DIR": "",
-})
-
-
-def install(label, *options, ok=True):
-    print(f"[install-construction] {label}", flush=True)
-    start = time.perf_counter()
-    try:
-        result = subprocess.run(["bash", "scripts/install-beam.sh", "--dont-ask", *options],
-                                cwd=ROOT, env=env, capture_output=True, text=True, timeout=900)
-    finally:
-        print(f"[install-construction] {label} finished in {time.perf_counter() - start:.3f}s", flush=True)
-    if ok and result.returncode:
-        raise AssertionError(result.stdout + result.stderr)
-    return result
-
-
-options = [option for target in targets for option in ["--toolchain", target]]
-install("first independent construction (cache disabled)", *options)
-install_root = Path(env["HOME"]) / ".local/share/beam"
-generation = (install_root / "current").resolve()
-record_path = generation / "manifest.json"
-record_bytes = record_path.read_bytes()
-record = json.loads(record_bytes)
-assert record["schemaVersion"] == 4
-assert len(record["components"]["targets"]) == 2
-assert record["components"]["frontends"]["compilerRevision"] != record["components"]["targets"][0]["compilerRevision"]
-assert {entry["toolchain"] for entry in record["components"]["targets"]} == set(targets)
-assert generation.name == record["payloadHash"]
-for artifact in record["artifacts"]:
-    path = generation / artifact["destination"]
-    assert path.is_file() and not path.is_symlink(), path
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == artifact["hash"], path
-for target in record["components"]["targets"]:
-    for role in ["daemon", "plugin"]:
-        path = Path(target[role])
-        assert not path.is_absolute() and path.parts[0] == "runtimes", target
-        assert (generation / path).is_file(), path
-assert not (generation / "libexec/beam-daemon").exists()
-assert not (generation / "libexec/beam-install-runtime").exists()
-print("real two-target construction and installed artifact hashes passed", flush=True)
-
-install("second independent construction (cache disabled)", *options)
-reinstalled = (install_root / "current").resolve()
-if reinstalled != generation:
-    # Name the artifacts whose bytes differ, so a non-reproducible build is diagnosable.
-    before = {artifact["destination"]: artifact["hash"] for artifact in record["artifacts"]}
-    after = {artifact["destination"]: artifact["hash"]
-             for artifact in json.loads((reinstalled / "manifest.json").read_text())["artifacts"]}
-    differing = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
-    raise AssertionError(f"unchanged reinstall published another generation; differing artifacts: {differing}")
-assert record_path.read_bytes() == record_bytes, "reuse rewrote the immutable generation"
-assert len(list((install_root / "versions").iterdir())) == 1
-print("unchanged reinstall reused the complete immutable generation", flush=True)
-
-assert not (generation / ".construction").exists(), "temporary target builds reached the publication"
-assert not (install_root / "state").exists(), "construction persisted state outside the generation"
-assert not list(install_root.glob(".staging-*")), "construction retained a staging tree"
-print("construction left no build directories or persistent cache", flush=True)
-
-# Both constructions above are cache-disabled. Later cases share only this owned fixture cache,
-# leaving the independent rebuild comparison and the host SDK caches untouched.
-fixture_cache = validation / "lake-cache"
-fixture_cache.mkdir()
-assert not list(fixture_cache.iterdir())
-env["LAKE_CACHE_DIR"] = str(fixture_cache)
-env.pop("LAKE_ARTIFACT_CACHE")
-
-# An upgraded root may still hold an earlier construction cache; the installer neither reads,
-# removes, nor extends it.
-legacy = install_root / "state/install-bundles/linux-x86_64/legacy-entry"
-legacy.mkdir(parents=True)
-(legacy / "sentinel").write_text("earlier construction cache")
-legacy_before = sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*"))
-install("populate fixture cache", *options)
-assert any(path.is_file() for path in fixture_cache.rglob("*")), "fixture cache was not populated"
-assert (install_root / "current").resolve() == generation
-assert (legacy / "sentinel").read_text() == "earlier construction cache"
-assert sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*")) == legacy_before
-print("reinstall left an earlier construction cache untouched and wrote nothing new", flush=True)
-
-failed = install("reject missing later target (fixture cache)",
-                 "--toolchain", targets[0], "--custom-toolchain", "construction-missing", ok=False)
-assert failed.returncode != 0
-assert (install_root / "current").resolve() == generation
-assert record_path.read_bytes() == record_bytes
-assert len(list((install_root / "versions").iterdir())) == 1
-assert not list(install_root.glob(".staging-*")), "failed construction retained a publishable partial tree"
-print("failed later-target construction preserved publication and removed owned staging", flush=True)
 
 
 def qualification_failing_sdk(original, sdk):
@@ -155,35 +47,145 @@ def qualification_failing_sdk(original, sdk):
     (sdk / "bin/lean").chmod(0o755)
 
 
-# A later target that builds and stages but whose staged plugin fails qualification must not publish.
-qualification_sdk = (host_elan / "toolchains" / targets[1].replace("/", "--").replace(":", "---")).resolve()
-with (qualification_sdk / "bin/lake").open("rb") as launcher:
-    launcher_script = launcher.read(2) == b"#!"
-if launcher_script:
-    host_skip("installation-failing-plugin-sdk",
-              "use an SDK with a relocatable native bin/lake for the plugin rejection fixture")
-else:
-    failing_name = "qualification-fails"
-    failing_sdk = validation / "qualification-fails-sdk"
-    qualification_failing_sdk(qualification_sdk, failing_sdk)
-    subprocess.run(["elan", "toolchain", "link", failing_name, failing_sdk], env=env, check=True,
-                   capture_output=True)
-    failed = install("reject later plugin qualification (fixture cache)",
-                     "--toolchain", targets[0], "--custom-toolchain", failing_name, ok=False)
-    assert failed.returncode != 0, failed.stdout + failed.stderr
-    assert f"failed to qualify the Beam runtime for target {failing_name}" in failed.stderr, failed.stderr
-    assert "fixture SDK refuses plugin loads" in failed.stderr, failed.stderr
+def qualify(validation):
+    host_elan = selected_elan_home()
+    if host_elan is None:
+        raise SystemExit("Set ELAN_HOME to the store containing the two validated SDKs.")
+    fixture_elan = validation / "construction-elan"
+    (fixture_elan / "toolchains").mkdir(parents=True)
+    targets = ["leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0"]
+    for selector in targets:
+        name = selector.replace("/", "--").replace(":", "---")
+        source = host_elan / "toolchains" / name
+        if not source.is_dir():
+            raise SystemExit(f"Missing SDK {selector}. Run: elan toolchain install {selector}")
+        (fixture_elan / "toolchains" / name).symlink_to(source, target_is_directory=True)
+    env = prepare_construction_environment(validation / "env", overrides={
+        "ELAN_HOME": fixture_elan,
+        "LAKE_CACHE_DIR": "",
+    })
+
+
+    def install(label, *options, ok=True):
+        print(f"[install-construction] {label}", flush=True)
+        start = time.perf_counter()
+        try:
+            result = subprocess.run(["bash", "scripts/install-beam.sh", "--dont-ask", *options],
+                                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=900)
+        finally:
+            print(f"[install-construction] {label} finished in {time.perf_counter() - start:.3f}s", flush=True)
+        if ok and result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+        return result
+
+
+    options = [option for target in targets for option in ["--toolchain", target]]
+    install("first independent construction (cache disabled)", *options)
+    install_root = Path(env["HOME"]) / ".local/share/beam"
+    generation = (install_root / "current").resolve()
+    record_path = generation / "manifest.json"
+    record_bytes = record_path.read_bytes()
+    record = json.loads(record_bytes)
+    assert record["schemaVersion"] == 4
+    assert len(record["components"]["targets"]) == 2
+    assert record["components"]["frontends"]["compilerRevision"] != record["components"]["targets"][0]["compilerRevision"]
+    assert {entry["toolchain"] for entry in record["components"]["targets"]} == set(targets)
+    assert generation.name == record["payloadHash"]
+    for artifact in record["artifacts"]:
+        path = generation / artifact["destination"]
+        assert path.is_file() and not path.is_symlink(), path
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == artifact["hash"], path
+    for target in record["components"]["targets"]:
+        for role in ["daemon", "plugin"]:
+            path = Path(target[role])
+            assert not path.is_absolute() and path.parts[0] == "runtimes", target
+            assert (generation / path).is_file(), path
+    assert not (generation / "libexec/beam-daemon").exists()
+    assert not (generation / "libexec/beam-install-runtime").exists()
+    print("real two-target construction and installed artifact hashes passed", flush=True)
+
+    install("second independent construction (cache disabled)", *options)
+    reinstalled = (install_root / "current").resolve()
+    if reinstalled != generation:
+        # Name the artifacts whose bytes differ, so a non-reproducible build is diagnosable.
+        before = {artifact["destination"]: artifact["hash"] for artifact in record["artifacts"]}
+        after = {artifact["destination"]: artifact["hash"]
+                 for artifact in json.loads((reinstalled / "manifest.json").read_text())["artifacts"]}
+        differing = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+        raise AssertionError(f"unchanged reinstall published another generation; differing artifacts: {differing}")
+    assert record_path.read_bytes() == record_bytes, "reuse rewrote the immutable generation"
+    assert len(list((install_root / "versions").iterdir())) == 1
+    print("unchanged reinstall reused the complete immutable generation", flush=True)
+
+    assert not (generation / ".construction").exists(), "temporary target builds reached the publication"
+    assert not (install_root / "state").exists(), "construction persisted state outside the generation"
+    assert not list(install_root.glob(".staging-*")), "construction retained a staging tree"
+    print("construction left no build directories or persistent cache", flush=True)
+
+    # Both constructions above are cache-disabled. Later cases share only this owned fixture cache,
+    # leaving the independent rebuild comparison and the host SDK caches untouched.
+    fixture_cache = validation / "lake-cache"
+    fixture_cache.mkdir()
+    assert not list(fixture_cache.iterdir())
+    env["LAKE_CACHE_DIR"] = str(fixture_cache)
+    env.pop("LAKE_ARTIFACT_CACHE")
+
+    # An upgraded root may still hold an earlier construction cache; the installer neither reads,
+    # removes, nor extends it.
+    legacy = install_root / "state/install-bundles/linux-x86_64/legacy-entry"
+    legacy.mkdir(parents=True)
+    (legacy / "sentinel").write_text("earlier construction cache")
+    legacy_before = sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*"))
+    install("populate fixture cache", *options)
+    assert any(path.is_file() for path in fixture_cache.rglob("*")), "fixture cache was not populated"
+    assert (install_root / "current").resolve() == generation
+    assert (legacy / "sentinel").read_text() == "earlier construction cache"
+    assert sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*")) == legacy_before
+    print("reinstall left an earlier construction cache untouched and wrote nothing new", flush=True)
+
+    failed = install("reject missing later target (fixture cache)",
+                     "--toolchain", targets[0], "--custom-toolchain", "construction-missing", ok=False)
+    assert failed.returncode != 0
     assert (install_root / "current").resolve() == generation
     assert record_path.read_bytes() == record_bytes
     assert len(list((install_root / "versions").iterdir())) == 1
-    assert not list(install_root.glob(".staging-*")), "failed qualification retained a staging tree"
-    print("staged-plugin qualification failure on a later target preserved publication", flush=True)
+    assert not list(install_root.glob(".staging-*")), "failed construction retained a publishable partial tree"
+    print("failed later-target construction preserved publication and removed owned staging", flush=True)
 
-# Warm construction and failed qualification must not mutate the immutable installed generation,
-# including through cache-linked build outputs.
-for artifact in record["artifacts"]:
-    path = generation / artifact["destination"]
-    assert not path.is_symlink() and path.stat().st_nlink == 1, path
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == artifact["hash"], path
 
-owned_validation.cleanup()
+    # A later target that builds and stages but whose staged plugin fails qualification must not publish.
+    qualification_sdk = (host_elan / "toolchains" / targets[1].replace("/", "--").replace(":", "---")).resolve()
+    with (qualification_sdk / "bin/lake").open("rb") as launcher:
+        launcher_script = launcher.read(2) == b"#!"
+    if launcher_script:
+        host_skip("installation-failing-plugin-sdk",
+                  "use an SDK with a relocatable native bin/lake for the plugin rejection fixture")
+    else:
+        failing_name = "qualification-fails"
+        failing_sdk = validation / "qualification-fails-sdk"
+        qualification_failing_sdk(qualification_sdk, failing_sdk)
+        subprocess.run(["elan", "toolchain", "link", failing_name, failing_sdk], env=env, check=True,
+                       capture_output=True)
+        failed = install("reject later plugin qualification (fixture cache)",
+                         "--toolchain", targets[0], "--custom-toolchain", failing_name, ok=False)
+        assert failed.returncode != 0, failed.stdout + failed.stderr
+        assert f"failed to qualify the Beam runtime for target {failing_name}" in failed.stderr, failed.stderr
+        assert "fixture SDK refuses plugin loads" in failed.stderr, failed.stderr
+        assert (install_root / "current").resolve() == generation
+        assert record_path.read_bytes() == record_bytes
+        assert len(list((install_root / "versions").iterdir())) == 1
+        assert not list(install_root.glob(".staging-*")), "failed qualification retained a staging tree"
+        print("staged-plugin qualification failure on a later target preserved publication", flush=True)
+
+    # Warm construction and failed qualification must not mutate the immutable installed generation,
+    # including through cache-linked build outputs.
+    for artifact in record["artifacts"]:
+        path = generation / artifact["destination"]
+        assert not path.is_symlink() and path.stat().st_nlink == 1, path
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == artifact["hash"], path
+
+
+if __name__ == "__main__":
+    with legacy_python_environment("construction"):
+        with tempfile.TemporaryDirectory(prefix="beam-construction-native-") as validation:
+            qualify(Path(validation).resolve())

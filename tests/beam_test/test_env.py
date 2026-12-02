@@ -4,17 +4,15 @@
 """Environment policy for test launches. Explicit per-case overrides are applied last."""
 
 import argparse
-import atexit
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 
 
-# Set in every owned environment. A legacy runner started under an aggregate keeps that owner's
-# destinations; started directly, it owns a root of its own.
+# Set in every owned environment to identify its destinations.
 OWNED_ROOT = "BEAM_TEST_ENV_ROOT"
 
 _STARTUP = frozenset({
@@ -76,31 +74,59 @@ def startup_environment(source=None):
     return env
 
 
-def prepare_legacy_python(phase="startup", *, overrides=None):
-    """Guard legacy direct runners before they execute a case or launch any children.
-
-    `startup` only removes startup injection. A runner that launches Beam, Lake or the installer
-    declares `execution` or `construction` and reapplies that phase at entry. An aggregate root
-    provides an existing TMPDIR in which the leaf can allocate its own root.
-    """
+def prepare_legacy_python():
+    """Apply the startup policy for a legacy runner that manages its own write destinations."""
     require_unoptimized_python()
     if os.name == "posix":
         os.umask(0o022)
-    startup = startup_environment()
-    if phase == "startup":
-        env = _with_overrides(startup, overrides)
-    elif phase in ("execution", "construction"):
-        root = Path(tempfile.mkdtemp(prefix="beam-test-env-")).resolve()
-        atexit.register(shutil.rmtree, root)
-        prepare = (prepare_execution_environment if phase == "execution"
-                   else prepare_construction_environment)
-        env = prepare(root, startup, overrides=overrides)
-    else:
-        raise ValueError(f"unknown test environment phase: {phase!r}")
+    _replace_environment(startup_environment())
+
+
+def _replace_environment(env):
     os.environ.clear()
     os.environ.update(env)
     # `tempfile` caches its directory on first use; later temporary files belong to the root.
     tempfile.tempdir = None
+
+
+@contextmanager
+def legacy_python_environment(phase, *, overrides=None):
+    """Own a legacy runner's environment and propagate cleanup errors to its exit status."""
+    prepare = {
+        "execution": prepare_execution_environment,
+        "construction": prepare_construction_environment,
+    }[phase]
+    original = dict(os.environ)
+    prepare_legacy_python()
+    try:
+        with tempfile.TemporaryDirectory(prefix="beam-test-env-") as root:
+            root = Path(root).resolve()
+            _replace_environment(prepare(root, overrides=overrides))
+            yield root
+    finally:
+        _replace_environment(original)
+
+
+def validate_scratch_base(requested):
+    """Resolve an explicit scratch base and check its ancestry without invoking Git."""
+    requested = Path(requested)
+    if not requested.is_absolute() or not requested.is_dir():
+        raise ValueError(f"BEAM_TEST_TMP_ROOT must be an existing absolute directory: {requested}")
+
+    def has_git_layout(path):
+        return (path / "HEAD").is_file() and (path / "objects").is_dir()
+
+    def is_checkout(path):
+        marker = path / ".git"
+        if marker.is_file():
+            with marker.open("rb") as stream:
+                return stream.read(8) == b"gitdir: "
+        return has_git_layout(marker) or has_git_layout(path)
+
+    root = requested.resolve()
+    if any(is_checkout(parent) for parent in (root, *root.parents)):
+        raise ValueError(f"BEAM_TEST_TMP_ROOT must not be inside a Git checkout: {root}")
+    return requested if requested == Path("/tmp") else root
 
 
 def _with_overrides(env, overrides):
@@ -198,9 +224,15 @@ def _write_shell_delta(before, after):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("startup", "construction", "execution"))
+    parser.add_argument("phase", choices=("startup", "construction", "execution", "scratch-base"))
     parser.add_argument("root", nargs="?", type=Path)
     args = parser.parse_args(argv)
+    if args.phase == "scratch-base":
+        try:
+            print(validate_scratch_base(args.root or "/tmp"))
+        except ValueError as error:
+            parser.error(str(error))
+        return
     if args.phase == "startup":
         if args.root is not None:
             parser.error("startup does not take an owned root")

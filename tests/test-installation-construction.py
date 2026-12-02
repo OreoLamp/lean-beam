@@ -12,10 +12,8 @@ import shutil
 import subprocess
 import tempfile
 
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("execution")
+from beam_test.host_skips import host_skip
+from beam_test.test_env import legacy_python_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 suffix = ".exe" if os.name == "nt" else ""
@@ -112,9 +110,10 @@ def check_selected_sdk(sdk):
     environment = dict(os.environ, LEAN_SYSROOT=str(sdk),
                        PATH=str(sdk / "bin") + os.pathsep + os.environ["PATH"])
     environment.pop("LEAN", None)
-    assert selected_sdk(environment) == sdk, "default selection ignored lean on PATH"
-    assert selected_sdk(dict(environment, LEAN="lean" + suffix)) == sdk, \
-        "explicit compiler name ignored PATH"
+    default_sdk = selected_sdk(environment)
+    assert default_sdk == sdk, "default selection ignored lean on PATH"
+    named_sdk = selected_sdk(dict(environment, LEAN="lean" + suffix))
+    assert named_sdk == sdk, "explicit compiler name ignored PATH"
     with tempfile.TemporaryDirectory(prefix="beam-selected-sdk-") as temporary:
         directory = Path(temporary)
         ambient = directory / ("lean" + suffix)
@@ -131,7 +130,8 @@ def check_selected_sdk(sdk):
             else:
                 raise AssertionError("unusable PATH compiler fell back to another compiler")
         explicit = dict(poisoned, LEAN=str(compiler))
-        assert selected_sdk(explicit) == sdk, "explicit selection consulted ambient lean"
+        explicit_sdk = selected_sdk(explicit)
+        assert explicit_sdk == sdk, "explicit selection consulted ambient lean"
         try:
             selected_sdk(dict(environment, LEAN=str(directory / ("missing-lean" + suffix))))
         except FileNotFoundError:
@@ -183,7 +183,11 @@ def check_lake_environment(sdk):
         assert not leaked, f"construction passed inherited values to Lake: {leaked}"
         assert through_beam == baseline, \
             f"construction changed Lake's environment: {through_beam} != SDK baseline {baseline}"
-    print("standalone construction uses a clean selected-SDK environment", flush=True)
+        for key in variables:
+            if baseline[key] is not None:
+                host_skip(f"construction-lake-environment-{key}",
+                          f"the SDK sets {key} before observation, which can mask an inherited value")
+    print("standalone construction matches the clean SDK baseline", flush=True)
 
 
 def check_installer_environment():
@@ -229,44 +233,50 @@ ensure_runtime_artifacts
     print("installer frontend uses a clean selected-SDK environment", flush=True)
 
 
-check_hardlinked_output()
-sdk = selected_sdk(os.environ)
-check_selected_sdk(sdk)
-check_lake_environment(sdk)
-check_installer_environment()
+def main():
+    check_hardlinked_output()
+    sdk = selected_sdk(os.environ)
+    check_selected_sdk(sdk)
+    check_lake_environment(sdk)
+    check_installer_environment()
 
-if os.name == "nt":
-    # Native Windows paths already contain backslashes. Use the real installed hash tool.
-    check("beam construction-", os.environ.copy())
-else:
-    tools = [(name, shutil.which(name)) for name in ["sha256sum", "shasum"]]
-    assert any(path for _, path in tools), "construction fixture needs a real checksum tool"
-    for name, executable in tools:
-        if executable is None:
-            continue
-        with tempfile.TemporaryDirectory(prefix="beam-checksum-tool-") as temporary:
-            tool = Path(temporary) / name
-            tool.symlink_to(executable)
-            environment = dict(os.environ, PATH=temporary)
-            for prefix in ["beam construction-", "beam construction-back\\slash-",
-                           "beam construction-new\nline-"]:
-                check(prefix, environment)
-            print(f"construction raw-byte hashes and escaped filenames: {name} passed", flush=True)
+    if os.name == "nt":
+        # Native Windows paths already contain backslashes. Use the real installed hash tool.
+        check("beam construction-", os.environ.copy())
+    else:
+        tools = [(name, shutil.which(name)) for name in ["sha256sum", "shasum"]]
+        assert any(path for _, path in tools), "construction fixture needs a real checksum tool"
+        for name, executable in tools:
+            if executable is None:
+                continue
+            with tempfile.TemporaryDirectory(prefix="beam-checksum-tool-") as temporary:
+                tool = Path(temporary) / name
+                tool.symlink_to(executable)
+                environment = dict(os.environ, PATH=temporary)
+                for prefix in ["beam construction-", "beam construction-back\\slash-",
+                               "beam construction-new\nline-"]:
+                    check(prefix, environment)
+                print(f"construction raw-byte hashes and escaped filenames: {name} passed", flush=True)
 
-    valid = "a" * 64
-    for label, token, exit_code in [("empty", "", 0), ("short", "abc", 0), ("bad-hex", "g" * 64, 0),
-                                    ("double-marker", "\\\\" + valid, 0), ("nonzero", valid, 7)]:
-        with tempfile.TemporaryDirectory(prefix="beam-checksum-reject-") as temporary:
-            directory = Path(temporary)
-            tool = directory / "sha256sum"
-            tool.write_text('#!/bin/sh\nif [ "${1-}" = --version ]; then exit 0; fi\n' +
-                            "printf '%s\\n' " + shlex.quote(token + "  -") +
-                            f"\nexit {exit_code}\n", encoding="utf-8")
-            tool.chmod(0o755)
-            result = subprocess.run([fixture, directory / "construction"],
-                                    env=dict(os.environ, PATH=temporary),
-                                    capture_output=True, text=True, encoding="utf-8", timeout=90)
-            message = "SHA-256 command failed" if exit_code else "invalid SHA-256 digest"
-            assert result.returncode != 0 and message in result.stderr, (label, result)
-            assert not (directory / "construction/one-target/manifest.json").exists(), label
-    print("construction malformed checksums and failed hash commands rejected", flush=True)
+        valid = "a" * 64
+        for label, token, exit_code in [("empty", "", 0), ("short", "abc", 0), ("bad-hex", "g" * 64, 0),
+                                        ("double-marker", "\\\\" + valid, 0), ("nonzero", valid, 7)]:
+            with tempfile.TemporaryDirectory(prefix="beam-checksum-reject-") as temporary:
+                directory = Path(temporary)
+                tool = directory / "sha256sum"
+                tool.write_text('#!/bin/sh\nif [ "${1-}" = --version ]; then exit 0; fi\n' +
+                                "printf '%s\\n' " + shlex.quote(token + "  -") +
+                                f"\nexit {exit_code}\n", encoding="utf-8")
+                tool.chmod(0o755)
+                result = subprocess.run([fixture, directory / "construction"],
+                                        env=dict(os.environ, PATH=temporary),
+                                        capture_output=True, text=True, encoding="utf-8", timeout=90)
+                message = "SHA-256 command failed" if exit_code else "invalid SHA-256 digest"
+                assert result.returncode != 0 and message in result.stderr, (label, result)
+                assert not (directory / "construction/one-target/manifest.json").exists(), label
+        print("construction malformed checksums and failed hash commands rejected", flush=True)
+
+
+if __name__ == "__main__":
+    with legacy_python_environment("execution"):
+        main()

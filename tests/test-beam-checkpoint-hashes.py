@@ -17,10 +17,7 @@ import time
 
 from lib.process_watchdog import run_with_watchdog
 
-from beam_test.test_env import prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python("execution")
+from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parent.parent
 CASES = ["save", "close-save", "save-module", "close-save-module",
@@ -222,7 +219,7 @@ def check_case(base, case, installation, target, report):
     case_report["written_outputs"] = [str(path) for path in paths]
 
 
-def main():
+def main(evidence_parent):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installation", type=Path, default=os.environ.get("BEAM_TEST_INSTALLATION"))
     parser.add_argument("--toolchain", default=(REPO / "lean-toolchain").read_text().strip())
@@ -243,7 +240,7 @@ def main():
     lean_revision = subprocess.check_output([target["lean"], "--githash"], text=True).strip()
     assert lean_revision == target["compilerRevision"], (lean_revision, target)
     base = (args.keep.resolve() if args.keep else
-            Path(tempfile.mkdtemp(prefix="beam-checkpoint-hashes-")).resolve())
+            Path(tempfile.mkdtemp(prefix="beam-checkpoint-hashes-", dir=evidence_parent)).resolve())
     if args.keep:
         base.mkdir(parents=True, exist_ok=False)
     report = {"source_head": source, "installation": str(installation), "target": target,
@@ -265,4 +262,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with legacy_python_environment("execution") as root:
+        main(root.parent)

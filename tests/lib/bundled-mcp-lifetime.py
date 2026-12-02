@@ -12,7 +12,7 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TESTS))
-from beam_test.test_env import prepare_legacy_python  # noqa: E402
+from beam_test.test_env import legacy_python_environment  # noqa: E402
 spec = importlib.util.spec_from_file_location("mcp_stdio_tests", TESTS / "test-mcp-stdio.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -114,9 +114,11 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         version(sync(client, modern, project))
                     else:
                         # Rejection of A does not replace it or interfere with initialized B.
-                        assert version(sync(client, modern, healthy)) == healthy_version
+                        actual_healthy_version = version(sync(client, modern, healthy))
+                        assert actual_healthy_version == healthy_version
                         (project / "lean-toolchain").unlink()
-                        assert version(sync(client, modern, project)) == retained_version
+                        actual_retained_version = version(sync(client, modern, project))
+                        assert actual_retained_version == retained_version
                     provenance.write_text("{broken provenance")
                     request = client.modern_request if modern else client.request
                     tools = request("tools/list")
@@ -124,7 +126,8 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
                     assert payload(dropped)["dropped"] is True, dropped
                     client.close_input()
-                    assert client.wait_for_exit_after_eof(30) == 0
+                    status = client.wait_for_exit_after_eof(30)
+                    assert status == 0
                 finally:
                     provenance.write_bytes(original)
                     (project / "lean-toolchain").unlink(missing_ok=True)
@@ -146,7 +149,8 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     assert probed.get("result", {}).get("isError") is False, probed
                     assert payload(probed).get("success") is True, probed
                     selector_file.write_text(matching_selectors[1] + "\n")
-                    assert version(sync(client, modern, project)) == retained
+                    after_alias_change = version(sync(client, modern, project))
+                    assert after_alias_change == retained
                     continued = tool(client, modern, "lean_run_at", {
                         "path": "Main.lean", "version": retained, "line": 2, "character": 0,
                         "text": "#check answer", "workspace": {"root": str(project)},
@@ -159,6 +163,6 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
 
 
 if __name__ == "__main__":
-    prepare_legacy_python("execution")
-    # `env` holds per-case overrides; the MCP client applies the shared policy first.
-    check(*sys.argv[1:], env={})
+    with legacy_python_environment("execution"):
+        # `env` holds per-case overrides; the MCP client applies the shared policy first.
+        check(*sys.argv[1:], env={})

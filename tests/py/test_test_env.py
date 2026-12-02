@@ -134,10 +134,13 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path):
 
 LEGACY_RUNNER = """
 import json, os, sys, tempfile
+from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
-from beam_test.test_env import prepare_legacy_python
-prepare_legacy_python(sys.argv[2], overrides=json.loads(sys.argv[3]))
-print(json.dumps({"env": dict(os.environ), "tempdir": tempfile.gettempdir()}))
+from beam_test.test_env import legacy_python_environment
+with legacy_python_environment(sys.argv[2], overrides=json.loads(sys.argv[3])):
+    print(json.dumps({"env": dict(os.environ), "tempdir": tempfile.gettempdir()}))
+    if len(sys.argv) > 4:
+        patch("shutil.rmtree", side_effect=OSError("fixture removal refused")).start()
 """
 
 
@@ -161,6 +164,15 @@ def test_direct_legacy_runner_owns_a_root_and_removes_it(tmp_path):
     assert Path(observed["tempdir"]) == root / "tmp"
     assert env.keys().isdisjoint({"BEAM_SESSION_ROOT", "LEAN_BEAM_MCP_TRACE"})
     assert not root.exists(), "the direct runner's owned root outlived the runner"
+
+
+def test_legacy_runner_fails_if_its_root_cannot_be_removed(tmp_path):
+    child = subprocess.run(
+        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), "execution", "null", "refuse-cleanup"],
+        env=dict(startup_environment(), TMPDIR=str(tmp_path)), capture_output=True, text=True, timeout=10,
+    )
+    assert child.returncode != 0
+    assert "fixture removal refused" in child.stderr
 
 
 def test_stale_owner_marker_does_not_bypass_isolation(tmp_path):

@@ -217,7 +217,7 @@ PYTHON
     return 1
   fi
   target_lake="$(dirname "$target_lean")/lake"
-  prepare_stale_diagnostic_project
+  prepare_stale_diagnostic_project || return
   if ! run_stale_wrapper doctor > "$admission_stdout" 2> "$admission_stderr"; then
     print_toolchain_context "recorded target doctor failed"
     return 1
@@ -242,13 +242,11 @@ run_save_trace_reader() {
 }
 
 prepare_stale_diagnostic_project() {
-  rm -rf -- "$stale_project_root"
-  mkdir -p "$stale_project_root"
-  rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$stale_project_root"/
-  printf '%s\n' "$toolchain" > "$stale_project_root/lean-toolchain"
-  rm -rf -- "$stale_project_root/.beam"
-  mkdir -p "$stale_project_root/.beam"
-  chmod 700 "$stale_project_root/.beam"
+  beam_test_remove_tmp_tree_within_owned_tmp_dir "$stale_project_root" "$tmp_env_root" &&
+    mkdir -p "$stale_project_root" &&
+    rsync -a --exclude='.beam' --exclude='.lake' tests/save_olean_project/ "$stale_project_root"/ &&
+    printf '%s\n' "$toolchain" > "$stale_project_root/lean-toolchain" &&
+    mkdir -m 700 "$stale_project_root/.beam"
 }
 
 assert_stale_diagnostic_payload() {
@@ -320,17 +318,17 @@ stop_stale_owner() {
 
 run_stale_diagnostic_compat() {
   local rc=0
-  prepare_stale_diagnostic_project
-  cat > "$stale_project_root/SaveSmoke/B.lean" <<'EOF'
+  prepare_stale_diagnostic_project || return
+  cat > "$stale_project_root/SaveSmoke/B.lean" <<'EOF' || return
 def old : Nat := 1
 EOF
-  cat > "$stale_project_root/SaveSmoke/A.lean" <<'EOF'
+  cat > "$stale_project_root/SaveSmoke/A.lean" <<'EOF' || return
 import SaveSmoke.B
 
 def aVal : Nat := old
 EOF
   (
-    cd "$stale_project_root"
+    cd "$stale_project_root" || exit
     "$target_lake" build SaveSmoke/A.lean > "$stale_build_stdout" 2> "$stale_build_stderr"
   ) || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -349,10 +347,10 @@ EOF
     return 1
   fi
 
-  cat > "$stale_project_root/SaveSmoke/B.lean" <<'EOF'
+  cat > "$stale_project_root/SaveSmoke/B.lean" <<'EOF' || return
 def new : Nat := 2
 EOF
-  cat > "$stale_project_root/SaveSmoke/A.lean" <<'EOF'
+  cat > "$stale_project_root/SaveSmoke/A.lean" <<'EOF' || return
 import SaveSmoke.B
 
 def aVal : Nat := new
@@ -364,7 +362,7 @@ EOF
     return 1
   fi
   (
-    cd "$stale_project_root"
+    cd "$stale_project_root" || exit
     "$target_lake" build SaveSmoke/A.lean > "$stale_build_stdout" 2> "$stale_build_stderr"
   ) || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -391,7 +389,7 @@ run_module_artifact_compat() {
   local LAKE_ARTIFACT_CACHE=false
   export LAKE_ARTIFACT_CACHE
   local signature="$stale_project_root/.lake/build/lib/lean/SaveSmoke/ModuleB.ir.sig"
-  prepare_stale_diagnostic_project
+  prepare_stale_diagnostic_project || return
   if ! (cd "$stale_project_root" && LAKE_ARTIFACT_CACHE=false "$target_lake" --no-cache build \
       SaveSmoke/ModuleB.lean > "$module_build_stdout" 2> "$module_build_stderr"); then
     print_toolchain_context "module fixture build failed"
@@ -401,12 +399,12 @@ run_module_artifact_compat() {
     print_toolchain_context "module fixture omitted its required IR signature"
     return 1
   fi
-  rm -f -- "$signature"
+  rm -f -- "$signature" || return
   # The file is not open in a broker yet. Change it before starting the owner, then save its
   # current elaboration with the old module signature removed so leftover batch outputs cannot
   # hide a missing companion artifact.
   sed 's/public def moduleBVal : Nat := 1/public def moduleBVal : Nat := 2/' \
-    tests/save_olean_project/SaveSmoke/ModuleB.lean > "$stale_project_root/SaveSmoke/ModuleB.lean"
+    tests/save_olean_project/SaveSmoke/ModuleB.lean > "$stale_project_root/SaveSmoke/ModuleB.lean" || return
   if ! start_stale_owner; then
     return 1
   fi

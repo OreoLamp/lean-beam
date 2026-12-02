@@ -3,15 +3,18 @@
 
 """Exercise MCP completion and disposal with owned fake children."""
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from beam_test import mcp_client
 from beam_test.cleanup import cleanup_on_exit
 
 
@@ -38,15 +41,37 @@ def test_finish_checks_stdout_after_the_last_reply(mcp_child, tail, failure):
 
 
 def test_finish_checks_exit_status_after_a_valid_reply(mcp_child):
-    with mcp_child("reply(); sys.stdin.read(); sys.exit(7)") as client:
+    action = "reply(); sys.stdin.read(); os.write(2, b'lean-beam-mcp trace 42: fixture shutdown failure\\n'); sys.exit(7)"
+    with mcp_child(action, server_trace=True) as client:
         assert client.request("fixture")["result"] == "reply"
-        with pytest.raises(RuntimeError, match="exited with code 7, expected 0"):
+        with pytest.raises(RuntimeError, match="exited with code 7, expected 0") as failure:
             client.finish()
+        assert "fixture shutdown failure" in str(failure.value)
 
 
 def test_finish_accepts_an_explicit_nonzero_exit(mcp_child):
     with mcp_child("sys.stdin.read(); sys.exit(7)") as client:
         client.finish(expected_exit=7)
+
+
+def test_stalled_eof_requires_forced_disposal(mcp_child, tmp_path, monkeypatch):
+    with mcp_child("reply(); sys.stdin.read(); Path('eof').touch(); time.sleep(20)") as client:
+        assert client.request("fixture")["result"] == "reply"
+        client.close_input()
+        wait_for_marker(tmp_path / "eof")
+        with pytest.raises(RuntimeError, match="waiting .* for lean-beam-mcp to exit after EOF"):
+            client.finish(timeout=0)
+
+        # Expire the first disposal wait on demand. The wait after kill must reap the child.
+        wait = client.proc.wait
+
+        def expire_grace_period(*, timeout):
+            monkeypatch.setattr(client.proc, "wait", wait)
+            return wait(timeout=0)
+
+        monkeypatch.setattr(client.proc, "wait", expire_grace_period)
+        client.close()
+        assert client.proc.returncode not in (0, None)
 
 
 def test_read_response_can_wait_for_a_buffered_reply_after_exit(mcp_child, monkeypatch):
@@ -98,6 +123,17 @@ def test_finish_checks_stderr_health_and_quietness_separately(mcp_child, data, t
             client.finish()
 
 
+@pytest.mark.parametrize("trace", [False, True])
+def test_finish_drains_large_stderr_before_applying_policy(mcp_child, trace):
+    action = "sys.stdin.read(); os.write(2, b'x' * (256 * 1024) + b'\\n')"
+    with mcp_child(action, server_trace=trace) as client:
+        if trace:
+            client.finish()
+        else:
+            with pytest.raises(RuntimeError, match="wrote unexpected stderr"):
+                client.finish()
+
+
 def test_finish_requires_declared_unanswered_requests(mcp_child):
     with mcp_child("sys.stdin.read()") as client:
         request = client.send_request("fixture")
@@ -108,7 +144,9 @@ def test_finish_requires_declared_unanswered_requests(mcp_child):
             client.read_response(request)
 
 
-def test_finish_reports_an_inherited_pipe_and_disposal_preserves_environment(mcp_child, tmp_path):
+def test_finish_reports_an_inherited_pipe_and_disposal_preserves_environment(
+    mcp_child, tmp_path, monkeypatch,
+):
     descendant = """
 import os
 from pathlib import Path
@@ -123,7 +161,7 @@ while not Path("release").exists() and time.monotonic() < deadline:
     client = mcp_child(
         f"subprocess.Popen([sys.executable, '-c', {descendant!r}], "
         "stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL); sys.stdin.read()",
-        shutdown_timeout=0.05, take_environment_cleanup=lambda: cleanup,
+        take_environment_cleanup=lambda: cleanup,
     )
     disposal_started = False
 
@@ -143,9 +181,12 @@ while not Path("release").exists() and time.monotonic() < deadline:
         wait_for_marker(tmp_path / "entered")
         client.close_input(timeout=3)
         assert client.proc.wait(timeout=3) == 0
+        client.stderr_thread.join(timeout=3)
+        assert not client.stderr_thread.is_alive()
         with pytest.raises(RuntimeError, match="pipe workers did not settle after exit: stdout"):
-            client.finish()
+            client.finish(timeout=0)
         disposal_started = True
+        monkeypatch.setattr(client, "shutdown_timeout", 0)
         with pytest.raises(RuntimeError, match="cleanup unconfirmed.*stdout") as failure:
             client.close()
     assert not client.stdout_thread.is_alive()
@@ -177,11 +218,42 @@ def test_disposal_releases_a_blocked_send(mcp_child, tmp_path):
         assert len(failures) == 1 and "delivery is unconfirmed" in failures[0]
 
 
-def test_blocked_send_has_a_deadline(mcp_child, tmp_path):
-    with mcp_child("Path('idle').touch(); time.sleep(4)", timeout=0.05, shutdown_timeout=1) as client:
-        wait_for_marker(tmp_path / "idle")
+def test_disposal_releases_close_input_while_the_send_is_blocked(mcp_child, tmp_path, monkeypatch):
+    action = "sys.stdin.buffer.read(1); Path('blocked').touch(); time.sleep(20)"
+    with ThreadPoolExecutor(max_workers=2) as workers, mcp_child(action) as client:
+        send = workers.submit(client.send_raw, b"x" * (4 * 1024 * 1024))
+        wait_for_marker(tmp_path / "blocked")
+        close_input = workers.submit(client.close_input)
+        with client._state_changed:
+            assert client._state_changed.wait_for(lambda: client._input_closing, timeout=1)
+        assert not close_input.done(), "close_input did not wait for the pending write"
+        kill = client.proc.kill
+
+        def check_waiter_before_kill():
+            try:
+                with pytest.raises(RuntimeError, match="MCP client is being disposed"):
+                    close_input.result(timeout=1)
+            finally:
+                kill()
+
+        monkeypatch.setattr(client.proc, "kill", check_waiter_before_kill)
+        client.close()
+        with pytest.raises(RuntimeError, match="delivery is unconfirmed"):
+            send.result(timeout=1)
+
+
+def test_blocked_send_has_a_deadline(mcp_child, tmp_path, monkeypatch):
+    action = "sys.stdin.buffer.read(1); Path('blocked').touch(); time.sleep(20)"
+    now = 0.0
+    monkeypatch.setattr(mcp_client, "time", SimpleNamespace(monotonic=lambda: now))
+    with ThreadPoolExecutor(max_workers=1) as workers, mcp_child(action, timeout=1) as client:
+        send = workers.submit(client.send_raw, b"x" * (4 * 1024 * 1024))
+        wait_for_marker(tmp_path / "blocked")
+        with client._state_changed:
+            now = 2.0
+            client._state_changed.notify_all()
         with pytest.raises(RuntimeError, match="timed out writing MCP stdin; delivery is unconfirmed"):
-            client.send_raw(b"x" * (4 * 1024 * 1024))
+            send.result(timeout=2)
 
 
 def test_reader_start_failure_disposes_the_child_before_the_environment(mcp_child, monkeypatch):

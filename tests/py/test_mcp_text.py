@@ -14,6 +14,8 @@ pytestmark = pytest.mark.unit
 @pytest.mark.parametrize(("text", "version", "fields"), [
     ("v0\nitems: 2", 0, {"items": "2"}),
     ("version: 123\n_raw: true", None, {"version": "123", "_raw": "true"}),
+    ("error: invalidParams\ncode: stale\nsave_ready: false\nsaveReady: true", None,
+     {"error": "invalidParams", "code": "stale", "save_ready": "false", "saveReady": "true"}),
     ("message:   indented\u2028next", None, {"message": "  indented\u2028next"}),
     ("message:\n  first\n\n    second\nreason: error", None,
      {"message": "first\n\n  second", "reason": "error"}),

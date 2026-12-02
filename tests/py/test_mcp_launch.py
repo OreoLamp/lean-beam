@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from beam_test import mcp_client
-from beam_test.mcp_scenarios import launch_mcp_client
+from beam_test.mcp_scenarios import initialize, launch_mcp_client
 
 
 pytestmark = pytest.mark.unit
@@ -18,6 +18,21 @@ TRACE_VARIABLES = (
     "LEAN_BEAM_BROKER_TRACE",
     "LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS",
 )
+
+
+def test_failed_negotiation_disposes_the_launched_client(tmp_path):
+    child = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                  "result": {"protocolVersion": "1900-01-01"}}), flush=True)
+sys.stdin.read()
+"""
+    client = launch_mcp_client([sys.executable, "-c", child], cwd=tmp_path, timeout=3)
+    with pytest.raises(RuntimeError, match="negotiated unexpected protocol version.*1900-01-01"):
+        with client:
+            initialize(client)
+    assert client.proc.returncode == 0
 
 
 @pytest.mark.parametrize(("server_trace", "expected"), [

@@ -80,6 +80,25 @@ for line in sys.stdin:
         client.finish()
 
 
+def test_direct_tool_request_preserves_malformed_workspace_and_metadata(mcp_child):
+    with mcp_child("""
+line = sys.stdin.readline()
+print(json.dumps({"jsonrpc": "2.0", "id": 7, "result": json.loads(line)}), flush=True)
+sys.stdin.read()
+""") as client:
+        response = client.request("tools/call", {
+            "name": "lean_sync", "arguments": {"workspace": [["root", "elsewhere"]]},
+            "_meta": [["progressToken", False]],
+        }, request_id=7)
+        expected = {
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "lean_sync", "arguments": {"workspace": [["root", "elsewhere"]]},
+                       "_meta": [["progressToken", False]]},
+        }
+        assert json.dumps(response["result"], sort_keys=True) == json.dumps(expected, sort_keys=True)
+        client.finish()
+
+
 @pytest.mark.parametrize("value", LITERALS)
 def test_workspace_builder_rejects_non_objects(tmp_path, value):
     with pytest.raises(TypeError, match="object for arguments"):

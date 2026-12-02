@@ -12,40 +12,19 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 from lib.process_watchdog import run_with_watchdog
-from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
-from beam_test.mcp_scenarios import (
-    launch_mcp_client,
-    expect_result,
-    initialize,
-    modern_request,
-    require_modern_result_envelope,
-    wait_for_status_log,
-    with_modern_metadata,
-)
-from beam_test.mcp_text import extract_tool_text
 from beam_test.test_env import prepare_legacy_python
 
 
 REPO = Path(__file__).resolve().parents[1]
 SETUP_TIMEOUT = 5
-RESPONSE_TIMEOUT = 0.2
-SHUTDOWN_TIMEOUT = 1
-DEADLINE_SCHEDULING_RESERVE = 2
-# Each family runs setup, sync, missing-file, non-Lean-file, and directory requests, then EOF shutdown.
-# Disposal can wait for graceful exit, wait after killing, then join all pipe workers.
-CLOSE_BUDGET = 3 * SHUTDOWN_TIMEOUT
-WATCHDOG_RESERVE = 5
-SMOKE_WATCHDOG_TIMEOUT = (
-    2 * (5 * SETUP_TIMEOUT + SHUTDOWN_TIMEOUT + CLOSE_BUDGET)
-    + WATCHDOG_RESERVE
-)
+SMOKE_WATCHDOG_TIMEOUT = 30
+FIXTURE_LIFETIME = SMOKE_WATCHDOG_TIMEOUT + 5
 
 
-SERVER = f"#!/usr/bin/env python3\nFIXTURE_LIFETIME = {SMOKE_WATCHDOG_TIMEOUT + WATCHDOG_RESERVE}\n" + '''
+SERVER = f"#!/usr/bin/env python3\nFIXTURE_LIFETIME = {FIXTURE_LIFETIME}\n" + '''
 import json
 import os
 from pathlib import Path
@@ -67,15 +46,10 @@ threading.Thread(target=stop_with_fixture, daemon=True).start()
 with open(os.environ["BEAM_MCP_READER_TEST_PID"], "a") as stream:
     stream.write(str(os.getpid()) + "\\n")
 
-def mark_phase(name, request_id=None):
-    path = Path(fixture_root) / f"{os.getpid()}-{name}.phase"
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text("" if request_id is None else str(request_id))
-    temporary.replace(path)
-
 if mode == "early-exit":
-    sys.stderr.write("fixture early exit\\n")
-    sys.exit(7)
+    sys.stdin.readline()
+    print("fixture discovery stderr", file=sys.stderr, flush=True)
+    sys.exit(0)
 
 def complete(result):
     result.update(resultType="complete", _meta={
@@ -89,13 +63,11 @@ for line in sys.stdin:
         assert request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
         print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
                           "result": complete({"supportedVersions": ["2026-07-28"]})}), flush=True)
-        mark_phase("setup", request["id"])
     elif method == "initialize":
         assert request["params"]["protocolVersion"] == "2025-11-25"
         print(json.dumps({"jsonrpc": "2.0", "id": 1,
                           "result": {"protocolVersion": "2025-11-25",
                                      "capabilities": {"tools": {}, "logging": {}}}}), flush=True)
-        mark_phase("setup", request["id"])
     elif method == "tools/call":
         arguments = request["params"]["arguments"]
         assert arguments["workspace"]["root"] == os.getcwd()
@@ -135,52 +107,13 @@ for line in sys.stdin:
             lines.append("progress: incomplete (updates=0) junk")
         elif mode == "in-progress":
             lines.append("progress: incomplete (updates=0)")
-        response = {"jsonrpc": "2.0", "id": 3 if mode.startswith("wrong-id") else 2,
+        response = {"jsonrpc": "2.0", "id": 2,
                     "result": complete({"isError": "false" if mode == "string-is-error" else False,
                         "content": [{"type": "text", "text": "\\n".join(lines)}]})}
-        if mode == "invalid-jsonrpc":
-            response["jsonrpc"] = "1.0"
         if mode == "invalid-result-type":
             response["result"]["resultType"] = "incomplete"
-        if mode == "notifications":
-            print(json.dumps(notice), flush=True)
-            mark_phase("notifications", request["id"])
-            while True:
-                print(json.dumps(notice), flush=True)
-                time.sleep(0.02)
-        if mode == "partial":
-            sys.stdout.write('{"jsonrpc":"2.0"')
-            sys.stdout.flush()
-            mark_phase("partial", request["id"])
-            time.sleep(60)
-        elif mode == "fragmented":
-            frame = json.dumps(response) + "\\n"
-            sys.stdout.write(frame[:len(frame)//2])
-            sys.stdout.flush()
-            time.sleep(0.05)
-            sys.stdout.write(frame[len(frame)//2:])
-            sys.stdout.flush()
-        elif mode == "stderr-flood":
-            sys.stderr.write("x" * (256 * 1024) + "\\n")
-            sys.stderr.flush()
-            print(json.dumps(response), flush=True)
-        elif mode == "plain":
-            print(json.dumps(response), flush=True)
-        elif mode == "separate":
-            print(json.dumps(notice), flush=True)
-            time.sleep(0.05)
-            print(json.dumps(response), flush=True)
-        else:
-            sys.stdout.write(json.dumps(notice) + "\\n" + json.dumps(response) + "\\n")
-            sys.stdout.flush()
-        if mode == "wrong-id-stall":
-            time.sleep(60)
-mark_phase("eof")
-if mode == "teardown-stall":
-    time.sleep(60)
-if mode == "nonzero-exit":
-    sys.stderr.write("fixture shutdown failure\\n")
-    sys.exit(7)
+        sys.stdout.write(json.dumps(notice) + "\\n" + json.dumps(response) + "\\n")
+        sys.stdout.flush()
 '''
 
 
@@ -195,24 +128,19 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
             # Only the fixture's own settings: the MCP client applies them over the shared policy.
             overrides = {"BEAM_MCP_READER_TEST_MODE": mode,
                          "BEAM_MCP_READER_TEST_PID": str(root / "server.pid"),
-                         "BEAM_MCP_SMOKE_TIMEOUT": str(SETUP_TIMEOUT),
-                         "BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT": str(SHUTDOWN_TIMEOUT)}
+                         "BEAM_MCP_SMOKE_TIMEOUT": str(SETUP_TIMEOUT)}
             yield server, root, overrides
 
-    def run_smoke(self, mode, *, trace=False):
+    def run_smoke(self, mode, *options):
         with self.fake_server(mode) as (server, root, env):
-            started = time.monotonic()
-            command = [sys.executable, str(REPO / "tests/lib/installed-mcp-smoke.py"), str(server), str(root)]
-            if trace:
-                command.append("--server-trace")
+            command = [sys.executable, str(REPO / "tests/lib/installed-mcp-smoke.py"), str(server), str(root),
+                       *options]
             try:
                 result = run_with_watchdog(command, env=dict(os.environ, **env),
                                            timeout=SMOKE_WATCHDOG_TIMEOUT)
             except subprocess.TimeoutExpired as error:
-                phases = sorted(path.name for path in root.glob("*.phase"))
-                self.fail(f"whole smoke fixture watchdog expired; phases={phases}\n"
+                self.fail(f"whole smoke fixture watchdog expired\n"
                           f"{error.output or ''}\n{error.stderr or ''}")
-            result.elapsed = time.monotonic() - started
             pid_path = root / "server.pid"
             self.assertTrue(pid_path.exists(), result.stderr)
             pids = [int(line) for line in pid_path.read_text().splitlines()]
@@ -225,54 +153,8 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                     pass
             return result
 
-    def wait_phase(self, client, root, name, request_id=None):
-        marker = root / f"{client.proc.pid}-{name}.phase"
-        deadline = time.monotonic() + SETUP_TIMEOUT
-        while not marker.exists():
-            if client.proc.poll() is not None:
-                self.fail(f"fixture setup exited before phase {name}: {client.proc.returncode}")
-            if request_id is not None and client.response_ready(request_id):
-                self.fail(f"fixture setup returned a complete response before phase {name}")
-            if time.monotonic() >= deadline:
-                self.fail(f"fixture setup did not reach phase {name}\n{client.diagnostic_context()}")
-            time.sleep(0.01)
-        self.assertEqual(marker.read_text(), "" if request_id is None else str(request_id))
-
-    @contextmanager
-    def reader(self, mode, modern):
-        with self.fake_server(mode) as (server, root, env):
-            client = launch_mcp_client(
-                [sys.executable, str(server)], cwd=root, timeout=SETUP_TIMEOUT,
-                label="smoke-reader-fixture", extra_env=env, shutdown_timeout=SHUTDOWN_TIMEOUT,
-            )
-            with client:
-                if modern:
-                    discovery = expect_result(modern_request(client, "server/discover"))
-                    require_modern_result_envelope(discovery, "fixture discovery")
-                    self.assertEqual(discovery.get("supportedVersions"), [MCP_MODERN_PROTOCOL_VERSION])
-                else:
-                    initialize(client)
-                self.wait_phase(client, root, "setup", 1)
-                yield client, root
-
-    def send_sync(self, client, root, modern):
-        params = {"name": "lean_sync", "arguments": {
-            "path": "PositionEmptyLine.lean", "workspace": {"root": str(root)}}}
-        if modern:
-            params = with_modern_metadata(params)
-        return client.send_request("tools/call", params)
-
-    def assert_response_timeout(self, client, request_id):
-        started = time.monotonic()
-        message = f"timed out waiting for MCP response id {request_id} "
-        with self.assertRaisesRegex(RuntimeError, message) as failure:
-            client.read_response(request_id, timeout=RESPONSE_TIMEOUT)
-        self.assertLess(time.monotonic() - started,
-                        RESPONSE_TIMEOUT + DEADLINE_SCHEDULING_RESERVE)
-        self.assertIn(f"process pid: {client.proc.pid}", str(failure.exception))
-
-    def assert_smoke_passes(self, mode, *, trace=False):
-        result = self.run_smoke(mode, trace=trace)
+    def assert_smoke_passes(self, mode):
+        result = self.run_smoke(mode)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {
             "ok": True, "progress": {
@@ -280,50 +162,8 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 for family in ["modern", "legacy"]}})
         self.assertFalse(result.child_alive)
 
-    def test_notification_then_separate_response(self):
-        self.assert_smoke_passes("separate")
-
-    def test_response_without_notification(self):
-        self.assert_smoke_passes("plain")
-
-    def test_notification_and_response_in_one_flush(self):
-        self.assert_smoke_passes("coalesced")
-
-    def test_notification_does_not_hide_wrong_response_id(self):
-        result = self.run_smoke("wrong-id")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("response for unknown request id 3", result.stderr)
-        self.assertIn("'id': 3", result.stderr)
-
-    def test_fragmented_response(self):
-        self.assert_smoke_passes("fragmented")
-
-    def test_partial_frame_respects_deadline(self):
-        for modern in [True, False]:
-            with self.subTest(modern=modern), self.reader("partial", modern) as (client, root):
-                request_id = self.send_sync(client, root, modern)
-                self.wait_phase(client, root, "partial", request_id)
-                self.assert_response_timeout(client, request_id)
-                self.assertIsNone(client.proc.poll(), "partial-frame fault ended before cleanup")
-
-    def test_missing_partial_phase_is_setup_failure(self):
-        for modern in [True, False]:
-            with self.subTest(modern=modern), self.reader("plain", modern) as (client, root):
-                request_id = self.send_sync(client, root, modern)
-                with self.assertRaisesRegex(AssertionError, "fixture setup .*before phase partial"):
-                    self.wait_phase(client, root, "partial", request_id)
-                result = expect_result(client.read_response(request_id))
-                extract_tool_text(result, "fixture lean_sync")
-
-    def test_stderr_flood_drains_before_quiet_assertion(self):
-        result = self.run_smoke("stderr-flood")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("timed out", result.stderr)
-        self.assertIn("stderr", result.stderr)
-        self.assertFalse(result.child_alive)
-
-    def test_traced_stderr_is_drained(self):
-        self.assert_smoke_passes("stderr-flood", trace=True)
+    def test_successful_sync_and_source_errors_complete_in_both_protocols(self):
+        self.assert_smoke_passes("adapter-success")
 
     def test_valid_incomplete_progress(self):
         self.assert_smoke_passes("in-progress")
@@ -334,7 +174,6 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                               ("null-progress", "invalid progress header"),
                               ("invalid-progress", "invalid progress header"),
                               ("trailing-progress-junk", "invalid progress header"),
-                              ("invalid-jsonrpc", "expected a JSON-RPC 2.0 object"),
                               ("invalid-result-type", "missing resultType")]:
             with self.subTest(mode=mode):
                 result = self.run_smoke(mode)
@@ -365,47 +204,11 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 self.assertIn(f"unsupported-source error omitted {evidence}", result.stderr)
                 self.assertFalse(result.child_alive)
 
-    def test_notifications_do_not_restart_deadline(self):
-        for modern in [True, False]:
-            with self.subTest(modern=modern), self.reader("notifications", modern) as (client, root):
-                request_id = self.send_sync(client, root, modern)
-                self.wait_phase(client, root, "notifications", request_id)
-                wait_for_status_log(client, None, SETUP_TIMEOUT, "fixture notification setup")
-                self.assert_response_timeout(client, request_id)
-                self.assertIsNone(client.proc.poll(), "notification fault ended before cleanup")
-
-    def test_stalled_eof_shutdown_fails_and_reaps_child(self):
-        for modern in [True, False]:
-            with self.subTest(modern=modern), self.reader("teardown-stall", modern) as (client, root):
-                request_id = self.send_sync(client, root, modern)
-                result = expect_result(client.read_response(request_id))
-                extract_tool_text(result, "fixture lean_sync")
-                client.close_input()
-                self.wait_phase(client, root, "eof")
-                started = time.monotonic()
-                with self.assertRaisesRegex(RuntimeError, "to exit after EOF") as failure:
-                    client.finish(timeout=SHUTDOWN_TIMEOUT)
-                self.assertLess(time.monotonic() - started,
-                                SHUTDOWN_TIMEOUT + DEADLINE_SCHEDULING_RESERVE)
-                self.assertIn(f"process pid: {client.proc.pid}", str(failure.exception))
-                self.assertIsNone(client.proc.poll(), "EOF fault ended before cleanup")
-
-    def test_nonzero_exit_retains_diagnostics(self):
-        result = self.run_smoke("nonzero-exit", trace=True)
+    def test_traced_adapter_reports_stderr_after_discovery_fails(self):
+        result = self.run_smoke("early-exit", "--server-trace")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("exited with code 7", result.stderr)
-        self.assertIn("fixture shutdown failure", result.stderr)
-        self.assertFalse(result.child_alive)
-
-    def test_early_exit_retains_diagnostics(self):
-        result = self.run_smoke("early-exit", trace=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("fixture early exit", result.stderr)
-        self.assertFalse(result.child_alive)
-
-    def test_wrong_id_reaps_noncooperative_child(self):
-        result = self.run_smoke("wrong-id-stall")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("closed stdout before response", result.stderr)
+        self.assertIn("fixture discovery stderr", result.stderr)
         self.assertFalse(result.child_alive)
 
 

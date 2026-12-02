@@ -764,11 +764,9 @@ path, and zero exit after stdin EOF. Valid sync progress need not have `done: tr
 and artifact readiness have separate sync/save coverage. Quiet runs require empty stderr; the
 native driver also repeats the check with server tracing enabled.
 
-`python3 tests/test-installed-mcp-smoke.py` exercises that client over real fixture pipes. Cases
-cover interleaved notifications, coalesced and fragmented responses, partial frames, malformed
-response/progress fields, notification floods, stderr draining, early/nonzero exits, and stalled
-EOF shutdown. A notification does not reset a request's deadline. These fixtures test the external
-harness rather than embedding a second client or process supervisor in the MCP server.
+`python3 tests/test-installed-mcp-smoke.py` checks the smoke adapter against a fake executable,
+including its progress summary and tool errors. Framing, deadline, and completion behavior
+belong to the [Python unit harness](#test-environments).
 
 Use the client as a context manager for disposal and call `finish()` to verify a successful
 exchange. Completion closes stdin, waits for the server, drains both output pipes, and checks

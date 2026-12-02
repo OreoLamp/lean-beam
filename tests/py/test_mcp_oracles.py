@@ -3,6 +3,8 @@
 
 """Test the strict wire decoder and MCP scenario oracles against literal cases."""
 
+import os
+
 import pytest
 
 from beam_test.json_wire import decode_json
@@ -33,6 +35,7 @@ def test_strict_json_rejects_ambiguous_values(data, problem):
     (b'{"jsonrpc":"2.0","method":1}\n', "MCP method must be a string"),
     (b'{"jsonrpc":"2.0","id":true,"result":"reply"}\n', "id must be a string or integer"),
     (b'{"jsonrpc":"2.0","id":1.0,"result":"reply"}\n', "id must be a string or integer"),
+    (b'{"jsonrpc":"2.0","id":1e0,"result":"reply"}\n', "id must be a string or integer"),
 ])
 def test_tracked_decoder_rejects_malformed_messages(frame, problem):
     with pytest.raises(RuntimeError, match=problem):
@@ -46,11 +49,20 @@ def test_error_code_requires_an_integer_even_when_equal_in_python(code):
         expect_error_code(response, 1)
 
 
-def test_raw_error_requires_explicit_null_id():
-    response = {"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}}
-    with pytest.raises(RuntimeError, match="explicit null id"):
-        expect_null_id_error(response, -32700)
-    assert expect_null_id_error(dict(response, id=None), -32700)["message"] == "parse error"
+@pytest.mark.skipif(os.name != "posix", reason="manual deadline reads use POSIX pipe readiness")
+@pytest.mark.parametrize(("frame", "problem"), [
+    (b'{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}\n', None),
+    (b'{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"}}\n', "explicit null id"),
+])
+def test_raw_error_requires_explicit_null_id(mcp_child, frame, problem):
+    with mcp_child(f"os.write(1, {frame!r}); sys.stdin.read()", drain_stdout=False) as client:
+        response = client.read_raw_message("parse error fixture")
+        if problem:
+            with pytest.raises(RuntimeError, match=problem):
+                expect_null_id_error(response, -32700)
+        else:
+            assert expect_null_id_error(response, -32700)["message"] == "parse error"
+        client.finish()
 
 
 @pytest.mark.parametrize(("params", "problem"), [

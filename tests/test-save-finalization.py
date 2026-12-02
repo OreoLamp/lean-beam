@@ -92,6 +92,15 @@ def ok(response):
     return response["result"]
 
 
+def assert_no_error_receipts(response, *fields):
+    error = response["error"]
+    assert isinstance(error, dict), response
+    if "data" in error:
+        data = error["data"]
+        assert isinstance(data, dict), response
+        assert data.keys().isdisjoint(fields), response
+
+
 def artifact_paths(saved):
     fields = ("olean", "ilean", "c", "trace", "oleanServer", "oleanPrivate", "ir", "irSig", "bc")
     assert all(field in saved for field in fields[:4]), saved
@@ -272,7 +281,7 @@ def closing_case(base, case, lean, plugin, daemon):
         (base / "response.json").write_text(json.dumps(response, indent=2) + "\n")
         if case in ("cancel-close", "cancel-failed-close", "cancel-before-dispatch", "failed-close"):
             assert not response["ok"], response
-            assert "saved" not in (response["error"].get("data") or {}), response
+            assert_no_error_receipts(response, "saved")
             assert_checkpoint_unchanged(prior)
             if case in ("cancel-close", "cancel-failed-close", "cancel-before-dispatch"):
                 assert response["error"]["code"] == "requestCancelled", response
@@ -387,8 +396,7 @@ def check_case(base, case, lean, plugin, daemon):
             assert observed_document is None
         elif case == "drop":
             assert not response["ok"] and response["error"]["code"] == "contentModified", response
-            assert "saved" not in (response["error"].get("data") or {}), response
-            assert "closed" not in (response["error"].get("data") or {}), response
+            assert_no_error_receipts(response, "saved", "closed")
             assert response["fileProgress"]["done"] is True
             assert_checkpoint_unchanged(prior_artifacts)
         else:
@@ -398,7 +406,7 @@ def check_case(base, case, lean, plugin, daemon):
             # Closing a worker while its real artifact request is held can reject that request
             # before it reaches the broker's final document-basis check. The replacement state
             # and checkpoint assertions below cover either acceptance boundary.
-            assert "saved" not in (response["error"].get("data") or {}), response
+            assert_no_error_receipts(response, "saved")
             assert_checkpoint_unchanged(prior_artifacts)
             if before_dispatch:
                 assert not list(source.parent.rglob(".beam-publication-*")), "stale basis reached artifact preparation"

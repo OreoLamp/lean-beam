@@ -26,6 +26,7 @@ from beam_test.mcp_scenarios import (
     wait_for_status_log,
     with_modern_metadata,
 )
+from beam_test.mcp_text import extract_tool_text
 from beam_test.test_env import prepare_legacy_python
 
 
@@ -110,8 +111,15 @@ for line in sys.stdin:
         source = Path(arguments["path"])
         if source.parent.name.startswith("beam-input-smoke-"):
             assert source.exists() and source.name in ("notes.txt", "Directory.lean")
+            reason = {"notes.txt": "not a .lean source file",
+                      "Directory.lean": "not a regular source file"}[source.name]
+            location = str(source)
+            if mode == "unsupported-missing-reason":
+                reason = "invalid"
+            if mode == "unsupported-missing-path":
+                location = "unknown"
             result = complete({"isError": True, "content": [{"type": "text", "text":
-                f"error: invalidParams\\nmessage: unsupported source {source}"}]})
+                f"error: invalidParams\\nmessage: {location} is {reason}"}]})
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
             continue
         assert arguments["path"] == "PositionEmptyLine.lean"
@@ -303,7 +311,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "fixture setup .*before phase partial"):
                     self.wait_phase(client, root, "partial", request_id)
                 result = expect_result(client.read_response(request_id))
-                self.assertIs(result.get("isError"), False)
+                extract_tool_text(result, "fixture lean_sync")
 
     def test_stderr_flood_drains_before_quiet_assertion(self):
         result = self.run_smoke("stderr-flood")
@@ -319,10 +327,10 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
         self.assert_smoke_passes("in-progress")
 
     def test_malformed_responses(self):
-        for mode, message in [("string-is-error", "expected lean_sync success"),
+        for mode, message in [("string-is-error", "lean_sync expected isError=False"),
                               ("null-progress", "invalid document_progress header"),
                               ("invalid-progress", "invalid document_progress header"),
-                              ("invalid-jsonrpc", "bad JSON-RPC message"),
+                              ("invalid-jsonrpc", "expected a JSON-RPC 2.0 object"),
                               ("invalid-result-type", "missing resultType")]:
             with self.subTest(mode=mode):
                 result = self.run_smoke(mode)
@@ -333,7 +341,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
     def test_missing_file_must_fail(self):
         result = self.run_smoke("missing-accepted")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing file was accepted", result.stderr)
+        self.assertIn("missing-file error expected isError=True", result.stderr)
         self.assertFalse(result.child_alive)
 
     def test_missing_file_error_contract(self):
@@ -343,6 +351,14 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 result = self.run_smoke(mode)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+                self.assertFalse(result.child_alive)
+
+    def test_unsupported_source_error_contract(self):
+        for evidence in ("reason", "path"):
+            with self.subTest(evidence=evidence):
+                result = self.run_smoke(f"unsupported-missing-{evidence}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"unsupported-source error omitted {evidence}", result.stderr)
                 self.assertFalse(result.child_alive)
 
     def test_notifications_do_not_restart_deadline(self):
@@ -359,7 +375,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
             with self.subTest(modern=modern), self.reader("teardown-stall", modern) as (client, root):
                 request_id = self.send_sync(client, root, modern)
                 result = expect_result(client.read_response(request_id))
-                self.assertIs(result.get("isError"), False)
+                extract_tool_text(result, "fixture lean_sync")
                 client.close_input()
                 self.wait_phase(client, root, "eof")
                 started = time.monotonic()

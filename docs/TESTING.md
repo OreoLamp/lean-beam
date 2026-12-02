@@ -782,6 +782,11 @@ requests, exit status, and stderr. Scenarios that deliberately suppress replies 
 declare those expectations at completion. If a pipe worker survives the disposal deadline, the
 client reports unconfirmed cleanup and retains the owned environment.
 
+Ordinary requests use fresh string or integer IDs. Manual reads with background draining paused
+validate and account for replies through the same path as background reads. Use the raw frame API
+for malformed traffic and `request_reusing_id()` for deliberate reuse of a consumed ID. A reuse
+scenario checks the payload of each distinct operation.
+
 `BEAM_MCP_SMOKE_TIMEOUT` sets each smoke request's response timeout (60 seconds by default), and
 `BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` sets the completion deadline (30 seconds by default). The suites run the
 smoke client under `tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS`

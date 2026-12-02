@@ -3,6 +3,7 @@
 
 """Launch MCP test scenarios and provide their request builders and assertions."""
 
+from contextlib import ExitStack
 import os
 import platform
 from pathlib import Path
@@ -10,7 +11,8 @@ import shutil
 import tempfile
 import time
 
-from .cleanup import run_cleanup
+from .cleanup import cleanup_on_exit
+from .json_wire import same_json_scalar
 from .mcp_client import McpClient
 from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION
 from .mcp_text import extract_tool_text, parse_headers
@@ -114,18 +116,15 @@ def _launch(
 
     environment_root = Path(tempfile.mkdtemp(prefix="beam-mcp-environment-")).resolve()
 
-    def cleanup_environment():
-        shutil.rmtree(environment_root)
-
-    try:
+    cleanup = ExitStack()
+    cleanup.callback(shutil.rmtree, environment_root)
+    with cleanup_on_exit(cleanup.close):
         env = prepare_execution_environment(environment_root, overrides=overrides)
-    except BaseException as error:
-        run_cleanup(cleanup_environment, error)
-        raise
-    return create_client(
-        command, cwd=cwd, env=env, timeout=timeout, server_trace=server_trace,
-        cleanup_environment=cleanup_environment, **transport_options,
-    )
+        return create_client(
+            command, cwd=cwd, env=env, timeout=timeout, server_trace=server_trace,
+            take_environment_cleanup=lambda: cleanup.pop_all().close,
+            **transport_options,
+        )
 
 
 def launch_mcp_client(command, *, cwd, timeout, **options) -> McpClient:
@@ -185,8 +184,8 @@ class LegacyStdioClient(McpClient):
             notifications = list(self.notifications)
         rows = []
         for notification in notifications_by_method(notifications, "notifications/progress"):
-            params = notification_params(notification, "notifications/progress", "progress notification")
-            if params.get("progressToken") == token:
+            params = progress_notification_params(notification, "progress notification")
+            if same_json_scalar(params["progressToken"], token):
                 rows.append(notification)
         return rows
 
@@ -226,7 +225,6 @@ def call_tool(client, name, arguments=None):
         params["arguments"] = arguments
     response = client.request("tools/call", params)
     result = expect_result(response)
-    require(result.get("isError") is not True, f"tool {name} returned MCP tool error: {result}")
     return tool_payload(result, f"tool {name}")
 
 
@@ -239,9 +237,20 @@ def expect_result(response):
 
 
 def expect_error_code(response, code):
-    error = response.get("error")
-    require(isinstance(error, dict), f"expected JSON-RPC error response, got {response}")
+    error = response.get("error") if isinstance(response, dict) else None
+    require(
+        isinstance(error, dict) and "result" not in response
+        and type(error.get("code")) is int and isinstance(error.get("message"), str),
+        f"expected JSON-RPC error with integer code and string message, got {response}",
+    )
     require(error.get("code") == code, f"expected JSON-RPC error code {code}, got {response}")
+    return error
+
+
+def expect_null_id_error(response, code):
+    error = expect_error_code(response, code)
+    require(response.get("jsonrpc") == "2.0", f"expected JSON-RPC 2.0 error, got {response}")
+    require("id" in response and response["id"] is None, f"expected explicit null id, got {response}")
     return error
 
 
@@ -277,6 +286,32 @@ def notification_params(notification, method, label):
     return params
 
 
+def progress_notification_params(notification, label):
+    params = notification_params(notification, "notifications/progress", label)
+    require(type(params.get("progressToken")) in (str, int, float),
+            f"{label}: invalid progress token: {notification}")
+    require(type(params.get("progress")) in (int, float),
+            f"{label}: progress is not numeric: {notification}")
+    return params
+
+
+def require_progress_sequence(notifications, token, label):
+    # Fast work may finish before the writer sends optional progress. Gated callers of
+    # wait_for_progress_notification test liveness while execution is still outstanding.
+    progress_values = []
+    for notification in notifications:
+        params = progress_notification_params(notification, label)
+        require(same_json_scalar(params["progressToken"], token),
+                f"{label}: wrong progress token: {notification}")
+        progress = params["progress"]
+        if progress_values:
+            require(progress > progress_values[-1], f"{label}: progress is not strictly increasing: {notifications}")
+        progress_values.append(progress)
+        message = params.get("message")
+        require(message is None or isinstance(message, str), f"{label}: progress message is not a string: {notification}")
+    return progress_values
+
+
 def status_log_notifications(client, request_id=None):
     rows = []
     for notification in notifications_by_method(client.notifications, "notifications/message"):
@@ -285,7 +320,7 @@ def status_log_notifications(client, request_id=None):
             continue
         data = params.get("data")
         if request_id is not None and (
-            not isinstance(data, dict) or data.get("requestId") != request_id
+            not isinstance(data, dict) or not same_json_scalar(data.get("requestId"), request_id)
         ):
             continue
         rows.append(notification)
@@ -296,17 +331,18 @@ def wait_for_status_log(client, request_id, timeout, label):
     deadline = time.monotonic() + timeout
     with client.state_changed:
         while True:
+            client._check_reader_errors()
             notifications = status_log_notifications(client, request_id)
             if notifications:
                 return notifications[0]
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 fail(f"{label}: timed out waiting for beam.status requestId={request_id!r}")
-            client.state_changed.wait(timeout=min(remaining, 0.05))
+            client.state_changed.wait(timeout=remaining)
 
 
-def tool_payload(result, label="tool result"):
-    text = extract_tool_text(result, label)
+def tool_payload(result, label="tool result", *, expected_error=False):
+    text = extract_tool_text(result, label, expected_error=expected_error)
     payload = parse_headers(text)
     if "error" in payload and "code" not in payload:
         payload["code"] = payload["error"]

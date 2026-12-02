@@ -4,7 +4,6 @@
 """Exercise MCP completion and disposal with owned fake children."""
 
 import subprocess
-import sys
 import threading
 import time
 from unittest.mock import Mock
@@ -12,31 +11,9 @@ from unittest.mock import Mock
 import pytest
 
 from beam_test.cleanup import cleanup_on_exit
-from beam_test.mcp_client import McpClient
-from beam_test.test_env import startup_environment
 
 
 pytestmark = pytest.mark.unit
-
-PRELUDE = """
-import json, os, subprocess, sys, time
-from pathlib import Path
-
-def reply():
-    request = json.loads(sys.stdin.readline())
-    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": "reply"}), flush=True)
-"""
-
-
-@pytest.fixture
-def spawn(tmp_path):
-    def start(action, *, timeout=3, **options):
-        return McpClient(
-            [sys.executable, "-c", PRELUDE + action], cwd=tmp_path, env=startup_environment(),
-            timeout=timeout, **options,
-        )
-    return start
-
 
 def wait_for_marker(path):
     deadline = time.monotonic() + 3
@@ -47,31 +24,31 @@ def wait_for_marker(path):
 
 
 @pytest.mark.parametrize(("tail", "failure"), [
-    (b'{"jsonrpc":"2.0","id":1,"result":"duplicate"}\n', "response for unknown request id 1"),
+    (b'{"jsonrpc":"2.0","id":1,"result":"duplicate"}\n', "duplicate response id 1"),
     (b'not JSON\n', "stdout line is not valid JSON"),
     (b'{"jsonrpc":"2.0","id":"server","method":"forbidden"}\n', "forbidden server request"),
 ])
-def test_finish_checks_stdout_after_the_last_reply(spawn, tail, failure):
-    with spawn(f"reply(); sys.stdin.read(); os.write(1, {tail!r})") as client:
+def test_finish_checks_stdout_after_the_last_reply(mcp_child, tail, failure):
+    with mcp_child(f"reply(); sys.stdin.read(); os.write(1, {tail!r})") as client:
         assert client.request("fixture")["result"] == "reply"
         with pytest.raises(RuntimeError, match=failure):
             client.finish()
 
 
-def test_finish_checks_exit_status_after_a_valid_reply(spawn):
-    with spawn("reply(); sys.stdin.read(); sys.exit(7)") as client:
+def test_finish_checks_exit_status_after_a_valid_reply(mcp_child):
+    with mcp_child("reply(); sys.stdin.read(); sys.exit(7)") as client:
         assert client.request("fixture")["result"] == "reply"
         with pytest.raises(RuntimeError, match="exited with code 7, expected 0"):
             client.finish()
 
 
-def test_finish_accepts_an_explicit_nonzero_exit(spawn):
-    with spawn("sys.stdin.read(); sys.exit(7)") as client:
+def test_finish_accepts_an_explicit_nonzero_exit(mcp_child):
+    with mcp_child("sys.stdin.read(); sys.exit(7)") as client:
         client.finish(expected_exit=7)
 
 
-def test_read_response_can_wait_for_a_buffered_reply_after_exit(spawn, monkeypatch):
-    with spawn("reply(); sys.stdin.read()", drain_stdout=False) as client:
+def test_read_response_can_wait_for_a_buffered_reply_after_exit(mcp_child, monkeypatch):
+    with mcp_child("reply(); sys.stdin.read()", drain_stdout=False) as client:
         request = client.send_request("fixture")
         client.close_input()
         assert client.proc.wait(timeout=3) == 0
@@ -97,10 +74,10 @@ def test_read_response_can_wait_for_a_buffered_reply_after_exit(spawn, monkeypat
 
 
 @pytest.mark.parametrize("reply_first", [False, True])
-def test_known_reader_error_takes_precedence_over_a_deadline_or_reply(spawn, reply_first):
+def test_known_reader_error_takes_precedence_over_a_deadline_or_reply(mcp_child, reply_first):
     invalid = b"not JSON\n"
     action = ("reply()" if reply_first else "sys.stdin.readline()") + f"; os.write(1, {invalid!r})"
-    with spawn(action) as client:
+    with mcp_child(action) as client:
         request = client.send_request("fixture")
         client.stdout_thread.join(timeout=3)
         assert not client.stdout_thread.is_alive(), "fixture stdout did not settle"
@@ -113,21 +90,23 @@ def test_known_reader_error_takes_precedence_over_a_deadline_or_reply(spawn, rep
     (b" \n", False, "wrote unexpected stderr"),
     (b"\n", False, "wrote unexpected stderr"),
 ])
-def test_finish_checks_stderr_health_and_quietness_separately(spawn, data, trace, failure):
-    with spawn(f"sys.stdin.read(); os.write(2, {data!r})", server_trace=trace) as client:
+def test_finish_checks_stderr_health_and_quietness_separately(mcp_child, data, trace, failure):
+    with mcp_child(f"sys.stdin.read(); os.write(2, {data!r})", server_trace=trace) as client:
         with pytest.raises(RuntimeError, match=failure):
             client.finish()
 
 
-def test_finish_requires_declared_unanswered_requests(spawn):
-    with spawn("sys.stdin.read()") as client:
+def test_finish_requires_declared_unanswered_requests(mcp_child):
+    with mcp_child("sys.stdin.read()") as client:
         request = client.send_request("fixture")
         with pytest.raises(RuntimeError, match="requests still pending at finish"):
             client.finish()
         client.finish(unanswered=(request,))
+        with pytest.raises(RuntimeError, match="intentionally unanswered"):
+            client.read_response(request)
 
 
-def test_finish_reports_an_inherited_pipe_and_disposal_preserves_environment(spawn, tmp_path):
+def test_finish_reports_an_inherited_pipe_and_disposal_preserves_environment(mcp_child, tmp_path):
     descendant = """
 from pathlib import Path
 import time
@@ -137,10 +116,10 @@ while not Path("release").exists() and time.monotonic() < deadline:
     time.sleep(0.005)
 """
     cleanup = Mock()
-    client = spawn(
+    client = mcp_child(
         f"subprocess.Popen([sys.executable, '-c', {descendant!r}], "
         "stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL); sys.stdin.read()",
-        shutdown_timeout=0.05, cleanup_environment=cleanup,
+        shutdown_timeout=0.05, take_environment_cleanup=lambda: cleanup,
     )
     disposal_started = False
     try:
@@ -164,9 +143,9 @@ while not Path("release").exists() and time.monotonic() < deadline:
     cleanup.assert_not_called()
 
 
-def test_disposal_releases_a_blocked_send(spawn, tmp_path):
+def test_disposal_releases_a_blocked_send(mcp_child, tmp_path):
     action = "sys.stdin.buffer.read(1); Path('blocked').touch(); time.sleep(4)"
-    with spawn(action, timeout=3, shutdown_timeout=1) as client:
+    with mcp_child(action, timeout=3, shutdown_timeout=1) as client:
         failures = []
 
         def send():
@@ -186,14 +165,14 @@ def test_disposal_releases_a_blocked_send(spawn, tmp_path):
         assert len(failures) == 1 and "delivery is unconfirmed" in failures[0]
 
 
-def test_blocked_send_has_a_deadline(spawn, tmp_path):
-    with spawn("Path('idle').touch(); time.sleep(4)", timeout=0.05, shutdown_timeout=1) as client:
+def test_blocked_send_has_a_deadline(mcp_child, tmp_path):
+    with mcp_child("Path('idle').touch(); time.sleep(4)", timeout=0.05, shutdown_timeout=1) as client:
         wait_for_marker(tmp_path / "idle")
         with pytest.raises(RuntimeError, match="timed out writing MCP stdin; delivery is unconfirmed"):
             client.send_raw(b"x" * (4 * 1024 * 1024))
 
 
-def test_reader_start_failure_disposes_the_child_before_the_environment(spawn, monkeypatch):
+def test_reader_start_failure_disposes_the_child_before_the_environment(mcp_child, monkeypatch):
     popen = Mock(wraps=subprocess.Popen)
     children = []
 
@@ -221,14 +200,14 @@ def test_reader_start_failure_disposes_the_child_before_the_environment(spawn, m
     monkeypatch.setattr(threading.Thread, "start", fail_stderr)
     callback = Mock(side_effect=cleanup)
     with pytest.raises(RuntimeError, match="injected stderr startup failure") as failure:
-        spawn("sys.stdin.read()", cleanup_environment=callback)
+        mcp_child("sys.stdin.read()", take_environment_cleanup=lambda: callback)
     callback.assert_called_once_with()
     assert not getattr(failure.value, "__notes__", [])
 
 
-def test_disposal_failure_annotates_the_primary_error(spawn):
+def test_disposal_failure_annotates_the_primary_error(mcp_child):
     cleanup = Mock(side_effect=OSError("could not remove fixture environment"))
     with pytest.raises(AssertionError, match="scenario failed") as failure:
-        with spawn("sys.stdin.read()", cleanup_environment=cleanup):
+        with mcp_child("sys.stdin.read()", take_environment_cleanup=lambda: cleanup):
             raise AssertionError("scenario failed")
     assert failure.value.__notes__ == ["Cleanup also failed: could not remove fixture environment"]

@@ -23,6 +23,8 @@ from lib.process_watchdog import process_is_running, run_with_watchdog
 from lib.pid_receipts import read_pid_receipt
 
 from beam_test.host_skips import host_skip, require_loopback
+from beam_test.json_wire import same_json_scalar
+from beam_test.mcp_text import extract_tool_text
 from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request, with_modern_metadata
 from beam_test.preflight import require_executable, require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
@@ -407,7 +409,7 @@ def through_mcp(base, compiler, server):
                 arguments = {"workspace": {"root": str(root)}, "path": "Main.lean"}
                 if scenario == "save-cancel-drop":
                     synced = invoke("tools/call", {"name": "lean_sync", "arguments": arguments})
-                    assert synced["result"].get("isError") is False, synced
+                    extract_tool_text(synced["result"], "save-cancel-drop sync")
                     # Lake configuration is not open in the broker. Change it before save's
                     # fresh helper load; the existing document/Lean backend stays retained.
                     (root / "lakefile.lean").write_text(stalling_config, encoding="utf-8")
@@ -429,7 +431,7 @@ def through_mcp(base, compiler, server):
                         if params.get("logger") != "lake.output":
                             continue
                         data = params.get("data", {})
-                        if data.get("requestId") == request:
+                        if same_json_scalar(data.get("requestId"), request):
                             assert data.get("tool") == ("lean_save" if scenario == "save-cancel-drop" else "lean_sync")
                             assert isinstance(data.get("omittedBefore"), bool), data
                             streams[data["source"]] += data["text"]
@@ -448,7 +450,8 @@ def through_mcp(base, compiler, server):
                     client.notify("notifications/cancelled", {"requestId": request})
                     dropped = invoke("tools/call", {"name": "lean_drop_workspace", "arguments": {
                         "workspace": {"root": str(root)}}})
-                    assert dropped["result"]["content"][0]["text"] == "dropped: true", dropped
+                    text = extract_tool_text(dropped["result"], "lake-helper workspace drop")
+                    assert text == "dropped: true", dropped
                 client.finish(unanswered=(request,))
                 stopped(pids)
                 print("owned helper MCP:", label, "passed", flush=True)

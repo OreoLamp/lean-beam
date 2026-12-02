@@ -24,6 +24,7 @@ from beam_test.mcp_scenarios import (
     LegacyStdioClient,
     call_tool,
     expect_error_code,
+    expect_null_id_error,
     expect_result,
     fail,
     initialize,
@@ -32,12 +33,14 @@ from beam_test.mcp_scenarios import (
     notifications_by_method,
     require,
     require_modern_result_envelope,
+    require_progress_sequence,
     status_log_notifications,
     tool_payload,
     wait_for_status_log,
     with_modern_metadata,
     workspace_descriptor,
 )
+from beam_test.mcp_text import extract_tool_text
 from beam_test.preflight import require_installation
 from beam_test.test_env import prepare_legacy_python
 from lib.process_watchdog import process_is_running
@@ -114,13 +117,14 @@ def wait_for_progress_notification(client, token, timeout, label):
     deadline = time.monotonic() + timeout
     with client.state_changed:
         while True:
+            client._check_reader_errors()
             notifications = client.progress_notifications(token)
             if notifications:
                 return notifications[0]
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 fail(f"{label}: timed out waiting for progress token={token!r}")
-            client.state_changed.wait(timeout=min(remaining, 0.05))
+            client.state_changed.wait(timeout=remaining)
 
 
 def expect_status_log(client, *, request_id, tool, state, timeout, label):
@@ -164,16 +168,13 @@ def expect_reply_diagnostic(sync, *, severity, path):
 
 def expect_error_message_contains(response, code, needle):
     error = expect_error_code(response, code)
-    message = error.get("message")
-    require(isinstance(message, str), f"error response missing message: {response}")
+    message = error["message"]
     require(needle in message, f"expected error message to contain {needle!r}, got {response}")
     return error
 
 
 def expect_tool_error_code(response, code):
-    result = expect_result(response)
-    require(result.get("isError") is True, f"expected MCP tool error result, got {response}")
-    structured = tool_payload(result, "tool error")
+    structured = tool_payload(expect_result(response), "tool error", expected_error=True)
     require(structured.get("code") == code, f"expected tool error code {code}, got {response}")
     return structured
 
@@ -292,23 +293,6 @@ def require_document_progress_range(structured, label):
             and (range_end is None or range_start <= range_end),
             f"{label}: invalid document_progress range_start_line: {progress}",
         )
-
-
-def require_progress_sequence(notifications, token, label):
-    # Fast work may finish before the writer sends optional progress. Gated callers of
-    # wait_for_progress_notification test liveness while execution is still outstanding.
-    previous = None
-    for notification in notifications:
-        params = notification_params(notification, "notifications/progress", label)
-        require(params.get("progressToken") == token, f"{label}: wrong progress token: {notification}")
-        progress = params.get("progress")
-        require(isinstance(progress, (int, float)), f"{label}: progress is not numeric: {notification}")
-        if previous is not None:
-            require(progress > previous, f"{label}: progress is not strictly increasing: {notifications}")
-        previous = progress
-        message = params.get("message")
-        require(message is None or isinstance(message, str), f"{label}: progress message is not a string: {notification}")
-    return [notification["params"]["progress"] for notification in notifications]
 
 
 def require_progress_message_contains(notifications, label, *needles):
@@ -474,7 +458,8 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
                 capabilities.get("tools", {}).get("listChanged") is False,
                 f"discovery did not advertise its static tool list: {discovery}",
             )
-            listed = expect_result(modern_request(client, "tools/list"))
+            reuse_id = "modern-request-id-reuse"
+            listed = expect_result(modern_request(client, "tools/list", request_id=reuse_id))
             require_modern_result_envelope(listed, "modern tools/list")
             require(
                 listed.get("ttlMs") == MCP_PUBLIC_CACHE_TTL_MS,
@@ -491,9 +476,13 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
                 "beam_feedback_report" not in modern_names and "beam_stats" not in modern_names,
                 f"modern tools/list exposed removed maintenance tools: {listed}",
             )
-            reuse_id = "modern-request-id-reuse"
-            expect_result(modern_request(client, "tools/list", request_id=reuse_id))
-            expect_result(modern_request(client, "tools/list", request_id=reuse_id))
+            reused_discovery = expect_result(
+                client.request_reusing_id("server/discover", with_modern_metadata(), request_id=reuse_id)
+            )
+            require(
+                reused_discovery.get("supportedVersions") == [MCP_MODERN_PROTOCOL_VERSION],
+                f"reused ID did not return server/discover: {reused_discovery}",
+            )
             expect_error_message_contains(
                 client.request("tools/list"),
                 -32602,
@@ -512,7 +501,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
                 )
             )
             require_modern_result_envelope(version_result, "modern tools/call")
-            require(version_result.get("isError") is False, f"modern beam_version failed: {version_result}")
+            extract_tool_text(version_result, "modern beam_version")
 
             expect_error_message_contains(
                 modern_request(
@@ -619,7 +608,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
                 )
             )
             require_modern_result_envelope(progress_result, "modern lean_sync")
-            require(progress_result.get("isError") is not True, f"modern lean_sync failed: {progress_result}")
+            extract_tool_text(progress_result, "modern lean_sync")
             progress_notifications = client.progress_notifications(progress_token)
             require_progress_sequence(progress_notifications, progress_token, "modern lean_sync progress")
 
@@ -713,7 +702,7 @@ def run_cycle(
                     },
                 )
             )
-            require(version_result.get("isError") is not True, f"beam_version failed: {version_result}")
+            extract_tool_text(version_result, "beam_version with a progress token")
             require(
                 not client.progress_notifications(version_progress_token),
                 "beam_version emitted progress that added no liveness information",
@@ -817,6 +806,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 modern_silent.get("resultType") == "complete",
                 f"modern lean_sync missing resultType: {modern_silent}",
             )
+            extract_tool_text(modern_silent, "modern lean_sync without log opt-in")
             require(
                 diagnostic_log_notifications(modern_client) == [],
                 f"modern request emitted logs without logLevel: {modern_client.notifications}",
@@ -838,6 +828,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 modern_logged.get("resultType") == "complete",
                 f"modern logged lean_sync missing resultType: {modern_logged}",
             )
+            extract_tool_text(modern_logged, "modern lean_sync with log opt-in")
             expect_diagnostic_log(
                 modern_client,
                 level="warning",
@@ -882,7 +873,7 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
             response = client.request("tools/call", call_params)
             sync_elapsed = time.monotonic() - sync_started
             result = expect_result(response)
-            require(result.get("isError") is not True, f"{label}: lean_sync failed: {result}")
+            extract_tool_text(result, f"{label} lean_sync")
             if config["progress"]:
                 notifications = client.progress_notifications(token)
                 require_progress_sequence(notifications, token, f"{label} progress")
@@ -936,10 +927,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
                 },
             )
             decimal_result = expect_result(decimal_token)
-            require(
-                decimal_result.get("isError") is not True,
-                f"lean_sync with decimal progress token failed: {decimal_result}",
-            )
+            extract_tool_text(decimal_result, "lean_sync with decimal progress token")
             decimal_notifications = client.progress_notifications(1.5)
             require_progress_sequence(
                 decimal_notifications,
@@ -953,7 +941,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
                 {"name": "lean_sync", "arguments": {"path": "PositionEmptyLine.lean"}},
             )
             result = expect_result(no_token)
-            require(result.get("isError") is not True, f"lean_sync without progress token failed: {result}")
+            extract_tool_text(result, "lean_sync without progress token")
             no_token_notifications = client.notifications[before_no_token:]
             require(
                 not notifications_by_method(no_token_notifications, "notifications/progress"),
@@ -971,7 +959,6 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
                 },
             )
             result = expect_result(with_token)
-            require(result.get("isError") is not True, f"lean_sync with progress token failed: {result}")
             structured = tool_payload(result, "lean_sync with progress token")
             require(
                 "client_request_id" not in structured,
@@ -1141,10 +1128,6 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 timeout=overlap_timeout,
             )
             cross_workspace_fast_result = expect_result(cross_workspace_fast_response)
-            require(
-                cross_workspace_fast_result.get("isError") is not True,
-                f"cross-workspace fast runAt returned a tool error: {cross_workspace_fast_result}",
-            )
             cross_workspace_fast_structured = tool_payload(cross_workspace_fast_result, "cross-workspace fast runAt")
             require_success("cross-workspace fast runAt", cross_workspace_fast_structured)
             require(
@@ -1154,7 +1137,6 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             fast_id = client.send_request("tools/call", fast_params, request_id=77)
             fast_response = client.read_response(fast_id, timeout=overlap_timeout)
             fast_result = expect_result(fast_response)
-            require(fast_result.get("isError") is not True, f"fast runAt returned a tool error: {fast_result}")
             fast_structured = tool_payload(fast_result, "fast runAt")
             require_success("fast concurrent runAt", fast_structured)
             require(
@@ -1164,24 +1146,26 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             release_path.write_text("release\n", encoding="utf-8")
             slow_response = client.read_response(slow_id)
             slow_result = expect_result(slow_response)
-            require(slow_result.get("isError") is not True, f"slow runAt returned a tool error: {slow_result}")
             slow_structured = tool_payload(slow_result, "slow runAt")
             require_success("slow concurrent runAt", slow_structured)
-            expect_result(client.request("ping", request_id=slow_id))
+            reused_ping = expect_result(client.request_reusing_id("ping", request_id=slow_id))
+            require(reused_ping == {}, f"reused runAt ID did not return ping: {reused_ping}")
             async_reuse_id = "async-tool-request-id-reuse"
+            first_ping = expect_result(client.request("ping", request_id=async_reuse_id))
+            require(first_ping == {}, f"initial async reuse ping failed: {first_ping}")
             for reuse_iteration in range(64):
                 version_result = expect_result(
-                    client.request(
+                    client.request_reusing_id(
                         "tools/call",
                         {"name": "beam_version", "arguments": {}},
                         request_id=async_reuse_id,
                     )
                 )
-                require(
-                    version_result.get("isError") is not True,
-                    f"async request-ID reuse tool call {reuse_iteration} failed: {version_result}",
-                )
-                expect_result(client.request("ping", request_id=async_reuse_id))
+                identity = tool_payload(version_result, "beam_version during ID reuse")
+                require(identity.get("name") == "lean-beam-mcp",
+                        f"reused ID did not return beam_version in iteration {reuse_iteration}: {identity}")
+                ping = expect_result(client.request_reusing_id("ping", request_id=async_reuse_id))
+                require(ping == {}, f"reused ID did not return ping in iteration {reuse_iteration}: {ping}")
             require(
                 len(status_log_notifications(client, slow_id)) == status_count,
                 f"slow no-token runAt emitted duplicate or post-response statuses: {client.notifications}",
@@ -1250,7 +1234,6 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             for request_id, token in reversed(burst):
                 response = client.read_response(request_id)
                 result = expect_result(response)
-                require(result.get("isError") is not True, f"burst runAt failed: {result}")
                 structured = tool_payload(result, f"burst runAt {request_id}")
                 require_success(f"burst runAt {request_id}", structured)
                 require_progress_sequence(
@@ -1327,22 +1310,15 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             release_path.write_text("release\n", encoding="utf-8")
             slow_response = client.read_response(drop_fence_id)
             slow_result = expect_result(slow_response)
-            require(
-                slow_result.get("isError") is not True,
-                f"work admitted before workspace drop failed: {slow_result}",
-            )
+            extract_tool_text(slow_result, "runAt admitted before workspace drop")
             drop_response = expect_result(client.read_response(drop_id))
-            require(drop_response.get("isError") is not True, f"workspace drop fence failed: {drop_response}")
             dropped = tool_payload(drop_response, "workspace drop fence")
             require(
                 dropped.get("dropped") is True,
                 f"workspace drop fence did not evict the runtime: {drop_response}",
             )
             queued_drop_response = expect_result(client.read_response(queued_drop_id))
-            require(
-                queued_drop_response.get("isError") is not True,
-                f"second workspace drop fence failed: {queued_drop_response}",
-            )
+            extract_tool_text(queued_drop_response, "second workspace drop")
             queued_notifications = client.progress_notifications(queued_drop_token)
             require_progress_sequence(
                 queued_notifications,
@@ -1354,10 +1330,6 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 f"workspace drop emitted redundant terminal progress: {queued_notifications}",
             )
             post_drop_result = expect_result(client.read_response(post_drop_id))
-            require(
-                post_drop_result.get("isError") is not True,
-                f"work admitted after workspace drop failed: {post_drop_result}",
-            )
             post_drop_update = tool_payload(post_drop_result, "post-drop concurrency sync")
             version = post_drop_update.get("version")
             require(
@@ -1401,10 +1373,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             fenced_version = expect_result(
                 client.read_response(fenced_version_id, timeout=overlap_timeout)
             )
-            require(
-                fenced_version.get("isError") is not True,
-                f"beam_version failed while a workspace drop was fenced: {fenced_version}",
-            )
+            extract_tool_text(fenced_version, "beam_version during a workspace drop")
             require(
                 not client.response_ready(unresponsive_drop_id),
                 "workspace drop completed before uncancelled earlier work drained",
@@ -1415,18 +1384,10 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             )
             unresponsive_drop = expect_result(client.read_response(unresponsive_drop_id))
             require(
-                unresponsive_drop.get("isError") is not True,
-                f"workspace drop after cancelling unresponsive work failed: {unresponsive_drop}",
-            )
-            require(
                 tool_payload(unresponsive_drop, "unresponsive workspace drop").get("dropped") is True,
                 f"workspace drop after cancelling unresponsive work did not evict: {unresponsive_drop}",
             )
             fenced_update = expect_result(client.read_response(fenced_update_id))
-            require(
-                fenced_update.get("isError") is not True,
-                f"work admitted after the unresponsive drop failed: {fenced_update}",
-            )
             version = tool_payload(fenced_update, "post-drop sync").get("version")
             require(isinstance(version, int), f"post-drop update missing version: {fenced_update}")
             slow_params["arguments"]["version"] = version
@@ -1536,7 +1497,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 release_path.write_text("release\n", encoding="utf-8")
                 result = expect_result(modern_client.read_response(request_id))
                 require_modern_result_envelope(result, label)
-                require(result.get("isError") is not True, f"{label} returned a tool error: {result}")
+                extract_tool_text(result, label)
                 require(
                     len(status_log_notifications(modern_client, request_id)) == status_count,
                     f"{label} emitted duplicate or post-response statuses: {modern_client.notifications}",
@@ -1607,7 +1568,6 @@ def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None
             for request_id, _params in reversed(requests):
                 response = client.read_response(request_id)
                 result = expect_result(response)
-                require(result.get("isError") is not True, f"concurrent first-use sync failed: {result}")
                 structured = tool_payload(result, "concurrent first-use sync")
                 require(
                     isinstance(structured.get("version"), int),
@@ -1636,7 +1596,6 @@ def run_concurrent_workspace_updates(client, roots, label):
         pending.append((request_id, root))
     for request_id, root in reversed(pending):
         result = expect_result(client.read_response(request_id))
-        require(result.get("isError") is not True, f"{label} sync failed: {result}")
         structured = tool_payload(result, f"{label} sync")
         require(
             isinstance(structured.get("version"), int),
@@ -1886,7 +1845,6 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
                     result = expect_result(request("tools/call", {
                         "name": name, "arguments": arguments,
                     }))
-                    require(not result.get("isError"), f"{family} {name}: {result}")
                     return tool_payload(result, f"{family} {name}")
 
                 def pipes():
@@ -2093,7 +2051,6 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 parallel.append((request_id, root))
             for request_id, root in reversed(parallel):
                 result = expect_result(client.read_response(request_id))
-                require(result.get("isError") is not True, f"parallel workspace sync failed: {result}")
                 structured = tool_payload(result, f"parallel workspace sync {request_id}")
                 require(
                     isinstance(structured.get("version"), int),
@@ -2162,14 +2119,12 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 request_id="sync-after-drop",
             )
             drop_result = expect_result(client.read_response(drop_id))
-            require(drop_result.get("isError") is not True, f"cancelled cache eviction failed: {drop_result}")
             dropped = tool_payload(drop_result, "cancelled cache eviction")
             require(
                 dropped.get("dropped") is True and "invalidated_handles" not in dropped,
                 f"cancelled cache eviction did not report committed state: {drop_result}",
             )
             recreated_result = expect_result(client.read_response(recreate_id))
-            require(recreated_result.get("isError") is not True, f"request after eviction failed: {recreated_result}")
             recreated = tool_payload(recreated_result, "post-eviction sync")
             require(
                 isinstance(recreated.get("version"), int),
@@ -2221,7 +2176,7 @@ def check_response(response, expectation, label):
         needle = expectation.get("message_contains")
         if needle is not None:
             message = error.get("message")
-            require(isinstance(message, str) and needle in message, f"{label}: expected {needle!r} in {response}")
+            require(needle in message, f"{label}: expected {needle!r} in {response}")
     else:
         fail(f"{label}: unknown expectation kind {kind}")
 
@@ -2404,10 +2359,9 @@ def run_blank_line_regression(repo_root, fixture_root, timeout):
         )
         with client:
             client.send_raw(b"\n")
-            parse_error = client.read_stdout_message(
+            parse_error = client.read_raw_message(
                 "blank input did not produce a JSON-RPC parse error", timeout=timeout)
-            expect_error_code(parse_error, -32700)
-            require(parse_error.get("id") is None, f"blank-line error should have null id: {parse_error}")
+            expect_null_id_error(parse_error, -32700)
 
             discover_request = {
                 "jsonrpc": "2.0",
@@ -2421,16 +2375,11 @@ def run_blank_line_regression(repo_root, fixture_root, timeout):
                 },
             }
             client.send_message(discover_request)
-            invalid_id = client.read_stdout_message(
+            invalid_id = client.read_raw_message(
                 "fractional request id did not produce a JSON-RPC error", timeout=timeout)
-            expect_error_code(invalid_id, -32600)
-            require(invalid_id.get("id") is None, f"fractional-id error should have null id: {invalid_id}")
+            expect_null_id_error(invalid_id, -32600)
 
-            discover_request["id"] = "after-blank-line"
-            client.send_message(discover_request)
-            discover = client.read_stdout_message(
-                "server stopped reading requests after a blank input line", timeout=timeout)
-            require(discover.get("id") == "after-blank-line", f"wrong discover response: {discover}")
+            discover = client.request("server/discover", discover_request["params"], request_id="after-blank-line")
             require_modern_result_envelope(expect_result(discover), "discover after blank line")
             client.finish(timeout=timeout)
 
@@ -2514,7 +2463,7 @@ def run_admission_overload(repo_root, fixture_root, timeout):
             observed = expect_result(client.request(
                 "tools/call", {"name": "beam_version", "arguments": {}},
                 request_id="version-under-overload"))
-            require(observed.get("isError") is not True, f"beam_version failed under overload: {observed}")
+            extract_tool_text(observed, "beam_version under overload")
             expect_result(client.request("ping", request_id="ping-under-overload"))
             release.write_text("release\n")
             for request in requests[:32]:
@@ -2575,7 +2524,7 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
             observed = expect_result(client.request(
                 "tools/call", {"name": "beam_version", "arguments": {}},
                 request_id="version-beside-queued-drops"))
-            require(observed.get("isError") is not True, f"queued drops starved beam_version: {observed}")
+            extract_tool_text(observed, "beam_version with queued drops")
             expect_result(client.request("ping", request_id="ping-beside-queued-drops"))
             require(not any(client.response_ready(drop) for drop in drops),
                     "a drop ran before uncancelled earlier work drained")
@@ -2594,18 +2543,19 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
                 attempt += 1
                 response = client.read_response(client.send_request(
                     "tools/call", update_params, request_id=f"fresh-update-{attempt}"))
-                if "error" in response and response["error"].get("code") == -32024:
+                if "error" in response:
+                    expect_error_code(response, -32024)
                     require(time.monotonic() < deadline,
                             "cancelled producers never released ordinary capacity after the drop")
                     time.sleep(0.05)
                     continue
                 fresh = expect_result(response)
-                require(fresh.get("isError") is not True, f"fresh work failed after recovery: {fresh}")
+                extract_tool_text(fresh, "fresh work after recovery")
                 break
             for index in range(2):
                 reused = expect_result(client.request(
                     "tools/call", update_params, request_id=f"reused-update-{index}"))
-                require(reused.get("isError") is not True, f"reused capacity failed: {reused}")
+                extract_tool_text(reused, "sync using returned capacity")
             client.finish(timeout=timeout, unanswered=stuck)
 
 
@@ -2623,11 +2573,8 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
             update_id = client.send_request("tools/call", with_modern_metadata({
                 "name": "lean_sync", "arguments": {"path": "McpConcurrency.lean"},
             }))
-            updated = client.read_stdout_message(
-                "diagnostic fixture did not receive its sync response", timeout=timeout)
-            require(updated.get("id") == update_id, updated)
+            updated = client.read_response(update_id)
             version = tool_payload(expect_result(updated), "diagnostic fixture sync")["version"]
-            client.forget_request(update_id)
             # Occupy the sole writer first. This makes overflow deterministic regardless of
             # platform pipe size or scheduling; reading then resumes at one message per 20 ms.
             blocker = client.send_request("tools/call", with_modern_metadata({
@@ -2645,9 +2592,9 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
             client.wait_for_trace("terminal response ready", "diagnostic overflow stalled execution",
                                   request_id=sync)
             client.start_stdout_reader()
-            expect_result(client.read_response(blocker))
+            extract_tool_text(expect_result(client.read_response(blocker)), "diagnostic writer blocker")
             result = expect_result(client.read_response(sync))
-            require(result.get("isError") is not True, result)
+            extract_tool_text(result, "diagnostic overflow sync")
             output = result.get("_meta", {}).get("lean-beam/output", {})
             require(output.get("diagnostics_omitted", 0) > 0,
                     f"slow diagnostic reader did not receive an omission report: {output}")
@@ -2690,12 +2637,8 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                         "arguments": {"path": "McpConcurrency.lean"},
                     }),
                 )
-                update_response = client.read_stdout_message(
-                    "blocked-output fixture did not receive its sync response", timeout=timeout)
-                require(update_response.get("id") == update_id, update_response)
-                client.forget_request(update_id)
+                update_response = client.read_response(update_id)
                 update_result = expect_result(update_response)
-                require(update_result.get("isError") is not True, update_result)
                 version = tool_payload(update_result, "blocked-output sync").get("version")
                 require(isinstance(version, int), update_result)
 
@@ -2837,22 +2780,19 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                 # neither their write order nor their eventual receipt controls broker work.
                 client.start_stdout_reader()
                 result = expect_result(client.read_response(blocked_id))
-                require(result.get("isError") is not True, result)
                 require_success("blocked-output runAt", tool_payload(result, "blocked-output runAt"))
                 waiting = expect_result(client.read_response(waiting_id))
-                require(waiting.get("isError") is not True, waiting)
                 require_success("delivery-waiting runAt", tool_payload(waiting, "delivery-waiting runAt"))
                 expect_result(client.read_response(protocol_id))
                 expect_error_code(client.read_response(error_id), -32601)
                 if live_drop:
                     saved = expect_result(client.read_response(save_id))
-                    require(saved.get("isError") is not True, saved)
                     saved_payload = tool_payload(saved, "blocked-output save")
                     require(saved_payload.get("module") == "SaveSmoke.B", saved_payload)
                     dropped = expect_result(client.read_response(drop_id))
                     require(tool_payload(dropped, "blocked-output drop").get("dropped") is True, dropped)
                     reopened = expect_result(client.read_response(reopened_id))
-                    require(reopened.get("isError") is not True, reopened)
+                    extract_tool_text(reopened, "sync after a live drop")
                 client.finish(timeout=timeout)
 
 
@@ -2899,27 +2839,7 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
             drain_stdout=False,
         )
         with control_client:
-            control_client.send_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": "closed-stdout-control-initialize",
-                    "method": "initialize",
-                    "params": initialize_params(),
-                }
-            )
-            initialized = control_client.read_stdout_message(
-                "closed-stdout control regression did not receive initialize response", timeout=timeout)
-            require(
-                initialized.get("id") == "closed-stdout-control-initialize",
-                f"closed-stdout control regression received wrong initialize response: {initialized}",
-            )
-            expect_result(initialized)
-            control_client.send_message(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "notifications/initialized",
-                }
-            )
+            initialize(control_client)
             require_clean_exit_after_closed_stdout(
                 control_client,
                 {
@@ -2961,8 +2881,7 @@ def run_process_identity_snapshot(repo_root, timeout):
             replacement["sourceCommit"] = "replacement-generation"
             manifest.write_text(json.dumps(replacement))
             denied = client.request("tools/call", {"name": "beam_version", "arguments": {}}, request_id=3)
-            require("generation changed" in json.dumps(denied),
-                    f"changed installation did not reject identity reporting: {denied}")
+            expect_error_message_contains(denied, -32603, "generation changed")
             require("result" in client.request("tools/list", {}, request_id=4),
                     "changed installation blocked protocol discovery")
             require(not (home / ".beam").exists(), "version reporting provisioned project state")

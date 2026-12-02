@@ -111,9 +111,10 @@ def mcp_call(client, case, operation, path):
         "name": tool_name,
         "arguments": args,
     })["result"]
-    text = mcp_text.extract_tool_text(raw, f"mcp {operation}")
+    is_error = raw.get("isError") is True
+    text = mcp_text.extract_tool_text(raw, f"mcp {operation}", expected_error=is_error)
     headers = mcp_text.parse_headers(text)
-    if raw.get("isError"):
+    if is_error:
         data = dict(headers)
         data.pop("error", None)
         data.pop("message", None)
@@ -193,9 +194,8 @@ def session(case, installation, surface):
                 "name": "lean_drop_workspace",
                 "arguments": {"workspace": {"root": str(case.root)}},
             })["result"]
-            assert not dropped.get("isError"), dropped
-            assert "structuredContent" not in dropped, dropped
-            assert dropped["content"][0]["text"] == "dropped: true", dropped
+            dropped_text = mcp_text.extract_tool_text(dropped, "lean_drop_workspace")
+            assert dropped_text == "dropped: true", dropped
             client.finish(timeout=90)
 
 

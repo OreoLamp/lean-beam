@@ -15,7 +15,7 @@ if __name__ == "__main__":
 
 from beam_test import mcp_text  # noqa: E402
 from beam_test.cleanup import cleanup_on_exit  # noqa: E402
-from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request  # noqa: E402
+from beam_test.mcp_scenarios import expect_error_code, initialize, launch_mcp_client, modern_request  # noqa: E402
 from beam_test.test_env import legacy_python_environment  # noqa: E402
 
 
@@ -47,7 +47,6 @@ def payload(response):
 
 
 def version(response):
-    assert response.get("result", {}).get("isError") is False, response
     value = payload(response)["version"]
     assert isinstance(value, int), response
     return value
@@ -88,8 +87,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         selector = foreign_selector if scenario == "foreign selector" else "beam-not-installed"
                         (project / "lean-toolchain").write_text(selector + "\n")
                     rejected = sync(client, modern, project)
-                    assert rejected.get("error", {}).get("code") == -32600, rejected
-                    message = rejected["error"]["message"]
+                    message = expect_error_code(rejected, -32600)["message"]
                     if scenario == "generation":
                         assert "generation changed" in message and "restart" in message, rejected
                     elif scenario == "foreign selector":
@@ -101,14 +99,14 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         assert "retry" in message and "reinstall" not in message, rejected
                     if scenario == "generation":
                         identity = tool(client, modern, "beam_version", {})
-                        assert identity.get("error", {}).get("code") == -32603, identity
-                        assert "Beam installation generation changed" in identity["error"]["message"], identity
-                        assert "restart" in identity["error"]["message"], identity
+                        message = expect_error_code(identity, -32603)["message"]
+                        assert "Beam installation generation changed" in message, identity
+                        assert "restart" in message, identity
                         dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
                         assert payload(dropped)["dropped"] is True, dropped
                         recreated = sync(client, modern, project)
-                        assert recreated.get("error", {}).get("code") == -32600, recreated
-                        assert "generation changed" in recreated["error"]["message"], recreated
+                        message = expect_error_code(recreated, -32600)["message"]
+                        assert "generation changed" in message, recreated
                         provenance.write_bytes(original)
                         version(sync(client, modern, project))
                     else:
@@ -138,7 +136,6 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         "path": "Main.lean", "version": retained, "line": 2, "character": 0,
                         "text": "#check answer", "workspace": {"root": str(project)},
                     })
-                    assert probed.get("result", {}).get("isError") is False, probed
                     assert payload(probed).get("success") is True, probed
                     selector_file.write_text(matching_selectors[1] + "\n")
                     after_alias_change = version(sync(client, modern, project))
@@ -147,7 +144,6 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         "path": "Main.lean", "version": retained, "line": 2, "character": 0,
                         "text": "#check answer", "workspace": {"root": str(project)},
                     })
-                    assert continued.get("result", {}).get("isError") is False, continued
                     assert payload(continued).get("success") is True, continued
                     client.finish(timeout=30)
     print("bundled MCP legacy/modern admission, isolation, aliases, generation, and cleanup passed")

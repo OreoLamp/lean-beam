@@ -9,13 +9,16 @@ the child, pipes, and owned environment even if the scenario fails.
 """
 
 import collections
+from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum
 import json
 import subprocess
 import threading
 import time
 
 from .cleanup import run_cleanup
+from .mcp_protocol import canonical_request_id, decode_mcp_frame, decode_tracked_message
 from .pipe_lines import PipeLineReader
 
 
@@ -67,12 +70,22 @@ def notification_summary(notification):
     return compact_json(notification, limit=300)
 
 
-def request_id_key(request_id):
-    if isinstance(request_id, str):
-        return ("string", request_id)
-    if isinstance(request_id, bool) or not isinstance(request_id, int):
-        raise RuntimeError(f"MCP request id must be a string or integer, got {request_id!r}")
-    return ("number", request_id)
+def encode_message(message):
+    return (json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+class _RequestState(Enum):
+    NEVER_SENT = "never sent"
+    CONSUMED = "already consumed"
+    UNANSWERED = "intentionally unanswered"
+
+
+@dataclass(slots=True)
+class _PendingRequest:
+    label: str
+    params: object
+    started: float
+    response: dict | None = None
 
 
 @dataclass(slots=True)
@@ -93,13 +106,13 @@ class McpClient:
         drain_stdout=True,
         stdout_read_delay=0,
         shutdown_timeout=5,
-        cleanup_environment=None,
+        take_environment_cleanup=None,
     ):
         self.cwd = cwd
         self.timeout = timeout
         self.label = label
         self.server_trace = server_trace
-        self._cleanup_environment = cleanup_environment
+        self._cleanup_environment = None
         self.state_changed = threading.Condition(threading.RLock())
         self._send = None
         self._input_closing = False
@@ -108,10 +121,10 @@ class McpClient:
         self._disposing = False
         self._close_lock = threading.Lock()
         self._close_outcome = None
-        self.next_id = 0
+        self._next_id = 0
         self.server_requests = collections.deque(maxlen=20)
-        self.pending_requests = {}
-        self.responses = {}
+        self._requests: dict[str | int, _PendingRequest | _RequestState] = {}
+        self._manual_stdout_active = False
         self.stdout_error = None
         self.stdout_eof = False
         self.stderr_error = None
@@ -127,17 +140,14 @@ class McpClient:
         self.stdin_thread = None
         self.stdout_thread = None
         self.stderr_thread = None
+        self.proc = subprocess.Popen(
+            command, cwd=cwd, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            bufsize=0,
+        )
         try:
-            self.proc = subprocess.Popen(
-                command, cwd=cwd, env=env,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                bufsize=0,
-            )
-        except BaseException as error:
-            if cleanup_environment is not None:
-                run_cleanup(cleanup_environment, error)
-            raise
-        try:
+            if take_environment_cleanup is not None:
+                self._cleanup_environment = take_environment_cleanup()
             self.stdout_lines = PipeLineReader(self.proc.stdout)
             self.stdin_thread = threading.Thread(target=self._write_stdin, daemon=True)
             self.stdin_thread.start()
@@ -157,10 +167,16 @@ class McpClient:
         run_cleanup(self.close, error)
 
     def start_stdout_reader(self):
-        if self.stdout_thread is not None:
-            raise RuntimeError("MCP stdout reader is already running")
-        self.stdout_thread = threading.Thread(target=self._drain_stdout, daemon=True)
-        self.stdout_thread.start()
+        with self.state_changed:
+            if self.stdout_thread is not None:
+                raise RuntimeError("MCP stdout already has a background reader")
+            if self._manual_stdout_active:
+                raise RuntimeError("MCP stdout already has a manual reader")
+            if self._disposing:
+                raise RuntimeError("MCP client is being disposed")
+            thread = threading.Thread(target=self._drain_stdout, daemon=True)
+            thread.start()
+            self.stdout_thread = thread
 
     def _drain_stdout(self):
         try:
@@ -170,10 +186,7 @@ class McpClient:
                         continue
                     if self.stdout_read_delay:
                         time.sleep(self.stdout_read_delay)
-                    try:
-                        self._observe_stdout_line(line)
-                    except Exception as error:
-                        self._record_stdout_error(error)
+                    self._track_stdout_line(line)
             with self.state_changed:
                 self.stdout_eof = True
                 self.state_changed.notify_all()
@@ -186,45 +199,68 @@ class McpClient:
                 self.stdout_error = str(error)
             self.state_changed.notify_all()
 
-    def _observe_stdout_line(self, line):
+    def _track_stdout_line(self, line):
         try:
-            message = json.loads(line.decode("utf-8"))
-        except json.JSONDecodeError as error:
-            raise RuntimeError(f"stdout line is not valid JSON: {error}: {line!r}") from error
-        if message.get("jsonrpc") != "2.0":
-            raise RuntimeError(f"bad JSON-RPC message: {message}")
-        if "method" in message and "id" in message:
-            self.handle_server_request(message)
-        with self.state_changed:
-            if "method" in message:
+            self._observe_stdout_line(line)
+        except Exception as error:
+            self._record_stdout_error(error)
+
+    def _observe_stdout_line(self, line):
+        message = decode_tracked_message(line)
+        if "method" in message:
+            if "id" in message:
+                self.handle_server_request(message)
+            with self.state_changed:
                 self.last_notification_at = time.monotonic()
                 self.notifications.append(message)
                 self._record_event_locked(f"server notification: {notification_summary(message)}")
-            else:
-                response_id = message.get("id")
-                response_key = request_id_key(response_id)
-                if response_key not in self.pending_requests:
-                    raise RuntimeError(f"received response for unknown request id {response_id}: {message}")
-                if response_key in self.responses:
-                    raise RuntimeError(f"received duplicate response id {response_id}: {message}")
-                self.responses[response_key] = message
                 self.state_changed.notify_all()
+            return
+        response_id = message["id"]
+        with self.state_changed:
+            pending = self._requests.get(response_id)
+            if pending is None:
+                raise RuntimeError(f"received response for unknown request id {response_id!r}: {message}")
+            if pending is _RequestState.CONSUMED:
+                raise RuntimeError(f"received duplicate response id {response_id!r}: {message}")
+            if isinstance(pending, _RequestState):
+                raise RuntimeError(f"received response for {pending.value} request id {response_id!r}: {message}")
+            if pending.response is not None:
+                raise RuntimeError(f"received duplicate response id {response_id!r}: {message}")
+            pending.response = message
+            self.state_changed.notify_all()
 
-    def read_stdout_message(self, label, *, timeout=None):
-        """Read while automatic draining is paused; later draining inherits the same buffer."""
-        if self.stdout_thread is not None:
-            raise RuntimeError("MCP stdout already has a background reader")
-        seconds = self.timeout if timeout is None else timeout
+    @contextmanager
+    def _stdout_reader(self, *, raw=False):
+        with self.state_changed:
+            manual = self.stdout_thread is None
+            if raw and not manual:
+                raise RuntimeError("MCP stdout already has a background reader")
+            if self._manual_stdout_active:
+                raise RuntimeError("MCP stdout already has a manual reader")
+            if self._disposing:
+                raise RuntimeError("MCP client is being disposed")
+            if manual:
+                self._manual_stdout_active = True
         try:
-            line = self.stdout_lines.read_line(deadline=time.monotonic() + seconds)
-        except TimeoutError:
-            raise RuntimeError(label + "\n" + self._diagnostic_context())
+            yield manual
+        finally:
+            if manual:
+                with self.state_changed:
+                    self._manual_stdout_active = False
+                    self.state_changed.notify_all()
+
+    def read_raw_message(self, label, *, timeout=None):
+        """Read one raw JSON frame without interpreting it as tracked traffic."""
+        seconds = self.timeout if timeout is None else timeout
+        with self._stdout_reader(raw=True):
+            try:
+                line = self.stdout_lines.read_line(deadline=time.monotonic() + seconds)
+            except TimeoutError:
+                raise RuntimeError(label + "\n" + self._diagnostic_context()) from None
         if not line:
             raise RuntimeError("MCP closed stdout: " + label + "\n" + self._diagnostic_context())
-        try:
-            return json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise RuntimeError(f"invalid MCP stdout while {label}: {error}: {line!r}")
+        return decode_mcp_frame(line)
 
     def _drain_stderr(self):
         try:
@@ -294,6 +330,13 @@ class McpClient:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
                 if thread.is_alive():
                     active.append(name)
+        with self.state_changed:
+            while self._manual_stdout_active:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    active.append("stdout")
+                    break
+                self.state_changed.wait(remaining)
         return active
 
     def finish(self, *, timeout=None, expected_exit=0, unanswered=(), stdout_closed=False):
@@ -324,13 +367,23 @@ class McpClient:
             raise RuntimeError("MCP stderr reader stopped without observing EOF")
 
         with self.state_changed:
-            if self.responses:
-                raise RuntimeError(f"unread MCP responses at finish: {list(self.responses)}")
-            expected = {request_id_key(request_id) for request_id in unanswered}
-            if self.pending_requests.keys() != expected:
+            unresolved = set()
+            unread = []
+            for request_id, request in self._requests.items():
+                if isinstance(request, _PendingRequest):
+                    if request.response is None:
+                        unresolved.add(request_id)
+                    else:
+                        unread.append(request_id)
+                elif request is _RequestState.UNANSWERED:
+                    unresolved.add(request_id)
+            if unread:
+                raise RuntimeError(f"unread MCP responses at finish: {unread}")
+            expected = {canonical_request_id(request_id) for request_id in unanswered}
+            if unresolved != expected:
                 raise RuntimeError(
-                    f"MCP requests still pending at finish: {list(self.pending_requests)}. "
-                    f"Expected only these unanswered requests: {sorted(expected)}"
+                    f"MCP requests still pending at finish: {unresolved}. "
+                    f"Expected only these unanswered requests: {expected}"
                 )
         if status != expected_exit:
             raise RuntimeError(
@@ -339,6 +392,9 @@ class McpClient:
             )
         if not self.server_trace and self.stderr_lines:
             raise RuntimeError("lean-beam-mcp wrote unexpected stderr:\n" + "\n".join(self.stderr_lines))
+        with self.state_changed:
+            for request_id in expected:
+                self._requests[request_id] = _RequestState.UNANSWERED
 
     def close(self):
         """Dispose even after a failed exchange. Retain the first disposal outcome."""
@@ -389,11 +445,14 @@ class McpClient:
             self._cleanup_environment()
 
     def send_message(self, message):
-        line = json.dumps(message, separators=(",", ":"))
-        self.send_raw((line + "\n").encode("utf-8"))
+        """Send a JSON value without allocating or tracking an ID."""
+        self.send_raw(encode_message(message))
 
     def send_raw(self, data):
         """Write literal bytes with the same deadline and disposal rules as tracked sends."""
+        self._send_bytes(data)
+
+    def _send_bytes(self, data, *, request_id=None, pending=None):
         if self.proc.poll() is not None:
             raise RuntimeError("lean-beam-mcp exited before request")
         deadline = time.monotonic() + self.timeout
@@ -408,6 +467,9 @@ class McpClient:
             if self._input_closing or self._input_done:
                 raise RuntimeError("MCP stdin is closing")
             send = _Send(data)
+            if pending is not None:
+                self._requests[request_id] = pending
+                self._record_event_locked(f"request id {request_id}: {pending.label}")
             self._send = send
             self.state_changed.notify_all()
             while self._send is send and not self._disposing and not self._input_done:
@@ -439,12 +501,6 @@ class McpClient:
             )
         raise RuntimeError(f"lean-beam-mcp emitted forbidden server request {method!r}: {request}")
 
-    def _request_label(self, request_id):
-        pending = self.pending_requests.get(request_id_key(request_id))
-        if pending is None:
-            return "<unknown request>"
-        return pending["label"]
-
     def _client_context(self):
         return "\n".join(
             [
@@ -456,13 +512,16 @@ class McpClient:
 
     def _pending_requests_summary(self):
         now = time.monotonic()
+        with self.state_changed:
+            pending_requests = list(self._requests.items())
         lines = []
-        for _request_key, pending in sorted(self.pending_requests.items()):
-            request_id = pending["id"]
-            age = now - pending["started"]
+        for request_id, pending in pending_requests:
+            if not isinstance(pending, _PendingRequest):
+                continue
+            age = now - pending.started
             lines.append(
-                f"  id {request_id}: {pending['label']} age={age:.3f}s "
-                f"params={compact_json(pending.get('params'), 500)}"
+                f"  id {request_id}: {pending.label} age={age:.3f}s "
+                f"params={compact_json(pending.params, 500)}"
             )
         return "\n".join(lines) if lines else "  <none>"
 
@@ -519,75 +578,98 @@ class McpClient:
             f"lean-beam-mcp stderr tail:\n{stderr_tail or '  <empty>'}"
         )
 
-    def _timeout_message(self, expected_id):
-        label = self._request_label(expected_id)
-        pending = self.pending_requests.get(request_id_key(expected_id))
-        elapsed = time.monotonic() - pending["started"] if pending is not None else 0.0
+    def _timeout_message(self, expected_id, pending):
+        elapsed = time.monotonic() - pending.started
         return (
-            f"timed out waiting for MCP response id {expected_id} ({label}) "
+            f"timed out waiting for MCP response id {expected_id} ({pending.label}) "
             f"for client {self.label!r} after {elapsed:.3f}s\n"
             f"{self._diagnostic_context()}"
         )
 
+    def _pending_request(self, request_id):
+        pending = self._requests.get(request_id)
+        if pending is None:
+            raise RuntimeError(f"unknown MCP request id {request_id!r}")
+        if isinstance(pending, _RequestState):
+            raise RuntimeError(f"MCP request id {request_id!r} was {pending.value}")
+        return pending
+
     def read_response(self, expected_id, timeout=None):
-        if self.stdout_thread is None:
-            raise RuntimeError("MCP stdout reader is disabled")
-        response_key = request_id_key(expected_id)
+        expected_id = canonical_request_id(expected_id)
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
-        with self.state_changed:
-            while True:
+        with self._stdout_reader() as manual:
+            with self.state_changed:
                 self._check_reader_errors()
-                if response_key in self.responses:
-                    break
-                if self.stdout_eof:
-                    raise RuntimeError(f"lean-beam-mcp closed stdout before response id {expected_id}")
-                if self._disposing:
-                    raise RuntimeError(f"MCP client disposed before response id {expected_id}")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeError(self._timeout_message(expected_id))
-                self.state_changed.wait(remaining)
-            response = self.responses.pop(response_key)
-            pending = self.pending_requests.pop(response_key, None)
-            if pending is not None:
-                elapsed = time.monotonic() - pending["started"]
-                self.completed_requests.append(
-                    {
-                        "id": expected_id,
-                        "label": pending["label"],
-                        "elapsed": elapsed,
-                    }
-                )
-                self._record_event_locked(
-                    f"response id {expected_id}: {pending['label']} elapsed={elapsed:.3f}s"
-                )
-            return response
+                pending = self._pending_request(expected_id)
+            while True:
+                with self.state_changed:
+                    self._check_reader_errors()
+                    if self._requests[expected_id] is not pending:
+                        raise RuntimeError(f"MCP request id {expected_id!r} is no longer outstanding")
+                    if pending.response is not None:
+                        return self._consume_response(expected_id, pending)
+                    if self.stdout_eof:
+                        raise RuntimeError(f"lean-beam-mcp closed stdout before response id {expected_id}")
+                    if self._disposing:
+                        raise RuntimeError(f"MCP client disposed before response id {expected_id}")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError(self._timeout_message(expected_id, pending))
+                    if not manual:
+                        self.state_changed.wait(remaining)
+                        continue
+                try:
+                    line = self.stdout_lines.read_line(deadline=deadline)
+                except TimeoutError:
+                    continue
+                except Exception as error:
+                    self._record_stdout_error(error)
+                    continue
+                if not line:
+                    self.stdout_eof = True
+                    continue
+                self._track_stdout_line(line)
+
+    def _consume_response(self, request_id, pending):
+        self._requests[request_id] = _RequestState.CONSUMED
+        elapsed = time.monotonic() - pending.started
+        self.completed_requests.append({"id": request_id, "label": pending.label, "elapsed": elapsed})
+        self._record_event_locked(f"response id {request_id}: {pending.label} elapsed={elapsed:.3f}s")
+        return pending.response
 
     def send_request(self, method, params=None, *, request_id=None):
+        return self._send_request(method, params, request_id)
+
+    def _send_request(self, method, params, request_id, *, reuse=False):
         with self.state_changed:
             if request_id is None:
-                self.next_id += 1
-                request_id = self.next_id
-            request_key = request_id_key(request_id)
-            if request_key in self.pending_requests or request_key in self.responses:
-                raise RuntimeError(f"duplicate pending MCP request id {request_id!r}")
-            label = request_label(method, params)
-            self.pending_requests[request_key] = {
-                "id": request_id,
-                "label": label,
-                "method": method,
-                "params": params,
-                "started": time.monotonic(),
-            }
-            self._record_event_locked(f"request id {request_id}: {label}")
+                self._next_id += 1
+                while self._next_id in self._requests:
+                    self._next_id += 1
+                request_id = self._next_id
+            canonical_request_id(request_id)
+            previous = self._requests.get(request_id)
+            if reuse:
+                if previous is not _RequestState.CONSUMED:
+                    raise RuntimeError(f"can only reuse a consumed MCP request id, got {request_id!r}")
+            elif previous is not None:
+                raise RuntimeError(f"MCP request id must be fresh, got {request_id!r}")
+            self._requests[request_id] = _RequestState.NEVER_SENT
         message = {"jsonrpc": "2.0", "id": request_id, "method": method}
         if params is not None:
             message["params"] = params
-        self.send_message(message)
+        data = encode_message(message)
+        pending = _PendingRequest(request_label(method, params), params, time.monotonic())
+        self._send_bytes(data, request_id=request_id, pending=pending)
         return request_id
 
     def request(self, method, params=None, *, request_id=None):
         request_id = self.send_request(method, params, request_id=request_id)
+        return self.read_response(request_id)
+
+    def request_reusing_id(self, method, params=None, *, request_id):
+        """Exercise deliberate wire ID reuse. The scenario must distinguish successive replies."""
+        self._send_request(method, params, request_id, reuse=True)
         return self.read_response(request_id)
 
     def close_input(self, timeout=None):
@@ -612,14 +694,8 @@ class McpClient:
 
     def response_ready(self, request_id):
         with self.state_changed:
-            return request_id_key(request_id) in self.responses
-
-    def forget_request(self, request_id):
-        request_key = request_id_key(request_id)
-        with self.state_changed:
-            if request_key in self.responses:
-                raise RuntimeError(f"request id {request_id!r} unexpectedly received a response")
-            self.pending_requests.pop(request_key, None)
+            self._check_reader_errors()
+            return self._pending_request(canonical_request_id(request_id)).response is not None
 
     def notify(self, method, params=None):
         message = {"jsonrpc": "2.0", "method": method}

@@ -2,6 +2,7 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 
 import sys
+import tempfile
 from unittest.mock import Mock
 
 import pytest
@@ -55,3 +56,16 @@ def test_trace_off_rejects_explicit_trace_overrides(tmp_path, monkeypatch, varia
             [sys.executable, "-c", "pass"], cwd=tmp_path, timeout=5,
             server_trace=False, extra_env={variable: "1"},
         )
+
+
+@pytest.mark.parametrize(("executable", "options", "error"), [
+    (sys.executable, {"shutdown_timout": 1}, TypeError),
+    ("./missing-test-executable", {}, FileNotFoundError),
+])
+def test_failed_launch_removes_owned_environment(tmp_path, monkeypatch, executable, options, error):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    with pytest.raises(error) as failure:
+        launch_mcp_client([executable, "-c", "pass"], cwd=tmp_path, timeout=5, **options)
+    assert not list(tmp_path.iterdir())
+    assert not getattr(failure.value, "__notes__", [])

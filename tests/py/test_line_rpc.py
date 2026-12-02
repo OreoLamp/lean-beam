@@ -81,11 +81,12 @@ def test_skips_coalesced_notification_before_reply():
         assert response == RESPONSE
 
 
-def test_skips_reply_to_another_id():
-    other = dict(RESPONSE, id=8)
-    with fake_server(f"os.write(1, {packet(other, RESPONSE)!r})") as (_, client):
+def test_skips_replies_without_an_exact_id_match():
+    other_value = dict(RESPONSE, id=8, result="wrong value")
+    other_type = dict(RESPONSE, id=9.0, result="wrong type")
+    with fake_server(f"os.write(1, {packet(other_value, other_type, RESPONSE)!r})") as (_, client):
         response = client.request(REQUEST)
-        assert response == RESPONSE
+        assert response["result"] == {"text": "λ"}
 
 
 def test_notifications_do_not_reset_the_deadline():
@@ -118,6 +119,7 @@ def test_partial_line_respects_the_deadline():
 @pytest.mark.parametrize(("output", "error"), [
     (b"", "missing MCP response"),
     (b'{"jsonrpc":', "invalid JSON"),
+    (b'{"id":9,"id":9,"result":0}\n', "invalid JSON"),
 ])
 def test_eof_before_reply_fails(output, error):
     with fake_server(f"os.write(1, {output!r})\nos.close(1)") as (_, client):

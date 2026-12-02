@@ -6,6 +6,7 @@
 import json
 import time
 
+from .json_wire import decode_frame, same_json_scalar
 from .pipe_lines import PipeLineReader
 
 
@@ -44,8 +45,11 @@ class LineRpcClient:
             if not line:
                 raise LineRpcError(f"missing MCP response for {payload}")
             try:
-                message = json.loads(line.decode("utf-8"))
+                message = decode_frame(line)
             except ValueError as error:
                 raise LineRpcError(f"invalid JSON from server: {line!r}") from error
-            if isinstance(message, dict) and message.get("id") == expected_id:
+            if (
+                isinstance(message, dict) and "id" in message
+                and same_json_scalar(message["id"], expected_id)
+            ):
                 return message

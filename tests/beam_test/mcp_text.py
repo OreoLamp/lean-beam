@@ -22,12 +22,14 @@ def parse_scalar(value: str):
     return value
 
 
-def extract_tool_text(result: dict, label: str = "tool result") -> str:
+def extract_tool_text(result: dict, label: str = "tool result", *, expected_error=False) -> str:
     """Validate the Beam single-text-block MCP envelope and return content[0].text."""
+    if not isinstance(result, dict):
+        raise AssertionError(f"{label} expected a tool result object: {result}")
     if "structuredContent" in result:
         raise AssertionError(f"{label} should omit duplicate structuredContent: {result}")
-    if not isinstance(result.get("isError"), bool):
-        raise AssertionError(f"{label} missing boolean isError: {result}")
+    if result.get("isError") is not expected_error:
+        raise AssertionError(f"{label} expected isError={expected_error}: {result}")
     content = result.get("content")
     if not isinstance(content, list) or len(content) != 1:
         raise AssertionError(f"{label} expected single content block: {result}")

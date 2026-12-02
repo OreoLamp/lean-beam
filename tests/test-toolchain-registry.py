@@ -138,7 +138,8 @@ class ToolchainRegistryTests(unittest.TestCase):
             with self.subTest(script=script):
                 result, setup_called = self.run_consumer(script, PINNED + "\n")
                 self.assertEqual(result.returncode, 77, result.stderr)
-                self.assertEqual(result.stderr, b"")
+                self.assertIn(b"could not allocate scratch", result.stderr)
+                self.assertNotIn(b"failed to read validated Lean toolchain registry", result.stderr)
                 self.assertTrue(setup_called)
 
 

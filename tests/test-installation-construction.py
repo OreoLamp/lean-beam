@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
+from beam_test.fixture_files import link_for_test
 from beam_test.host_skips import host_skip
 from beam_test.test_env import legacy_python_environment
 
@@ -29,7 +30,8 @@ def check_hardlinked_output():
         cache.write_bytes(contents)
         source = directory / "build/plugin"
         source.parent.mkdir()
-        os.link(cache, source)
+        if not link_for_test(cache, source, "construction-hardlinked-output"):
+            return
         assert source.samefile(cache), (source, cache)
         assert source.stat().st_nlink == 2, (source, source.stat())
         staged = directory / "staged payload/runtimes/0/plugin"

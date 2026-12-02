@@ -9,15 +9,18 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
 from mcp_test_util import shared_lib_name
 
 from beam_test.host_skips import host_skip, require_loopback
-from beam_test.test_env import construction_environment, prepare_execution_environment, prepare_legacy_python
+from beam_test.preflight import require_executable, require_fixture_filesystem, require_pinned_sdk
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -32,6 +35,9 @@ WRITE_CASES = [prefix + case for prefix in ("", "ordinary-")
                for case in ("uncertain-save", "uncertain-save-flush")]
 WORKER_CANCEL_CASES = [prefix + "cancel-prepared-" + operation
                        for prefix in ("", "module-") for operation in ("save", "close")]
+PRIVATE_GATE_OWNER_CASES = {*WORKER_CANCEL_CASES, "workspace-replace", "backend-restart",
+                            "distinct-runtime", "uncertain-close"}
+PREPARE_GATE_CASES = {"preflight-exclusive", "cancel-before-dispatch", "before-dispatch"}
 CLEANUP_CASES = ["preparation-cleanup-failure"]
 OWNER_CASES = ["workspace-replace", "backend-restart", "distinct-runtime",
                "delayed-admission", "uncertain-close", "rejected-close"] + REPLY_CASES + WRITE_CASES + WORKER_CANCEL_CASES + CLEANUP_CASES
@@ -41,6 +47,10 @@ CASES = ["exact", "save-update", "save-reopen", "save-reopen-identical", "drop",
 CASES += CLOSING_CASES
 CASES += OWNER_CASES
 SOURCE = "def bVal : Nat := 11\nexample : True := by\n  trivial\n"
+
+
+def private_gate_plugin(plugin):
+    return plugin.with_name(plugin.name.replace("Beam_LSP", "BeamPrivateSaveGate"))
 
 
 def wait_until(predicate, timeout, label):
@@ -127,12 +137,48 @@ def tracked(port):
                  if f["path"] == "Main.lean"), None)
 
 
+def stop_broker(proc, port, base):
+    log = base / "daemon.log"
+    problems = []
+    try:
+        (base / "release").touch()
+    except OSError as error:
+        problems.append(f"could not release the fixture gate ({error})")
+
+    # Keep daemon/backend in the external watchdog's group. Helper jobs have their own
+    # broker-owned groups and terminate on owner-pipe loss.
+    before_shutdown = proc.poll()
+    if before_shutdown is not None:
+        problems.append(f"daemon exited before shutdown with status {before_shutdown}")
+    elif port is not None:
+        try:
+            response = request(port, "shutdown", wait_seconds=3)
+            if not isinstance(response, dict) or response.get("ok") is not True:
+                problems.append(f"daemon rejected shutdown ({response})")
+        except (OSError, AssertionError, ValueError, TypeError, KeyError) as error:
+            problems.append(f"shutdown request failed ({error})")
+
+    try:
+        status = proc.wait(timeout=5)
+        if status != 0 and before_shutdown is None:
+            problems.append(f"daemon exited with status {status}")
+    except subprocess.TimeoutExpired:
+        problems.append("daemon required a forced kill after the shutdown deadline")
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            problems.append(f"could not confirm daemon exit ({error})")
+    if problems:
+        raise RuntimeError(f"Save fixture teardown failed: {', '.join(problems)}. See {log}")
+
+
 @contextmanager
 def broker(base, lean, plugin, daemon, gate_operation):
     project = base / "project"
     project.mkdir()
     worker_gate = gate_operation == "artifacts"
-    selected_plugin = plugin.with_name(plugin.name.replace("Beam_LSP", "BeamPrivateSaveGate")) if worker_gate else plugin
+    selected_plugin = private_gate_plugin(plugin) if worker_gate else plugin
     plugin_args = "moreGlobalServerArgs = " + json.dumps([f"--plugin={plugin}"]) + "\n" if worker_gate else ""
     (project / "lakefile.toml").write_text('name = "Main"\n' + plugin_args + '[[lean_lib]]\nname = "Main"\n')
     (project / "lean-toolchain").write_text((REPO / "lean-toolchain").read_text())
@@ -152,6 +198,7 @@ def broker(base, lean, plugin, daemon, gate_operation):
                                     "BEAM_PRIVATE_EFFECT_GATE": base if worker_gate else "",
                                     "BEAM_PRIVATE_EFFECT_PHASE": "after-serialization" if worker_gate else "",
                                 }))
+        failure = None
         try:
             def ready():
                 assert proc.poll() is None, (base / "daemon.log").read_text()
@@ -160,24 +207,20 @@ def broker(base, lean, plugin, daemon, gate_operation):
             port = int(bound_port.read_text(encoding="utf-8"))
             assert 0 < port < 65536, port
             yield port, source
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            (base / "release").touch()
-            # Keep daemon/backend in the external watchdog's group. Helper jobs have their
-            # own broker-owned groups and terminate on owner-pipe loss; the gate is bounded.
-            if proc.poll() is None and port is not None:
-                try:
-                    request(port, "shutdown", wait_seconds=3)
-                except (OSError, AssertionError, ValueError):
-                    pass
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+                stop_broker(proc, port, base)
+            except Exception as error:
+                if failure is None:
+                    raise
+                failure.add_note(str(error))
 
 
 def closing_case(base, case, lean, plugin, daemon):
-    operation = "prepare-save" if case in ("preflight-exclusive", "cancel-before-dispatch") else "artifacts"
+    operation = "prepare-save" if case in PREPARE_GATE_CASES else "artifacts"
     with broker(base, lean, plugin, daemon, operation) as (port, source):
         initial = ok(request(port, "sync_file", path="Main.lean"))
         seed = ok(request(port, "run_at", path="Main.lean", version=initial["version"],
@@ -278,13 +321,13 @@ def check_case(base, case, lean, plugin, daemon):
             return
         project = base / "project"
         project.mkdir()
-        worker_gate = case in WORKER_CANCEL_CASES or case in ("workspace-replace", "backend-restart", "distinct-runtime", "uncertain-close")
+        worker_gate = case in PRIVATE_GATE_OWNER_CASES
         plugin_args = ("moreGlobalServerArgs = " + json.dumps([f"--plugin={plugin}"]) + "\n"
                        if worker_gate else "")
         (project / "lakefile.toml").write_text('name = "Main"\n' + plugin_args + '[[lean_lib]]\nname = "Main"\n')
         (project / "lean-toolchain").write_text((REPO / "lean-toolchain").read_text())
         (project / "Main.lean").write_text(("module\npublic " if case.startswith("module-") else "") + SOURCE)
-        selected_plugin = plugin.with_name(plugin.name.replace("Beam_LSP", "BeamPrivateSaveGate")) if worker_gate else plugin
+        selected_plugin = private_gate_plugin(plugin) if worker_gate else plugin
         environment = dict(BEAM_TEST_SAVE_GATE_DIR=str(base),
                            BEAM_TEST_SAVE_GATE_OP=(
                                "prepare-save" if case in WRITE_CASES or case in REPLY_CASES or case in CLEANUP_CASES
@@ -381,23 +424,40 @@ def main():
     parser.add_argument("--case", choices=CASES)
     parser.add_argument("--keep", type=Path)
     args = parser.parse_args()
-    if args.case is None or args.case not in OWNER_CASES:
+    cases = [args.case] if args.case else CASES
+    socket_cases = [case for case in cases if case not in OWNER_CASES]
+    if socket_cases:
         require_loopback()
-    prefix = Path(subprocess.check_output(["lean", "--print-prefix"], cwd=REPO, text=True,
-                                          env=construction_environment()).strip())
+    prefix = require_pinned_sdk(REPO / "lean-toolchain")
     exe = ".exe" if os.name == "nt" else ""
     lean = prefix / "bin" / ("lean" + exe)
     plugin = REPO / ".lake/build/lib" / shared_lib_name()
     daemon = REPO / ".lake/build/bin" / ("beam-daemon-fixture" + exe)
+    require_executable(lean, f"Use a complete SDK at {prefix}.")
+    require_executable(daemon, "Run lake build beam-daemon-fixture first.")
+    plugins = [plugin]
+    if PRIVATE_GATE_OWNER_CASES.intersection(cases) or set(socket_cases) - PREPARE_GATE_CASES:
+        plugins.append(private_gate_plugin(plugin))
+    for required in plugins:
+        if not required.is_file():
+            parser.error(f"Missing plugin {required}. Run lake build Beam.LSP:shared BeamPrivateSaveGate:shared.")
+
     def run(base):
-        for case in [args.case] if args.case else CASES:
+        require_fixture_filesystem(base)
+        for case in cases:
             check_case(base / case, case, lean, plugin, daemon)
     if args.keep:
         args.keep.mkdir(parents=True, exist_ok=False)
         run(args.keep.resolve())
     else:
-        with tempfile.TemporaryDirectory(prefix="beam-save-finalization-") as temporary:
-            run(Path(temporary).resolve())
+        base = Path(tempfile.mkdtemp(prefix="beam-save-finalization-")).resolve()
+        try:
+            run(base)
+        except BaseException:
+            print(f"retained save finalization scratch: {base}", file=sys.stderr, flush=True)
+            raise
+        else:
+            shutil.rmtree(base)
 
 
 if __name__ == "__main__":

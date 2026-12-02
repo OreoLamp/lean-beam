@@ -85,18 +85,22 @@ private def oneRequestTranscriptPython : String :=
     ""
   ]
 
-private def writeTranscript (messages : Array Json) : IO System.FilePath := do
-  let path := System.FilePath.mk s!"/tmp/beam-daemon-transcript-{← IO.monoNanosNow}.txt"
+private def writeTranscript (root : System.FilePath) (messages : Array Json) : IO System.FilePath := do
+  let path := root / "worker transcript.lsp"
   IO.FS.writeFile path <| String.intercalate "" <| messages.toList.map lspFrame
   pure path
 
-private def fakeTrackedSession (root transcript : System.FilePath) : IO Beam.Broker.Session := do
-  let proc ← IO.Process.spawn {
+private def fakeOneRequestProcess (root transcript : System.FilePath) :
+    IO (IO.Process.Child Beam.Broker.brokerStdio) := do
+  IO.Process.spawn {
     toStdioConfig := Beam.Broker.brokerStdio
-    cmd := "bash"
-    args := #["-lc", s!"cat {transcript}; sleep 1"]
+    cmd := "python3"
+    args := #["-c", oneRequestTranscriptPython, transcript.toString]
     cwd := root.toString
   }
+
+private def fakeTrackedSession (root transcript : System.FilePath) : IO Beam.Broker.Session := do
+  let proc ← fakeOneRequestProcess root transcript
   let pending ← Beam.Broker.PendingRequestStore.create
   let stderrCapture ← Beam.Broker.startBackendStderrCapture proc.stderr
   let session : Beam.Broker.Session := {
@@ -113,15 +117,6 @@ private def fakeTrackedSession (root transcript : System.FilePath) : IO Beam.Bro
   }
   let _ ← IO.asTask (prio := Task.Priority.dedicated) <| Beam.Broker.sessionReaderLoop session
   pure session
-
-private def fakeOneRequestProcess (root transcript : System.FilePath) :
-    IO (IO.Process.Child Beam.Broker.brokerStdio) := do
-  IO.Process.spawn {
-    toStdioConfig := Beam.Broker.brokerStdio
-    cmd := "python3"
-    args := #["-c", oneRequestTranscriptPython, transcript.toString]
-    cwd := root.toString
-  }
 
 private def fakeSessionWithSyncedDoc
     (root path transcript : System.FilePath)
@@ -170,7 +165,7 @@ private def fakeServerWithLeanSession
 
 def checkRunAtStreamsSetupDiagnostics : IO Unit := do
   let rootBase := System.FilePath.mk s!"/tmp/beam-daemon-run-at-stream-{← IO.monoNanosNow}"
-  IO.FS.createDirAll rootBase
+  IO.FS.createDir rootBase
   let root ← IO.FS.realPath rootBase
   let path := root / "Tracked.lean"
   IO.FS.writeFile path "def tracked : Nat := 1\n"
@@ -178,7 +173,7 @@ def checkRunAtStreamsSetupDiagnostics : IO Unit := do
   let setupProgress := jsonDiagnosticWithRange (jsonRangeFull 0 0 1 0) 3
     "✔ [1/2] Built Tracked (1s)\n"
   let ordinaryError := jsonDiagnostic 2 0 6 1 "regular file error"
-  let transcript ← writeTranscript #[
+  let transcript ← writeTranscript root #[
     jsonPublishDiagnostics uri 1 #[setupProgress, ordinaryError],
     jsonResponse 1 (Json.mkObj [("success", toJson true)])
   ]
@@ -216,20 +211,16 @@ def checkRunAtStreamsSetupDiagnostics : IO Unit := do
       IO.FS.removeDirAll root
     catch _ =>
       pure ()
-    try
-      IO.FS.removeFile transcript
-    catch _ =>
-      pure ()
 
 def check : IO Unit := do
   let root := System.FilePath.mk s!"/tmp/beam-daemon-dedup-{← IO.monoNanosNow}"
-  IO.FS.createDirAll root
+  IO.FS.createDir root
   let path := root / "Tracked.lean"
   IO.FS.writeFile path "-- fake tracked file\n"
   let uri := Beam.Broker.sessionUri path
   let first := jsonDiagnostic 0 0 4 2 "first warning"
   let second := jsonDiagnostic 1 2 6 2 "second warning"
-  let transcript ← writeTranscript #[
+  let transcript ← writeTranscript root #[
     jsonPublishDiagnostics uri 1 #[first],
     jsonPublishDiagnostics uri 1 #[first],
     jsonPublishDiagnostics uri 1 #[first, second],
@@ -266,6 +257,7 @@ def check : IO Unit := do
       discard <| session.proc.terminate 1000
     catch _ =>
       pure ()
+    IO.FS.removeDirAll root
 
 #eval check
 #eval checkRunAtStreamsSetupDiagnostics

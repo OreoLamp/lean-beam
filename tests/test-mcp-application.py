@@ -14,6 +14,7 @@ import tempfile
 from installation_fixture import EXE, stage
 from mcp_test_util import MCP_MODERN_PROTOCOL_VERSION
 
+from beam_test.fixture_files import link_for_test
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -64,7 +65,8 @@ def main():
                 cache.parent.mkdir(parents=True)
                 shutil.copy2(source_executable, cache)
                 source_executable.unlink()
-                os.link(cache, source_executable)
+                if not link_for_test(cache, source_executable, "mcp-application-cache-linked-input"):
+                    continue
                 source_links = source_executable.stat().st_nlink
                 assert source_links == 2, (state, source_executable, source_links)
             application = directory / state

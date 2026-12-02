@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+test_invocation_dir=$PWD
 unset CDPATH
 cd "$(dirname "$0")/.."
 
@@ -18,19 +19,14 @@ if [ "$platform_system" != "Linux" ]; then
   exit 0
 fi
 
-: "${BEAM_TEST_INSTALLATION:?run tests/test-beam-slow.sh to construct the test installation}"
-beam_script="$BEAM_TEST_INSTALLATION/bin/lean-beam"
-
-if [ ! -x "$beam_script" ]; then
-  echo "missing lean-beam wrapper at $beam_script" >&2
-  exit 1
-fi
-
 if ! command -v bwrap >/dev/null 2>&1; then
   beam_test_host_skip sandbox-wrapper "install bubblewrap (bwrap) to run the sandbox fixture"
   exit 0
 fi
 
+beam_test_require_tools python3 rsync
+beam_wrapper_admit_installation "$test_invocation_dir" bin/lean-beam
+beam_test_require_loopback
 beam_test_mktemp_dir tmp_root beam-wrapper-sandbox-owner
 project_root="$tmp_root/project"
 control_root="$tmp_root/control"
@@ -55,6 +51,7 @@ cleanup() {
   remove_owned_tmp_tree "$tmp_root"
 }
 trap cleanup EXIT
+beam_test_preflight filesystem "$tmp_root"
 beam_test_configure_env execution "$tmp_root/test-env"
 
 mkdir -p "$project_root" "$control_root"

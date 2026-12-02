@@ -45,8 +45,9 @@ if ! beam_test_read_registry_entries validated-lean-toolchains > /dev/null; then
   exit 1
 fi
 
-beam_test_mktemp_dir tmp_bundle_dir beam-toolchain-bundles
-beam_test_mktemp_dir tmp_env_root beam-toolchain-env
+beam_test_mktemp_dir tmp_root beam-toolchain-compat
+tmp_bundle_dir="$tmp_root/bundles"
+tmp_env_root="$tmp_root/runtime"
 build_stdout="$tmp_env_root/build.stdout"
 build_stderr="$tmp_env_root/build.stderr"
 bundle_stdout="$tmp_env_root/construction.stdout"
@@ -68,32 +69,29 @@ module_save_stderr="$tmp_env_root/module-save.stderr"
 module_saved_trace="$tmp_env_root/module-saved.trace"
 trace_reader_stdout="$tmp_env_root/trace-reader.stdout"
 trace_reader_stderr="$tmp_env_root/trace-reader.stderr"
-toolchain_failed=false
-
-expect_owned_tmp_dir() {
-  beam_test_expect_owned_tmp_dir "$1" beam-toolchain-bundles beam-toolchain-env
-}
-
 cleanup() {
-  cleanup_stale_owner
-  if [ "$toolchain_failed" = "true" ]; then
+  local result="$1"
+  if ! cleanup_stale_owner; then
+    echo "fixture teardown failed; retained $tmp_root" >&2
+    return 1
+  fi
+  if [ "$result" -ne 0 ]; then
     case "$keep_tmp_on_failure" in
       1|true|True|TRUE|yes|Yes|YES|on|On|ON)
-        echo "preserving toolchain compatibility temp roots after failure:" >&2
-        echo "  bundle dir: $tmp_bundle_dir" >&2
-        echo "  env root: $tmp_env_root" >&2
-        return 0
+        echo "preserving toolchain compatibility scratch after failure: $tmp_root" >&2
+        return "$result"
         ;;
     esac
   fi
-  expect_owned_tmp_dir "$tmp_bundle_dir"
-  expect_owned_tmp_dir "$tmp_env_root"
-  rm -rf -- "$tmp_bundle_dir" "$tmp_env_root"
+  beam_test_remove_owned_tmp_tree "$tmp_root" || return
+  return "$result"
 }
-trap cleanup EXIT
+trap 'cleanup "$?" || exit "$?"' EXIT
+beam_test_require_tools elan git rsync
+beam_test_require_loopback
+beam_test_preflight filesystem "$tmp_root" --symlinks
 beam_test_configure_env construction "$tmp_env_root"
-
-mkdir -p "$tmp_env_root/codex" "$tmp_env_root/claude"
+mkdir -p "$tmp_bundle_dir" "$tmp_env_root/codex" "$tmp_env_root/claude"
 
 tail_file() {
   local label="$1"
@@ -108,7 +106,6 @@ tail_file() {
 
 print_toolchain_context() {
   local label="$1"
-  toolchain_failed=true
   echo "toolchain compatibility failure: $label" >&2
   echo "toolchain: $toolchain" >&2
   echo "bundle timeout: ${bundle_timeout}s" >&2
@@ -141,7 +138,7 @@ print_toolchain_context() {
 }
 
 run_build() {
-  if ! lake build beam-cli beam-lake-helper-client-fixture > "$build_stdout" 2> "$build_stderr"; then
+  if ! "$pinned_sdk/bin/lake" build beam-cli beam-lake-helper-client-fixture > "$build_stdout" 2> "$build_stderr"; then
     print_toolchain_context "compatibility fixture build failed"
     return 1
   fi
@@ -202,6 +199,9 @@ run_target_membership_check() {
     print_toolchain_context "constructed installation is unavailable"
     return 1
   fi
+  export BEAM_TEST_INSTALLATION="$installation"
+  beam_test_admit_installation "$PWD" --selector "$toolchain" bin/lean-beam || return
+  installation="$BEAM_TEST_INSTALLATION"
   stale_wrapper_command=("$installation/bin/lean-beam" --root "$stale_project_root")
   if ! target_lean="$(python3 - "$installation/manifest.json" <<'PYTHON'
 import json
@@ -242,7 +242,7 @@ run_save_trace_reader() {
 }
 
 prepare_stale_diagnostic_project() {
-  beam_test_remove_tmp_tree_within_owned_tmp_dir "$stale_project_root" "$tmp_env_root" &&
+  beam_test_remove_tmp_tree_within_owned_tmp_dir "$stale_project_root" "$tmp_root" &&
     mkdir -p "$stale_project_root" &&
     rsync -a --exclude='.beam' --exclude='.lake' tests/save_olean_project/ "$stale_project_root"/ &&
     printf '%s\n' "$toolchain" > "$stale_project_root/lean-toolchain" &&
@@ -453,10 +453,16 @@ PY
   fi
 }
 
-run_step "build compatibility fixtures" run_build
 repo_toolchain="$(cat lean-toolchain)"
 beam_test_seed_elan_home "$HOME/.elan" "${ELAN_HOME:-}" require "$repo_toolchain" "$toolchain"
 export ELAN_HOME="$HOME/.elan"
+pinned_sdk="$(host_toolchain_dir_for "$ELAN_HOME" "$repo_toolchain")"
+beam_test_require_sdk_executables "$pinned_sdk" "$repo_toolchain"
+if [ "$toolchain" != "$repo_toolchain" ]; then
+  selected_sdk="$(host_toolchain_dir_for "$ELAN_HOME" "$toolchain")"
+  beam_test_require_sdk_executables "$selected_sdk" "$toolchain"
+fi
+run_step "build compatibility fixtures" run_build
 run_step "construct installation for $toolchain" run_installation_construction
 beam_test_configure_env execution "$tmp_env_root"
 run_step "recorded target membership for $toolchain" run_target_membership_check

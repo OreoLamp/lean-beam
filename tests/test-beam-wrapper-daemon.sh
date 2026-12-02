@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+test_invocation_dir=$PWD
 unset CDPATH
 cd "$(dirname "$0")/.."
 
@@ -14,20 +15,16 @@ cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/assertions.sh
 . tests/lib/assertions.sh
 
-: "${BEAM_TEST_INSTALLATION:?run tests/test-beam-slow.sh to construct the test installation}"
-beam_script="$BEAM_TEST_INSTALLATION/bin/lean-beam"
+beam_test_require_tools python3 rsync
+alternate_selector="$(cat lean-toolchain)"
+beam_wrapper_admit_installation "$test_invocation_dir" --selector "$alternate_selector" \
+  bin/lean-beam libexec/beam-cli
 beam_cli="$BEAM_TEST_INSTALLATION/libexec/beam-cli"
-
-if [ ! -x "$beam_script" ]; then
-  echo "missing lean-beam wrapper at $beam_script" >&2
-  exit 1
-fi
-if [ ! -x "$beam_cli" ]; then
-  echo "missing beam-cli at $beam_cli" >&2
-  exit 1
-fi
+beam_test_require_loopback
 
 beam_test_mktemp_dir tmp1 beam-wrapper-daemon-owner-a
+trap 'remove_owned_tmp_tree "$tmp1"' EXIT
+beam_test_preflight filesystem "$tmp1" --symlinks
 beam_test_mktemp_dir tmp2 beam-wrapper-daemon-owner-b
 hold_pid=""
 root_removed="false"
@@ -893,21 +890,13 @@ fi
 # A real target change must reject attachment while preserving the existing session and request.
 other_installation="$tmp2/new installation ' with spaces"
 python3 - "$BEAM_TEST_INSTALLATION" "$other_installation" <<'PYINSTALL'
-import errno
-import os
 import shutil
 import sys
 
-def copy_artifact(source, destination):
-    try:
-        return os.link(source, destination)
-    except OSError as error:
-        if error.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK):
-            raise
-        return shutil.copy2(source, destination)
+sys.path.insert(0, "tests")
+from beam_test.fixture_files import link_or_copy
 
-
-shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, copy_function=copy_artifact)
+shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, copy_function=link_or_copy)
 PYINSTALL
 upgrade_out="$tmp1/upgrade.out"
 upgrade_err="$tmp1/upgrade.err"
@@ -940,13 +929,6 @@ if ! cmp -s "$tmp1/before-upgrade-descriptor.json" "$registry"; then
 fi
 
 original_selector="$(cat "$tmp1/lean-toolchain")"
-alternate_selector="$(python3 - "$BEAM_TEST_INSTALLATION/manifest.json" "$original_selector" <<'PYTARGET'
-import json,sys
-targets=json.load(open(sys.argv[1]))['components']['targets']
-original=sys.argv[2].splitlines()[0].strip()
-print(next(target['toolchain'] for target in targets if target['toolchain'] != original))
-PYTARGET
-)"
 printf '%s\n' "$alternate_selector" > "$tmp1/lean-toolchain"
 if "$beam_script" --root "$tmp1" stats > "$drift_owner_out" 2> "$drift_owner_err"; then
   echo "expected attachment to reject a changed project target" >&2

@@ -10,7 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from beam_test.test_env import prepare_legacy_python
+from beam_test.preflight import require_executable, require_fixture_filesystem, require_pinned_sdk
+from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -18,7 +19,7 @@ if __name__ == "__main__":
 REPO = Path(__file__).resolve().parents[1]
 
 
-def check_write_failure(fixture, root):
+def check_write_failure(fixture, root, env):
     if os.name != "posix":
         print("trace-flush-file-limit is POSIX-only", flush=True)
         return
@@ -40,7 +41,7 @@ def check_write_failure(fixture, root):
         spec_path.write_text(json.dumps(spec), encoding="utf-8")
         result = subprocess.run([str(fixture), "write-prepared-trace", str(root)], cwd=REPO,
                                 preexec_fn=limit_file_size, capture_output=True, text=True,
-                                timeout=30)
+                                timeout=30, env=env)
         assert result.returncode > 0, result
         candidate = Path(spec["tracePath"])
         assert candidate.is_file() and candidate.stat().st_size == 0, result
@@ -55,20 +56,22 @@ def main():
     parser.add_argument("--lean-prefix", action="append", type=Path)
     parser.add_argument("--keep", type=Path)
     args = parser.parse_args()
-    prefixes = args.lean_prefix or [Path(subprocess.check_output(
-        ["lean", "--print-prefix"], cwd=REPO, text=True, timeout=10).strip())]
     suffix = ".exe" if os.name == "nt" else ""
     fixture = REPO / ".lake/build/bin" / ("beam-lake-helper-client-fixture" + suffix)
+    require_executable(fixture, "Run lake build beam-lake-helper-client-fixture first.")
+    prefixes = [path.resolve() for path in args.lean_prefix] if args.lean_prefix else [
+        require_pinned_sdk(REPO / "lean-toolchain")]
+    for prefix in prefixes:
+        require_executable(prefix / "bin" / ("lean" + suffix), "Supply a complete SDK via --lean-prefix.")
     oracle = REPO / "tests/lean/BeamTest/Broker/SaveTraceOracle.lean"
 
     def check(root):
+        require_fixture_filesystem(root)
+        env = prepare_execution_environment(root / "test-env")
         subprocess.run([str(fixture), "save-trace-fixture", str(root)], cwd=REPO,
-                       check=True, timeout=30)
-        check_write_failure(fixture, root)
+                       check=True, timeout=30, env=env)
+        check_write_failure(fixture, root, env)
         for prefix in prefixes:
-            env = os.environ.copy()
-            for key in ("LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT", "LAKE_HOME"):
-                env.pop(key, None)
             compiler = prefix / "bin" / ("lean" + suffix)
             actual = Path(subprocess.check_output([str(compiler), "--print-prefix"],
                                                  text=True, env=env, timeout=10).strip())

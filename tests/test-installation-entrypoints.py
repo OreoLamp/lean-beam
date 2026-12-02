@@ -35,11 +35,8 @@ LOADER_OVERRIDES = ["LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_
                     "DYLD_INSERT_LIBRARIES"]
 
 
-def elf_search_path(executable):
-    """Return an ELF executable's RUNPATH/RPATH entries, or None where this host cannot read them."""
-    readelf = shutil.which("readelf")
-    if not sys.platform.startswith("linux") or readelf is None:
-        return None
+def elf_search_path(readelf, executable):
+    """Return an ELF executable's RUNPATH/RPATH entries."""
     result = subprocess.run([readelf, "-d", executable], text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
     entries = []
@@ -49,14 +46,16 @@ def elf_search_path(executable):
     return entries
 
 
-def host_search_path_shadowing(executable, library):
+def host_search_path_shadowing(readelf, executable, library):
     """Name search-path entries a host compiler wrapper added that also provide `library`.
 
     Some host compilers (for example the Nix cc-wrapper) add an rpath for every -L directory at link
     time. Beam cannot portably remove those entries, but its own entry must still come first.
     """
-    entries = elf_search_path(executable)
-    if entries is None or entries == [BEAM_ELF_RUNPATH]:
+    if readelf is None:
+        return []
+    entries = elf_search_path(readelf, executable)
+    if entries == [BEAM_ELF_RUNPATH]:
         return []
     assert entries and entries[0] == BEAM_ELF_RUNPATH, \
         f"{executable} does not search its own runtime first: {entries}"
@@ -258,6 +257,10 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
     # Removing the selected core must fail even while the original SDK remains available.
     core = "libleanshared" + (".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so")
     closure_env = {key: value for key, value in env.items() if key not in LOADER_OVERRIDES}
+    elf = sys.platform.startswith("linux")
+    readelf = shutil.which("readelf") if elf else None
+    if elf and readelf is None:
+        host_skip("elf-runtime-closure", "install readelf to verify the ELF search order and missing-library behavior")
     for executable, arguments, library in [
         (cli_g, ["--version"], g / ("libexec" if os.name == "nt" else "lib/lean") / core),
         (mcp, ["--version"], g / ("libexec" if os.name == "nt" else "lib/lean") / core),
@@ -265,7 +268,9 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
     ]:
         assert library.is_file(), f"missing constructed runtime library: {library}"
         run(executable, *arguments, env=closure_env, cwd=project)
-        shadowing = host_search_path_shadowing(executable, library)
+        if elf and readelf is None:
+            continue
+        shadowing = host_search_path_shadowing(readelf, executable, library)
         if shadowing:
             host_skip(f"shared-library-closure:{executable.name}",
                       f"the host linker added RUNPATH entries that also provide {core}: "

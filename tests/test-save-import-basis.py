@@ -17,6 +17,8 @@ import time
 
 from lib.process_watchdog import run_with_watchdog
 
+from beam_test.host_skips import require_loopback
+from beam_test.preflight import require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -266,9 +268,8 @@ def main():
     parser.add_argument("--toolchain", default=(REPO / "lean-toolchain").read_text().strip())
     parser.add_argument("--keep", action="store_true", help="keep the temporary projects")
     args = parser.parse_args()
-    if args.installation is None:
-        parser.error("provide --installation or run tests/test-beam-slow.sh")
-    installation = args.installation.resolve(strict=True)
+    installation = require_installation(args.installation, [args.toolchain], ["bin/lean-beam"])
+    require_loopback()
     manifest = json.loads((installation / "manifest.json").read_text())
     target, = [t for t in manifest["components"]["targets"] if t["toolchain"] == args.toolchain]
     base = Path(tempfile.mkdtemp(prefix="beam-save-import-basis-")).resolve()

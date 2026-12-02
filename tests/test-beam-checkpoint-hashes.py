@@ -17,6 +17,8 @@ import time
 
 from lib.process_watchdog import run_with_watchdog
 
+from beam_test.host_skips import require_loopback
+from beam_test.preflight import require_installation
 from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parent.parent
@@ -226,9 +228,8 @@ def main(evidence_parent):
     parser.add_argument("--case", choices=CASES)
     parser.add_argument("--keep", type=Path)
     args = parser.parse_args()
-    if args.installation is None:
-        parser.error("provide --installation or run tests/test-beam-slow.sh")
-    installation = args.installation.resolve(strict=True)
+    installation = require_installation(args.installation, [args.toolchain], ["bin/lean-beam"])
+    require_loopback()
     manifest = json.loads((installation / "manifest.json").read_text())
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     assert manifest["sourceCommit"] == source, "test installation was not constructed from this source head"

@@ -13,69 +13,70 @@ cd "$(dirname "$0")/.."
 beam_test_configure_env construction
 # shellcheck source=tests/lib/assertions.sh
 . tests/lib/assertions.sh
-# shellcheck source=tests/lib/tmp-guards.sh
-. tests/lib/tmp-guards.sh
+# shellcheck source=tests/lib/install-fixtures.sh
+. tests/lib/install-fixtures.sh
 # shellcheck source=tests/lib/wait.sh
 . tests/lib/wait.sh
 
 toolchain="${BEAM_STAGE0_TOOLCHAIN:-lean4-stage0}"
-host_home="$HOME"
-host_elan_home="${ELAN_HOME:-$host_home/.elan}"
-
-if [ ! -d "$host_elan_home" ]; then
-  beam_test_host_skip stage0-toolchain "set ELAN_HOME to the store containing $toolchain"
-  exit 0
-fi
-
-if ! ELAN_HOME="$host_elan_home" elan run "$toolchain" lean --version >/dev/null 2>&1; then
-  beam_test_host_skip stage0-toolchain "link the installed stage0 SDK as $toolchain"
-  exit 0
-fi
-
+beam_test_require_tools python3 elan git rsync mktemp
 beam_test_mktemp_dir tmp_root beam-stage0-smoke
-
-expect_owned_tmp_dir() {
-  beam_test_expect_owned_tmp_dir "$1" beam-stage0-smoke
-}
+stage0_owner_pid=""
 
 cleanup() {
-  expect_owned_tmp_dir "$tmp_root"
-  rm -rf -- "$tmp_root"
+  if [ -n "$stage0_owner_pid" ] && ! beam_test_reap_owner "$stage0_owner_pid"; then
+    echo "stage0 owner teardown failed; retained $tmp_root" >&2
+    return 1
+  fi
+  beam_test_remove_owned_tmp_tree "$tmp_root"
 }
 trap cleanup EXIT
 beam_test_configure_env construction "$tmp_root"
 
-install_home="$tmp_root/home"
+host_elan_home="${ELAN_HOME:-}"
+if ! host_toolchain_dir_for "$host_elan_home" "$toolchain" >/dev/null; then
+  beam_test_host_skip stage0-toolchain "link the installed stage0 SDK as $toolchain in the host Elan store"
+  exit 0
+fi
+beam_test_require_loopback
+beam_test_preflight filesystem "$tmp_root" --symlinks
+pinned_selector="$(cat lean-toolchain)"
+beam_test_seed_elan_home "$HOME/.elan" "$host_elan_home" require "$pinned_selector" "$toolchain"
+export ELAN_HOME="$HOME/.elan"
+pinned_sdk="$(host_toolchain_dir_for "$ELAN_HOME" "$pinned_selector")"
+beam_test_require_sdk_executables "$pinned_sdk" "$pinned_selector"
+selected_sdk="$(host_toolchain_dir_for "$ELAN_HOME" "$toolchain")"
+if [ ! -x "$selected_sdk/bin/lean" ] || [ ! -x "$selected_sdk/bin/lake" ]; then
+  beam_test_host_skip stage0-toolchain "link a stage0 SDK with executable bin/lean and bin/lake as $toolchain"
+  exit 0
+fi
+
 install_root="$tmp_root/install-root"
 project_root="$tmp_root/project"
-doctor_out=""
-
-mkdir -p "$install_home" "$install_root"
-
-HOME="$install_home" \
-  ELAN_HOME="$host_elan_home" \
-  BEAM_INSTALL_ROOT="$install_root" \
+BEAM_INSTALL_ROOT="$install_root" \
   bash scripts/install-beam.sh --dont-ask --custom-toolchain "$toolchain" >/dev/null
 
+beam_test_configure_env execution "$tmp_root"
+beam_script="$HOME/.local/bin/lean-beam"
 rsync -a --exclude='.beam/' --exclude='.lake/' tests/save_olean_project/ "$project_root"/
 printf '%s\n' "$toolchain" > "$project_root/lean-toolchain"
 
-doctor_out="$(ELAN_HOME="$host_elan_home" \
-  "$install_home/.local/bin/lean-beam" --root "$project_root" doctor)"
+doctor_out="$("$beam_script" --root "$project_root" doctor)"
 
 assert_output_contains "stage0 custom toolchain doctor output" "$doctor_out" "project target: $toolchain"
 assert_output_contains "stage0 custom toolchain doctor output" "$doctor_out" 'target membership: present'
 assert_output_contains "stage0 custom toolchain doctor output" "$doctor_out" 'installation root: '
 
 stage0_owner_err="$tmp_root/stage0-owner.err"
-ELAN_HOME="$host_elan_home" \
-  "$install_home/.local/bin/lean-beam" --root "$project_root" serve \
+"$beam_script" --root "$project_root" serve \
   >/dev/null 2>"$stage0_owner_err" &
 stage0_owner_pid="$!"
 if ! wait_for_file_text "$stage0_owner_err" "serving Beam session" "stage0 session owner" 600 0.1; then
   exit 1
 fi
-ELAN_HOME="$host_elan_home" \
-  "$install_home/.local/bin/lean-beam" --root "$project_root" stop >/dev/null
+beam_test_stop_session "$beam_script" "$project_root"
 wait_for_exit "$stage0_owner_pid" "stage0 session owner" 120 0.1
-wait "$stage0_owner_pid"
+owner_exit=0
+wait "$stage0_owner_pid" || owner_exit=$?
+stage0_owner_pid=""
+exit "$owner_exit"

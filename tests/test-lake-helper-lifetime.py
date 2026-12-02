@@ -22,7 +22,8 @@ from installation_fixture import EXE, REPO, stage
 from lib.process_watchdog import process_is_running, run_with_watchdog
 from lib.pid_receipts import read_pid_receipt
 
-from beam_test.host_skips import host_skip
+from beam_test.host_skips import host_skip, require_loopback
+from beam_test.preflight import require_executable, require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -467,6 +468,7 @@ def main():
     parser.add_argument("--native-prefix", type=Path,
                         help="exercise an already installed native SDK instead of standalone staging")
     args = parser.parse_args()
+    require_loopback()
     temporary = tempfile.mkdtemp(prefix="beam-helper-lifetime-")
     base = Path(temporary).resolve()
     try:
@@ -477,10 +479,10 @@ def main():
             helper = installation / "bin" / ("beam-daemon" + EXE)
         else:
             if "BEAM_TEST_INSTALLATION" in os.environ:
-                installation = Path(os.environ["BEAM_TEST_INSTALLATION"])
+                selector = (REPO / "lean-toolchain").read_text().strip()
+                installation = require_installation(os.environ["BEAM_TEST_INSTALLATION"], [selector], [])
                 record = json.loads((installation / "manifest.json").read_text())
-                target = next(t for t in record["components"]["targets"] if
-                              t["toolchain"] == (REPO / "lean-toolchain").read_text().strip())
+                target = next(t for t in record["components"]["targets"] if t["toolchain"] == selector)
                 compiler = Path(target["lean"]).parent.parent
             else:
                 installation = base / "installation"
@@ -496,6 +498,8 @@ def main():
         else:
             cli = installation / "bin" / ("lean-beam" + EXE)
             server = installation / "bin" / ("lean-beam-mcp" + EXE)
+        for executable in (cli, server, helper):
+            require_executable(executable, "Build the standalone test fixtures or supply a complete --native-prefix.")
         direct(base, compiler, helper)
         # These use distinct projects and processes. Overlap the two required real-time holds
         # instead of adding another serial 31-second wait to the fast suite.

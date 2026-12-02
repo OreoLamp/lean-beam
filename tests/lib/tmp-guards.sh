@@ -23,13 +23,21 @@ beam_test_tmp_root() {
 
 beam_test_mktemp_dir() {
   local result_name="$1" prefix="$2"
-  local base allocated identity
+  local base allocated identity status
   base="$(beam_test_tmp_root)" || return
-  allocated="$(mktemp -d "$base/$prefix-XXXXXX")" || return
-  identity="$(beam_test_tmp_id "$allocated")" || return
+  allocated="$(mktemp -d "$base/$prefix-XXXXXX")" || {
+    status=$?
+    echo "could not allocate scratch under $base; check available space, inodes and permissions" >&2
+    return "$status"
+  }
+  identity="$(beam_test_tmp_id "$allocated")" && printf -v "$result_name" '%s' "$allocated" || {
+    status=$?
+    # This directory has just been allocated and is still empty. Never recurse here.
+    rmdir -- "$allocated" || echo "could not roll back scratch allocation: $allocated" >&2
+    return "$status"
+  }
   beam_test_owned_tmp_roots+=("$allocated")
   beam_test_owned_tmp_ids+=("$identity")
-  printf -v "$result_name" '%s' "$allocated"
 }
 
 beam_test_expect_owned_tmp_dir() {

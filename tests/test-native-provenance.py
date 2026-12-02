@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from beam_test.fixture_files import link_for_test
 from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parents[1]
@@ -287,7 +288,8 @@ endforeach()
         for name in ["beam-cli", "beam-daemon", "lean-beam-mcp"]:
             executable = self.build / "bin" / name
             alias = self.root / (name + ".cached")
-            os.link(executable, alias)
+            if not link_for_test(executable, alias, "native-darwin-cache-alias"):
+                self.skipTest("requires hardlink support")
             alias.chmod(0o555)
             cached.append((executable, alias, alias.read_bytes()))
         self.build_record()
@@ -587,7 +589,8 @@ class ClientDoctorExecutableTest(unittest.TestCase):
             root = Path(temporary)
             source, cached = root / ("beam-cli" + EXE), root / "cached-artifact"
             source.write_bytes(b"cached executable bytes")
-            os.link(source, cached)
+            if not link_for_test(source, cached, "native-inspection-cache-alias"):
+                self.skipTest("requires hardlink support")
             source.chmod(0o555)
             before = source.stat()
             with mock.patch.object(doctor, "CLI", source):

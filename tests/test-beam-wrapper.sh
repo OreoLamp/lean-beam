@@ -6,6 +6,10 @@
 
 set -euo pipefail
 
+# Child slices enter the repository before starting their tools.
+if [ -n "${BEAM_TEST_INSTALLATION:-}" ] && [[ "$BEAM_TEST_INSTALLATION" != /* ]]; then
+  export BEAM_TEST_INSTALLATION="$PWD/$BEAM_TEST_INSTALLATION"
+fi
 unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh

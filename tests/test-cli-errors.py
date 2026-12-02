@@ -15,6 +15,7 @@ import unittest
 
 from installation_fixture import stage
 
+from beam_test.host_skips import host_skip
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -221,8 +222,7 @@ class CliErrorsTest(unittest.TestCase):
         self.assertEqual(self.failure(result, "invalidParams", 2)["message"],
                          f"workspace root cannot be resolved: {loop}")
 
-    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0,
-                     "requires POSIX permissions and an unprivileged process")
+    @unittest.skipUnless(os.name == "posix", "POSIX mode fixture")
     def test_unreadable_root_ancestor_is_not_reported_as_missing(self):
         ancestor = self.root / "unreadable-root-ancestor"
         ancestor.mkdir()
@@ -233,6 +233,10 @@ class CliErrorsTest(unittest.TestCase):
         # Cleanup order restores access before removing the child.
         self.addCleanup(ancestor.chmod, 0o700)
         ancestor.chmod(0)
+        if os.access(requested, os.F_OK):
+            reason = "run as a POSIX user whose process cannot traverse a mode-000 directory"
+            host_skip("cli-unreadable-root-ancestor", reason)
+            self.skipTest(reason)
         result = self.invoke("--root", requested, "status")
         self.assertEqual(self.failure(result, "invalidParams", 2)["message"],
                          f"permission denied while resolving workspace root: {requested}")
@@ -317,9 +321,12 @@ class CliErrorsTest(unittest.TestCase):
                 self.assertLess(len(result.stdout), 4096)
                 self.assertLess(len(result.stderr), 2048)
 
-    @unittest.skipIf(os.name == "nt" or signal.getsignal(signal.SIGINT) == signal.SIG_IGN,
-                     "requires an inherited default POSIX SIGINT disposition")
+    @unittest.skipUnless(os.name == "posix", "POSIX signal fixture")
     def test_pending_input_sigint_uses_inherited_disposition_before_dispatch(self):
+        if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+            reason = "launch this fixture with SIGINT enabled"
+            host_skip("cli-pending-input-sigint", reason)
+            self.skipTest(reason)
         for kind in ("text", "handle"):
             with self.subTest(kind=kind):
                 process = subprocess.Popen([str(self.fixture), "--cli-error", "pre-input", kind],

@@ -2661,7 +2661,14 @@ private def checkDocumentSourceInputs : IO Unit := do
           requireReleasedDocumentScopes "inaccessible source" cold
           IO.println "source permission fixture: inaccessible ancestor retains internalError"
       | .ok _ =>
-          IO.println "source permission fixture: process can access restricted ancestor; skipped"
+          let skip ← IO.Process.output {
+            cmd := "python3"
+            args := #["-E", "-S", "tests/beam_test/host_skips.py", "broker-source-permission",
+              "run as a POSIX user whose process cannot traverse a mode-000 directory"]
+          }
+          if skip.exitCode != 0 then
+            throw <| IO.userError skip.stderr.trimAscii.toString
+          IO.eprint skip.stderr
       | .error error => throw error
     finally
       let restored ← IO.Process.output { cmd := "chmod", args := #["700", denied.toString] }

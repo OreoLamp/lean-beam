@@ -18,7 +18,12 @@ BEAM_TEST_SUITE="${BEAM_TEST_SUITE:-beam-fast}"
 beam_fast_state_root="$(mktemp -d /tmp/beam-fast-state-XXXXXX)"
 # Match the physical paths reported by installed launchers, including macOS /private/var aliases.
 beam_fast_state_root="$(cd "$beam_fast_state_root" && pwd -P)"
+beam_fast_retain_state=false
 beam_fast_cleanup() {
+  if [ "$beam_fast_retain_state" = true ]; then
+    printf 'retained fast-suite workspace with save-finalization evidence: %s\n' "$beam_fast_state_root" >&2
+    return 0
+  fi
   rm -rf -- "$beam_fast_state_root"
 }
 trap beam_fast_cleanup EXIT
@@ -159,7 +164,11 @@ run_quiet_step lake-save-preflight python3 tests/test-lake-save-preflight.py
 run_quiet_step save-trace-format python3 tests/test-save-trace-format.py
 # Additional gated cancellation schedules need aggregate headroom under load; case deadlines stay bounded.
 run_quiet_step save-finalization python3 tests/lib/process_watchdog.py \
-  --timeout 240 -- python3 tests/test-save-finalization.py
+  --timeout 240 -- python3 tests/test-save-finalization.py || {
+    save_finalization_status=$?
+    beam_fast_retain_state=true
+    exit "$save_finalization_status"
+  }
 run_quiet_step mcp-protocol python3 tests/lib/process_watchdog.py \
   --timeout "${BEAM_MCP_PROTOCOL_TEST_WATCHDOG_SECONDS:-240}" -- \
   .lake/build/bin/beam-mcp-protocol-test

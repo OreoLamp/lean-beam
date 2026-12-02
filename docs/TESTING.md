@@ -37,7 +37,9 @@ to run after that suite.
 | Shell scripts | `bash scripts/lint-shell.sh` | `bash scripts/lint-shell.sh` |
 
 The focused stdio, wrapper, and save scripts need `BEAM_TEST_INSTALLATION`; see
-[Beam Surface](#beam-surface). For risky install or wrapper validation on a personal machine,
+[Beam Surface](#beam-surface). A relative installation path is resolved from the directory
+where you invoke the runner. These workflows require IPv4 loopback and an installation that
+contains the runtimes named by their fixtures. For risky install or wrapper validation on a personal machine,
 `bash scripts/validate-defensive.sh` runs the slow suites in a cloned `/tmp` sandbox with fake
 homes.
 
@@ -319,6 +321,8 @@ handshake, wait at most 25 seconds for explicit release, and use no production t
 The prepare gate precedes real preparation; the identical-text replacement retains the source
 bytes and modification time. Pure document-state tests cover ordered acceptance identity and
 refused late progress; protocol and MCP projection tests retain committed failure evidence.
+The save-finalization daemon must acknowledge shutdown and exit with status zero. If this
+slice fails, the fast suite prints and retains its scratch path for diagnosis.
 
 The fast suite also runs [tests/test-lake-helper-lifetime.py](../tests/test-lake-helper-lifetime.py)
 against the actual staged daemon and a non-shipped helper client. A fresh public `lean-beam serve`
@@ -380,8 +384,7 @@ guards. Allocate deletable roots with `beam_test_mktemp_dir output_var prefix` i
 will clean them up. The allocator registers each directory's identity in that shell. Use the same
 root with the cleanup helpers, which also verify resolved parent paths when removing a descendant.
 Set `BEAM_TEST_TMP_ROOT` to an existing absolute directory outside a Git checkout to relocate
-these fixtures. [Defensive validation](../scripts/validate-defensive.sh) supplies its nested
-scratch base through the same setting.
+these fixtures.
 
 The installer and compatibility tests read toolchain registries through
 [tests/lib/toolchain-registry.sh](../tests/lib/toolchain-registry.sh). The reader trims surrounding

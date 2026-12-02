@@ -25,7 +25,7 @@ def stage(root, *, constructor_overrides=None, extra_target=None):
     compiler = Path(compiler_prefix) / "bin" / ("lean" + EXE)
     selector = (REPO / "lean-toolchain").read_text().strip()
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, check=True,
-                            capture_output=True, text=True).stdout.strip()
+                            capture_output=True, text=True, env=build_env).stdout.strip()
     result = subprocess.run([REPO / ".lake/build/bin" / ("beam-installation-stage-fixture" + EXE),
                              REPO, root, compiler, selector, commit,
                              *([extra_target] if extra_target is not None else [])], cwd=REPO,

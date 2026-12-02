@@ -6,6 +6,7 @@
 
 set -euo pipefail
 
+test_invocation_dir=$PWD
 unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
@@ -18,15 +19,13 @@ beam_test_configure_env construction
 # shellcheck source=tests/lib/tmp-guards.sh
 . tests/lib/tmp-guards.sh
 
-: "${BEAM_TEST_INSTALLATION:?run tests/test-beam-slow.sh to construct the test installation}"
+beam_test_require_tools python3 rsync elan
+fixture_selector="$(cat tests/save_olean_project/lean-toolchain)"
+beam_test_admit_installation "$test_invocation_dir" --selector "$fixture_selector" bin/lean-beam
+beam_test_require_loopback
 beam_script="$BEAM_TEST_INSTALLATION/bin/lean-beam"
 lake_cmd="$(beam_test_project_command tests/save_olean_project lake)"
 ci_timeout_tracker="https://github.com/leanprover/lean-beam/issues/110"
-
-if [ ! -x "$beam_script" ]; then
-  echo "missing lean-beam wrapper at $beam_script" >&2
-  exit 1
-fi
 
 lake_build() {
   # This test distinguishes local rebuilds from broker-written trace replay. Lake's artifact cache
@@ -421,6 +420,7 @@ cleanup() {
   beam_test_finish_workspace "$result" "$workspace" beam-save-olean
 }
 trap 'cleanup "$?"; exit "$?"' EXIT
+beam_test_preflight filesystem "$workspace"
 beam_test_configure_env execution "$workspace"
 
 mkdir -p "$evidence"

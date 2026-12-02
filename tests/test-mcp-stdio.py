@@ -19,6 +19,7 @@ from beam_test.pipe_lines import PipeLineReader
 from lib.mcp_text import extract_tool_text, parse_headers
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 from beam_test.host_skips import host_skip, require_loopback
+from beam_test.preflight import require_installation
 
 from mcp_test_util import (
     MCP_LEGACY_PROTOCOL_VERSION,
@@ -3690,28 +3691,8 @@ def require_test_installation(repo_root, fixture_root, scenario):
     required = [(fixture_root / "lean-toolchain").read_text(encoding="utf-8").strip()]
     if scenario == MULTI_TOOLCHAIN_SCENARIO:
         required.append((repo_root / "lean-toolchain").read_text(encoding="utf-8").strip())
-    recovery = ("Set BEAM_TEST_INSTALLATION to a complete installation built for "
-                f"{', '.join(required)}. Run bash tests/test-beam-slow.sh to construct one "
-                "and run the scenarios against it.")
-    configured = os.environ.get("BEAM_TEST_INSTALLATION")
-    require(configured, recovery)
-    installation = Path(configured).resolve()
-    server = installation / "bin/lean-beam-mcp"
-    require(server.is_file() and os.access(server, os.X_OK), f"Missing executable {server}. {recovery}")
-    manifest = installation / "manifest.json"
-    try:
-        targets = json.loads(manifest.read_text(encoding="utf-8"))["components"]["targets"]
-        for selector in required:
-            matching = [target for target in targets if target["toolchain"] == selector]
-            require(len(matching) == 1, f"{manifest} must declare exactly one runtime for {selector}. {recovery}")
-            target, = matching
-            for component in ("lean", "daemon", "plugin"):
-                path = installation / target[component]
-                require(path.is_file() and (component == "plugin" or os.access(path, os.X_OK)),
-                        f"Unusable {selector} {component} at {path}. {recovery}")
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        fail(f"Cannot read test installation {manifest}: {error}. {recovery}")
-    return installation
+    return require_installation(os.environ.get("BEAM_TEST_INSTALLATION"),
+                                required, ["bin/lean-beam-mcp"])
 
 
 def main():

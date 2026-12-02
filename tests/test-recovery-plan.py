@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+from beam_test.host_skips import require_loopback
+from beam_test.preflight import require_installation
 from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parent.parent
@@ -256,9 +258,8 @@ def main():
     parser.add_argument("--installation", type=Path, default=os.environ.get("BEAM_TEST_INSTALLATION"))
     parser.add_argument("--toolchain", default=(REPO / "lean-toolchain").read_text().strip())
     args = parser.parse_args()
-    if args.installation is None:
-        parser.error("--installation or BEAM_TEST_INSTALLATION is required")
-    installation = args.installation.resolve(strict=True)
+    installation = require_installation(args.installation, [args.toolchain], ["bin/lean-beam", "bin/lean-beam-mcp"])
+    require_loopback()
     manifest = json.loads((installation / "manifest.json").read_text(encoding="utf-8"))
     target, = [item for item in manifest["components"]["targets"] if item["toolchain"] == args.toolchain]
     base = Path(tempfile.mkdtemp(prefix="beam-recovery-plan-"))

@@ -6,7 +6,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -109,8 +108,9 @@ def test_ordinary_execution_ignores_ambient_trace_and_selectors(tmp_path):
     assert actual.keys().isdisjoint(keys)
 
 
-@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="legacy Bash adapter")
-def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path):
+@pytest.mark.skipif(os.name != "posix", reason="legacy Bash adapter")
+def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require_host_tool):
+    require_host_tool("bash", "shell-environment-adapter")
     startup = tmp_path / "startup.bash"
     startup.write_text('export BEAM_BIN_HOME="/ran-startup"\nexport STARTUP_RAN=yes\n', encoding="utf-8")
     fixture = tmp_path / "owned '$HOME' path"
@@ -200,8 +200,8 @@ def test_leaf_can_explicitly_share_the_parent_session_root(tmp_path):
     assert env["BEAM_SESSION_ROOT"] == sessions
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git")
-def test_git_fixture_cannot_redirect_repository_or_index(tmp_path):
+def test_git_fixture_cannot_redirect_repository_or_index(tmp_path, require_host_tool):
+    require_host_tool("git", "git-fixture-isolation")
     source, fixture = tmp_path / "source", tmp_path / "fixture"
     clean = startup_environment()
     for repo in (source, fixture):

@@ -6,6 +6,7 @@
 # Legacy runner adapter. The Python policy owns the names and values. -E ignores Python
 # startup overrides while bootstrapping with the system interpreter, before uv is needed.
 beam_test_configure_env() {
+  beam_test_require_tools python3 || return
   local test_env_action test_env_key test_env_value
   while IFS= read -r -d '' test_env_action; do
     case "$test_env_action" in
@@ -31,4 +32,23 @@ beam_test_host_skip() {
 
 beam_test_require_loopback() {
   beam_test_host_skip loopback
+}
+
+beam_test_require_tools() {
+  local tool
+  for tool in "$@"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "missing test prerequisite: install $tool and put it on PATH" >&2
+      return 1
+    fi
+  done
+}
+
+beam_test_preflight() {
+  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/preflight.py" "$@"
+}
+
+beam_test_admit_installation() {
+  BEAM_TEST_INSTALLATION="$(beam_test_preflight installation "$@")" || return
+  export BEAM_TEST_INSTALLATION
 }

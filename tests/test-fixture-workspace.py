@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -117,12 +118,24 @@ else:
                 command = binaries / name
                 command.write_text(stub)
                 command.chmod(0o755)
+            python = binaries / 'python3'
+            python.write_text("""#!/bin/sh
+if [ "$#" -eq 4 ] && [ "$4" = loopback ]; then
+    case "$3" in */host_skips.py) exit 0 ;; esac
+fi
+exec "$FIXTURE_REAL_PYTHON" "$@"
+""")
+            python.chmod(0o755)
             installation = root / 'installation'
             (installation / 'bin').mkdir(parents=True)
             wrapper = installation / 'bin/lean-beam'
             wrapper.write_text('#!/bin/sh\nexit 0\n')
             wrapper.chmod(0o755)
-            (installation / 'manifest.json').write_text('{}\n')
+            selector = (ROOT / 'tests/save_olean_project/lean-toolchain').read_text().strip()
+            (installation / 'manifest.json').write_text(json.dumps({'components': {'targets': [{
+                'toolchain': selector, 'lean': str(binaries / 'lean'),
+                'daemon': 'bin/lean-beam', 'plugin': 'bin/lean-beam',
+            }]}}))
             receipt = root / 'workspace'
             result = subprocess.run(['bash', 'tests/test-beam-save-olean.sh'], cwd=ROOT,
                 env=dict(os.environ, PATH=str(binaries)+os.pathsep+os.environ['PATH'],
@@ -130,6 +143,7 @@ else:
                          FIXTURE_WORKSPACE_RECEIPT=str(receipt),
                          FIXTURE_SCENARIO_LOGS=json.dumps(names),
                          FIXTURE_BLOCK_EXPORT='1' if export_fails else '0',
+                         FIXTURE_REAL_PYTHON=sys.executable,
                          BEAM_TEST_EVIDENCE_ROOT=str(root / 'exported evidence'),
                          FIXTURE_EVIDENCE_ROOT=str(root / 'exported evidence'),
                          FIXTURE_REAL_CP=shutil.which('cp')),
@@ -186,6 +200,20 @@ else:
                 cwd=ROOT, text=True, capture_output=True, timeout=10,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failed_identity_registration_removes_the_empty_allocation(self):
+        with tempfile.TemporaryDirectory(prefix='beam-guard-fixture-', dir=TEMP_ROOT) as directory:
+            result = subprocess.run(
+                ["bash", "-ec", """
+                    . "$1"
+                    export BEAM_TEST_TMP_ROOT="$2"
+                    beam_test_tmp_id() { return 73; }
+                    beam_test_mktemp_dir owned beam-guard
+                """, "guard", str(HELPER), directory],
+                cwd=ROOT, text=True, capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 73)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_project_creation_registers_the_root_in_its_callers_shell(self):
         with tempfile.TemporaryDirectory(prefix='beam-wrapper-fixture-', dir=TEMP_ROOT) as directory:

@@ -6,12 +6,13 @@
 
 set -euo pipefail
 
+test_invocation_dir=$PWD
 unset CDPATH
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/beam-wrapper-common.sh
 . tests/lib/beam-wrapper-common.sh
 
-beam_wrapper_init
+beam_wrapper_init "$test_invocation_dir"
 
 beam_wrapper_prepare_project_root project_root probe
 beam_wrapper_start_owner "$project_root"

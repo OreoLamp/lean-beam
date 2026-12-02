@@ -19,20 +19,12 @@ beam_wrapper_last_owner_pid=""
 . tests/lib/test-env.sh
 beam_test_configure_env startup
 
-beam_wrapper_require_bins() {
-  : "${BEAM_TEST_INSTALLATION:?run tests/test-beam-slow.sh to construct the test installation}"
+beam_wrapper_admit_installation() {
+  local invocation_dir="$1" selector
+  shift
+  selector="$(cat tests/save_olean_project/lean-toolchain)" || return
+  beam_test_admit_installation "$invocation_dir" --selector "$selector" "$@" || return
   beam_script="$BEAM_TEST_INSTALLATION/bin/lean-beam"
-  search_helper="$BEAM_TEST_INSTALLATION/bin/lean-beam-search"
-
-  if [ ! -x "$beam_script" ]; then
-    echo "missing lean-beam wrapper at $beam_script" >&2
-    exit 1
-  fi
-
-  if [ ! -x "$search_helper" ]; then
-    echo "missing beam search helper at $search_helper" >&2
-    exit 1
-  fi
 }
 
 read_json_field() {
@@ -439,12 +431,16 @@ beam_wrapper_cleanup() {
 }
 
 beam_wrapper_init() {
-  beam_wrapper_require_bins
-  beam_test_mktemp_dir beam_wrapper_tmp_root beam-wrapper-suite
+  beam_test_require_tools python3 rsync || return
+  beam_wrapper_admit_installation "$1" bin/lean-beam bin/lean-beam-search || return
+  search_helper="$BEAM_TEST_INSTALLATION/bin/lean-beam-search"
+  beam_test_require_loopback || return
+  beam_test_mktemp_dir beam_wrapper_tmp_root beam-wrapper-suite || return
   beam_wrapper_managed_roots=()
   beam_wrapper_managed_pids=()
   beam_wrapper_last_owner_pid=""
   trap beam_wrapper_cleanup EXIT
+  beam_test_preflight filesystem "$beam_wrapper_tmp_root" || return
   beam_test_configure_env execution "$beam_wrapper_tmp_root"
 }
 

@@ -3,7 +3,6 @@
 
 import argparse
 import datetime
-import errno
 import hashlib
 import importlib.util
 import json
@@ -18,6 +17,8 @@ import tempfile
 import time
 import traceback
 
+from beam_test.fixture_files import link_or_copy
+from beam_test.host_skips import require_loopback
 from beam_test.test_env import (
     prepare_construction_environment,
     prepare_execution_environment,
@@ -182,6 +183,7 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
 
 
 def qualify(args, lean_prefix, scratch):
+    require_loopback()
     # The parent captures UTF-8, including unittest failures with non-ASCII fixture names.
     run([sys.executable, "-X", "utf8", REPO / "tests/test-native-provenance.py"])
     run([sys.executable, "-X", "utf8", REPO / "tests/test-pid-receipts.py"])
@@ -287,21 +289,13 @@ def qualify(args, lean_prefix, scratch):
     prefix = scratch / "installed toolchain λ"
     # Hard links keep this test cheap while retaining a complete, relocatable Lean installation.
     # No hard-linked file is edited; Beam artifacts are copied by the installer.
-    def copy_file(src, dest):
-        try:
-            return os.link(src, dest)
-        except OSError as err:
-            if err.errno not in [errno.EXDEV, errno.EPERM] and os.name != "nt":
-                raise
-            return shutil.copy2(src, dest)
-
     prefix.mkdir()
     # Native consumer builds also need the compiler's shared libraries and sysroot
     # archives outside lib/lean. Preserve the whole toolchain library layout.
     for directory in ["bin", "lib", "include", "share"]:
         if (lean_prefix / directory).is_dir():
             shutil.copytree(lean_prefix / directory, prefix / directory,
-                            copy_function=copy_file, symlinks=True,
+                            copy_function=link_or_copy, symlinks=True,
                             ignore=shutil.ignore_patterns("cache", "lean-beam", f"lean-beam{EXE}",
                                                          f"beam-daemon{EXE}", f"lean-beam-mcp{EXE}"))
     # Installation must use build-time provenance even without the build checkout's Git metadata.
@@ -316,7 +310,7 @@ def qualify(args, lean_prefix, scratch):
         relative = artifact["source"]
         destination = install_source / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        copy_file(REPO / relative, destination)
+        link_or_copy(REPO / relative, destination)
     # Prevent Git from finding the enclosing repo when scratch lives under REPO.
     install_env = prepare_construction_environment(scratch / "construction-env", overrides={
         "GIT_CEILING_DIRECTORIES": scratch,

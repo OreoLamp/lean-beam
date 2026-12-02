@@ -63,6 +63,14 @@ host_toolchain_dir_for() {
   return 1
 }
 
+beam_test_require_sdk_executables() {
+  local sdk="$1" selector="$2"
+  if [ ! -x "$sdk/bin/lean" ] || [ ! -x "$sdk/bin/lake" ]; then
+    echo "SDK $selector requires executable bin/lean and bin/lake in $sdk; repair that SDK before testing" >&2
+    return 1
+  fi
+}
+
 preseed_elan_home() {
   local target_elan_home="$1"
   shift

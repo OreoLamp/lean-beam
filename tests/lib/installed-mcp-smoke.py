@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 
@@ -19,8 +20,10 @@ if __name__ == "__main__":
 from beam_test import mcp_text
 from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
 from beam_test.mcp_scenarios import (
-    McpScenarioClient,
+    launch_mcp_client,
     expect_result,
+    initialize,
+    modern_request,
     require,
     require_modern_result_envelope,
 )
@@ -30,14 +33,14 @@ from beam_test.test_env import prepare_legacy_python
 def smoke(server, project_root, source, unsupported_sources, *, modern, server_trace):
     timeout = float(os.environ.get("BEAM_MCP_SMOKE_TIMEOUT", "60"))
     shutdown_timeout = float(os.environ.get("BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT", "30"))
-    client = McpScenarioClient(
+    client = launch_mcp_client(
         [server], cwd=project_root, timeout=timeout, label="installed-mcp-smoke",
         shutdown_timeout=min(shutdown_timeout, 5), server_trace=server_trace,
         diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
     )
     try:
         try:
-            request = client.modern_request if modern else client.request
+            request = partial(modern_request, client) if modern else client.request
             if modern:
                 discovery = expect_result(request("server/discover"))
                 require_modern_result_envelope(discovery, "server/discover")
@@ -46,7 +49,7 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
                     f"unexpected discovery response: {discovery}",
                 )
             else:
-                client.initialize()
+                initialize(client)
             sync = expect_result(request("tools/call", {
                 "name": "lean_sync",
                 "arguments": {"path": source, "workspace": {"root": str(project_root)}},

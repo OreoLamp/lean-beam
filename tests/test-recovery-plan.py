@@ -17,7 +17,7 @@ import time
 
 from beam_test import mcp_text
 from beam_test.host_skips import require_loopback
-from beam_test.mcp_scenarios import McpScenarioClient, workspace_descriptor
+from beam_test.mcp_scenarios import launch_mcp_client, modern_request, workspace_descriptor
 from beam_test.preflight import require_installation
 from beam_test.test_env import legacy_python_environment
 
@@ -107,7 +107,7 @@ def mcp_call(client, case, operation, path):
         args["refresh"] = True
     else:
         tool_name = "lean_" + operation
-    raw = client.modern_request("tools/call", {
+    raw = modern_request(client, "tools/call", {
         "name": tool_name,
         "arguments": args,
     })["result"]
@@ -184,12 +184,12 @@ def session(case, installation, surface):
         with cli_owner(case):
             yield lambda operation, path: cli_call(case, operation, path)
     else:
-        client = McpScenarioClient(
+        client = launch_mcp_client(
             [installation / "bin/lean-beam-mcp"], cwd=REPO, timeout=90, label="recovery-plan",
         )
         try:
             yield lambda operation, path: mcp_call(client, case, operation, path)
-            dropped = client.modern_request("tools/call", {
+            dropped = modern_request(client, "tools/call", {
                 "name": "lean_drop_workspace",
                 "arguments": {"workspace": {"root": str(case.root)}},
             })["result"]

@@ -7,6 +7,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+from functools import partial
 from pathlib import Path
 import re
 import signal
@@ -22,7 +23,7 @@ from lib.process_watchdog import process_is_running, run_with_watchdog
 from lib.pid_receipts import read_pid_receipt
 
 from beam_test.host_skips import host_skip, require_loopback
-from beam_test.mcp_scenarios import McpScenarioClient, with_modern_metadata
+from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request, with_modern_metadata
 from beam_test.preflight import require_executable, require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
@@ -396,13 +397,13 @@ def through_mcp(base, compiler, server):
             if scenario == "save-cancel-drop":
                 (root / "lakefile.lean").write_text(
                     "import Lake\nopen Lake DSL\npackage helper_lifetime_fixture\nlean_lib Main\n", encoding="utf-8")
-            client = McpScenarioClient([server], cwd=REPO, timeout=10, label=label)
+            client = launch_mcp_client([server], cwd=REPO, timeout=10, label=label)
             try:
                 if modern:
-                    client.modern_request("server/discover")
+                    modern_request(client, "server/discover")
                 else:
-                    client.initialize()
-                invoke = client.modern_request if modern else client.request
+                    initialize(client)
+                invoke = partial(modern_request, client) if modern else client.request
                 arguments = {"workspace": {"root": str(root)}, "path": "Main.lean"}
                 if scenario == "save-cancel-drop":
                     synced = invoke("tools/call", {"name": "lean_sync", "arguments": arguments})

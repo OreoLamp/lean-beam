@@ -14,13 +14,14 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
 
 from lib.process_watchdog import run_with_watchdog
 from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
 from beam_test.mcp_scenarios import (
-    McpScenarioClient,
+    launch_mcp_client,
     expect_result,
+    initialize,
+    modern_request,
     require_modern_result_envelope,
     wait_for_status_log,
     with_modern_metadata,
@@ -34,13 +35,12 @@ RESPONSE_TIMEOUT = 0.2
 SHUTDOWN_TIMEOUT = 1
 DEADLINE_SCHEDULING_RESERVE = 2
 # Each family runs setup, sync, missing-file, non-Lean-file, and directory requests, then EOF shutdown.
-# close() can wait twice and join two readers; timeout diagnostics can run ps for five seconds.
+# close() can wait twice and join two readers.
 CLOSE_BUDGET = 2 * SHUTDOWN_TIMEOUT + 2
-DIAGNOSTIC_BUDGET = 5
 WATCHDOG_RESERVE = 5
 SMOKE_WATCHDOG_TIMEOUT = (
     2 * (5 * SETUP_TIMEOUT + SHUTDOWN_TIMEOUT + CLOSE_BUDGET)
-    + DIAGNOSTIC_BUDGET + WATCHDOG_RESERVE
+    + WATCHDOG_RESERVE
 )
 
 
@@ -231,17 +231,17 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
     @contextmanager
     def reader(self, mode, modern):
         with self.fake_server(mode) as (server, root, env):
-            client = McpScenarioClient(
+            client = launch_mcp_client(
                 [sys.executable, str(server)], cwd=root, timeout=SETUP_TIMEOUT,
                 label="smoke-reader-fixture", extra_env=env, shutdown_timeout=SHUTDOWN_TIMEOUT,
             )
             try:
                 if modern:
-                    discovery = expect_result(client.modern_request("server/discover"))
+                    discovery = expect_result(modern_request(client, "server/discover"))
                     require_modern_result_envelope(discovery, "fixture discovery")
                     self.assertEqual(discovery.get("supportedVersions"), [MCP_MODERN_PROTOCOL_VERSION])
                 else:
-                    client.initialize()
+                    initialize(client)
                 self.wait_phase(client, root, "setup", 1)
                 yield client, root
             finally:
@@ -267,14 +267,13 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
         return client.send_request("tools/call", params)
 
     def assert_response_timeout(self, client, request_id):
-        # Measure the reader deadline, excluding the separate host-process diagnostic.
-        with patch.object(client, "_process_snapshot", return_value="<fixture process>"):
-            started = time.monotonic()
-            message = f"timed out waiting for MCP response id {request_id} "
-            with self.assertRaisesRegex(RuntimeError, message):
-                client.read_response(request_id, timeout=RESPONSE_TIMEOUT)
-            self.assertLess(time.monotonic() - started,
-                            RESPONSE_TIMEOUT + DEADLINE_SCHEDULING_RESERVE)
+        started = time.monotonic()
+        message = f"timed out waiting for MCP response id {request_id} "
+        with self.assertRaisesRegex(RuntimeError, message) as failure:
+            client.read_response(request_id, timeout=RESPONSE_TIMEOUT)
+        self.assertLess(time.monotonic() - started,
+                        RESPONSE_TIMEOUT + DEADLINE_SCHEDULING_RESERVE)
+        self.assertIn(f"process pid: {client.proc.pid}", str(failure.exception))
 
     def assert_smoke_passes(self, mode, *, trace=False):
         result = self.run_smoke(mode, trace=trace)
@@ -377,12 +376,12 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 self.assertIs(result.get("isError"), False)
                 client.close_input()
                 self.wait_phase(client, root, "eof")
-                with patch.object(client, "_process_snapshot", return_value="<fixture process>"):
-                    started = time.monotonic()
-                    with self.assertRaisesRegex(RuntimeError, "to exit after EOF"):
-                        client.wait_for_exit_after_eof(SHUTDOWN_TIMEOUT)
-                    self.assertLess(time.monotonic() - started,
-                                    SHUTDOWN_TIMEOUT + DEADLINE_SCHEDULING_RESERVE)
+                started = time.monotonic()
+                with self.assertRaisesRegex(RuntimeError, "to exit after EOF") as failure:
+                    client.wait_for_exit_after_eof(SHUTDOWN_TIMEOUT)
+                self.assertLess(time.monotonic() - started,
+                                SHUTDOWN_TIMEOUT + DEADLINE_SCHEDULING_RESERVE)
+                self.assertIn(f"process pid: {client.proc.pid}", str(failure.exception))
                 self.assertIsNone(client.proc.poll(), "EOF fault ended before cleanup")
 
     def test_nonzero_exit_retains_diagnostics(self):

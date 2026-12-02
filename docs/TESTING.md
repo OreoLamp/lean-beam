@@ -675,7 +675,8 @@ That scenario runs `lean_sync` with an explicit workspace descriptor and a progr
 checks the resulting progress notifications. On failure, the
 timeout report includes the client label, pending request parameters, recent completed requests,
 recent server requests received from `lean-beam-mcp`, recent notifications, runner CPU/platform
-context, relevant CI and Lean thread env vars, the stderr tail, and a Beam/Lean process snapshot.
+context, relevant CI and Lean thread env vars, the stderr tail, and the fixture child's PID
+and working directory.
 
 For the same-process concurrency contract, run:
 
@@ -761,7 +762,7 @@ unless you are specifically checking the CI budget. Focused wrapper tests, inclu
 
 The fast, installer, and native toolchain suites run `tests/lib/installed-mcp-smoke.py` against
 their installed wrapper or relocated native executable. It shares the external `McpClient` in
-`tests/beam_test/mcp_client.py` with the stdio scenarios. Launch settings and request fixtures live
+`tests/beam_test/mcp_client.py` with the stdio scenarios. The launcher and request helpers live
 in `tests/beam_test/mcp_scenarios.py`. The smoke starts separate servers for MCP `2026-07-28`
 and `2025-11-25` and checks discovery or initialization, an explicitly workspace-bound
 `lean_sync`, the missing-file error

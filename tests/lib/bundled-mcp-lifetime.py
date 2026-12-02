@@ -4,6 +4,7 @@
 """A bundled MCP workspace retains its generation and readmits before every Lean operation."""
 
 import json
+from functools import partial
 from pathlib import Path
 import sys
 import tempfile
@@ -12,27 +13,22 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from beam_test import mcp_text  # noqa: E402
-from beam_test.mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION  # noqa: E402
-from beam_test.mcp_scenarios import McpScenarioClient  # noqa: E402
+from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request  # noqa: E402
 from beam_test.test_env import legacy_python_environment  # noqa: E402
 
 
 def connect(server, project, env, modern, label):
-    client = McpScenarioClient([server], cwd=project, timeout=30, label=label, extra_env=env)
+    client = launch_mcp_client([server], cwd=project, timeout=30, label=label, extra_env=env)
     if modern:
-        response = client.modern_request("server/discover")
+        response = modern_request(client, "server/discover")
+        assert "result" in response, response
     else:
-        response = client.request("initialize", {
-            "protocolVersion": MCP_LEGACY_PROTOCOL_VERSION, "capabilities": {},
-            "clientInfo": {"name": "runtime-generation-test", "version": "0"},
-        })
-        client.notify("notifications/initialized")
-    assert "result" in response, response
+        initialize(client)
     return client
 
 
 def tool(client, modern, name, arguments):
-    request = client.modern_request if modern else client.request
+    request = partial(modern_request, client) if modern else client.request
     return request("tools/call", {"name": name, "arguments": arguments})
 
 
@@ -117,7 +113,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         actual_retained_version = version(sync(client, modern, project))
                         assert actual_retained_version == retained_version
                     provenance.write_text("{broken provenance")
-                    request = client.modern_request if modern else client.request
+                    request = partial(modern_request, client) if modern else client.request
                     tools = request("tools/list")
                     assert "result" in tools
                     dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})

@@ -16,7 +16,7 @@ import time
 from installation_fixture import EXE, stage
 
 from beam_test.host_skips import host_skip
-from beam_test.mcp_scenarios import McpScenarioClient, expect_error_code
+from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -149,12 +149,12 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             assert "restore or link its exact Lean installation, then retry" in failure["message"], failure
             assert "reinstall" not in failure["message"], failure
             assert not rejected_target.stderr, rejected_target.stderr
-            client = McpScenarioClient(
+            client = launch_mcp_client(
                 [mcp], cwd=directory, timeout=30, label=f"external-{phase}", extra_env=runtime_overrides,
             )
             try:
-                client.initialize()
-                identity = client.call_tool("beam_version")
+                initialize(client)
+                identity = call_tool(client, "beam_version")
                 assert identity["beam_home"] == str(g), identity
                 assert identity["runtime_active"] is False, identity
                 denied = expect_error_code(client.request("tools/call", {
@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                 assert "unavailable locally" in denied["message"], denied
                 assert "restore or link its exact Lean installation, then retry" in denied["message"], denied
                 assert "reinstall" not in denied["message"], denied
-                synced = client.call_tool("lean_sync", {
+                synced = call_tool(client, "lean_sync", {
                     "workspace": {"root": str(project)}, "path": "Smoke.lean"})
                 # Finished document progress is omitted; the save_ready header shows the sync completed.
                 assert isinstance(synced.get("version"), int) and "save_ready" in synced, synced

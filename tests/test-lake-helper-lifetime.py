@@ -398,7 +398,7 @@ def through_mcp(base, compiler, server):
                 (root / "lakefile.lean").write_text(
                     "import Lake\nopen Lake DSL\npackage helper_lifetime_fixture\nlean_lib Main\n", encoding="utf-8")
             client = launch_mcp_client([server], cwd=REPO, timeout=10, label=label)
-            try:
+            with client:
                 if modern:
                     modern_request(client, "server/discover")
                 else:
@@ -449,15 +449,9 @@ def through_mcp(base, compiler, server):
                     dropped = invoke("tools/call", {"name": "lean_drop_workspace", "arguments": {
                         "workspace": {"root": str(root)}}})
                     assert dropped["result"]["content"][0]["text"] == "dropped: true", dropped
-                    # Suppressed cancelled requests never become a later broker operation.
-                    assert not client.response_ready(request), client._diagnostic_context()
-                client.close_input()
-                status = client.wait_for_exit_after_eof(5)
-                assert status == 0
+                client.finish(unanswered=(request,))
                 stopped(pids)
                 print("owned helper MCP:", label, "passed", flush=True)
-            finally:
-                client.close()
 
 
 def main():

@@ -13,8 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from beam_test.cleanup import cleanup_on_exit
 from beam_test.host_skips import host_skip, require_loopback
-from beam_test.mcp_client import request_id_key
 from beam_test.mcp_protocol import (
     MCP_LEGACY_PROTOCOL_VERSION,
     MCP_MODERN_PROTOCOL_VERSION,
@@ -453,7 +453,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label="modern-protocol")
-        try:
+        with client:
             discovery = expect_result(modern_request(client, "server/discover"))
             require_modern_result_envelope(discovery, "server/discover")
             require(
@@ -629,11 +629,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
             )
             expect_error_code(modern_request(client, "ping"), -32601)
             require(not client.server_requests, f"modern server emitted JSON-RPC requests: {client.server_requests}")
-            client.close_input()
-            returncode = client.wait_for_exit_after_eof(timeout)
-            require(returncode == 0, f"modern server exited with code {returncode} after EOF")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_cycle(
@@ -652,7 +648,7 @@ def run_cycle(
             timeout,
             label=f"cycle-{cycle}",
         )
-        try:
+        with client:
             pre_init = client.request("tools/list")
             expect_error_code(pre_init, -32600)
             initialize(client)
@@ -725,8 +721,7 @@ def run_cycle(
 
             for iteration in range(iterations):
                 run_iteration(client, f"Cycle{cycle}Iter{iteration}")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_diagnostic_logging(repo_root, fixture_root, timeout):
@@ -734,7 +729,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label="diagnostic-logging")
-        try:
+        with client:
             initialize(client)
             write_save_warning_file(project_root, "-- mcp stdio diagnostic log")
             sync = call_tool(
@@ -804,11 +799,10 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 f"broken sync should deduplicate blocking diagnostics from [diagnostics]: {sync}",
             )
             expect_diagnostic_log(client, level="error", severity="error", path="SaveSmoke/B.lean")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
         modern_client = start_client(repo_root, project_root, timeout, label="modern-diagnostic-logging")
-        try:
+        with modern_client:
             write_save_warning_file(project_root, "-- modern request without log opt-in")
             modern_silent = expect_result(
                 modern_request(
@@ -850,8 +844,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 severity="warning",
                 path="SaveSmoke/B.lean",
             )
-        finally:
-            modern_client.close()
+            modern_client.finish(timeout=timeout)
 
 
 FOCUSED_SYNC_SCENARIOS = {
@@ -872,7 +865,7 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
             label=label,
             server_trace=server_trace,
         )
-        try:
+        with client:
             init_started = time.monotonic()
             initialize(client)
             init_elapsed = time.monotonic() - init_started
@@ -903,13 +896,12 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
                     not notifications,
                     f"{label}: sync without progress token emitted progress notifications: {notifications}",
                 )
+            client.finish(timeout=timeout)
             return {
                 "init_elapsed": init_elapsed,
                 "sync_elapsed": sync_elapsed,
                 "notification_count": len(notifications),
             }
-        finally:
-            client.close()
 
 
 def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_trace=None, label_prefix="progress"):
@@ -923,7 +915,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
             label=f"{label_prefix}-explicit-root",
             server_trace=server_trace,
         )
-        try:
+        with client:
             initialize(client)
 
             invalid_token = client.request(
@@ -1010,8 +1002,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
                 len(client.progress_notifications(token)) == progress_count_after_response,
                 f"progress notifications continued after final response: {client.progress_notifications(token)}",
             )
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
     run_focused_sync_once(
         repo_root,
@@ -1079,7 +1070,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
         )
         slow_id = "77"
         overlap_timeout = min(timeout, 10.0)
-        try:
+        with client, cleanup_on_exit(release_path.touch):
             initialize(client)
             update = call_tool(client, "lean_sync", {"path": "McpConcurrency.lean"})
             version = update.get("version")
@@ -1244,7 +1235,6 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 not client.response_ready(cancel_id),
                 "legacy cancelled request produced a terminal response",
             )
-            client.forget_request(cancel_id)
 
             burst = []
             for index in range(6):
@@ -1444,7 +1434,6 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 not client.response_ready(unresponsive_id),
                 "cancelled unresponsive runAt produced a terminal response",
             )
-            client.forget_request(unresponsive_id)
 
             started_path.unlink()
             release_path.unlink(missing_ok=True)
@@ -1467,23 +1456,9 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 min(timeout, 5.0),
                 "EOF workspace drop admission",
             )
-            client.close_input()
-            returncode = client.wait_for_exit_after_eof(timeout)
-            require(returncode == 0, f"legacy server exited with code {returncode} after active EOF")
-            require(
-                not client.response_ready(eof_request_id),
-                "request cancelled by EOF produced a terminal response",
+            client.finish(
+                timeout=timeout, unanswered=(cancel_id, unresponsive_id, eof_request_id, eof_drop_id),
             )
-            require(
-                not client.response_ready(eof_drop_id),
-                "workspace eviction queued behind active work produced a response after EOF",
-            )
-            client.forget_request(eof_drop_id)
-            client.forget_request(eof_request_id)
-        finally:
-            if not release_path.exists():
-                release_path.write_text("release\n", encoding="utf-8")
-            client.close()
 
         # Modern MCP uses the same coordinator and broker admission path, but keep an explicit
         # regression here so protocol-envelope changes cannot silently lose exact cancellation.
@@ -1502,7 +1477,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             },
         )
         modern_cancel_id = "modern-cancelled-run-at"
-        try:
+        with modern_client, cleanup_on_exit(release_path.touch):
             update_result = expect_result(
                 modern_request(
                     modern_client, "tools/call",
@@ -1591,18 +1566,11 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 not modern_client.response_ready(modern_cancel_id),
                 "modern cancelled request produced a terminal response",
             )
-            modern_client.forget_request(modern_cancel_id)
 
             run_modern_status_case("modern-notice-run-at", "notice", expect_notice=True)
             run_modern_status_case("modern-warning-run-at", "warning", expect_notice=False)
 
-            modern_client.close_input()
-            returncode = modern_client.wait_for_exit_after_eof(timeout)
-            require(returncode == 0, f"modern status server exited with code {returncode} after EOF")
-        finally:
-            if not release_path.exists():
-                release_path.write_text("release\n", encoding="utf-8")
-            modern_client.close()
+            modern_client.finish(timeout=timeout, unanswered=(modern_cancel_id,))
 
 
 def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None):
@@ -1616,7 +1584,7 @@ def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None
             label="concurrent-first-use",
             server_trace=server_trace,
         )
-        try:
+        with client:
             initialize(client)
             requests = [
                 (
@@ -1647,8 +1615,7 @@ def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None
                 )
             drop_workspace(client, project_root, expected_dropped=True)
             drop_workspace(client, project_root, expected_dropped=False)
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_concurrent_workspace_updates(client, roots, label):
@@ -1705,12 +1672,11 @@ def run_concurrent_multi_workspace_first_use(repo_root, fixture_root, timeout, s
             label="concurrent-multi-workspace-first-use",
             server_trace=server_trace,
         )
-        try:
+        with client:
             initialize(client)
             run_concurrent_workspace_updates(client, roots, "cold-workspace")
             require_active_lean_workspaces(client, roots, "cold first use")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trace=None):
@@ -1804,7 +1770,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
             label="multi-toolchain-workspaces",
             server_trace=server_trace,
         )
-        try:
+        with client:
             initialize(client)
             run_concurrent_workspace_updates(client, roots, "toolchain-first-use")
             for root in roots:
@@ -1824,8 +1790,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
                     f"cross-toolchain save did not publish a Lake trace for {root}: {saved}",
                 )
             require_active_lean_workspaces(client, roots, "multi-toolchain process")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_parallel_progress_smoke_repro(
@@ -1910,7 +1875,7 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
             (root / "PipeCleanup.lean").write_text(
                 "theorem pipeCleanup : 1 = 1 := by\n  rfl\n", encoding="utf-8")
             client = start_client(repo_root, root, timeout, label=f"workspace-pipes-{family}")
-            try:
+            with client:
                 if modern:
                     expect_result(modern_request(client, "server/discover"))
                 else:
@@ -1958,8 +1923,7 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
                             require(time.monotonic() < deadline,
                                     f"{family} drop cycle {cycle} retained process pipes: {retained}")
                             time.sleep(0.02)
-            finally:
-                client.close()
+                client.finish(timeout=timeout)
 
 
 def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
@@ -1977,7 +1941,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
         file_root.write_text("not a workspace directory\n", encoding="utf-8")
         empty_root.mkdir()
         client = start_client(repo_root, root_a, timeout, label="stateless-workspaces", server_trace=True)
-        try:
+        with client:
             initialize(client)
 
             missing = client.request_without_workspace(
@@ -2231,8 +2195,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 not client.server_requests,
                 f"stateless MCP server must not issue server-to-client requests: {client.server_requests}",
             )
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def initialize_params(capabilities=None, protocol_version=MCP_LEGACY_PROTOCOL_VERSION):
@@ -2418,15 +2381,14 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
             project_root = Path(tmp) / "project"
             copy_project_fixture(fixture_root, project_root)
             client = start_client(repo_root, project_root, timeout, label=f"lifecycle-{case['name']}")
-            try:
+            with client:
                 for action in case["actions"]:
                     if "notify" in action:
                         client.notify(action["notify"], action.get("params"))
                         continue
                     response = client.request(action["request"], action.get("params"))
                     check_response(response, action["expect"], f"{case['name']} {action['request']}")
-            finally:
-                client.close()
+                client.finish(timeout=timeout)
 
 
 def run_blank_line_regression(repo_root, fixture_root, timeout):
@@ -2440,10 +2402,8 @@ def run_blank_line_regression(repo_root, fixture_root, timeout):
             label="blank-line-regression",
             drain_stdout=False,
         )
-        try:
-            with client.stdin_lock:
-                client.proc.stdin.write("\n")
-                client.proc.stdin.flush()
+        with client:
+            client.send_raw(b"\n")
             parse_error = client.read_stdout_message(
                 "blank input did not produce a JSON-RPC parse error", timeout=timeout)
             expect_error_code(parse_error, -32700)
@@ -2472,8 +2432,7 @@ def run_blank_line_regression(repo_root, fixture_root, timeout):
                 "server stopped reading requests after a blank input line", timeout=timeout)
             require(discover.get("id") == "after-blank-line", f"wrong discover response: {discover}")
             require_modern_result_envelope(expect_result(discover), "discover after blank line")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_legacy_eof_teardown(repo_root, fixture_root, timeout):
@@ -2481,13 +2440,9 @@ def run_legacy_eof_teardown(repo_root, fixture_root, timeout):
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label="legacy-eof-teardown")
-        try:
+        with client:
             initialize(client)
-            client.close_input()
-            returncode = client.wait_for_exit_after_eof(timeout)
-            require(returncode == 0, f"legacy server exited with code {returncode} after EOF")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_output_limit_isolation(repo_root, fixture_root, timeout):
@@ -2497,7 +2452,7 @@ def run_output_limit_isolation(repo_root, fixture_root, timeout):
         copy_project_fixture(fixture_root, root)
         copy_project_fixture(fixture_root, peer)
         client = start_client(repo_root, root, timeout, label="output-limit-isolation")
-        try:
+        with client:
             update = tool_payload(expect_result(modern_request(client, "tools/call", {
                 "name": "lean_sync", "arguments": {"path": "McpConcurrency.lean"},
             })), "output-limit sync")
@@ -2527,8 +2482,7 @@ def run_output_limit_isolation(repo_root, fixture_root, timeout):
             result = expect_result(client.read_response(other))
             require_success("peer after oversized result", tool_payload(result, "peer after oversized result"))
             expect_result(modern_request(client, "tools/list"))
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_admission_overload(repo_root, fixture_root, timeout):
@@ -2540,7 +2494,7 @@ def run_admission_overload(repo_root, fixture_root, timeout):
         client = start_client(repo_root, root, timeout, label="admission-overload", extra_env={
             "BEAM_MCP_GATE_STARTED": started, "BEAM_MCP_GATE_RELEASE": release,
         })
-        try:
+        with client, cleanup_on_exit(release.touch):
             initialize(client)
             version = call_tool(client, "lean_sync", {"path": "McpConcurrency.lean"})["version"]
             line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial") + 1
@@ -2567,9 +2521,7 @@ def run_admission_overload(repo_root, fixture_root, timeout):
                 result = expect_result(client.read_response(request))
                 require_success("admitted overload request", tool_payload(result, "admitted overload request"))
             expect_result(client.request("tools/list"))
-        finally:
-            release.write_text("release\n")
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_recovery_capacity(repo_root, fixture_root, timeout):
@@ -2598,7 +2550,7 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
         )
         update_params = {"name": "lean_sync", "arguments": {"path": "McpConcurrency.lean"}}
         drop_params = {"name": "lean_drop_workspace", "arguments": {}}
-        try:
+        with client, cleanup_on_exit(release.touch):
             initialize(client)
             version = call_tool(client, "lean_sync", {"path": "McpConcurrency.lean"})["version"]
             line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial") + 1
@@ -2654,13 +2606,7 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
                 reused = expect_result(client.request(
                     "tools/call", update_params, request_id=f"reused-update-{index}"))
                 require(reused.get("isError") is not True, f"reused capacity failed: {reused}")
-            for request in stuck:
-                require(not client.response_ready(request),
-                        "a cancelled unresponsive producer produced a terminal response")
-                client.forget_request(request)
-        finally:
-            release.write_text("release\n")
-            client.close()
+            client.finish(timeout=timeout, unanswered=stuck)
 
 
 def run_diagnostic_overflow(repo_root, fixture_root, timeout):
@@ -2673,7 +2619,7 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
         )
         client = start_client(repo_root, root, timeout, label="diagnostic-overflow",
                            drain_stdout=False, stdout_read_delay=0.02, server_trace=True)
-        try:
+        with client:
             update_id = client.send_request("tools/call", with_modern_metadata({
                 "name": "lean_sync", "arguments": {"path": "McpConcurrency.lean"},
             }))
@@ -2708,10 +2654,7 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
             require(diagnostic_log_notifications(client), "no diagnostic prefix was delivered")
             expect_result(modern_request(client, "tools/list"))
             require(client.proc.poll() is None, "diagnostic overflow terminated the MCP server")
-        finally:
-            if client.stdout_thread is None:
-                client.start_stdout_reader()
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
@@ -2739,7 +2682,7 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
             protocol_id = "protocol-behind-blocked-output"
             error_id = "error-behind-blocked-output"
 
-            try:
+            with client:
                 update_id = client.send_request(
                     "tools/call",
                     with_modern_metadata({
@@ -2893,17 +2836,6 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                 # Consume output only after backend teardown. The completed responses survive;
                 # neither their write order nor their eventual receipt controls broker work.
                 client.start_stdout_reader()
-                if client.wait_for_exit_after_eof(timeout) != 0:
-                    fail(client._diagnostic_context())
-                client.stdout_thread.join(timeout=timeout)
-                require(not client.stdout_thread.is_alive(), "response reader did not finish")
-                expected_ids = [blocked_id, waiting_id, protocol_id, error_id]
-                if live_drop:
-                    expected_ids.extend([save_id, drop_id, reopened_id])
-                require(
-                    set(client.responses) == {request_id_key(key) for key in expected_ids},
-                    f"completed terminal outcomes were lost: {list(client.responses)}",
-                )
                 result = expect_result(client.read_response(blocked_id))
                 require(result.get("isError") is not True, result)
                 require_success("blocked-output runAt", tool_payload(result, "blocked-output runAt"))
@@ -2921,47 +2853,19 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                     require(tool_payload(dropped, "blocked-output drop").get("dropped") is True, dropped)
                     reopened = expect_result(client.read_response(reopened_id))
                     require(reopened.get("isError") is not True, reopened)
-            finally:
-                if client.stdout_thread is None:
-                    client.start_stdout_reader()
-                client.close()
+                client.finish(timeout=timeout)
 
 
 def require_clean_exit_after_closed_stdout(client, message, label):
-    try:
-        client.proc.stdout.close()
-        client.send_message(message)
-        client.close_input()
-        try:
-            client.proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            client.proc.kill()
-            fail(f"lean-beam-mcp did not exit after stdout was closed during {label}")
-        client.stderr_thread.join(timeout=1)
-        stderr = "\n".join(client.stderr_lines)
+    client.proc.stdout.close()
+    client.send_message(message)
+    client.finish(timeout=5, stdout_closed=True)
+    if client.server_trace:
+        unexpected = [line for line in client.stderr_lines if not line.startswith("lean-beam-mcp trace ")]
         require(
-            client.proc.returncode == 0,
-            f"lean-beam-mcp exited with {client.proc.returncode} during {label}\n{stderr}",
+            not unexpected,
+            f"lean-beam-mcp wrote unexpected non-trace stderr during {label}:\n" + "\n".join(unexpected),
         )
-        if client.server_trace:
-            unexpected = [
-                line for line in stderr.splitlines()
-                if not line.startswith("lean-beam-mcp trace ")
-            ]
-            require(
-                not unexpected,
-                f"lean-beam-mcp wrote unexpected non-trace stderr during {label}:\n"
-                + "\n".join(unexpected),
-            )
-        else:
-            require(
-                stderr.strip() == "",
-                f"lean-beam-mcp wrote unexpected stderr during {label}:\n{stderr}",
-            )
-    finally:
-        if client.proc.poll() is None:
-            client.proc.kill()
-            client.proc.wait(timeout=5)
 
 
 def run_closed_stdout_regression(repo_root, fixture_root, timeout):
@@ -2975,16 +2879,17 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
             label="closed-stdout-initialize",
             drain_stdout=False,
         )
-        require_clean_exit_after_closed_stdout(
-            initialize_client,
-            {
-                "jsonrpc": "2.0",
-                "id": "closed-stdout-initialize",
-                "method": "initialize",
-                "params": initialize_params(),
-            },
-            "initialize response",
-        )
+        with initialize_client:
+            require_clean_exit_after_closed_stdout(
+                initialize_client,
+                {
+                    "jsonrpc": "2.0",
+                    "id": "closed-stdout-initialize",
+                    "method": "initialize",
+                    "params": initialize_params(),
+                },
+                "initialize response",
+            )
 
         control_client = start_client(
             repo_root,
@@ -2993,7 +2898,7 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
             label="closed-stdout-control",
             drain_stdout=False,
         )
-        try:
+        with control_client:
             control_client.send_message(
                 {
                     "jsonrpc": "2.0",
@@ -3033,10 +2938,6 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
                 },
                 "workspace-control response",
             )
-        finally:
-            if control_client.proc.poll() is None:
-                control_client.proc.kill()
-                control_client.proc.wait(timeout=5)
 
 
 def run_process_identity_snapshot(repo_root, timeout):
@@ -3051,7 +2952,7 @@ def run_process_identity_snapshot(repo_root, timeout):
         server = installation / "bin/lean-beam-mcp"
         client = start_client(repo_root, home, timeout, label="process identity",
                            server_command=[str(server)], extra_env={"BEAM_HOME": str(home / "foreign")})
-        try:
+        with client:
             initialize(client)
             identity = client.request("tools/call", {"name": "beam_version", "arguments": {}}, request_id=2)
             require(tool_payload(expect_result(identity), "beam_version").get("source_commit") == expected_source,
@@ -3065,17 +2966,15 @@ def run_process_identity_snapshot(repo_root, timeout):
             require("result" in client.request("tools/list", {}, request_id=4),
                     "changed installation blocked protocol discovery")
             require(not (home / ".beam").exists(), "version reporting provisioned project state")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
         manifest.unlink()
         client = start_client(repo_root, home, timeout, label="unavailable process metadata",
                            server_command=[str(server)])
-        try:
+        with client:
             initialize(client)
             require("result" in client.request("tools/list", {}, request_id=2),
                     "unavailable process metadata blocked protocol discovery")
-        finally:
-            client.close()
+            client.finish(timeout=timeout)
 
 
 def require_test_installation(repo_root, fixture_root, scenario):

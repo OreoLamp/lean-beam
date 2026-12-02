@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             client = launch_mcp_client(
                 [mcp], cwd=directory, timeout=30, label=f"external-{phase}", extra_env=runtime_overrides,
             )
-            try:
+            with client:
                 initialize(client)
                 identity = call_tool(client, "beam_version")
                 assert identity["beam_home"] == str(g), identity
@@ -167,8 +167,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                     "workspace": {"root": str(project)}, "path": "Smoke.lean"})
                 # Finished document progress is omitted; the save_ready header shows the sync completed.
                 assert isinstance(synced.get("version"), int) and "save_ready" in synced, synced
-            finally:
-                client.close()
+                client.finish()
             assert (g / "manifest.json").read_bytes() == manifest_bytes
             assert not (unavailable_project / ".beam").exists()
             assert not marker.exists(), "unavailable target caused a foreign compiler invocation"

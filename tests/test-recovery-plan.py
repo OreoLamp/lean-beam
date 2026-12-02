@@ -187,7 +187,7 @@ def session(case, installation, surface):
         client = launch_mcp_client(
             [installation / "bin/lean-beam-mcp"], cwd=REPO, timeout=90, label="recovery-plan",
         )
-        try:
+        with client:
             yield lambda operation, path: mcp_call(client, case, operation, path)
             dropped = modern_request(client, "tools/call", {
                 "name": "lean_drop_workspace",
@@ -196,9 +196,7 @@ def session(case, installation, surface):
             assert not dropped.get("isError"), dropped
             assert "structuredContent" not in dropped, dropped
             assert dropped["content"][0]["text"] == "dropped: true", dropped
-        finally:
-            client.close()
-        assert client.proc.returncode == 0, "MCP cleanup must finish normally before Lake runs"
+            client.finish(timeout=90)
 
 
 def check_recovery(case, installation, surface, scenario):

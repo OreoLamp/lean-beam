@@ -29,7 +29,7 @@ def broker_fixture(monkeypatch):
 def test_shutdown_reply_does_not_hide_exit_failure(
     broker_fixture, tmp_path, monkeypatch, exit_status, expected, killed,
 ):
-    request = Mock(return_value={"ok": True})
+    request = Mock(return_value={"ok": True, "result": {"shutdown": True}})
     monkeypatch.setattr(broker_fixture, "request", request)
     proc = Mock()
     proc.poll.return_value = None
@@ -39,3 +39,21 @@ def test_shutdown_reply_does_not_hide_exit_failure(
     request.assert_called_once_with(123, "shutdown", wait_seconds=3)
     assert (tmp_path / "release").is_file()
     assert proc.kill.called == killed
+
+
+@pytest.mark.parametrize(("response", "accepted"), [
+    ({"ok": True, "result": {"shutdown": True}}, True),
+    ({"ok": True}, False),
+    ({"ok": True, "result": {"shutdown": 1}}, False),
+    ({"ok": True, "result": {"shutdown": True}, "error": {}}, False),
+])
+def test_shutdown_receipt_with_clean_exit(broker_fixture, tmp_path, monkeypatch, response, accepted):
+    monkeypatch.setattr(broker_fixture, "request", Mock(return_value=response))
+    proc = Mock()
+    proc.poll.return_value = None
+    proc.wait.return_value = 0
+    if accepted:
+        broker_fixture.stop_broker(proc, 123, tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match="daemon rejected shutdown"):
+            broker_fixture.stop_broker(proc, 123, tmp_path)

@@ -3,6 +3,7 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 """A bundled MCP workspace retains its generation and readmits before every Lean operation."""
 
+from contextlib import contextmanager
 import json
 from functools import partial
 from pathlib import Path
@@ -13,18 +14,20 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from beam_test import mcp_text  # noqa: E402
+from beam_test.cleanup import cleanup_on_exit  # noqa: E402
 from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request  # noqa: E402
 from beam_test.test_env import legacy_python_environment  # noqa: E402
 
 
+@contextmanager
 def connect(server, project, env, modern, label):
-    client = launch_mcp_client([server], cwd=project, timeout=30, label=label, extra_env=env)
-    if modern:
-        response = modern_request(client, "server/discover")
-        assert "result" in response, response
-    else:
-        initialize(client)
-    return client
+    with launch_mcp_client([server], cwd=project, timeout=30, label=label, extra_env=env) as client:
+        if modern:
+            response = modern_request(client, "server/discover")
+            assert "result" in response, response
+        else:
+            initialize(client)
+        yield client
 
 
 def tool(client, modern, name, arguments):
@@ -67,8 +70,11 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
             for scenario in ["foreign selector", "unavailable selector", "generation"]:
                 project = project_at(base / (era + "-" + scenario.replace(" ", "-")))
                 healthy = project_at(base / (era + "-healthy-" + scenario.replace(" ", "-")))
-                client = connect(server, project, env, modern, era + ": " + scenario)
-                try:
+                with (
+                    connect(server, project, env, modern, era + ": " + scenario) as client,
+                    cleanup_on_exit(partial((project / "lean-toolchain").unlink, missing_ok=True)),
+                    cleanup_on_exit(partial(provenance.write_bytes, original)),
+                ):
                     first_version = version(sync(client, modern, project))
                     (project / "Main.lean").write_text('def answer : Nat := 43\n')
                     retained_version = version(sync(client, modern, project))
@@ -118,19 +124,12 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     assert "result" in tools
                     dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
                     assert payload(dropped)["dropped"] is True, dropped
-                    client.close_input()
-                    status = client.wait_for_exit_after_eof(30)
-                    assert status == 0
-                finally:
-                    provenance.write_bytes(original)
-                    (project / "lean-toolchain").unlink(missing_ok=True)
-                    client.close()
+                    client.finish(timeout=30)
             if matching_selectors:
                 project = project_at(base / (era + "-aliases"))
                 selector_file = project / "lean-toolchain"
                 selector_file.write_text(matching_selectors[0] + "\n")
-                client = connect(server, project, env, modern, era + ": selector aliases")
-                try:
+                with connect(server, project, env, modern, era + ": selector aliases") as client:
                     first = version(sync(client, modern, project))
                     (project / "Main.lean").write_text('def answer : Nat := 44\n')
                     retained = version(sync(client, modern, project))
@@ -150,8 +149,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     })
                     assert continued.get("result", {}).get("isError") is False, continued
                     assert payload(continued).get("success") is True, continued
-                finally:
-                    client.close()
+                    client.finish(timeout=30)
     print("bundled MCP legacy/modern admission, isolation, aliases, generation, and cleanup passed")
 
 

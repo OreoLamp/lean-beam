@@ -6,9 +6,11 @@
 import os
 import platform
 from pathlib import Path
+import shutil
 import tempfile
 import time
 
+from .cleanup import run_cleanup
 from .mcp_client import McpClient
 from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION
 from .mcp_text import extract_tool_text, parse_headers
@@ -110,16 +112,20 @@ def _launch(
         keys = ", ".join(sorted(conflicting_keys))
         raise ValueError(f"server_trace=False conflicts with extra_env keys: {keys}")
 
-    environment_root = tempfile.TemporaryDirectory(prefix="beam-mcp-environment-")
+    environment_root = Path(tempfile.mkdtemp(prefix="beam-mcp-environment-")).resolve()
+
+    def cleanup_environment():
+        shutil.rmtree(environment_root)
+
     try:
-        env = prepare_execution_environment(Path(environment_root.name).resolve(), overrides=overrides)
-        return create_client(
-            command, cwd=cwd, env=env, timeout=timeout, server_trace=server_trace,
-            cleanup_environment=environment_root.cleanup, **transport_options,
-        )
-    except BaseException:
-        environment_root.cleanup()
+        env = prepare_execution_environment(environment_root, overrides=overrides)
+    except BaseException as error:
+        run_cleanup(cleanup_environment, error)
         raise
+    return create_client(
+        command, cwd=cwd, env=env, timeout=timeout, server_trace=server_trace,
+        cleanup_environment=cleanup_environment, **transport_options,
+    )
 
 
 def launch_mcp_client(command, *, cwd, timeout, **options) -> McpClient:

@@ -17,6 +17,7 @@ import tempfile
 import time
 
 from mcp_test_util import shared_lib_name
+from beam_test.cleanup import cleanup_on_exit
 
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.preflight import require_executable, require_fixture_filesystem, require_pinned_sdk
@@ -153,7 +154,9 @@ def stop_broker(proc, port, base):
     elif port is not None:
         try:
             response = request(port, "shutdown", wait_seconds=3)
-            if not isinstance(response, dict) or response.get("ok") is not True:
+            result = response.get("result") if isinstance(response, dict) else None
+            if (not isinstance(result, dict) or result.get("shutdown") is not True
+                    or response.get("ok") is not True or "error" in response):
                 problems.append(f"daemon rejected shutdown ({response})")
         except (OSError, AssertionError, ValueError, TypeError, KeyError) as error:
             problems.append(f"shutdown request failed ({error})")
@@ -198,8 +201,7 @@ def broker(base, lean, plugin, daemon, gate_operation):
                                     "BEAM_PRIVATE_EFFECT_GATE": base if worker_gate else "",
                                     "BEAM_PRIVATE_EFFECT_PHASE": "after-serialization" if worker_gate else "",
                                 }))
-        failure = None
-        try:
+        with cleanup_on_exit(lambda: stop_broker(proc, port, base)):
             def ready():
                 assert proc.poll() is None, (base / "daemon.log").read_text()
                 return bound_port.is_file()
@@ -207,16 +209,6 @@ def broker(base, lean, plugin, daemon, gate_operation):
             port = int(bound_port.read_text(encoding="utf-8"))
             assert 0 < port < 65536, port
             yield port, source
-        except BaseException as error:
-            failure = error
-            raise
-        finally:
-            try:
-                stop_broker(proc, port, base)
-            except Exception as error:
-                if failure is None:
-                    raise
-                failure.add_note(str(error))
 
 
 def closing_case(base, case, lean, plugin, daemon):

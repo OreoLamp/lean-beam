@@ -3,17 +3,19 @@
 
 """Own the MCP subprocess and its line-oriented request/reply transport.
 
-Callers choose the command, working directory, and environment. If the launcher
-hands over an environment cleanup callback, close releases it after process wait
-and reader joins.
+Callers choose the command, working directory, and environment. Successful
+scenarios call finish to check the exchange. The context manager disposes of
+the child, pipes, and owned environment even if the scenario fails.
 """
 
 import collections
+from dataclasses import dataclass
 import json
 import subprocess
 import threading
 import time
 
+from .cleanup import run_cleanup
 from .pipe_lines import PipeLineReader
 
 
@@ -73,6 +75,11 @@ def request_id_key(request_id):
     return ("number", request_id)
 
 
+@dataclass(slots=True)
+class _Send:
+    data: bytes
+
+
 class McpClient:
     def __init__(
         self,
@@ -94,13 +101,21 @@ class McpClient:
         self.server_trace = server_trace
         self._cleanup_environment = cleanup_environment
         self.state_changed = threading.Condition(threading.RLock())
-        self.stdin_lock = threading.Lock()
+        self._send = None
+        self._input_closing = False
+        self._input_done = False
+        self._input_error = None
+        self._disposing = False
+        self._close_lock = threading.Lock()
+        self._close_outcome = None
         self.next_id = 0
         self.server_requests = collections.deque(maxlen=20)
         self.pending_requests = {}
         self.responses = {}
         self.stdout_error = None
         self.stdout_eof = False
+        self.stderr_error = None
+        self.stderr_eof = False
         self.completed_requests = collections.deque(maxlen=20)
         self.notifications = []
         self.event_log = collections.deque(maxlen=80)
@@ -108,25 +123,38 @@ class McpClient:
         self.last_notification_at = None
         self.stderr_lines = collections.deque(maxlen=80)
         self.shutdown_timeout = shutdown_timeout
-        self.proc = subprocess.Popen(
-            command,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-        )
-        self.stdout_lines = PipeLineReader(self.proc.stdout)
         self.stdout_read_delay = stdout_read_delay
+        self.stdin_thread = None
         self.stdout_thread = None
-        if drain_stdout:
-            self.start_stdout_reader()
-        self.stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
-        self.stderr_thread.start()
-        self._record_event(f"process started pid={self.proc.pid}")
+        self.stderr_thread = None
+        try:
+            self.proc = subprocess.Popen(
+                command, cwd=cwd, env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+        except BaseException as error:
+            if cleanup_environment is not None:
+                run_cleanup(cleanup_environment, error)
+            raise
+        try:
+            self.stdout_lines = PipeLineReader(self.proc.stdout)
+            self.stdin_thread = threading.Thread(target=self._write_stdin, daemon=True)
+            self.stdin_thread.start()
+            if drain_stdout:
+                self.start_stdout_reader()
+            self.stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+            self.stderr_thread.start()
+            self._record_event(f"process started pid={self.proc.pid}")
+        except BaseException as error:
+            run_cleanup(self.close, error)
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _kind, error, _traceback):
+        run_cleanup(self.close, error)
 
     def start_stdout_reader(self):
         if self.stdout_thread is not None:
@@ -136,40 +164,50 @@ class McpClient:
 
     def _drain_stdout(self):
         try:
-            while line := self.stdout_lines.read_line():
-                if self.stdout_read_delay:
-                    time.sleep(self.stdout_read_delay)
-                try:
-                    message = json.loads(line.decode("utf-8"))
-                except json.JSONDecodeError as err:
-                    raise RuntimeError(f"stdout line is not valid JSON: {err}: {line!r}") from err
-                if message.get("jsonrpc") != "2.0":
-                    raise RuntimeError(f"bad JSON-RPC message: {message}")
-                if "method" in message and "id" in message:
-                    self.handle_server_request(message)
-                    continue
-                with self.state_changed:
-                    if "method" in message:
-                        self.last_notification_at = time.monotonic()
-                        self.notifications.append(message)
-                        self._record_event_locked(
-                            f"server notification: {notification_summary(message)}"
-                        )
-                    else:
-                        response_id = message.get("id")
-                        response_key = request_id_key(response_id)
-                        if response_key not in self.pending_requests:
-                            raise RuntimeError(f"received response for unknown request id {response_id}: {message}")
-                        if response_key in self.responses:
-                            raise RuntimeError(f"received duplicate response id {response_id}: {message}")
-                        self.responses[response_key] = message
-                        self.state_changed.notify_all()
+            with self.proc.stdout:
+                while line := self.stdout_lines.read_line():
+                    if self.stdout_error is not None:
+                        continue
+                    if self.stdout_read_delay:
+                        time.sleep(self.stdout_read_delay)
+                    try:
+                        self._observe_stdout_line(line)
+                    except Exception as error:
+                        self._record_stdout_error(error)
             with self.state_changed:
                 self.stdout_eof = True
                 self.state_changed.notify_all()
-        except Exception as err:
-            with self.state_changed:
-                self.stdout_error = str(err)
+        except Exception as error:
+            self._record_stdout_error(error)
+
+    def _record_stdout_error(self, error):
+        with self.state_changed:
+            if self.stdout_error is None:
+                self.stdout_error = str(error)
+            self.state_changed.notify_all()
+
+    def _observe_stdout_line(self, line):
+        try:
+            message = json.loads(line.decode("utf-8"))
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"stdout line is not valid JSON: {error}: {line!r}") from error
+        if message.get("jsonrpc") != "2.0":
+            raise RuntimeError(f"bad JSON-RPC message: {message}")
+        if "method" in message and "id" in message:
+            self.handle_server_request(message)
+        with self.state_changed:
+            if "method" in message:
+                self.last_notification_at = time.monotonic()
+                self.notifications.append(message)
+                self._record_event_locked(f"server notification: {notification_summary(message)}")
+            else:
+                response_id = message.get("id")
+                response_key = request_id_key(response_id)
+                if response_key not in self.pending_requests:
+                    raise RuntimeError(f"received response for unknown request id {response_id}: {message}")
+                if response_key in self.responses:
+                    raise RuntimeError(f"received duplicate response id {response_id}: {message}")
+                self.responses[response_key] = message
                 self.state_changed.notify_all()
 
     def read_stdout_message(self, label, *, timeout=None):
@@ -190,10 +228,55 @@ class McpClient:
 
     def _drain_stderr(self):
         try:
-            for line in self.proc.stderr:
-                self.stderr_lines.append(line.rstrip("\n"))
-        except Exception as err:
-            self.stderr_lines.append(f"<stderr drain failed: {err}>")
+            with self.proc.stderr as stderr:
+                reader = PipeLineReader(stderr)
+                while line := reader.read_line():
+                    try:
+                        self.stderr_lines.append(line.decode("utf-8").removesuffix("\n").removesuffix("\r"))
+                    except UnicodeDecodeError as error:
+                        self._record_stderr_error(error)
+            self.stderr_eof = True
+        except Exception as error:
+            self._record_stderr_error(error)
+
+    def _record_stderr_error(self, error):
+        with self.state_changed:
+            if self.stderr_error is None:
+                self.stderr_error = str(error)
+            self.state_changed.notify_all()
+
+    def _check_reader_errors(self):
+        if self.stdout_error is not None:
+            raise RuntimeError(f"failed reading lean-beam-mcp stdout: {self.stdout_error}")
+        if self.stderr_error is not None:
+            raise RuntimeError(f"failed reading lean-beam-mcp stderr: {self.stderr_error}")
+
+    def _write_stdin(self):
+        try:
+            with self.proc.stdin as stdin:
+                while True:
+                    with self.state_changed:
+                        self.state_changed.wait_for(lambda: self._send is not None or self._input_closing)
+                        send = self._send
+                        if send is None:
+                            return
+                    remaining = memoryview(send.data)
+                    while remaining:
+                        count = stdin.write(remaining)
+                        if not count:
+                            raise OSError("MCP stdin write made no progress")
+                        remaining = remaining[count:]
+                    with self.state_changed:
+                        self._send = None
+                        self.state_changed.notify_all()
+        except Exception as error:
+            with self.state_changed:
+                if self._input_error is None:
+                    self._input_error = f"writing MCP stdin failed; delivery is unconfirmed: {error}"
+        finally:
+            with self.state_changed:
+                self._input_done = True
+                self.state_changed.notify_all()
 
     def _record_event(self, label):
         with self.state_changed:
@@ -202,33 +285,144 @@ class McpClient:
     def _record_event_locked(self, label):
         self.event_log.append({"at": time.monotonic(), "label": label})
 
-    def close(self):
-        if self.proc.poll() is None:
-            try:
-                self.close_input()
-            except Exception:
-                self.proc.kill()
+    def _active_pipes(self, deadline):
+        active = []
+        for name, thread in (
+            ("stdin", self.stdin_thread), ("stdout", self.stdout_thread), ("stderr", self.stderr_thread),
+        ):
+            if thread is not None and thread.ident is not None:
+                thread.join(timeout=max(0, deadline - time.monotonic()))
+                if thread.is_alive():
+                    active.append(name)
+        return active
+
+    def finish(self, *, timeout=None, expected_exit=0, unanswered=(), stdout_closed=False):
+        """Settle an ordinary exchange, with explicit exceptions for deliberate wire faults."""
+        seconds = self.shutdown_timeout if timeout is None else timeout
+        deadline = time.monotonic() + seconds
+        if stdout_closed:
+            if not self.proc.stdout.closed or self.stdout_thread is not None:
+                raise RuntimeError("expected stdout to have been closed explicitly without a background reader")
+        elif self.stdout_thread is None:
+            self.start_stdout_reader()
+        self._close_input(deadline)
         try:
-            self.proc.wait(timeout=self.shutdown_timeout)
+            status = self.proc.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait(timeout=self.shutdown_timeout)
-        if self.stdout_thread is not None:
-            self.stdout_thread.join(timeout=1)
-        self.stderr_thread.join(timeout=1)
+            self._check_reader_errors()
+            raise RuntimeError(
+                f"timed out waiting {seconds:.1f}s for lean-beam-mcp to exit after EOF\n"
+                f"{self._diagnostic_context()}"
+            ) from None
+        active = self._active_pipes(deadline)
+        self._check_reader_errors()
+        if active:
+            raise RuntimeError(f"MCP pipe workers did not settle after exit: {', '.join(active)}")
+        if not stdout_closed and not self.stdout_eof:
+            raise RuntimeError("MCP stdout reader stopped without observing EOF")
+        if not self.stderr_eof:
+            raise RuntimeError("MCP stderr reader stopped without observing EOF")
+
+        with self.state_changed:
+            if self.responses:
+                raise RuntimeError(f"unread MCP responses at finish: {list(self.responses)}")
+            expected = {request_id_key(request_id) for request_id in unanswered}
+            if self.pending_requests.keys() != expected:
+                raise RuntimeError(
+                    f"MCP requests still pending at finish: {list(self.pending_requests)}. "
+                    f"Expected only these unanswered requests: {sorted(expected)}"
+                )
+        if status != expected_exit:
+            raise RuntimeError(
+                f"lean-beam-mcp exited with code {status}, expected {expected_exit}\n"
+                f"{self._diagnostic_context()}"
+            )
+        if not self.server_trace and self.stderr_lines:
+            raise RuntimeError("lean-beam-mcp wrote unexpected stderr:\n" + "\n".join(self.stderr_lines))
+
+    def close(self):
+        """Dispose even after a failed exchange. Retain the first disposal outcome."""
+        with self._close_lock:
+            if self._close_outcome is None:
+                try:
+                    self._dispose()
+                except Exception as error:
+                    self._close_outcome = error
+                else:
+                    self._close_outcome = True
+            if self._close_outcome is not True:
+                raise self._close_outcome
+
+    def _dispose(self):
+        with self.state_changed:
+            self._disposing = True
+            self._input_closing = True
+            force = self._send is not None or self.stdin_thread is None or self.stdin_thread.ident is None
+            self.state_changed.notify_all()
+
+        problems = []
+        try:
+            if not force:
+                try:
+                    self.proc.wait(timeout=self.shutdown_timeout)
+                except subprocess.TimeoutExpired:
+                    force = True
+            if force:
+                if self.proc.poll() is None:
+                    self.proc.kill()
+                self.proc.wait(timeout=self.shutdown_timeout)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            problems.append(f"could not confirm process exit: {error}")
+
+        active = self._active_pipes(time.monotonic() + self.shutdown_timeout)
+        if active:
+            problems.append(f"pipe workers still active: {', '.join(active)}")
+        for name in ("stdin", "stdout", "stderr"):
+            if name not in active:
+                try:
+                    getattr(self.proc, name).close()
+                except OSError as error:
+                    problems.append(f"could not close {name}: {error}")
+        if problems:
+            raise RuntimeError(f"MCP cleanup unconfirmed for pid {self.proc.pid}: {'; '.join(problems)}")
         if self._cleanup_environment is not None:
             self._cleanup_environment()
-        stderr = "\n".join(self.stderr_lines)
-        if not self.server_trace and stderr.strip():
-            raise RuntimeError(f"lean-beam-mcp wrote unexpected stderr:\n{stderr}")
 
     def send_message(self, message):
+        line = json.dumps(message, separators=(",", ":"))
+        self.send_raw((line + "\n").encode("utf-8"))
+
+    def send_raw(self, data):
+        """Write literal bytes with the same deadline and disposal rules as tracked sends."""
         if self.proc.poll() is not None:
             raise RuntimeError("lean-beam-mcp exited before request")
-        line = json.dumps(message, separators=(",", ":"))
-        with self.stdin_lock:
-            self.proc.stdin.write(line + "\n")
-            self.proc.stdin.flush()
+        deadline = time.monotonic() + self.timeout
+        with self.state_changed:
+            while self._send is not None and not self._input_closing and not self._input_done:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("timed out waiting to write MCP stdin")
+                self.state_changed.wait(remaining)
+            if self._input_error is not None:
+                raise RuntimeError(self._input_error)
+            if self._input_closing or self._input_done:
+                raise RuntimeError("MCP stdin is closing")
+            send = _Send(data)
+            self._send = send
+            self.state_changed.notify_all()
+            while self._send is send and not self._disposing and not self._input_done:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._input_error = "timed out writing MCP stdin; delivery is unconfirmed"
+                    self._input_closing = True
+                    self.state_changed.notify_all()
+                    break
+                self.state_changed.wait(remaining)
+            if self._send is not send:
+                return
+            if self._input_error is not None:
+                raise RuntimeError(self._input_error)
+            raise RuntimeError("MCP stdin write interrupted; delivery is unconfirmed")
 
     def handle_server_request(self, request):
         method = request.get("method")
@@ -341,18 +535,18 @@ class McpClient:
         response_key = request_id_key(expected_id)
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         with self.state_changed:
-            while response_key not in self.responses:
+            while True:
+                self._check_reader_errors()
+                if response_key in self.responses:
+                    break
+                if self.stdout_eof:
+                    raise RuntimeError(f"lean-beam-mcp closed stdout before response id {expected_id}")
+                if self._disposing:
+                    raise RuntimeError(f"MCP client disposed before response id {expected_id}")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise RuntimeError(self._timeout_message(expected_id))
-                if self.stdout_error is not None:
-                    raise RuntimeError(f"failed reading lean-beam-mcp stdout: {self.stdout_error}")
-                if self.stdout_eof:
-                    raise RuntimeError(f"lean-beam-mcp closed stdout before response id {expected_id}")
-                if self.proc.poll() is not None:
-                    stderr = "\n".join(self.stderr_lines)
-                    raise RuntimeError(f"lean-beam-mcp exited early with code {self.proc.returncode}\n{stderr}")
-                self.state_changed.wait(timeout=min(remaining, 0.1))
+                self.state_changed.wait(remaining)
             response = self.responses.pop(response_key)
             pending = self.pending_requests.pop(response_key, None)
             if pending is not None:
@@ -396,18 +590,25 @@ class McpClient:
         request_id = self.send_request(method, params, request_id=request_id)
         return self.read_response(request_id)
 
-    def close_input(self):
-        if self.proc.stdin and not self.proc.stdin.closed:
-            self.proc.stdin.close()
+    def close_input(self, timeout=None):
+        seconds = self.shutdown_timeout if timeout is None else timeout
+        self._close_input(time.monotonic() + seconds)
 
-    def wait_for_exit_after_eof(self, timeout):
-        try:
-            return self.proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(
-                f"timed out waiting {timeout:.1f}s for lean-beam-mcp to exit after EOF\n"
-                f"{self._diagnostic_context()}"
-            )
+    def _close_input(self, deadline):
+        with self.state_changed:
+            self._input_closing = True
+            self.state_changed.notify_all()
+            while not self._input_done and self._input_error is None and not self._disposing:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("timed out closing MCP stdin")
+                self.state_changed.wait(remaining)
+            if self._input_error is not None:
+                raise RuntimeError(self._input_error)
+            if self._disposing:
+                raise RuntimeError("MCP client is being disposed")
+            if self._send is not None:
+                raise RuntimeError("MCP stdin stopped with an unsettled write")
 
     def response_ready(self, request_id):
         with self.state_changed:

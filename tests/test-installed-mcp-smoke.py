@@ -35,8 +35,8 @@ RESPONSE_TIMEOUT = 0.2
 SHUTDOWN_TIMEOUT = 1
 DEADLINE_SCHEDULING_RESERVE = 2
 # Each family runs setup, sync, missing-file, non-Lean-file, and directory requests, then EOF shutdown.
-# close() can wait twice and join two readers.
-CLOSE_BUDGET = 2 * SHUTDOWN_TIMEOUT + 2
+# Disposal can wait for graceful exit, wait after killing, then join all pipe workers.
+CLOSE_BUDGET = 3 * SHUTDOWN_TIMEOUT
 WATCHDOG_RESERVE = 5
 SMOKE_WATCHDOG_TIMEOUT = (
     2 * (5 * SETUP_TIMEOUT + SHUTDOWN_TIMEOUT + CLOSE_BUDGET)
@@ -235,7 +235,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 [sys.executable, str(server)], cwd=root, timeout=SETUP_TIMEOUT,
                 label="smoke-reader-fixture", extra_env=env, shutdown_timeout=SHUTDOWN_TIMEOUT,
             )
-            try:
+            with client:
                 if modern:
                     discovery = expect_result(modern_request(client, "server/discover"))
                     require_modern_result_envelope(discovery, "fixture discovery")
@@ -244,20 +244,6 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                     initialize(client)
                 self.wait_phase(client, root, "setup", 1)
                 yield client, root
-            finally:
-                try:
-                    client.close()
-                finally:
-                    if client.proc.poll() is None:
-                        client.proc.kill()
-                    client.proc.wait(timeout=SHUTDOWN_TIMEOUT)
-                    for thread in [client.stdout_thread, client.stderr_thread]:
-                        if thread is not None:
-                            thread.join(timeout=1)
-                            self.assertFalse(thread.is_alive(), "fixture reader survived child cleanup")
-                    for stream in [client.proc.stdin, client.proc.stdout, client.proc.stderr]:
-                        if stream is not None:
-                            stream.close()
 
     def send_sync(self, client, root, modern):
         params = {"name": "lean_sync", "arguments": {
@@ -378,7 +364,7 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
                 self.wait_phase(client, root, "eof")
                 started = time.monotonic()
                 with self.assertRaisesRegex(RuntimeError, "to exit after EOF") as failure:
-                    client.wait_for_exit_after_eof(SHUTDOWN_TIMEOUT)
+                    client.finish(timeout=SHUTDOWN_TIMEOUT)
                 self.assertLess(time.monotonic() - started,
                                 SHUTDOWN_TIMEOUT + DEADLINE_SCHEDULING_RESERVE)
                 self.assertIn(f"process pid: {client.proc.pid}", str(failure.exception))

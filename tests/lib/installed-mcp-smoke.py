@@ -39,7 +39,7 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
         diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
     )
     try:
-        try:
+        with client:
             request = partial(modern_request, client) if modern else client.request
             if modern:
                 discovery = expect_result(request("server/discover"))
@@ -98,17 +98,12 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
                 error = mcp_text.parse_headers(mcp_text.extract_tool_text(failure, "unsupported-source error"))
                 require(error.get("error") == "invalidParams",
                               f"unexpected unsupported-source error code: {failure}")
-            client.close_input()
-            code = client.wait_for_exit_after_eof(shutdown_timeout)
-        finally:
-            client.close()
+            client.finish(timeout=shutdown_timeout)
     except Exception:
         # close() has joined the stderr reader; traced failures still need its diagnostic tail.
         if client.server_trace and client.stderr_lines:
             print("\n".join(client.stderr_lines)[-65536:], file=sys.stderr)
         raise
-    stderr = "\n".join(client.stderr_lines)
-    require(code == 0, f"lean-beam-mcp exited with code {code}\n{stderr}")
     return progress_summary
 
 

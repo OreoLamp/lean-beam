@@ -40,10 +40,9 @@ def test_explicit_mcp_trace_settings_reach_the_child(tmp_path, monkeypatch, serv
         [sys.executable, "-c", script, *TRACE_VARIABLES],
         cwd=tmp_path, timeout=5, server_trace=server_trace, diagnostics_watchdog_ms="1234",
     )
-    try:
+    with client:
         assert client.request("read_trace_settings")["result"] == expected
-    finally:
-        client.close()
+        client.finish()
 
 
 @pytest.mark.parametrize("variable", TRACE_VARIABLES)

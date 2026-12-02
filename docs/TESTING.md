@@ -776,8 +776,14 @@ response/progress fields, notification floods, stderr draining, early/nonzero ex
 EOF shutdown. A notification does not reset a request's deadline. These fixtures test the external
 harness rather than embedding a second client or process supervisor in the MCP server.
 
+Use the client as a context manager for disposal and call `finish()` to verify a successful
+exchange. Completion closes stdin, waits for the server, drains both output pipes, and checks
+requests, exit status, and stderr. Scenarios that deliberately suppress replies or close stdout
+declare those expectations at completion. If a pipe worker survives the disposal deadline, the
+client reports unconfirmed cleanup and retains the owned environment.
+
 `BEAM_MCP_SMOKE_TIMEOUT` sets each smoke request's response timeout (60 seconds by default), and
-`BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` sets the EOF wait (30 seconds by default). The suites run the
+`BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` sets the completion deadline (30 seconds by default). The suites run the
 smoke client under `tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS`
 defaulting to 600 seconds. This external watchdog covers stalls beyond those individual waits,
 including blocked I/O. The MCP protocol test executable has a separate 240-second external

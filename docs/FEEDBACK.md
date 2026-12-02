@@ -2,9 +2,8 @@
 
 `lean-beam feedback-report` (CLI-only) produces a structured Beam report card
 for bug reports and project feedback. It returns the report to the caller and may
-write a local bundle; Beam itself does not upload or submit feedback. Sharing through
-[GitHub issues](https://github.com/leanprover/lean-beam/issues),
-[Lean Zulip](https://leanprover.zulipchat.com), or another channel is a separate action.
+write a local bundle; Beam itself does not upload or submit feedback. Sharing the report is a
+separate action.
 
 The output is JSON with a pasteable Markdown `markdown` field, structured `metadata`, non-fatal
 collection warnings, and optional evidence bundle paths. The CLI includes the collected Beam debug

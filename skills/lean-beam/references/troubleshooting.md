@@ -107,7 +107,7 @@ selection with `recover --generation ID` for the intended generation; recovery q
 its recorded PIDs. `recovery_command` is a separate conditional command: if cleanup cannot finish
 within the caller's waiting budget, perform full supervised cleanup before recovering any remaining
 descriptor. The full
-[session recovery contract](https://github.com/leanprover/lean-beam/blob/main/docs/MAINTENANCE.md#sessions-and-recovery)
+[session recovery contract](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/MAINTENANCE.md#sessions-and-recovery)
 describes owning-installation commands and shutdown states.
 
 ## Sync And Save Failures
@@ -166,7 +166,7 @@ If a settled request indicates worker trouble without a typed exit, explicit
 ownership first: elapsed time or generic fatal progress alone does not establish worker exit.
 An unresolved close-save still owns its file; cooperative cancellation does not establish
 settlement. Coordinate recovery of the owning session/runtime when needed. See the
-[worker recovery contract](https://github.com/leanprover/lean-beam/blob/main/docs/SYNC_AND_DIAGNOSTICS.md#worker-errors-and-document-recovery).
+[worker recovery contract](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/SYNC_AND_DIAGNOSTICS.md#worker-errors-and-document-recovery).
 
 ## Installation Recovery
 

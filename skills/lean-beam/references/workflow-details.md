@@ -279,7 +279,7 @@ What is not a valid checkpoint target:
   then run `lean-beam update "Foo.lean"` before the next version-bound probe; use
   `lean-beam sync "Foo.lean"` when the workflow needs a diagnostics/readiness barrier
 - use `lean-beam refresh "Foo.lean"` to refresh a tracked document from saved source, especially after
-  saving an upstream dependency; see the [refresh contract](https://github.com/leanprover/lean-beam/blob/main/docs/SYNC_AND_DIAGNOSTICS.md#command-model)
+  saving an upstream dependency; see the [refresh contract](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/SYNC_AND_DIAGNOSTICS.md#command-model)
 - treat `lean-beam sync` as the explicit supported boundary between real file edits and Beam daemon
   session state
 - after a completed broker operation, `lean-beam sync` returns compact machine-readable JSON (`--pretty` adds indentation only) on
@@ -347,7 +347,7 @@ What is not a valid checkpoint target:
 - streamed diagnostics are request-scoped observations; they may carry `completion_blocking=true`,
   but save-blocking evidence is attached to the final sync/save verdict
 - additional field-level progress, diagnostic, and readiness details are documented in the optional
-  [online sync and save contract](https://github.com/leanprover/lean-beam/blob/main/docs/SYNC_AND_DIAGNOSTICS.md)
+  [online sync and save contract](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/SYNC_AND_DIAGNOSTICS.md)
 - do not parse wrapper `stderr` in tooling
 - `BEAM_PROGRESS` controls stderr progress output for slow calls
 - by default, progress prints when stderr is a TTY

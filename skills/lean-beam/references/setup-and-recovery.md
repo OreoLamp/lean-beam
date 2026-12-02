@@ -33,8 +33,8 @@ Restart active agent and MCP client sessions after installing. Changing the laun
 link does not retarget a running process.
 
 Optional online references: the
-[setup guide](https://github.com/leanprover/lean-beam/blob/main/docs/SETUP.md) and
-[toolchain selection](https://github.com/leanprover/lean-beam/blob/main/docs/SETUP.md#validated-and-compatible-toolchains).
+[setup guide](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/SETUP.md) and
+[toolchain selection](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/SETUP.md#validated-and-compatible-toolchains).
 
 ## Toolchain Selection
 
@@ -73,7 +73,7 @@ Optional online references: the
   on the actual owner/server and its descendants; Beam does not create an OS sandbox.
 - Keep project, toolchain, and required build/cache paths accessible. Installation or Lake
   dependency downloads may separately need internet access; prepare them before offline work.
-  See the [setup permission table](https://github.com/leanprover/lean-beam/blob/main/docs/SETUP.md#sandbox-and-network-permissions).
+  See the [setup permission table](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/SETUP.md#sandbox-and-network-permissions).
 - If denied, inspect the specific process and denied operation. Do not disable the sandbox or
   grant broad network access as a workaround; request the needed access or report the blocker.
 
@@ -83,7 +83,7 @@ Opening or syncing a Lean file can run Lake dependency setup and build stale imp
 build-like CPU, memory, and time even for a single-file request. Avoid overlapping preparation
 with another heavy build when resources are limited, and do not treat client cancellation as
 evidence that preparation stopped; see the
-[CLI guide](https://github.com/leanprover/lean-beam/blob/main/docs/CLI.md#use-beam-from-a-lean-project).
+[CLI guide](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/CLI.md#use-beam-from-a-lean-project).
 
 - One owner per resolved workspace and session directory. The default descriptor is
   `<root>/.beam/beam-daemon.json`.
@@ -118,4 +118,4 @@ workspace (`lean_drop_workspace`) evicts only its cached runtime and handles; it
 the MCP server binary. Keep the canonical descriptor a result echoes, so a cached runtime can still
 be dropped if the project path or its Lean/Lake markers disappear. MCP clients that need live
 progress can pass `tools/call` `_meta.progressToken`; the full display matrix is in the optional
-[online MCP reference](https://github.com/leanprover/lean-beam/blob/main/docs/MCP.md#display-control-matrix).
+[online MCP reference](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/MCP.md#display-control-matrix).

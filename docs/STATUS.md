@@ -1,7 +1,7 @@
 # Status
 
-Lean Beam is experimental beta software. The repository is public for collaboration, early use,
-and feedback, but interfaces and installation details may still change before a stable release.
+This branch is a personal prototype fork of Lean Beam (see the [README](../README.md)); its
+interfaces and installation details change without notice.
 
 The main product idea is a small, type-safe, isolated execution surface for Lean. Beam is the shared
 thin layer on top of Lean LSP plus Beam-specific extensions: the Lean plugin provides low-level
@@ -318,7 +318,7 @@ Near-term work is mostly about hardening and simplifying:
 The supported window is 4.34–4.36. Lean 4.33 is retired because its module writer can miss
 late output errors before Beam copies the generated artifact. The validated 4.34.1 producer
 checks stream failure after close. This correctness improvement satisfies the
-[minimum-version change rule](COMPATIBILITY.md#change-rule), which requires a benefit beyond
+[minimum-version change rule](COMPATIBILITY.md#raising-the-minimum-lean-version), which requires a benefit beyond
 reduced CI time. Raising the minimum to 4.34 removes no existing production compatibility adapter.
 Lean 4.34 and 4.35 still require the generated-C descriptor adapter in
 `Beam/Broker/LakeSave.lean`. Its selection happens during elaboration, so removing it would not

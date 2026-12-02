@@ -110,7 +110,7 @@ printf '\n'
 printf '## Submission\n'
 printf -- "- Push \`%s\` to a branch visible to \`%s\`.\n" "$branch" "$repo"
 printf -- "- Open a draft PR against \`%s:%s\` using the title and body below.\n" "$repo" "$base"
-printf -- '- Follow the PR title and body rules in CONTRIBUTING.md#pull-requests.\n'
+printf -- '- Follow the commit and documentation rules in docs/INDEX.md.\n'
 printf '\n'
 printf '## Extended CI\n'
 printf -- "- For macOS-sensitive changes needing the full fork matrix, commit local edits and run \`python3 scripts/extended-ci.py --wait\`.\n"

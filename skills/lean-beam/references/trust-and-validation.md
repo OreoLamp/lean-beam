@@ -62,7 +62,7 @@ now check the worker's recorded import basis and refuse with `saveImportsChanged
 a changed or unresolved workspace import trace. Use `refresh` to reload imports, then save again.
 This temporary safeguard can require conservative refreshes and cannot detect an external rebuild
 that races the worker's import load. See the
-[checkpoint contract](https://github.com/leanprover/lean-beam/blob/main/docs/SYNC_AND_DIAGNOSTICS.md#command-model).
+[checkpoint contract](https://github.com/OreoLamp/lean-beam/blob/mcp-redesign/docs/SYNC_AND_DIAGNOSTICS.md#command-model).
 A successful incremental build does not independently establish that a checkpoint used the intended
 imports.
 

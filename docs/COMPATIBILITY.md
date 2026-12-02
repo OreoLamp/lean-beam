@@ -1,8 +1,8 @@
-# Compatibility Policy
+# Compatibility Targets
 
-Lean Beam is beta software. Preserve compatibility only for named external or versioned targets; do
-not keep payload shapes, aliases, command spellings, permissive decoders, or harness behavior for
-hypothetical clients.
+Supported Lean toolchains, protocol revisions, and on-disk schema versions for this fork.
+Backwards-compatibility policy for public APIs lives in [AGENTS.md](../AGENTS.md#core-priorities);
+keep shims or versioned branches only for the named targets below.
 
 ## Current Targets
 
@@ -19,8 +19,6 @@ A Lean release line is the canonical `major.minor` family recorded in
 `compatible-lean-release-lines`. An exact toolchain variant is a canonical immutable
 `major.minor.patch` or `major.minor.patch-rcN` name within that family.
 
-- The core product goal is still the small Lean request shaped like `runAt(pos, "lean text")`,
-  with typed request and response data.
 - The supported Lean release window is 4.34–4.36. The repository defaults to 4.36.0-rc1, a release
   candidate. Lean 4.28–4.33, including their RC and patch
   variants, are no longer admitted by the validated-toolchain or compatible-release-line registries.
@@ -89,22 +87,8 @@ A Lean release line is the canonical `major.minor` family recorded in
   concurrency from MCP tool annotations or otherwise no longer requires the setting.
 - Documented real client requirements, when they name an owner and removal condition.
 
-## Change Rule
+## Raising The Minimum Lean Version
 
 Raising the minimum Lean version must enable a concrete correctness, API, or maintainability
-improvement. Reduced CI time alone is insufficient. Name the code or behavior that benefits and
-weigh that gain against losing standard admission and qualification for projects pinned to the
-retired releases.
-
-CLI and MCP command/tool surfaces are discoverable from the installed skill file, help text, and MCP
-`tools/list` schemas. During beta, discovery is the compatibility story for those surfaces. The
-local broker JSON stream is an implementation boundary, and maintainer harness scripts are local
-contributor tooling. LSP compatibility is not a release target until after beta.
-
-If a compatibility branch, deprecated field, alias, or permissive decoder cannot name one of the
-current targets above, remove it and update docs/tests to the current typed contract.
-
-## Beta Deprecations
-
-Beta deprecations should be short and explicit: document the replacement and removal trigger in the
-same change. Otherwise, treat the surface as current behavior, not compatibility policy.
+improvement — not reduced CI time alone. Remove any shim whose supported Lean window no longer
+needs it.

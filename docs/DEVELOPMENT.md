@@ -3,7 +3,7 @@
 Architecture map, cross-cutting internal invariants, and active Lean/Lake shims for contributors and
 agents. For product priorities and guardrails, see [AGENTS.md](../AGENTS.md); for code quality, test
 design, and review standards, see [QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md); for the full
-documentation map, see [CONTRIBUTING.md](../CONTRIBUTING.md#documentation).
+documentation map, see [INDEX.md](INDEX.md#documentation).
 
 ## Code Organization
 
@@ -120,4 +120,4 @@ support:
 - `scripts/codex-harness.sh` / `scripts/codex-session-start.sh`: optional worktree helper
 - `scripts/validate-defensive.sh`: slower guarded validation in a cloned `/tmp` sandbox
 - `scripts/check-markdown-links.sh`: validates internal links, repo-internal GitHub URLs, and
-  `CONTRIBUTING.md` documentation-map completeness
+  `docs/INDEX.md` documentation-map completeness

@@ -32,7 +32,7 @@ lean_files = subprocess.check_output(
 link_re = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 scheme_re = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 repo_blob_re = re.compile(
-    r"https://github\.com/leanprover/lean-beam/blob/main/([^)\s\"'<>`]+)"
+    r"https://github\.com/(?:OreoLamp/lean-beam/blob/mcp-redesign|leanprover/lean-beam/blob/main)/([^)\s\"'<>`]+)"
 )
 failures: list[str] = []
 anchor_cache: dict[Path, set[str]] = {}
@@ -159,24 +159,30 @@ for rel in lean_files:
     for match in repo_blob_re.finditer(text):
         check_repo_target(rel, match.group(0), match.group(1))
 
-# Check that every tracked docs/*.md appears in CONTRIBUTING.md's documentation map.
-contributing = repo / "CONTRIBUTING.md"
-if contributing.exists():
-    contributing_text = contributing.read_text(encoding="utf-8")
+# Check that every tracked docs/*.md appears in docs/INDEX.md's documentation map.
+doc_index = repo / "docs" / "INDEX.md"
+if doc_index.exists():
+    index_text = doc_index.read_text(encoding="utf-8")
     # Only links inside the `## Documentation` section count, so a doc linked elsewhere in
-    # CONTRIBUTING.md is not mistaken for a map entry.
-    section = re.search(r"^## Documentation\n(.*?)(?=^## |\Z)", contributing_text, re.MULTILINE | re.DOTALL)
+    # docs/INDEX.md is not mistaken for a map entry.
+    section = re.search(r"^## Documentation\n(.*?)(?=^## |\Z)", index_text, re.MULTILINE | re.DOTALL)
     if section is None:
-        failures.append("CONTRIBUTING.md: missing '## Documentation' section with the documentation map")
+        failures.append("docs/INDEX.md: missing '## Documentation' section with the documentation map")
     else:
-        mapped = {
-            unquote(m.group(1).split("#", 1)[0])
-            for m in link_re.finditer(section.group(1))
-        }
+        mapped = set()
+        for m in link_re.finditer(section.group(1)):
+            target = unquote(m.group(1).split("#", 1)[0])
+            if not target or target.startswith("//") or scheme_re.match(target):
+                continue
+            dest = (doc_index.parent / target).resolve(strict=False)
+            try:
+                mapped.add(dest.relative_to(repo).as_posix())
+            except ValueError:
+                pass
         for rel in md_files:
             if rel.startswith("docs/") and rel not in mapped:
                 failures.append(
-                    f"CONTRIBUTING.md: docs file missing from documentation map: {rel}"
+                    f"docs/INDEX.md: docs file missing from documentation map: {rel}"
                 )
 
 if failures:

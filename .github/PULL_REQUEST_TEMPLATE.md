@@ -1,5 +1,5 @@
 <!--
-Follow the PR title and body rules in CONTRIBUTING.md#pull-requests.
+Follow the commit and documentation rules in docs/INDEX.md.
 Remove this instruction block, up to and including the `---`, before submitting.
 -->
 

@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 
-ROOT_DOCUMENTS = {"AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md", "README.md"}
+ROOT_DOCUMENTS = {"AGENTS.md", "CHANGELOG.md", "README.md"}
 ROOT_SOURCES = {"lean-toolchain", "validated-lean-toolchains", "compatible-lean-release-lines",
                 "lake-manifest.json", "lakefile.toml"}
 # These complete leaves remain in the platform driver, Slow, or native qualification. Keep

@@ -1,12 +1,13 @@
 # Code quality, testing, and review guidelines
 
-Aim for the simplest system that behaves as intended and performs well. Judge complexity across
-the whole system, not only across an individual diff: small local additions accumulate into
-structural complexity over time.
+Aim for minimalism without loss: keep the irreducible core, cut the chaff, and build the simplest
+system that behaves faithfully and performs well. Judge complexity across the whole system, not
+only across an individual diff: small local additions accumulate into structural complexity over
+time.
 
-This document owns code, test, and review guidance. Product priorities and invariants live in
-[AGENTS.md](../AGENTS.md); the documentation map and commit workflow live in
-[CONTRIBUTING.md](../CONTRIBUTING.md).
+This document owns code, test, and review craft. Fork priorities, invariants, and working rules
+live in [AGENTS.md](../AGENTS.md); the documentation map and doc/commit rules live in
+[INDEX.md](INDEX.md).
 
 ## Counting complexity
 
@@ -17,43 +18,48 @@ have to touch:
 - states the types allow but that must never occur;
 - rules with more than one owner, which must be changed together;
 - calls that work only in a particular order the interface does not enforce;
-- interface surface: parameters, modes, flags, and their interactions;
+- interface surface: parameters, modes, flags, exported fields, and their interactions;
 - conversions between representations, and the distinctions each could lose;
-- special cases, fallbacks, and compatibility paths.
+- special cases, fallbacks, and dead compatibility paths.
 
-A small increase in one component that removes a larger amount from several others is usually a
-good change. Moving complexity out of one component into several others, or growing another
-component by more than the first shrinks, is usually a bad one.
+Every extra knob, exported field, or repeated number is an error surface that can break, go stale,
+or contradict another layer. A small increase in one component that removes a larger amount from
+several others is usually a good change. Moving complexity out of one component into several
+others, or growing another component by more than the first shrinks, is usually a bad one.
 
 Two trade-offs come up often:
 
 - **Public interfaces weigh more than internals.** Interface complexity is paid by every caller
-  and user, so simplifying a public interface usually justifies some internal cost — though not
-  unlimited cost.
+  and agent, so simplifying a tool or CLI interface usually justifies some internal cost — though
+  not unlimited cost.
 - **Prefer lower total complexity over small diffs.** A targeted patch that leaves accidental
-  complexity in place is often worse than a refactor. When the cleaner change is a broad refactor,
-  land it as its own reviewed change rather than mixing it into a feature or rejecting it for its
-  size. Before changing the structure, make sure tests cover the behavior the refactor must
-  preserve, so the reduction in complexity does not cost stability.
+  complexity in place is often worse than a broader refactor; do not reject a cleaner design
+  purely for its diff size (see [Commit Format](INDEX.md#commit-format) for splitting refactors
+  from behavior changes). Before changing structure, make sure tests cover the behavior the
+  refactor must preserve.
 
 ## Writing code
 
+- **Verify raw inputs and upstream semantics first.** Before building on a Lean, Lake, LSP, OS, or
+  test-harness API or log stream, check what it was actually designed to record, how its pipeline
+  transforms or filters signals (sampling windows, timeouts, caps, truncation, quality flags), and
+  where using it outside its contract will manufacture artifacts or blind spots.
 - **Give each responsibility one owner.** Each type and function should have one coherent
   responsibility. Put decisions and invariants where the information needed to enforce them
   already lives. Callers should not repeat defaults, validation, or policy. Neither splitting nor
-  combining is the default: a split adds interfaces and coordination, and a merge adds
-  responsibilities. Judge both by the obligations they create elsewhere. A module can hide complex
-  work behind a simple interface without exposing each internal step to its callers.
+  combining is the default: judge both by the obligations they create elsewhere. A module can hide
+  complex work behind a simple interface without exposing each internal step.
 - **Keep ownership visible where it lives.** When a responsibility moves, state the new boundary
   in the owning module's top comment (and in an existing architecture doc if one already covers
   that boundary), remove the old implementation and redundant checks in the same change when
-  feasible, and explain why the boundary moved in the commit body. Track any genuinely deferred
-  cleanup in an issue rather than maintaining a separate project log.
-- **Design public interfaces for their callers.** Offer one way to do each thing. Use a default
-  for an omitted optional input only when its meaning is documented and unambiguous. Require
-  an explicit choice when the caller needs to decide. Avoid flags whose meaning depends on
-  other flags. Keep compatibility aliases and shims only for targets named in
-  [COMPATIBILITY.md](COMPATIBILITY.md).
+  feasible, and note any deferred cleanup in the relevant `review/` plan.
+- **Design interfaces for minimum error surface.** Offer one clear path for each task. Use a
+  default for an omitted optional input only when its meaning is documented and unambiguous.
+  Require an explicit choice when the caller needs to decide. Avoid flags whose meaning depends on
+  other flags. Keep shims only for targets named in [COMPATIBILITY.md](COMPATIBILITY.md).
+- **Use the right tool for the job.** Pick the data structure, compiler/solver check, system
+  primitive, or harness boundary that fits the problem natively rather than layering workarounds on
+  the wrong abstraction.
 - **Keep decisions pure and push I/O outward.** Read external inputs where they enter the system.
   Pass the relevant values to pure logic and return typed decisions or results. A fact that only
   the I/O code can observe, such as which file operation failed, belongs with that code. Code that
@@ -64,10 +70,7 @@ Two trade-offs come up often:
   fields each case requires. Store a fact once when other fields can be derived from it. Exclude
   the invalid states that matter, and stop there: an encoding that costs every caller more than the
   states it rules out is a net loss. In Lean, prefer plain inductives and structures over proof
-  fields unless a proof removes real checking elsewhere. For example, a file operation type can
-  give `create`, `rename`, and `delete` their own constructors with the paths and options each
-  needs. The decoder handles unknown kinds and missing paths, and renderers match on the operation
-  to preserve its meaning in their formats.
+  fields unless a proof removes real checking elsewhere.
 - **Avoid `!` and `panic!` in Lean unless a local invariant guarantees safety.** Compiled Lean code
   that panics prints a message and continues with `default` unless `LEAN_ABORT_ON_PANIC` is set, so
   a violated invariant produces a wrong value instead of a crash. Prefer indexing with a proof, an
@@ -81,38 +84,30 @@ Two trade-offs come up often:
   conversions — including when an invalid optional value would otherwise fall back to a default.
   Follow the interface contract for whether to reject or ignore unknown fields. Catch only the
   failures the code can handle or report meaningfully.
-- **Make error messages actionable.** Agents and users act on the message text. Name the input or
-  state involved, what is wrong with it, and how to recover, as the existing recovery plans and
-  remedy commands do.
+- **Make error messages actionable.** Agents act on the message text. Name the input or state
+  involved, what is wrong with it, and how to recover.
 - **Keep data paths direct.** Convert only when a boundary requires a different representation.
   Keep data and errors typed while code still needs their meaning, and serialize or render at the
   edge. Do not stringify typed errors or responses and parse them back to recover control flow.
   Check that each conversion preserves the distinctions the next consumer needs.
-- **Reuse or introduce types deliberately.** Reuse an existing type when it already represents the
-  right thing. Introduce a new one when it removes invalid states or stops callers from knowing
-  details they should not have to know.
 - **Make resource and state ownership explicit.** Every spawned process, temporary file, lock, or
   reservation should have one clear owner responsible for cleanup on success, error, and
   cancellation. Under the [cancellation policy](../AGENTS.md#cancellation-policy), keep resources
   the producer may still use until it settles, or hand them to an owner who can observe
-  settlement. Define when an effect commits and document what remains committed if
-  cleanup fails afterward. Never hold a shared lock across blocking work or callbacks; take what
-  the work needs under the lock, release it, then do the work.
+  settlement. Define when an effect commits and document what remains committed if cleanup fails
+  afterward. Never hold a shared lock across blocking work or callbacks; take what the work needs
+  under the lock, release it, then do the work.
 - **Deduplicate rules, not resemblance.** Extract a helper when it gives one rule a single owner.
   Leave code alone that only looks similar: if the copies would not change together, merging them
   couples unrelated decisions.
-- **Make the code easy to read and change.** Name things for the behavior or facts they represent.
-  Keep related logic together and expose what callers need to use it correctly. Remove dead code,
-  redundant passes, and wrappers that make the reader follow another call without hiding any
-  decision or detail.
 - **Comment what the code cannot say.** State invariants, ownership, reasons for a non-obvious
   choice, and contracts the types do not express. Do not restate what the code does. Update a
   comment in the same change as the code it describes.
 - **Optimize where the cost is real.** Address clear bottlenecks without measuring first — such as
   quadratic growth on user-sized inputs (e.g. repeated `List` appends in a loop), unnecessary I/O
-  or subprocess spawns on a hot path, or full scans per request. Do not measure or optimize costs
-  that are obviously negligible. Measure only when the answer is unclear. Output size is a real
-  cost for MCP clients, because they pay for it in tokens.
+  or subprocess spawns on a hot path, or full scans per request. Do not optimize costs that are
+  obviously negligible. Measure only when the answer is unclear. Output size is a real cost for MCP
+  clients, because they pay for it in tokens.
 
 ## Writing tests
 
@@ -168,19 +163,14 @@ Two trade-offs come up often:
   or check them against actual output to prevent drift. When an example defines expected behavior,
   establish the expected result independently and compare the implementation against it.
 
-For a sync → inspect goals → probe → edit → sync workflow, the end-to-end case can own whether
-the probe leaves the document unchanged and the subsequent edit appears after the second sync.
-The position parser still owns the accepted and rejected input cases. The goal renderer still
-owns exact formatting when that formatting is part of its contract.
-
 ### Repository risk checklist
 
 Beam's recurring failure modes. Cover the ones a change touches:
 
-- position selection at boundaries, including whitespace and comment positions;
+- position selection at boundaries, including whitespace, comments, and 1-based vs 0-based edges;
 - choice between a proof basis and a command basis;
 - nested tactic blocks;
-- stale snapshots and files changed on disk;
+- stale snapshots, auto-refresh boundaries, and files changed on disk;
 - state leaking between requests, which must behave as isolated probes;
 - cooperative cancellation during active work and around commit, including which resources the
   producer still holds after a cancelled response;
@@ -189,70 +179,55 @@ Beam's recurring failure modes. Cover the ones a change touches:
   and documented examples;
 - public CLI error wording and exit status: pair a cheap parser-level check with the focused
   wrapper test, and run it after the final error assertion is written;
-- host environment differences: shell startup files such as `BASH_ENV`, inherited overrides,
-  toolchain packaging, and ad-hoc skips that hide a check on some hosts.
+- host environment differences: shell startup files such as `BASH_ENV`, Git env overrides,
+  inherited paths, toolchain packaging, and ad-hoc skips that hide a check on some hosts.
 
 ## Reviewing a change
 
 Scale review depth to the risk and size of the change; a small local fix does not need every step
-below.
+below. Mid-work review gates on multi-step or delegated work belong to the
+[workflow](../AGENTS.md#how-to-work).
 
 1. **Establish the intended behavior and inspect the surrounding area.** Identify what the change
-   is meant to do, what existing callers rely on, and what snapshot you are reviewing. Review the
-   broader area of the system being changed as a whole, not just the diff: read far enough beyond
-   the touched lines to see the owners, consumers, tests, and any accumulated complexity or split
-   responsibilities the change sits inside.
+   is meant to do, what callers rely on, and what snapshot you are reviewing. Read far enough
+   beyond the touched lines to see the owners, consumers, tests, and any accumulated complexity or
+   split responsibilities the change sits inside.
 2. **Trace full paths through the code.** Follow representative inputs from entry through
-   decoding, decision, effects, and output. Use both successful and failing cases. Ask where each
-   default, invariant, error, and cleanup obligation is owned. Check the callers for contracts
-   that only work because they repeat a rule or call things in a hidden order.
+   decoding, decision, effects, and output — both successful and failing cases. Ask where each
+   default, invariant, error, and cleanup obligation is owned. Check callers for contracts that
+   only work because they repeat a rule or call things in a hidden order.
 3. **Challenge what the types and conversions permit.** Try missing fields, unexpected values,
    related fields that disagree, and values on either side of a boundary. Follow meaningful
-   distinctions through each conversion and output format. Two cases that require different
-   caller behavior should remain distinguishable wherever the caller needs that information.
-   Check changed public behavior against its schema, tool description, and documented examples.
-4. **Check variations easy to miss while authoring.** For changes involving state or effects,
-   walk partial failure, stale state, retry, cancellation, and overlapping calls as applicable.
-   Identify when an effect takes hold and who owns resources through cleanup. For tooling and
-   tests, check differences between unset, empty, and overridden environment variables where
-   those states matter. Inspect warm and cold execution when build caching can affect coverage.
-   Use the repository risk checklist for the areas the change touches.
+   distinctions through each conversion and output format. Check changed public behavior against
+   its schema, tool description, and documented examples.
+4. **Check variations easy to miss while authoring.** Walk partial failure, stale state, retry,
+   cancellation, and overlapping calls as applicable. Identify when an effect commits and who owns
+   resources through cleanup. For tooling and tests, check unset, empty, and overridden environment
+   variables, and warm vs. cold builds. Use the repository risk checklist for touched areas.
 5. **Audit coverage by contract.** For each significant risk, identify the lowest level that can
    catch it and any higher level needed to prove composition. Verify the expected result is
-   independent and the test would fail if the likely mistake were introduced. Check that the
-   runner invokes the case and reports failures. Count distinct contracts covered rather than
-   counting files or assertions.
+   independent and the test fails when the likely mistake is introduced. Confirm the runner
+   actually executes the case and reports failures.
 6. **Look for concrete simplifications.** Identify unused paths, repeated decisions, avoidable
-   conversions or traversals, and interfaces that export internal complexity — both in the new
-   code and in the surrounding subsystem it touches. Follow a proposed simplification through its
-   callers before recommending it. State which work it removes and which behavior must be
-   preserved, using the complexity measures above. Distinguish removing operations from
-   demonstrating a performance improvement. Report pre-existing surrounding complexity as a
-   follow-up refactor unless the change actively compounds it.
-7. **Generalize from the instance to the class.** When you find a broken instance — such as a
-   dropped field, a stale document, or a hard-coded value — identify the rule it breaks. Look
-   wherever that rule is implemented and check whether one owner, a stronger type, or a better
-   test can prevent the class of failures. Address instances the change introduces or leaves
-   unsafe on paths it changes. Verify the fix across those paths and report independent
-   pre-existing instances separately.
+   conversions, and interfaces that export internal complexity. State which work a simplification
+   removes and which behavior must be preserved. Record independent pre-existing complexity as a
+   follow-up in `review/` unless the change actively compounds it.
+7. **Generalize from the instance to the class.** When you find a broken instance, identify the
+   rule it breaks, check wherever that rule is implemented, and ask whether one owner, a stronger
+   type, or a better test can prevent the whole class.
 
 ### Reporting findings
 
-Give each finding a disposition based on the consequence, which paths are affected, and the
-evidence available:
+Give each finding a disposition based on consequence, affected paths, and available evidence:
 
-- **Blocking.** Resolve before merge when a defect, design risk, or unanswered question makes
-  it unsafe to land the change: typically wrong results, loss of information the caller needs, or
-  unsafe state transitions. Explain the consequence that makes it blocking.
-- **Should fix.** Fix or agree on a reason to defer when the issue has a meaningful consequence
-  that can be accepted for now.
-- **Optional.** Leave low-impact improvements and style preferences to the author.
+- **Blocking.** Resolve before landing when a defect, design risk, or unanswered question makes
+  the change unsafe (wrong results, lost caller information, unsafe state transitions, or hidden
+  test failures). Explain the consequence.
+- **Should fix.** Fix or record an explicit reason to defer when the issue has a meaningful
+  consequence.
+- **Optional.** Low-impact improvements and style preferences.
 
-Use **Question** alongside the disposition when intent or evidence is unclear. State what
-answer or evidence would resolve it.
-
-For Blocking and Should fix findings, give the source location, the triggering condition, the
-consequence, and a concrete correction. Explain which claims were reproduced, which follow from
-the code, and which remain uncertain, and distinguish a reachable bug from a design that permits
-invalid states. If suggesting another test, name the missing contract, its owning level, and an
-independently known outcome. Optional notes can stay brief.
+Use **Question** alongside the disposition when intent or evidence is unclear, and state what
+would resolve it. For Blocking and Should fix findings, give the source location, triggering
+condition, consequence, and a concrete correction, and distinguish reproduced evidence from
+code-inspection inferences.

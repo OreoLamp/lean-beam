@@ -128,14 +128,14 @@ Update or repair Beam through the containing toolchain's distributor. Release bu
 
 ## Install Beam From This Checkout
 
-The current public distribution path starts from a Lean Beam source checkout. To install a specific
-release, check out that tag first, then run the installer from the checkout root. After installation,
-run the installed commands from the Lean project you want to work on.
+Installation starts from a source checkout of this fork's `mcp-redesign` branch. Run the installer
+from the checkout root. After installation, run the installed commands from the Lean project you
+want to work on.
 
 Obtain a checkout with:
 
 ```bash
-git clone https://github.com/leanprover/lean-beam.git
+git clone --branch mcp-redesign https://github.com/OreoLamp/lean-beam.git
 cd lean-beam
 ```
 

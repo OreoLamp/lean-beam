@@ -1,11 +1,8 @@
 # Testing
 
-This is contributor and maintainer documentation. Normal Lean Beam users should not need to read
-this document to install or use the CLI.
-
-CI is the validation record for routine checks. PR descriptions should mention tests only for rare
-local validation that CI cannot represent; see [CONTRIBUTING.md](../CONTRIBUTING.md#workflow).
-For general test-design principles and Beam's repository risk checklist, see
+Test suites, fixtures, and qualification commands for this repository. Run the focused suite for
+your change before finishing (see [AGENTS.md](../AGENTS.md#working-safely)); for test-design
+principles and Beam's repository risk checklist, see
 [QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md#writing-tests).
 
 The repository treats testing as three distinct surfaces:
@@ -869,6 +866,9 @@ Run these when the change touches [scripts/codex-harness.sh](../scripts/codex-ha
 
 ## CI Map
 
+This section and [Extended Fork CI](#extended-fork-ci) describe the upstream CI and pull-request
+flow inherited by this fork. They are kept for reference and are not maintained here.
+
 The GitHub Actions repository variable `BEAM_FULL_MACOS_CI` selects the macOS layout for pull
 requests, `main` pushes, and manual runs:
 
@@ -880,12 +880,12 @@ macOS matrix is desired. Repository names and actors do not select the policy.
 
 In combined mode, macOS is skipped only when a pull request's checked-out merge has the exact
 base and head parents from its event, and every changed path is a regular, non-executable Markdown
-file in `docs/`, `skills/lean-beam/`, or the root `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`,
-and `AGENTS.md`. Additions and deletions are checked too; renaming source to Markdown still runs
-macOS. Unknown paths, symlinks, mode changes, an empty change list, unavailable Git history, and
-invalid event metadata retain exhaustive macOS coverage. Main pushes, manual runs, and full matrix mode
-always retain their existing macOS coverage. All Linux checks, including fast-suite Markdown link
-and skill-budget checks, still run for documentation changes.
+file in `docs/`, `skills/lean-beam/`, or the root `README.md`, `CHANGELOG.md`, and `AGENTS.md`.
+Additions and deletions are checked too; renaming source to Markdown still runs macOS. Unknown
+paths, symlinks, mode changes, an empty change list, unavailable Git history, and invalid event
+metadata retain exhaustive macOS coverage. Main pushes, manual runs, and full matrix mode always
+retain their existing macOS coverage. All Linux checks, including fast-suite Markdown link and
+skill-budget checks, still run for documentation changes.
 
 The `toolchains` job exports this decision through [scripts/ci-macos.py](../scripts/ci-macos.py).
 A failed job or missing decision also retains exhaustive combined macOS coverage. Its checkout uses
@@ -1002,6 +1002,8 @@ The current GitHub Actions workflow maps to the testing surfaces like this:
 - `shell-lint`: [scripts/lint-shell.sh](../scripts/lint-shell.sh)
 
 ## Extended Fork CI
+
+Inherited from upstream and not maintained on this fork; see the [CI map](#ci-map) note.
 
 For macOS-sensitive changes that need the complete per-version and per-suite matrix, maintainers
 and Codex can request CI on the dedicated [test fork](https://github.com/ejgallego/lean-beam-ci-macos):

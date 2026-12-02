@@ -1,5 +1,11 @@
 # Lean Beam
 
+> [!IMPORTANT]
+> This branch (`mcp-redesign`) is a **personal prototype / development fork** of `lean-beam`, not
+> intended for public use. Interfaces, workflows, and defaults here diverge freely from mainline
+> and may change without notice. For public use, see upstream
+> [leanprover/lean-beam](https://github.com/leanprover/lean-beam).
+
 Lean Beam gives AI agents and other tools an efficient way to work with Lean projects. It exposes
 Lean language-server extensions through a [`lean-beam` CLI](docs/CLI.md#use-beam-from-a-lean-project)
 and an [MCP server](docs/SETUP.md#mcp-setup), keeping Lean's module context available across requests.
@@ -145,11 +151,11 @@ Reference:
   [custom toolchains](docs/CUSTOM_TOOLCHAINS.md): capabilities, limitations, and supported targets.
 - [Changelog](CHANGELOG.md): release changes.
 
-Contributing:
+Development & internals:
 
-- [Contributing](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and
-  [quality and review guidelines](docs/QUALITY_AND_REVIEW.md): repository workflow, priorities,
-  and invariants.
+- [Documentation index](docs/INDEX.md), [AGENTS.md](AGENTS.md), and
+  [quality and review guidelines](docs/QUALITY_AND_REVIEW.md): fork priorities, invariants,
+  documentation map, and engineering standards.
 - [Development](docs/DEVELOPMENT.md): architecture and maintainer guidance.
 - [Toolchain bundling](docs/TOOLCHAIN_BUNDLING.md): native runtime construction and distribution.
 - [Testing](docs/TESTING.md): suites and coverage.
@@ -157,19 +163,6 @@ Contributing:
 Beam is for non-adversarial development. Speculative requests isolate Lean elaboration state;
 they do not provide an OS sandbox for Lean IO. See
 [sandbox permissions](docs/SETUP.md#sandbox-and-network-permissions).
-
-Rocq goal probes and the Rocq agent skill live in the separate, frozen
-[rocq-beam](https://github.com/ejgallego/rocq-beam) project.
-
-## Help and feedback
-
-Bug reports, design feedback, and documentation improvements are welcome through
-[GitHub issues](https://github.com/leanprover/lean-beam/issues) or
-[Lean Zulip](https://leanprover.zulipchat.com).
-
-For a structured bug report, use `lean-beam feedback-report --stdin` as described in the
-[feedback guide](docs/FEEDBACK.md). Beam returns the report locally. Review it before sharing;
-for a non-public workspace, set `"confidential": true` in the input and share only privately.
 
 ## License
 

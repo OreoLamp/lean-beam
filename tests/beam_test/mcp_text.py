@@ -67,12 +67,12 @@ class ToolText:
             return None
         match = _PROGRESS.fullmatch(value)
         if match is None or match.groups()[1:] == ("", ""):
-            raise AssertionError(f"invalid document_progress header: {value!r}")
+            raise AssertionError(f"invalid progress header: {value!r}")
         updates, first, last = match.groups()
         start = int(first) if first else None
         end = int(last) if last else None
         if start == 0 or end == 0 or (start is not None and end is not None and start > end):
-            raise AssertionError(f"invalid document_progress header: {value!r}")
+            raise AssertionError(f"invalid progress header: {value!r}")
         return int(updates)
 
     def section(self, name: str) -> str | None:

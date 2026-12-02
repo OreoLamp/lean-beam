@@ -789,6 +789,8 @@ an explicit null reach the server differently. Use the builders in
 [mcp_scenarios.py](../tests/beam_test/mcp_scenarios.py) to add workspace or modern metadata when
 the case calls for it. Read rendered headers and bounded sections through
 [mcp_text.py](../tests/beam_test/mcp_text.py).
+When changing a shared MCP scenario helper's return type, run
+`python3 -E tests/test-installation-entrypoints.py` to verify its installed callers.
 
 `BEAM_MCP_SMOKE_TIMEOUT` sets each smoke request's response timeout (60 seconds by default), and
 `BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` sets the completion deadline (30 seconds by default). The suites run the

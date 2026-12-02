@@ -15,7 +15,7 @@ from .cleanup import cleanup_on_exit
 from .json_wire import same_json_scalar
 from .mcp_client import McpClient
 from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION, OMITTED
-from .mcp_text import extract_tool_text, parse_tool_text
+from .mcp_text import ToolText, extract_tool_text, parse_tool_text
 from .test_env import prepare_execution_environment
 
 
@@ -203,7 +203,7 @@ def initialize(client):
     client.notify("notifications/initialized")
 
 
-def call_tool(client, name, arguments=OMITTED):
+def call_tool(client, name, arguments=OMITTED) -> ToolText:
     params = {"name": name}
     if arguments is not OMITTED:
         params["arguments"] = arguments
@@ -325,7 +325,7 @@ def wait_for_status_log(client, request_id, timeout, label):
             client.state_changed.wait(timeout=remaining)
 
 
-def tool_payload(result, label="tool result", *, expected_error=False):
+def tool_payload(result, label="tool result", *, expected_error=False) -> ToolText:
     return parse_tool_text(extract_tool_text(result, label, expected_error=expected_error))
 
 

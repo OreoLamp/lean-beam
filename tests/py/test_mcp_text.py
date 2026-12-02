@@ -83,5 +83,5 @@ def test_progress_updates(text, updates):
     "incomplete (updates=2, range=..)", "incomplete (updates=2, range=3..2)",
 ])
 def test_progress_rejects_malformed_optional_values(value):
-    with pytest.raises(AssertionError, match="invalid document_progress header"):
+    with pytest.raises(AssertionError, match="invalid progress header"):
         parse_tool_text(f"progress: {value}").progress_updates()

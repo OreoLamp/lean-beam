@@ -331,9 +331,9 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
     def test_malformed_responses(self):
         for mode, message in [("string-is-error", "lean_sync expected isError=False"),
                               ("boolean-version", "lean_sync missing version payload"),
-                              ("null-progress", "invalid document_progress header"),
-                              ("invalid-progress", "invalid document_progress header"),
-                              ("trailing-progress-junk", "invalid document_progress header"),
+                              ("null-progress", "invalid progress header"),
+                              ("invalid-progress", "invalid progress header"),
+                              ("trailing-progress-junk", "invalid progress header"),
                               ("invalid-jsonrpc", "expected a JSON-RPC 2.0 object"),
                               ("invalid-result-type", "missing resultType")]:
             with self.subTest(mode=mode):

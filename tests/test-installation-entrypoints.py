@@ -155,8 +155,8 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             with client:
                 initialize(client)
                 identity = call_tool(client, "beam_version")
-                assert identity["beam_home"] == str(g), identity
-                assert identity["runtime_active"] is False, identity
+                assert identity.field("beam_home") == str(g), identity
+                assert identity.flag("runtime_active") is False, identity
                 denied = expect_error_code(client.request("tools/call", {
                     "name": "lean_sync", "arguments": {
                         "workspace": {"root": str(unavailable_project)}, "path": "Smoke.lean"}}), -32600)
@@ -165,8 +165,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                 assert "reinstall" not in denied["message"], denied
                 synced = call_tool(client, "lean_sync", {
                     "workspace": {"root": str(project)}, "path": "Smoke.lean"})
-                # Finished document progress is omitted; the save_ready header shows the sync completed.
-                assert isinstance(synced.get("version"), int) and "save_ready" in synced, synced
+                assert synced.version is not None and "save_ready" in synced.fields, synced
                 client.finish()
             assert (g / "manifest.json").read_bytes() == manifest_bytes
             assert not (unavailable_project / ".beam").exists()

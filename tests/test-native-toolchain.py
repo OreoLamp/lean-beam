@@ -8,7 +8,6 @@ import importlib.util
 import json
 import os
 import platform
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
@@ -16,6 +15,7 @@ import sys
 import tempfile
 import time
 import traceback
+from pathlib import Path
 
 from beam_test.fixture_files import link_or_copy
 from beam_test.host_skips import require_loopback
@@ -32,16 +32,16 @@ if __name__ == "__main__":
 
 REPO = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
-watchdog_spec = importlib.util.spec_from_file_location(
-    "process_watchdog", REPO / "tests/lib/process_watchdog.py")
+watchdog_spec = importlib.util.spec_from_file_location("process_watchdog", REPO / "tests/lib/process_watchdog.py")
 watchdog = importlib.util.module_from_spec(watchdog_spec)
 watchdog_spec.loader.exec_module(watchdog)
 
 
 def run(args, *, cwd=REPO, env=None, ok=True, timeout=600):
     print("+", shlex.join(str(a) for a in args), flush=True)
-    result = subprocess.run([str(a) for a in args], cwd=cwd, env=env,
-                            text=True, encoding="utf-8", capture_output=True, timeout=timeout)
+    result = subprocess.run(
+        [str(a) for a in args], cwd=cwd, env=env, text=True, encoding="utf-8", capture_output=True, timeout=timeout
+    )
     if ok and result.returncode:
         raise AssertionError(f"{args}: {result.returncode}\n{result.stdout}\n{result.stderr}")
     for line in result.stderr.splitlines():
@@ -116,24 +116,24 @@ def record_document_rejection(result, cases, evidence_path):
 
 
 def mcp_smoke(mcp, source, *, cwd, env, trace=False):
-    command = [sys.executable, str(REPO / "tests/lib/installed-mcp-smoke.py"),
-               str(mcp), str(cwd), str(source)]
+    command = [sys.executable, str(REPO / "tests/lib/installed-mcp-smoke.py"), str(mcp), str(cwd), str(source)]
     if trace:
         command.append("--server-trace")
     timeout = float(os.environ.get("BEAM_MCP_SMOKE_WATCHDOG_SECONDS", "600"))
     try:
         result = watchdog.run_with_watchdog(command, timeout=timeout, cwd=cwd, env=env)
     except subprocess.TimeoutExpired as error:
-        raise AssertionError(
-            f"{command}: external watchdog expired\n{error.stdout}\n{error.stderr}") from error
+        raise AssertionError(f"{command}: external watchdog expired\n{error.stdout}\n{error.stderr}") from error
     assert result.returncode == 0, result
     assert json.loads(result.stdout)["ok"] is True, result
     return result
 
 
 def native_object_traces(build_dir):
-    return {name: json.loads((build_dir / "native" / f"{name}.o.trace").read_text())["depHash"]
-            for name in ["control_dir", "process_job"]}
+    return {
+        name: json.loads((build_dir / "native" / f"{name}.o.trace").read_text())["depHash"]
+        for name in ["control_dir", "process_job"]
+    }
 
 
 def check_relative_native_sdk_paths(lake, scratch, env, includes):
@@ -144,9 +144,19 @@ def check_relative_native_sdk_paths(lake, scratch, env, includes):
         resource.mkdir()
         # The resource roots have distinct canonical identities. Junctions reuse the official
         # compiler headers without copying files or requiring Windows symlink privileges.
-        link = subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(resource / "include"),
-                               str(Path(env["BEAM_NATIVE_CLANG_RESOURCE_DIR"]).resolve() / "include")],
-                              capture_output=True, timeout=30)
+        link = subprocess.run(
+            [
+                "cmd",
+                "/d",
+                "/c",
+                "mklink",
+                "/J",
+                str(resource / "include"),
+                str(Path(env["BEAM_NATIVE_CLANG_RESOURCE_DIR"]).resolve() / "include"),
+            ],
+            capture_output=True,
+            timeout=30,
+        )
         assert link.returncode == 0, (link.stdout, link.stderr)
     # Vary each relative input independently, keeping the other SDK paths fixed and absolute.
     cases = [
@@ -156,9 +166,20 @@ def check_relative_native_sdk_paths(lake, scratch, env, includes):
     for label, relative_env in cases:
         traces = []
         for index, caller in enumerate([callers[0], callers[1], callers[0]]):
-            run([lake, "-d", REPO, *(["--reconfigure", "-KbeamToolchain=false"] if index == 0 else []),
-                 "--no-cache", "build", "beamControlDirObj", "beamProcessJobObj"],
-                cwd=caller, env=relative_env)
+            run(
+                [
+                    lake,
+                    "-d",
+                    REPO,
+                    *(["--reconfigure", "-KbeamToolchain=false"] if index == 0 else []),
+                    "--no-cache",
+                    "build",
+                    "beamControlDirObj",
+                    "beamProcessJobObj",
+                ],
+                cwd=caller,
+                env=relative_env,
+            )
             traces.append(native_object_traces(REPO / ".lake/build"))
         assert all(traces[0][name] != traces[1][name] for name in traces[0]), (label, traces)
         assert traces[0] == traces[2], (label, traces)
@@ -167,14 +188,30 @@ def check_relative_native_sdk_paths(lake, scratch, env, includes):
 
 def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> None:
     """Portable checks against the providing SDK's ordinary build, before native installation."""
-    for executable in ["beam-backend-process-test", "beam-transport-test",
-                       "beam-transaction-test", "beam-publication-test", "beam-prune-lock-test"]:
-        run([sys.executable, REPO / "tests/lib/process_watchdog.py", "--timeout", "30", "--",
-             REPO / ".lake/build/bin" / f"{executable}{EXE}"], env=build_env)
+    for executable in [
+        "beam-backend-process-test",
+        "beam-transport-test",
+        "beam-transaction-test",
+        "beam-publication-test",
+        "beam-prune-lock-test",
+    ]:
+        run(
+            [
+                sys.executable,
+                REPO / "tests/lib/process_watchdog.py",
+                "--timeout",
+                "30",
+                "--",
+                REPO / ".lake/build/bin" / f"{executable}{EXE}",
+            ],
+            env=build_env,
+        )
     run([sys.executable, "-X", "utf8", REPO / "tests/test-system-contracts.py"], env=build_env)
     run([sys.executable, "-X", "utf8", REPO / "tests/test-client-doctor-native.py"], env=build_env)
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-save-trace-format.py",
-         "--lean-prefix", lean_prefix], env=build_env)
+    run(
+        [sys.executable, "-X", "utf8", REPO / "tests/test-save-trace-format.py", "--lean-prefix", lean_prefix],
+        env=build_env,
+    )
     run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-manifest.py"], env=build_env)
     run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-construction.py"], env=build_env)
     # Native platform jobs also qualify real Elan links, including Windows junctions,
@@ -192,48 +229,71 @@ def qualify(args, lean_prefix, scratch):
     build_commit = None
     if not args.skip_build:
         build_commit = run(["git", "rev-parse", "HEAD"]).stdout.strip()
-        build_env = prepare_construction_environment(scratch / "construction-env", overrides={
-            "LEAN": lean_prefix / "bin" / f"lean{EXE}",
-            "LEAN_SYSROOT": lean_prefix,
-        })
+        build_env = prepare_construction_environment(
+            scratch / "construction-env",
+            overrides={"LEAN": lean_prefix / "bin" / f"lean{EXE}", "LEAN_SYSROOT": lean_prefix},
+        )
         native_cmake_args = []
         if os.name == "nt":
             # Resolve the full native SDK before Lake prepends the packaged compiler to PATH.
             build_env["BEAM_NATIVE_CLANG_RESOURCE_DIR"] = run(
-                ["clang", "--print-resource-dir"], env=build_env).stdout.strip()
+                ["clang", "--print-resource-dir"], env=build_env
+            ).stdout.strip()
             includes = [str(path.resolve()) for path in args.native_system_include_dir]
             build_env["BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"] = json.dumps(includes)
             native_cmake_args = [
                 f"-DNATIVE_CLANG_RESOURCE_DIR={build_env['BEAM_NATIVE_CLANG_RESOURCE_DIR']}",
-                "-DNATIVE_SYSTEM_INCLUDE_DIRS=" + ";".join(path.replace(";", "\\;") for path in includes)]
+                "-DNATIVE_SYSTEM_INCLUDE_DIRS=" + ";".join(path.replace(";", "\\;") for path in includes),
+            ]
             for value, message in [
-                    ("not JSON", "invalid BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"),
-                    ("[7]", "invalid BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"),
-                    (json.dumps([str(scratch / "missing native headers λ")]),
-                     "native Windows system include directory does not exist")]:
+                ("not JSON", "invalid BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"),
+                ("[7]", "invalid BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"),
+                (
+                    json.dumps([str(scratch / "missing native headers λ")]),
+                    "native Windows system include directory does not exist",
+                ),
+            ]:
                 rejected_env = dict(build_env, BEAM_NATIVE_SYSTEM_INCLUDE_DIRS=value)
-                rejected = run([lean_prefix / "bin" / f"lake{EXE}", "--no-cache", "build",
-                                "beamControlDirObj"], env=rejected_env, ok=False)
+                rejected = run(
+                    [lean_prefix / "bin" / f"lake{EXE}", "--no-cache", "build", "beamControlDirObj"],
+                    env=rejected_env,
+                    ok=False,
+                )
                 assert rejected.returncode != 0 and message in rejected.stdout + rejected.stderr, rejected
             if includes:
-                check_relative_native_sdk_paths(lean_prefix / "bin" / f"lake{EXE}", scratch,
-                                               build_env, includes)
+                check_relative_native_sdk_paths(lean_prefix / "bin" / f"lake{EXE}", scratch, build_env, includes)
         # Lake preserves configuration options in its cached lakefile. Warm the ordinary
         # configuration and CLI first, then prove the native builder uses its requested mode
         # without replacing that CLI or changing the ordinary configuration.
-        run([lean_prefix / "bin" / f"lake{EXE}", "--reconfigure", "-KbeamToolchain=false",
-             "--no-cache", "build", "beam-cli",
-             "beam-lake-helper-client-fixture", "beam-cli-daemon-test", "beam-installation-lookup-test",
-             "beam-installation-construction-test", "beam-installation-manifest-test",
-             "beam-system-contract-test", "beam-backend-process-test", "beam-transport-test",
-             "beam-transaction-test", "beam-publication-test", "beam-prune-lock-test",
-             "BeamTest.PathBoundaryTest"],
-            env=build_env)
+        run(
+            [
+                lean_prefix / "bin" / f"lake{EXE}",
+                "--reconfigure",
+                "-KbeamToolchain=false",
+                "--no-cache",
+                "build",
+                "beam-cli",
+                "beam-lake-helper-client-fixture",
+                "beam-cli-daemon-test",
+                "beam-installation-lookup-test",
+                "beam-installation-construction-test",
+                "beam-installation-manifest-test",
+                "beam-system-contract-test",
+                "beam-backend-process-test",
+                "beam-transport-test",
+                "beam-transaction-test",
+                "beam-publication-test",
+                "beam-prune-lock-test",
+                "BeamTest.PathBoundaryTest",
+            ],
+            env=build_env,
+        )
         run_ordinary_source_checks(lean_prefix, build_env)
-        runtime_files = json.loads(run([lean_prefix / "bin" / f"lake{EXE}", "script", "run",
-                                       "beamSharedRuntimeFiles"], env=build_env).stdout)
+        runtime_files = json.loads(
+            run([lean_prefix / "bin" / f"lake{EXE}", "script", "run", "beamSharedRuntimeFiles"], env=build_env).stdout
+        )
         runtime_paths = [REPO / ".lake/build" / path for path in runtime_files]
-        stub, = [path for path in runtime_paths if path.name.startswith("libInit_shared.")]
+        (stub,) = [path for path in runtime_paths if path.name.startswith("libInit_shared.")]
         intact = {path: path.stat().st_mtime_ns for path in runtime_paths if path != stub}
         stub.write_bytes(b"incomplete shared library")
         run([lean_prefix / "bin" / f"lake{EXE}", "--no-cache", "build", "beamSharedRuntime"], env=build_env)
@@ -248,15 +308,19 @@ def qualify(args, lean_prefix, scratch):
         first_native_trace = None
         if args.previous_lean_prefix:
             for selected in [lean_prefix, args.previous_lean_prefix.resolve()]:
-                run(["cmake", f"-DLEAN_PREFIX={selected}", *native_cmake_args,
-                     "-P", "scripts/build-toolchain.cmake"], env=build_env)
+                run(
+                    ["cmake", f"-DLEAN_PREFIX={selected}", *native_cmake_args, "-P", "scripts/build-toolchain.cmake"],
+                    env=build_env,
+                )
                 trace = native_object_traces(REPO / ".lake/toolchain-build")
                 if first_native_trace is None:
                     first_native_trace = trace
                 else:
                     assert all(trace[name] != first_native_trace[name] for name in trace), trace
-        run(["cmake", f"-DLEAN_PREFIX={lean_prefix}", *native_cmake_args,
-             "-P", "scripts/build-toolchain.cmake"], env=build_env)
+        run(
+            ["cmake", f"-DLEAN_PREFIX={lean_prefix}", *native_cmake_args, "-P", "scripts/build-toolchain.cmake"],
+            env=build_env,
+        )
         final_native_trace = native_object_traces(REPO / ".lake/toolchain-build")
         if first_native_trace is not None:
             assert final_native_trace == first_native_trace, final_native_trace
@@ -281,7 +345,9 @@ def qualify(args, lean_prefix, scratch):
         assert ordinary.returncode != 0 and "not built with -KbeamToolchain=true" in ordinary.stderr, ordinary
         ordinary_help = run([ordinary_root / "bin" / f"beam-cli{EXE}", "--help"]).stdout
         assert "  lean-beam prune" in ordinary_help, ordinary_help
-        assert all(f"  lean-beam {command}" not in ordinary_help for command in management_commands if command != "prune"), ordinary_help
+        assert all(
+            f"  lean-beam {command}" not in ordinary_help for command in management_commands if command != "prune"
+        ), ordinary_help
     if args.build_only:
         assert not args.skip_build, "--build-only requires an actual build"
         print("native toolchain build/standalone isolation checks passed", flush=True)
@@ -294,14 +360,22 @@ def qualify(args, lean_prefix, scratch):
     # archives outside lib/lean. Preserve the whole toolchain library layout.
     for directory in ["bin", "lib", "include", "share"]:
         if (lean_prefix / directory).is_dir():
-            shutil.copytree(lean_prefix / directory, prefix / directory,
-                            copy_function=link_or_copy, symlinks=True,
-                            ignore=shutil.ignore_patterns("cache", "lean-beam", f"lean-beam{EXE}",
-                                                         f"beam-daemon{EXE}", f"lean-beam-mcp{EXE}"))
+            shutil.copytree(
+                lean_prefix / directory,
+                prefix / directory,
+                copy_function=link_or_copy,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(
+                    "cache", "lean-beam", f"lean-beam{EXE}", f"beam-daemon{EXE}", f"lean-beam-mcp{EXE}"
+                ),
+            )
     # Installation must use build-time provenance even without the build checkout's Git metadata.
     install_source = scratch / "install-source"
-    for relative in ["scripts/install-toolchain.cmake", "scripts/toolchain-manifest.cmake",
-                     ".lake/toolchain-build.json"]:
+    for relative in [
+        "scripts/install-toolchain.cmake",
+        "scripts/toolchain-manifest.cmake",
+        ".lake/toolchain-build.json",
+    ]:
         destination = install_source / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / relative, destination)
@@ -312,11 +386,19 @@ def qualify(args, lean_prefix, scratch):
         destination.parent.mkdir(parents=True, exist_ok=True)
         link_or_copy(REPO / relative, destination)
     # Prevent Git from finding the enclosing repo when scratch lives under REPO.
-    install_env = prepare_construction_environment(scratch / "construction-env", overrides={
-        "GIT_CEILING_DIRECTORIES": scratch,
-    })
-    run(["cmake", f"-DLEAN_PREFIX={lean_prefix}", f"-DPREFIX={prefix}",
-         "-P", install_source / "scripts" / "install-toolchain.cmake"], env=install_env)
+    install_env = prepare_construction_environment(
+        scratch / "construction-env", overrides={"GIT_CEILING_DIRECTORIES": scratch}
+    )
+    run(
+        [
+            "cmake",
+            f"-DLEAN_PREFIX={lean_prefix}",
+            f"-DPREFIX={prefix}",
+            "-P",
+            install_source / "scripts" / "install-toolchain.cmake",
+        ],
+        env=install_env,
+    )
     relocated = scratch / "relocated toolchain with spaces λ"
     prefix.rename(relocated)
     beam = relocated / "bin" / f"lean-beam{EXE}"
@@ -327,17 +409,19 @@ def qualify(args, lean_prefix, scratch):
     assert metadata["payloadHash"] and metadata["components"]["targets"][0]["leanVersion"]
     if build_commit is not None:
         assert metadata["sourceCommit"] == build_commit, metadata
-    env = prepare_execution_environment(scratch, overrides={
-        "ELAN_HOME": scratch / "elan-home",
-        "BEAM_HOME": scratch / "forbidden-source",
-        "BEAM_PUBLIC_COMMAND": "ambient-wrong-name",
-    })
+    env = prepare_execution_environment(
+        scratch,
+        overrides={
+            "ELAN_HOME": scratch / "elan-home",
+            "BEAM_HOME": scratch / "forbidden-source",
+            "BEAM_PUBLIC_COMMAND": "ambient-wrong-name",
+        },
+    )
     home = Path(env["HOME"])
     # Apply runtime isolation before exercising any installed entrypoint. Native build tools
     # belong to construction; the bundled Windows runtime needs only the SDK and OS commands.
     if os.name == "nt":
-        env["PATH"] = os.pathsep.join([str(relocated / "bin"),
-                                      str(Path(os.environ["SystemRoot"]) / "System32")])
+        env["PATH"] = os.pathsep.join([str(relocated / "bin"), str(Path(os.environ["SystemRoot"]) / "System32")])
     else:
         shim = scratch / "shim"
         shim.mkdir()
@@ -348,11 +432,12 @@ def qualify(args, lean_prefix, scratch):
         env["PATH"] = str(shim) + os.pathsep + str(relocated / "bin") + os.pathsep + env["PATH"]
     version = run([beam, "version"], cwd=scratch, env=env).stdout
     assert version.startswith("lean-beam "), version
-    assert metadata["payloadHash"] in version and metadata["components"]["targets"][0]["leanVersion"] in version, version
+    assert metadata["payloadHash"] in version and metadata["components"]["targets"][0]["leanVersion"] in version, (
+        version
+    )
     mcp = relocated / "bin" / f"lean-beam-mcp{EXE}"
     mcp_version = run([mcp, "--version"], cwd=scratch, env=env).stdout
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-session-remedies.py",
-         "--native-prefix", relocated], env=env)
+    run([sys.executable, "-X", "utf8", REPO / "tests/test-session-remedies.py", "--native-prefix", relocated], env=env)
     # A relative loader path must use the containing SDK, without an absolute build-prefix fallback.
     shared_dir = relocated / ("bin" if os.name == "nt" else "lib/lean")
     suffix = ".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so"
@@ -362,7 +447,8 @@ def qualify(args, lean_prefix, scratch):
         library.rename(parked)
         try:
             for executable, arguments in [
-                (beam, ["version"]), (mcp, ["--version"]),
+                (beam, ["version"]),
+                (mcp, ["--version"]),
                 (relocated / "bin" / f"beam-daemon{EXE}", ["build-info"]),
             ]:
                 rejected = run([executable, *arguments], cwd=scratch, env=env, ok=False)
@@ -370,8 +456,9 @@ def qualify(args, lean_prefix, scratch):
         finally:
             parked.rename(library)
     assert "lean-beam-mcp" in mcp_version and metadata["payloadHash"] in mcp_version, mcp_version
-    foreign_cli = run([mcp, "--beam-cli", lean_prefix / "bin" / f"lean{EXE}", "--version"],
-                      cwd=scratch, env=env, ok=False)
+    foreign_cli = run(
+        [mcp, "--beam-cli", lean_prefix / "bin" / f"lean{EXE}", "--version"], cwd=scratch, env=env, ok=False
+    )
     assert foreign_cli.returncode != 0 and "unexpected lean-beam-mcp argument" in foreign_cli.stderr, foreign_cli
     project = scratch / "project with spaces λ"
     project.mkdir()
@@ -381,10 +468,12 @@ def qualify(args, lean_prefix, scratch):
     source = project / "Demo.lean"
     (project / "Demo").mkdir()
     (project / "Demo" / "Dep.lean").write_text("module\npublic def base : Nat := 7\n")
-    text = ("module\npublic import Lean\npublic import Demo.Dep\n\nopen Lean Elab Command\n"
-            'elab "#configured" : command => do\n'
-            '  unless maxRecDepth.get (← getOptions) == 777 do throwError "missing structured Lake option"\n'
-            "#configured\n\n@[noinline] public def value : Nat := 1\n\nexample : True := by\n  trivial\n")
+    text = (
+        "module\npublic import Lean\npublic import Demo.Dep\n\nopen Lean Elab Command\n"
+        'elab "#configured" : command => do\n'
+        '  unless maxRecDepth.get (← getOptions) == 777 do throwError "missing structured Lake option"\n'
+        "#configured\n\n@[noinline] public def value : Nat := 1\n\nexample : True := by\n  trivial\n"
+    )
     tactic_line = str(text.splitlines().index("  trivial") + 1)  # CLI lines are 1-based
     if args.crlf:
         text = text.replace("\n", "\r\n")
@@ -396,15 +485,24 @@ def qualify(args, lean_prefix, scratch):
     inferred = run([beam, "doctor"], cwd=nested, env=env).stdout
     assert "target membership: present" in inferred, inferred
     filesystem_root = Path(scratch.anchor)
-    assert not any((filesystem_root / marker).exists()
-                   for marker in ["lakefile.toml", "lakefile.lean", "lean-toolchain"])
+    assert not any(
+        (filesystem_root / marker).exists() for marker in ["lakefile.toml", "lakefile.lean", "lean-toolchain"]
+    )
     unrooted = run([beam, "doctor"], cwd=filesystem_root, env=env, ok=False)
     assert unrooted.returncode != 0 and "could not infer" in unrooted.stderr, unrooted
     check_native_cli_usage(beam, env, management_commands)
     for standalone_command in ["install-layout", "mcp-config", *management_commands, "bundle-install"]:
-        rejected = run([beam, "--root", project, standalone_command,
-                        *(["unused-toolchain"] if standalone_command == "bundle-install" else [])],
-                       env=env, ok=False)
+        rejected = run(
+            [
+                beam,
+                "--root",
+                project,
+                standalone_command,
+                *(["unused-toolchain"] if standalone_command == "bundle-install" else []),
+            ],
+            env=env,
+            ok=False,
+        )
         assert rejected.returncode != 0, rejected
     run([lake, "--no-cache", "build", "Demo"], cwd=project, env=env)
 
@@ -413,8 +511,9 @@ def qualify(args, lean_prefix, scratch):
 
     owner_log = scratch / "owner.log"
     with owner_log.open("w") as log:
-        owner = subprocess.Popen([str(beam), "--root", str(project), "serve"],
-                                 cwd=project, env=env, stdout=log, stderr=log)
+        owner = subprocess.Popen(
+            [str(beam), "--root", str(project), "serve"], cwd=project, env=env, stdout=log, stderr=log
+        )
         try:
             for _ in range(600):
                 if "serving Beam session" in owner_log.read_text():
@@ -438,10 +537,8 @@ def qualify(args, lean_prefix, scratch):
                 escape.symlink_to(external, target_is_directory=True)
             rejection_cases = []
             rejection_evidence = project / ".beam" / "document-path-rejections.json"
-            for path in [str(outside), "../" + external.name + "/Other.lean",
-                         "outside-link/Other.lean"]:
-                for operation in [("sync", path), ("refresh", path),
-                                  ("run-at", path, "1", "1", "0", "#check Nat")]:
+            for path in [str(outside), "../" + external.name + "/Other.lean", "outside-link/Other.lean"]:
+                for operation in [("sync", path), ("refresh", path), ("run-at", path, "1", "1", "0", "#check Nat")]:
                     rejected = call(*operation, ok=False)
                     failure = record_document_rejection(rejected, rejection_cases, rejection_evidence)
                     assert failure["code"] == "invalidParams", failure
@@ -465,8 +562,9 @@ def qualify(args, lean_prefix, scratch):
             case_evidence.parent.mkdir(exist_ok=True)
             if case_probe["case_insensitive"]:
                 alias_update = call("update", str(case_root / source.name), ok=False)
-                case_probe.update(returncode=alias_update.returncode, stdout=alias_update.stdout,
-                                  stderr=alias_update.stderr)
+                case_probe.update(
+                    returncode=alias_update.returncode, stdout=alias_update.stdout, stderr=alias_update.stderr
+                )
                 write_report(case_evidence, case_probe)
                 assert alias_update.returncode == 0, case_probe
                 assert json.loads(alias_update.stdout)["result"]["version"] == version, case_probe
@@ -482,10 +580,13 @@ def qualify(args, lean_prefix, scratch):
             call("close", "Demo.lean")
             source.write_text(text.replace(":= 1", ":= 2"), encoding="utf-8", newline="")
             edited = json.loads(call("update", "Demo.lean").stdout)
-            stale = call("run-at", "Demo.lean", str(edited["result"]["version"] + 1), tactic_line, "2", "trivial", ok=False)
+            stale = call(
+                "run-at", "Demo.lean", str(edited["result"]["version"] + 1), tactic_line, "2", "trivial", ok=False
+            )
             assert stale.returncode != 0, stale
-            probe = json.loads(call("run-at", "Demo.lean", str(edited["result"]["version"]),
-                                    tactic_line, "2", "trivial").stdout)
+            probe = json.loads(
+                call("run-at", "Demo.lean", str(edited["result"]["version"]), tactic_line, "2", "trivial").stdout
+            )
             assert probe["ok"], probe
             synced = json.loads(call("sync", "Demo.lean").stdout)
             assert synced["ok"], synced
@@ -534,32 +635,43 @@ def qualify(args, lean_prefix, scratch):
     mcp_smoke(mcp, source, cwd=project, env=env)
     mcp_smoke(mcp, source, cwd=project, env=env, trace=True)
     build_info = json.loads(run([beam, "toolchain-build-info"], cwd=scratch, env=env).stdout)
-    assert build_info["compiledLeanRevision"] == metadata["components"]["frontends"]["compilerRevision"] == build_info["loadedLeanRevision"], build_info
+    assert (
+        build_info["compiledLeanRevision"]
+        == metadata["components"]["frontends"]["compilerRevision"]
+        == build_info["loadedLeanRevision"]
+    ), build_info
     assert build_info["sourceRevision"] == metadata["sourceCommit"], build_info
     assert build_info["buildId"] == metadata["buildId"] and build_info["buildId"], build_info
     if build_info["lakeSupportsDeferredCompilation"]:
         # Current Lake defers this compilation to leanir. A zero-build checkpoint must reject it
         # without invalidating the artifact family already published by Lake.
-        postponed_config = config.replace("maxRecDepth = 777", 'maxRecDepth = 777\ncompiler.postponeCompile = true')
+        postponed_config = config.replace("maxRecDepth = 777", "maxRecDepth = 777\ncompiler.postponeCompile = true")
         for variant, selected_config, selected_source in [
             ("lake-option", postponed_config, "module\npublic def value : Nat := 3\n"),
-            ("source-option", config, "module\nset_option compiler.postponeCompile true in\npublic def value : Nat := 4\n"),
+            (
+                "source-option",
+                config,
+                "module\nset_option compiler.postponeCompile true in\npublic def value : Nat := 4\n",
+            ),
         ]:
             (project / "lakefile.toml").write_text(selected_config)
             source.write_text("module\npublic def value : Nat := 3\n")
             run([lake, "--no-cache", "build", "Demo"], cwd=project, env=env)
             trace_path = project / ".lake" / "build" / "lib" / "lean" / "Demo.trace"
             prior_trace = trace_path.read_bytes()
+
             def artifact_family():
                 paths = list((project / ".lake" / "build" / "lib" / "lean").glob("Demo.*"))
                 paths += list((project / ".lake" / "build" / "ir").glob("Demo.*"))
                 return {path: path.read_bytes() for path in paths if path.is_file()}
+
             prior_family = artifact_family()
             source.write_text(selected_source)
             postponed_log = scratch / "postponed-owner.log"
             with postponed_log.open("w") as log:
-                owner = subprocess.Popen([str(beam), "--root", str(project), "serve"],
-                                         cwd=project, env=env, stdout=log, stderr=log)
+                owner = subprocess.Popen(
+                    [str(beam), "--root", str(project), "serve"], cwd=project, env=env, stdout=log, stderr=log
+                )
                 try:
                     for _ in range(600):
                         if "serving Beam session" in postponed_log.read_text():
@@ -573,9 +685,11 @@ def qualify(args, lean_prefix, scratch):
                     unsupported = call("save", "Demo.lean", ok=False)
                     # Retain the actual subprocess failure before JSON decoding can obscure it.
                     evidence = {
-                        "variant": variant, "argv": unsupported.args,
+                        "variant": variant,
+                        "argv": unsupported.args,
                         "returncode": unsupported.returncode,
-                        "stdout": unsupported.stdout, "stderr": unsupported.stderr,
+                        "stdout": unsupported.stdout,
+                        "stderr": unsupported.stderr,
                     }
                     receipt = project / ".beam" / f"deferred-compilation-{variant}.json"
                     receipt.parent.mkdir(parents=True, exist_ok=True)
@@ -587,7 +701,9 @@ def qualify(args, lean_prefix, scratch):
                         raise AssertionError(f"deferred-compilation save returned invalid JSON: {evidence}") from error
                     assert failure["code"] == "saveUnsupportedSetup", failure
                     assert failure["data"]["sync"]["readiness"]["reason"] == "deferredCompilation", failure
-                    assert "compiler.postponeCompile" in failure["message"] and "lake build" in failure["message"], failure
+                    assert "compiler.postponeCompile" in failure["message"] and "lake build" in failure["message"], (
+                        failure
+                    )
                     assert trace_path.read_bytes() == prior_trace
                     assert artifact_family() == prior_family
                     call("stop", timeout=10)
@@ -619,10 +735,11 @@ def qualify(args, lean_prefix, scratch):
         prior_acl = scratch / "unsafe-session-before.acl"
         run(["icacls", unsafe_session, "/save", prior_acl, "/T"], cwd=scratch, env=env)
         unsafe_args = [str(beam), "--root", str(project), "--session-dir", str(unsafe_session)]
-        unsafe = watchdog.run_with_watchdog([*unsafe_args, "serve"], timeout=20,
-                                             cwd=project, env=env)
+        unsafe = watchdog.run_with_watchdog([*unsafe_args, "serve"], timeout=20, cwd=project, env=env)
         assert unsafe.returncode != 0 and "the Windows DACL must use ordinary allow entries" in unsafe.stderr, (
-            unsafe.stdout, unsafe.stderr)
+            unsafe.stdout,
+            unsafe.stderr,
+        )
         after_acl = scratch / "unsafe-session-after.acl"
         run(["icacls", unsafe_session, "/save", after_acl, "/T"], cwd=scratch, env=env)
         assert after_acl.read_bytes() == prior_acl.read_bytes(), "rejection changed the DACL"
@@ -664,8 +781,7 @@ def qualify(args, lean_prefix, scratch):
         ("native-match", "native-other", True),
     ]:
         (project / "lean-toolchain").write_text(declared + "\n")
-        resolved = run([beam, "--root", project, "doctor"],
-                       env=dict(env, ELAN_TOOLCHAIN=override), ok=False)
+        resolved = run([beam, "--root", project, "doctor"], env=dict(env, ELAN_TOOLCHAIN=override), ok=False)
         if matching:
             assert resolved.returncode == 0 and "target membership: present" in resolved.stdout, resolved
         else:
@@ -679,17 +795,29 @@ def qualify(args, lean_prefix, scratch):
 
     # A live workspace must readmit without provisioning, and cleanup must survive failed admission.
     lifetime_spec = importlib.util.spec_from_file_location(
-        "bundled_mcp_lifetime", REPO / "tests/lib/bundled-mcp-lifetime.py")
+        "bundled_mcp_lifetime", REPO / "tests/lib/bundled-mcp-lifetime.py"
+    )
     lifetime = importlib.util.module_from_spec(lifetime_spec)
     lifetime_spec.loader.exec_module(lifetime)
-    lifetime.check(mcp, provenance, "native-other", env=env,
-                   matching_selectors=("native-match", "native-match-second"))
+    lifetime.check(mcp, provenance, "native-other", env=env, matching_selectors=("native-match", "native-match-second"))
 
     # Native platform jobs do not run the whole fast suite. Qualify the real installed helper's
     # job/group ownership and both MCP protocol families under the selected SDK as well.
-    run([sys.executable, REPO / "tests/lib/process_watchdog.py", "--timeout", "180", "--",
-         sys.executable, REPO / "tests/test-lake-helper-lifetime.py",
-         "--native-prefix", relocated], cwd=scratch, env=env)
+    run(
+        [
+            sys.executable,
+            REPO / "tests/lib/process_watchdog.py",
+            "--timeout",
+            "180",
+            "--",
+            sys.executable,
+            REPO / "tests/test-lake-helper-lifetime.py",
+            "--native-prefix",
+            relocated,
+        ],
+        cwd=scratch,
+        env=env,
+    )
 
     assert not (scratch / "forbidden-source").exists()
     assert not (project / ".beam" / "bundles").exists()
@@ -710,10 +838,16 @@ def main(argv=None):
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--build-only", action="store_true", help="check native/standalone build isolation only")
     parser.add_argument("--crlf", action="store_true", help="exercise Windows line endings on any host")
-    parser.add_argument("--previous-lean-prefix", type=Path,
-                        help="qualify compiler switching through the same native object cache")
-    parser.add_argument("--native-system-include-dir", type=Path, action="append", default=[],
-                        help="Windows native SDK system include directory; repeat for multiple directories")
+    parser.add_argument(
+        "--previous-lean-prefix", type=Path, help="qualify compiler switching through the same native object cache"
+    )
+    parser.add_argument(
+        "--native-system-include-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Windows native SDK system include directory; repeat for multiple directories",
+    )
     args = parser.parse_args(argv)
     lean_prefix = args.lean_prefix.resolve()
     if args.scratch is not None:
@@ -729,7 +863,7 @@ def main(argv=None):
     report = {
         "lean_prefix": str(lean_prefix),
         "platform": platform.platform(),
-        "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "started_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "options": {
             "skip_build": args.skip_build,
             "build_only": args.build_only,
@@ -753,16 +887,14 @@ def main(argv=None):
         outcome = {
             **report,
             "result": "failed",
-            "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "finished_at": datetime.datetime.now(datetime.UTC).isoformat(),
             "failure": traceback.format_exc(),
         }
         if isinstance(failure, (subprocess.TimeoutExpired, subprocess.CalledProcessError)):
             for stream in ("stdout", "stderr"):
                 value = getattr(failure, stream)
                 if value is not None:
-                    outcome[stream] = (
-                        value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value
-                    )
+                    outcome[stream] = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value
         try:
             write_report(report_path, outcome)
         except OSError as error:
@@ -770,8 +902,10 @@ def main(argv=None):
         print(f"retained native qualification scratch: {scratch}", file=sys.stderr, flush=True)
         raise
     else:
-        write_report(report_path, {**report, "result": "passed",
-                                  "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
+        write_report(
+            report_path,
+            {**report, "result": "passed", "finished_at": datetime.datetime.now(datetime.UTC).isoformat()},
+        )
         if args.scratch is None:
             shutil.rmtree(scratch)
         else:

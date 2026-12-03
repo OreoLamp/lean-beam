@@ -7,11 +7,11 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
@@ -26,8 +26,7 @@ except KeyError:
 
 
 def run(root, env, *args, check=True):
-    return subprocess.run(args, cwd=root, text=True, capture_output=True, check=check,
-                          env=env, timeout=120)
+    return subprocess.run(args, cwd=root, text=True, capture_output=True, check=check, env=env, timeout=120)
 
 
 def beam(root, env, *args, check=True):
@@ -60,16 +59,14 @@ def check_deferred_save(root, scoped):
     else:
         # Lake options test the configured server option as well as pending declarations.
         config = root / "lakefile.toml"
-        config.write_text(config.read_text().replace(
-            '[[lean_lib]]', '[leanOptions]\ncompiler.postponeCompile = true\n\n[[lean_lib]]'))
+        config.write_text(
+            config.read_text().replace("[[lean_lib]]", "[leanOptions]\ncompiler.postponeCompile = true\n\n[[lean_lib]]")
+        )
         text = "module\n\n"
-    (root / "SaveSmoke/ModuleB.lean").write_text(
-        text + "@[noinline] public def moduleBVal : Nat := 2\n")
+    (root / "SaveSmoke/ModuleB.lean").write_text(text + "@[noinline] public def moduleBVal : Nat := 2\n")
     # All source/config edits precede the owner and the document's first open.
     with (root / "owner.out").open("w") as stdout, (root / "owner.err").open("w") as stderr:
-        owner = subprocess.Popen([str(WRAPPER), "--root", str(root), "serve"],
-                                 stdout=stdout, stderr=stderr,
-                                 env=env)
+        owner = subprocess.Popen([str(WRAPPER), "--root", str(root), "serve"], stdout=stdout, stderr=stderr, env=env)
         try:
             deadline = time.monotonic() + 60
             while "serving Beam session" not in (root / "owner.err").read_text():

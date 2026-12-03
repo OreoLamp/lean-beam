@@ -4,24 +4,25 @@
 """Exercise broker-authored stale dependency recovery through installed CLI and MCP."""
 
 import argparse
-from contextlib import contextmanager
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 from beam_test.host_skips import require_loopback
-from beam_test.mcp_text import extract_tool_text, parse_tool_text
 from beam_test.mcp_scenarios import launch_mcp_client, modern_request, workspace_descriptor
+from beam_test.mcp_text import extract_tool_text, parse_tool_text
 from beam_test.preflight import require_installation
 from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parent.parent
+
 
 def load_test_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -29,14 +30,11 @@ def load_test_module(name, path):
     spec.loader.exec_module(module)
     return module
 
+
 basis = load_test_module("save_import_basis", REPO / "tests/test-save-import-basis.py")
 Case = basis.Case
 
-GOOD_FILES = {
-    "W.lean": "import W.B\n",
-    "W/A.lean": "def a : Nat := 1\n",
-    "W/B.lean": "import W.A\ndef b : Nat := a\n",
-}
+GOOD_FILES = {"W.lean": "import W.B\n", "W/A.lean": "def a : Nat := 1\n", "W/B.lean": "import W.A\ndef b : Nat := a\n"}
 
 
 def assert_recovery_error(error, *, surface="cli", dependency="W/A.lean", target="W/B.lean"):
@@ -45,8 +43,8 @@ def assert_recovery_error(error, *, surface="cli", dependency="W/A.lean", target
     assert data["save_deps"] == [dependency], data
     expected_plan = (
         [
-            f'lean_save {json.dumps({"path": dependency}, separators=(",", ":"))}',
-            f'lean_sync {json.dumps({"path": target, "refresh": True}, separators=(",", ":"))}',
+            f"lean_save {json.dumps({'path': dependency}, separators=(',', ':'))}",
+            f"lean_sync {json.dumps({'path': target, 'refresh': True}, separators=(',', ':'))}",
         ]
         if surface == "mcp"
         else [f'lean-beam save "{dependency}"', f'lean-beam refresh "{target}"']
@@ -107,10 +105,7 @@ def mcp_call(client, case, operation, path):
         args["refresh"] = True
     else:
         tool_name = "lean_" + operation
-    raw = modern_request(client, "tools/call", {
-        "name": tool_name,
-        "arguments": args,
-    })["result"]
+    raw = modern_request(client, "tools/call", {"name": tool_name, "arguments": args})["result"]
     is_error = raw.get("isError") is True
     rendered = parse_tool_text(extract_tool_text(raw, f"mcp {operation}", expected_error=is_error))
     if is_error:
@@ -125,11 +120,7 @@ def mcp_call(client, case, operation, path):
         if sync_section is not None:
             sync_output = parse_tool_text(sync_section)
             data["sync"] = {"readiness": {"save_ready": sync_output.flag("save_ready")}}
-        err = {
-            "code": rendered.field("error"),
-            "message": rendered.field("message") or "",
-            "data": data,
-        }
+        err = {"code": rendered.field("error"), "message": rendered.field("message") or "", "data": data}
         return {"ok": False, "error": err}
     result = dict(rendered.fields)
     if "save_ready" in rendered.fields:
@@ -148,8 +139,11 @@ def cli_owner(case):
     log = case.root.parent / "owner.stderr"
     with log.open("w", encoding="utf-8") as stderr:
         process = subprocess.Popen(
-            [case.wrapper, "--root", case.root, "serve"], cwd=case.root,
-            env=case.env, stdout=subprocess.DEVNULL, stderr=stderr,
+            [case.wrapper, "--root", case.root, "serve"],
+            cwd=case.root,
+            env=case.env,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
         )
         try:
             deadline = time.monotonic() + 60
@@ -189,15 +183,14 @@ def session(case, installation, surface):
         with cli_owner(case):
             yield lambda operation, path: cli_call(case, operation, path)
     else:
-        client = launch_mcp_client(
-            [installation / "bin/lean-beam-mcp"], cwd=REPO, timeout=90, label="recovery-plan",
-        )
+        client = launch_mcp_client([installation / "bin/lean-beam-mcp"], cwd=REPO, timeout=90, label="recovery-plan")
         with client:
             yield lambda operation, path: mcp_call(client, case, operation, path)
-            dropped = modern_request(client, "tools/call", {
-                "name": "lean_drop_workspace",
-                "arguments": {"workspace": {"root": str(case.root)}},
-            })["result"]
+            dropped = modern_request(
+                client,
+                "tools/call",
+                {"name": "lean_drop_workspace", "arguments": {"workspace": {"root": str(case.root)}}},
+            )["result"]
             dropped_text = extract_tool_text(dropped, "lean_drop_workspace")
             assert dropped_text == "dropped: true", dropped
             client.finish(timeout=90)
@@ -205,12 +198,14 @@ def session(case, installation, surface):
 
 def check_recovery(case, installation, surface, scenario):
     if scenario == "unsupported_save":
-        case.write({
-            "lean-toolchain": case.toolchain + "\n",
-            "lakefile.lean": "import Lake\nopen Lake DSL\npackage w\nlean_lib W where\n"
-                             '  moreLeanArgs := #["-Dpp.universes=true"]\n',
-            **GOOD_FILES,
-        })
+        case.write(
+            {
+                "lean-toolchain": case.toolchain + "\n",
+                "lakefile.lean": "import Lake\nopen Lake DSL\npackage w\nlean_lib W where\n"
+                '  moreLeanArgs := #["-Dpp.universes=true"]\n',
+                **GOOD_FILES,
+            }
+        )
         case.lake_run("build", "W.B")
     else:
         prime(case)
@@ -252,7 +247,7 @@ def main():
     installation = require_installation(args.installation, [args.toolchain], ["bin/lean-beam", "bin/lean-beam-mcp"])
     require_loopback()
     manifest = json.loads((installation / "manifest.json").read_text(encoding="utf-8"))
-    target, = [item for item in manifest["components"]["targets"] if item["toolchain"] == args.toolchain]
+    (target,) = [item for item in manifest["components"]["targets"] if item["toolchain"] == args.toolchain]
     base = Path(tempfile.mkdtemp(prefix="beam-recovery-plan-"))
     try:
         scenarios = ["regular", "upstream_error", "unsupported_save"]

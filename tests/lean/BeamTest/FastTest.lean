@@ -5,6 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import Init.System.IO
 import Std.Data.HashSet.Basic
+import BeamTest.Broker.RequestHandleTest
+import BeamTest.Broker.StreamDedupTest
+import BeamTest.SystemTimeTest
 
 /-!
 The fast runner validates case IDs and owns selection and reporting.
@@ -27,9 +30,23 @@ private structure Case (Check : Type) where
   id : String
   check : Check
 
-private def pureCases : Array (Case (Unit → Except String Unit)) := #[]
+private def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"system-time.format-utc", SystemTimeTest.formatUtc⟩
+]
 
-private def runtimeCases : Array (Case (IO Unit)) := #[]
+private def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"system-time.wall-clock", SystemTimeTest.wallClock⟩,
+  ⟨"broker-stream.tracked-diagnostics", Broker.StreamDedupTest.trackedDiagnostics⟩,
+  ⟨"broker-stream.run-at-setup", Broker.StreamDedupTest.runAtSetup⟩,
+  ⟨"request-handle.named-cancel", Broker.RequestHandleTest.testNamedCancel⟩,
+  ⟨"request-handle.success-cleanup", Broker.RequestHandleTest.testSuccessCleanup⟩,
+  ⟨"request-handle.stale-replacement", Broker.RequestHandleTest.testStaleReplacement⟩,
+  ⟨"request-handle.anonymous-cancel", Broker.RequestHandleTest.testAnonymousCancel⟩,
+  ⟨"request-handle.callback-veto", Broker.RequestHandleTest.testCallbackVeto⟩,
+  ⟨"request-handle.callback-error", Broker.RequestHandleTest.testCallbackError⟩,
+  ⟨"request-handle.unrelated-workspace", Broker.RequestHandleTest.testUnrelatedWorkspace⟩,
+  ⟨"request-handle.mismatched-workspace", Broker.RequestHandleTest.testMismatchedWorkspace⟩
+]
 
 private def isIdWhitespace (char : Char) : Bool :=
   -- Unicode White_Space, including line separators that would break receipts.

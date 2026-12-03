@@ -8,15 +8,14 @@ import os
 import selectors
 import shlex
 import signal
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-
-from installation_fixture import stage
+from pathlib import Path
 
 from beam_test.host_skips import host_skip
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+from installation_fixture import stage
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -42,13 +41,21 @@ class CliErrorsTest(unittest.TestCase):
             stage(installation)
         cls.installation = installation.resolve()
         cls.cli = installation / "libexec" / ("beam-cli.exe" if os.name == "nt" else "beam-cli")
-        cls.fixture = REPO / ".lake/build/bin" / ("beam-cli-daemon-test.exe" if os.name == "nt" else "beam-cli-daemon-test")
+        cls.fixture = (
+            REPO / ".lake/build/bin" / ("beam-cli-daemon-test.exe" if os.name == "nt" else "beam-cli-daemon-test")
+        )
         cls.env = prepare_execution_environment(cls.root, overrides={"BEAM_PROGRESS": "0"})
 
     def invoke(self, *args, executable=None, timeout=15, input=None, env=None):
-        return subprocess.run([str(executable or self.cli), *map(str, args)], cwd=self.root,
-                              env=self.env if env is None else env, text=True, input=input,
-                              capture_output=True, timeout=timeout)
+        return subprocess.run(
+            [str(executable or self.cli), *map(str, args)],
+            cwd=self.root,
+            env=self.env if env is None else env,
+            text=True,
+            input=input,
+            capture_output=True,
+            timeout=timeout,
+        )
 
     def assert_public_error_data(self, value, path=()):
         """Reject schema drift in actual CLI failures, not just projection fixtures."""
@@ -141,9 +148,11 @@ class CliErrorsTest(unittest.TestCase):
     def test_pretty_format_survives_global_option_parse_failures(self):
         cases = [
             (("--pretty", "--root"), ("--root",), "--root requires PATH"),
-            (("--root", self.root, "--pretty", "--session-dir", "relative-session"),
-             ("--root", self.root, "--session-dir", "relative-session"),
-             "--session-dir requires an absolute path"),
+            (
+                ("--root", self.root, "--pretty", "--session-dir", "relative-session"),
+                ("--root", self.root, "--session-dir", "relative-session"),
+                "--session-dir requires an absolute path",
+            ),
         ]
         for pretty_args, compact_args, detail in cases:
             with self.subTest(args=pretty_args):
@@ -166,12 +175,17 @@ class CliErrorsTest(unittest.TestCase):
                 self.assertIn("lean-beam --pretty sync ...", error["message"])
 
     def test_usage_is_short_and_names_command(self):
-        for args, detail in [((), "a command is required"), (("synk",), "synk"),
-                             (("sync",), "sync"), (("hover", "Main.lean"), "hover"),
-                             (("--root",), "--root"), (("--session-dir",), "--session-dir"),
-                             (("recover", "--wrong"), "--wrong"),
-                             (("feedback-report", "--input"), "--input"),
-                             (("feedback-report", "--unknown"), "--unknown")]:
+        for args, detail in [
+            ((), "a command is required"),
+            (("synk",), "synk"),
+            (("sync",), "sync"),
+            (("hover", "Main.lean"), "hover"),
+            (("--root",), "--root"),
+            (("--session-dir",), "--session-dir"),
+            (("recover", "--wrong"), "--wrong"),
+            (("feedback-report", "--input"), "--input"),
+            (("feedback-report", "--unknown"), "--unknown"),
+        ]:
             with self.subTest(args=args):
                 result = self.invoke(*args)
                 error = self.failure(result, "invalidParams", 2)
@@ -219,8 +233,9 @@ class CliErrorsTest(unittest.TestCase):
         loop.symlink_to(loop)
         self.addCleanup(loop.unlink)
         result = self.invoke("--root", loop, "status")
-        self.assertEqual(self.failure(result, "invalidParams", 2)["message"],
-                         f"workspace root cannot be resolved: {loop}")
+        self.assertEqual(
+            self.failure(result, "invalidParams", 2)["message"], f"workspace root cannot be resolved: {loop}"
+        )
 
     @unittest.skipUnless(os.name == "posix", "POSIX mode fixture")
     def test_unreadable_root_ancestor_is_not_reported_as_missing(self):
@@ -238,8 +253,10 @@ class CliErrorsTest(unittest.TestCase):
             host_skip("cli-unreadable-root-ancestor", reason)
             self.skipTest(reason)
         result = self.invoke("--root", requested, "status")
-        self.assertEqual(self.failure(result, "invalidParams", 2)["message"],
-                         f"permission denied while resolving workspace root: {requested}")
+        self.assertEqual(
+            self.failure(result, "invalidParams", 2)["message"],
+            f"permission denied while resolving workspace root: {requested}",
+        )
 
     def test_named_input_directories_are_usage_errors(self):
         for option, args in self.named_input_commands(self.root):
@@ -250,8 +267,10 @@ class CliErrorsTest(unittest.TestCase):
         self.assertFalse((self.root / ".beam").exists())
 
     def named_input_commands(self, path):
-        return [("--text-file", ("run-at", "Main.lean", "1", "1", "0", "--text-file", path)),
-                ("--handle-file", ("run-with", "Main.lean", "--handle-file", path, "simp"))]
+        return [
+            ("--text-file", ("run-at", "Main.lean", "1", "1", "0", "--text-file", path)),
+            ("--handle-file", ("run-with", "Main.lean", "--handle-file", path, "simp")),
+        ]
 
     def test_named_input_missing_and_unreadable_files_are_usage_errors(self):
         for option, args in self.named_input_commands(self.root / "missing-named-input"):
@@ -314,8 +333,10 @@ class CliErrorsTest(unittest.TestCase):
                 value = character * 100000
                 result = self.invoke("hover", "Main.lean", value, "1", "0")
                 error = self.failure(result, "invalidParams", 2)
-                self.assertEqual(error["data"]["argument"],
-                                 {"field": "version", "preview": preview, "omitted_chars": len(value) - 128})
+                self.assertEqual(
+                    error["data"]["argument"],
+                    {"field": "version", "preview": preview, "omitted_chars": len(value) - 128},
+                )
                 self.assertIn("99872 characters omitted", error["message"])
                 self.assertIn("99872 characters omitted", result.stderr)
                 self.assertLess(len(result.stdout), 4096)
@@ -329,9 +350,15 @@ class CliErrorsTest(unittest.TestCase):
             self.skipTest(reason)
         for kind in ("text", "handle"):
             with self.subTest(kind=kind):
-                process = subprocess.Popen([str(self.fixture), "--cli-error", "pre-input", kind],
-                                           cwd=self.root, env=self.env, text=True,
-                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                process = subprocess.Popen(
+                    [str(self.fixture), "--cli-error", "pre-input", kind],
+                    cwd=self.root,
+                    env=self.env,
+                    text=True,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
                 try:
                     with selectors.DefaultSelector() as ready:
                         ready.register(process.stderr, selectors.EVENT_READ)
@@ -373,8 +400,10 @@ class CliErrorsTest(unittest.TestCase):
         result = self.invoke("--root", project, "stats")
         error = self.failure(result, "noLiveSession", 3)
         command = error["data"]["remedy_command"]
-        self.assertEqual(command_argv(command), ["lean-beam", "--root", str(project),
-                                               "--session-dir", str(project / ".beam"), "serve"])
+        self.assertEqual(
+            command_argv(command),
+            ["lean-beam", "--root", str(project), "--session-dir", str(project / ".beam"), "serve"],
+        )
         self.assertIn("\n", command["arguments"][1])
         self.assertIn("\x1b", command["arguments"][1])
         self.assertNotIn("\x1b", result.stderr)
@@ -392,8 +421,10 @@ class CliErrorsTest(unittest.TestCase):
     def test_no_live_owner_has_distinct_exit_and_exact_remedy(self):
         result = self.invoke("--root", self.root, "stats")
         error = self.failure(result, "noLiveSession", 3)
-        command = {"executable": "lean-beam", "arguments": ["--root", str(self.root),
-                   "--session-dir", str(self.root / ".beam"), "serve"]}
+        command = {
+            "executable": "lean-beam",
+            "arguments": ["--root", str(self.root), "--session-dir", str(self.root / ".beam"), "serve"],
+        }
         self.assertEqual(error["data"]["remedy_command"], command)
         self.assertEqual(shlex.split(result.stderr.splitlines()[-1]), command_argv(command))
         self.assertFalse((self.root / ".beam").exists())
@@ -416,22 +447,36 @@ class CliErrorsTest(unittest.TestCase):
 
     def descriptor_fixture(self, project):
         return {
-            "schemaVersion": 5, "lifecycle": "live", "daemonId": "fixture-generation",
-            "capability": "fixture-capability", "pid": 999999999, "ownerPid": 999999999,
-            "port": 1, "configHash": "different-recorded-configuration",
-            "daemonBin": "fixture-daemon", "installationRoot": str(self.installation),
-            "startedAt": "fixture", "workspace": {
-                "workspaceId": "beam-cli-project", "root": str(project),
-                "leanCmd": "fixture-lean", "plugin": "fixture-plugin",
-                "toolchain": "fixture-toolchain", "bundleId": "fixture-bundle",
+            "schemaVersion": 5,
+            "lifecycle": "live",
+            "daemonId": "fixture-generation",
+            "capability": "fixture-capability",
+            "pid": 999999999,
+            "ownerPid": 999999999,
+            "port": 1,
+            "configHash": "different-recorded-configuration",
+            "daemonBin": "fixture-daemon",
+            "installationRoot": str(self.installation),
+            "startedAt": "fixture",
+            "workspace": {
+                "workspaceId": "beam-cli-project",
+                "root": str(project),
+                "leanCmd": "fixture-lean",
+                "plugin": "fixture-plugin",
+                "toolchain": "fixture-toolchain",
+                "bundleId": "fixture-bundle",
             },
         }
 
     def session_snapshot(self, control):
-        return {str(path.relative_to(control)):
-                ("link", os.readlink(path)) if path.is_symlink() else
-                ("directory", None) if path.is_dir() else ("file", path.read_bytes())
-                for path in control.rglob("*")}
+        return {
+            str(path.relative_to(control)): ("link", os.readlink(path))
+            if path.is_symlink()
+            else ("directory", None)
+            if path.is_dir()
+            else ("file", path.read_bytes())
+            for path in control.rglob("*")
+        }
 
     def assert_descriptor_context(self, error, project, control):
         data = error["data"]
@@ -456,9 +501,17 @@ class CliErrorsTest(unittest.TestCase):
             result = self.invoke("--root", project, "--session-dir", control, "stats")
             error = self.failure(result, "setupError", 1)
             data = error["data"]
-            self.assertEqual(command_argv(data["remedy_command"]),
-                             [str(self.installation / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")),
-                              "--root", str(project), "--session-dir", str(control), "stop"])
+            self.assertEqual(
+                command_argv(data["remedy_command"]),
+                [
+                    str(self.installation / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")),
+                    "--root",
+                    str(project),
+                    "--session-dir",
+                    str(control),
+                    "stop",
+                ],
+            )
             self.assertEqual(shlex.split(result.stderr.splitlines()[-1]), command_argv(data["remedy_command"]))
             self.assertEqual(data["generation"], "fixture-generation")
             self.assertEqual(data["installation_root"], str(self.installation))
@@ -475,9 +528,11 @@ class CliErrorsTest(unittest.TestCase):
 
     def test_undecodable_descriptor_remedies_keep_exact_selection_and_bytes(self):
         for selection in ["default", "explicit", "environment"]:
-            for contents in ['{"schemaVersion":999}', '{', '{}']:
-                with self.subTest(selection=selection, contents=contents), \
-                        tempfile.TemporaryDirectory(prefix="beam-remedy-") as directory:
+            for contents in ['{"schemaVersion":999}', "{", "{}"]:
+                with (
+                    self.subTest(selection=selection, contents=contents),
+                    tempfile.TemporaryDirectory(prefix="beam-remedy-") as directory,
+                ):
                     parent = Path(directory).resolve()
                     project = self.remedy_project(parent)
                     env = dict(self.env)
@@ -496,8 +551,12 @@ class CliErrorsTest(unittest.TestCase):
                     (control / "beam-daemon.json").write_text(contents)
                     (control / "lock").write_text("fixture lock sentinel")
                     before = self.session_snapshot(control)
-                    for command in [("stats",), ("serve",), ("stop",),
-                                    ("recover", "--generation", "fixture-generation")]:
+                    for command in [
+                        ("stats",),
+                        ("serve",),
+                        ("stop",),
+                        ("recover", "--generation", "fixture-generation"),
+                    ]:
                         with self.subTest(command=command):
                             result = self.invoke("--root", project, *selectors, *command, env=env)
                             code = "setupError" if command[0] == "recover" else "sessionRecoveryRequired"
@@ -516,11 +575,12 @@ class CliErrorsTest(unittest.TestCase):
             owner = parent / "old ' installation with spaces"
             entry["installationRoot"] = str(owner)
             (control / "beam-daemon.json").write_text(json.dumps(entry))
-            error = self.failure(self.invoke("--root", project, "--session-dir", control, "stats"),
-                                 "setupError", 1)
+            error = self.failure(self.invoke("--root", project, "--session-dir", control, "stats"), "setupError", 1)
             executable = owner / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")
-            self.assertEqual(command_argv(error["data"]["remedy_command"]),
-                             [str(executable), "--root", str(project), "--session-dir", str(control), "stop"])
+            self.assertEqual(
+                command_argv(error["data"]["remedy_command"]),
+                [str(executable), "--root", str(project), "--session-dir", str(control), "stop"],
+            )
 
     def test_unconfirmed_shutdown_suggests_status_and_preserves_descriptor(self):
         with tempfile.TemporaryDirectory(prefix="beam-remedy-") as directory:
@@ -538,8 +598,11 @@ class CliErrorsTest(unittest.TestCase):
             self.assertEqual(json.loads(status.stdout)["result"]["state"], "shutdownUnconfirmed")
             for command in ["stats", "serve", "stop"]:
                 with self.subTest(command=command):
-                    error = self.failure(self.invoke("--root", project, "--session-dir", control, command),
-                                         "sessionShutdownUnconfirmed", 1)
+                    error = self.failure(
+                        self.invoke("--root", project, "--session-dir", control, command),
+                        "sessionShutdownUnconfirmed",
+                        1,
+                    )
                     remedy = command_argv(error["data"]["remedy_command"])
                     self.assertEqual(remedy[-1], "status")
                     recovery = command_argv(error["data"]["recovery_command"])
@@ -564,22 +627,36 @@ class CliErrorsTest(unittest.TestCase):
             (control / "lock").write_text("fixture lock sentinel")
             before = self.session_snapshot(control)
             requested = "requested ' generation"
-            error = self.failure(self.invoke("--root", project, "--session-dir", control,
-                                             "recover", "--generation", requested),
-                                 "invalidParams", 2)
+            error = self.failure(
+                self.invoke("--root", project, "--session-dir", control, "recover", "--generation", requested),
+                "invalidParams",
+                2,
+            )
             self.assertEqual(error["data"]["generation"], entry["daemonId"])
             self.assertIn("does not match recorded generation", error["message"])
             self.assertNotIn("remedyCommand", error["data"])
             self.assertEqual(self.session_snapshot(control), before)
 
             requested = entry["daemonId"]
-            error = self.failure(self.invoke("--root", project, "--session-dir", control,
-                                             "recover", "--generation", requested),
-                                 "sessionInstallationMismatch", 1)
+            error = self.failure(
+                self.invoke("--root", project, "--session-dir", control, "recover", "--generation", requested),
+                "sessionInstallationMismatch",
+                1,
+            )
             executable = owner / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")
-            self.assertEqual(command_argv(error["data"]["remedy_command"]),
-                             [str(executable), "--root", str(project), "--session-dir", str(control),
-                              "recover", "--generation", requested])
+            self.assertEqual(
+                command_argv(error["data"]["remedy_command"]),
+                [
+                    str(executable),
+                    "--root",
+                    str(project),
+                    "--session-dir",
+                    str(control),
+                    "recover",
+                    "--generation",
+                    requested,
+                ],
+            )
             self.assertEqual(self.session_snapshot(control), before)
 
     def test_nonregular_descriptor_recovery_keeps_exact_path_and_preserves_leaf(self):
@@ -617,8 +694,7 @@ class CliErrorsTest(unittest.TestCase):
                 contents = "{}" if kind == "invalid" else json.dumps(self.descriptor_fixture(project))
                 (control / "beam-daemon.json").write_text(contents)
                 before = self.session_snapshot(control)
-                result = self.invoke("--cli-error", "doctor-lookup", project, control,
-                                     executable=self.fixture)
+                result = self.invoke("--cli-error", "doctor-lookup", project, control, executable=self.fixture)
                 code = "sessionRecoveryRequired" if kind == "invalid" else "setupError"
                 error = self.failure(result, code, 1)
                 data = error["data"]
@@ -626,9 +702,17 @@ class CliErrorsTest(unittest.TestCase):
                     self.assert_descriptor_context(error, project, control)
                 else:
                     self.assertEqual(data["generation"], "fixture-generation")
-                    self.assertEqual(command_argv(data["remedy_command"]),
-                                     [str(self.installation / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")),
-                              "--root", str(project), "--session-dir", str(control), "stop"])
+                    self.assertEqual(
+                        command_argv(data["remedy_command"]),
+                        [
+                            str(self.installation / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")),
+                            "--root",
+                            str(project),
+                            "--session-dir",
+                            str(control),
+                            "stop",
+                        ],
+                    )
                     self.assertEqual(shlex.split(result.stderr.splitlines()[-1]), command_argv(data["remedy_command"]))
                     self.assertIn("all other producers", data["recovery_precondition"])
                 self.assertIn(f"registry: {control / 'beam-daemon.json'}", data["diagnostics"])
@@ -650,10 +734,12 @@ class CliErrorsTest(unittest.TestCase):
         self.assertEqual(self.failure(result, "internalError", 1)["message"], "fixture unexpected fault")
 
     def test_input_file_io_classification(self):
-        for kind, code, exit_code in [("missing", "invalidParams", 2),
-                                      ("permission", "invalidParams", 2),
-                                      ("eio", "internalError", 1),
-                                      ("resources", "internalError", 1)]:
+        for kind, code, exit_code in [
+            ("missing", "invalidParams", 2),
+            ("permission", "invalidParams", 2),
+            ("eio", "internalError", 1),
+            ("resources", "internalError", 1),
+        ]:
             with self.subTest(kind=kind):
                 result = self.invoke("--cli-error", "input-io", kind, executable=self.fixture)
                 error = self.failure(result, code, exit_code)

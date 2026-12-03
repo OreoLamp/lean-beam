@@ -7,12 +7,11 @@
 
 import argparse
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "leanprover/lean-beam"
@@ -35,17 +34,31 @@ def verify_fork(name, metadata):
         raise ValueError(f"{name} redirects to {metadata['full_name']}; use the fork's exact name")
     if name.lower() == UPSTREAM or not metadata.get("fork"):
         raise ValueError("extended CI requires a fork, not the upstream repository")
-    network = [metadata.get(key, {}).get("full_name", "").lower()
-               for key in ("parent", "source")]
+    network = [metadata.get(key, {}).get("full_name", "").lower() for key in ("parent", "source")]
     if UPSTREAM not in network:
         raise ValueError(f"the fork must belong to the {UPSTREAM} network")
 
 
 def find_run(repo, branch, sha):
-    runs = json.loads(run("gh", "run", "list", "--repo", repo,
-                          "--workflow", "ci.yml", "--event", "workflow_dispatch",
-                          "--branch", branch, "--limit", "100", "--json",
-                          "databaseId,headSha,url"))
+    runs = json.loads(
+        run(
+            "gh",
+            "run",
+            "list",
+            "--repo",
+            repo,
+            "--workflow",
+            "ci.yml",
+            "--event",
+            "workflow_dispatch",
+            "--branch",
+            branch,
+            "--limit",
+            "100",
+            "--json",
+            "databaseId,headSha,url",
+        )
+    )
     return next((item for item in runs if item["headSha"] == sha), None)
 
 
@@ -83,8 +96,7 @@ def submit(repo, wait=False):
             raise ValueError(f"dispatch accepted, but no run found yet; inspect {repo}:{branch} before retrying")
     print(f"repository={repo}\nhead={sha}\nbranch={branch}\nrun={result['url']}", flush=True)
     if wait:
-        run("gh", "run", "watch", str(result["databaseId"]), "--repo", repo,
-            "--exit-status", capture=False)
+        run("gh", "run", "watch", str(result["databaseId"]), "--repo", repo, "--exit-status", capture=False)
     return result
 
 
@@ -98,8 +110,11 @@ def main():
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         detail = str(error)
         if isinstance(error, subprocess.CalledProcessError):
-            detail = ((error.stderr or "").strip() or (error.stdout or "").strip()
-                      or f"{error.cmd[0]} exited with status {error.returncode}")
+            detail = (
+                (error.stderr or "").strip()
+                or (error.stdout or "").strip()
+                or f"{error.cmd[0]} exited with status {error.returncode}"
+            )
         print(f"extended-ci: {detail}", file=sys.stderr)
         return 1
     return 0

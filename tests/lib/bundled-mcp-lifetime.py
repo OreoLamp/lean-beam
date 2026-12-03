@@ -3,20 +3,20 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 """A bundled MCP workspace retains its generation and readmits before every Lean operation."""
 
-from contextlib import contextmanager
 import json
-from functools import partial
-from pathlib import Path
 import sys
 import tempfile
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from beam_test.cleanup import cleanup_on_exit  # noqa: E402
-from beam_test.mcp_scenarios import expect_error_code, initialize, launch_mcp_client, modern_request  # noqa: E402
-from beam_test.mcp_text import extract_tool_text, parse_tool_text  # noqa: E402
-from beam_test.test_env import legacy_python_environment  # noqa: E402
+from beam_test.cleanup import cleanup_on_exit
+from beam_test.mcp_scenarios import expect_error_code, initialize, launch_mcp_client, modern_request
+from beam_test.mcp_text import extract_tool_text, parse_tool_text
+from beam_test.test_env import legacy_python_environment
 
 
 @contextmanager
@@ -36,9 +36,7 @@ def tool(client, modern, name, arguments):
 
 
 def sync(client, modern, project):
-    return tool(client, modern, "lean_sync", {
-        "path": "Main.lean", "workspace": {"root": str(project)},
-    })
+    return tool(client, modern, "lean_sync", {"path": "Main.lean", "workspace": {"root": str(project)}})
 
 
 def payload(response):
@@ -54,7 +52,7 @@ def version(response):
 def project_at(root):
     root.mkdir()
     (root / "lakefile.toml").write_text('name = "runtime_generation"\n')
-    (root / "Main.lean").write_text('def answer : Nat := 42\n')
+    (root / "Main.lean").write_text("def answer : Nat := 42\n")
     return root
 
 
@@ -74,7 +72,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     cleanup_on_exit(partial(provenance.write_bytes, original)),
                 ):
                     first_version = version(sync(client, modern, project))
-                    (project / "Main.lean").write_text('def answer : Nat := 43\n')
+                    (project / "Main.lean").write_text("def answer : Nat := 43\n")
                     retained_version = version(sync(client, modern, project))
                     assert retained_version > first_version
                     healthy_version = version(sync(client, modern, healthy))
@@ -128,21 +126,39 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                 selector_file.write_text(matching_selectors[0] + "\n")
                 with connect(server, project, env, modern, era + ": selector aliases") as client:
                     first = version(sync(client, modern, project))
-                    (project / "Main.lean").write_text('def answer : Nat := 44\n')
+                    (project / "Main.lean").write_text("def answer : Nat := 44\n")
                     retained = version(sync(client, modern, project))
                     assert retained > first
-                    probed = tool(client, modern, "lean_run_at", {
-                        "path": "Main.lean", "version": retained, "line": 2, "character": 0,
-                        "text": "#check answer", "workspace": {"root": str(project)},
-                    })
+                    probed = tool(
+                        client,
+                        modern,
+                        "lean_run_at",
+                        {
+                            "path": "Main.lean",
+                            "version": retained,
+                            "line": 2,
+                            "character": 0,
+                            "text": "#check answer",
+                            "workspace": {"root": str(project)},
+                        },
+                    )
                     assert payload(probed).flag("success") is True, probed
                     selector_file.write_text(matching_selectors[1] + "\n")
                     after_alias_change = version(sync(client, modern, project))
                     assert after_alias_change == retained
-                    continued = tool(client, modern, "lean_run_at", {
-                        "path": "Main.lean", "version": retained, "line": 2, "character": 0,
-                        "text": "#check answer", "workspace": {"root": str(project)},
-                    })
+                    continued = tool(
+                        client,
+                        modern,
+                        "lean_run_at",
+                        {
+                            "path": "Main.lean",
+                            "version": retained,
+                            "line": 2,
+                            "character": 0,
+                            "text": "#check answer",
+                            "workspace": {"root": str(project)},
+                        },
+                    )
                     assert payload(continued).flag("success") is True, continued
                     client.finish(timeout=30)
     print("bundled MCP legacy/modern admission, isolation, aliases, generation, and cleanup passed")

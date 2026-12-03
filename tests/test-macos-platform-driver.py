@@ -4,17 +4,17 @@
 
 """Check platform driver boundaries, cleanup, failure propagation, and stdio repetition limits."""
 
-from collections import Counter
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from beam_test.test_env import prepare_legacy_python
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 native_spec = importlib.util.spec_from_file_location("native_qualification", ROOT / "tests/test-native-toolchain.py")
 native = importlib.util.module_from_spec(native_spec)
 native_spec.loader.exec_module(native)
-RECORDER = '''import json, os, sys
+RECORDER = """import json, os, sys
 from pathlib import Path
 kind = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -44,7 +44,7 @@ if kind == "lake":
             binary.chmod(0o755)
 if os.environ.get("BEAM_PROFILE_FAIL") in [kind, *args]:
     sys.exit(73)
-'''
+"""
 
 
 class PlatformDriverTest(unittest.TestCase):
@@ -52,8 +52,12 @@ class PlatformDriverTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="beam-profile-driver-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
-        for relative in ["tests/test-macos-platform.sh", "tests/lib/ci-steps.sh",
-                         "tests/lib/test-env.sh", "tests/beam_test/test_env.py"]:
+        for relative in [
+            "tests/test-macos-platform.sh",
+            "tests/lib/ci-steps.sh",
+            "tests/lib/test-env.sh",
+            "tests/beam_test/test_env.py",
+        ]:
             destination = self.root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, destination)
@@ -65,15 +69,21 @@ class PlatformDriverTest(unittest.TestCase):
             script.chmod(0o755)
         (self.root / "tests/test-beam-prune.sh").write_text(
             '#!/usr/bin/env bash\nprintf \'{"command":"prune","args":[],"session_root":"%s"}\\n\' '
-            '"$BEAM_SESSION_ROOT" >> "$BEAM_PROFILE_LOG"\n')
+            '"$BEAM_SESSION_ROOT" >> "$BEAM_PROFILE_LOG"\n'
+        )
         self.log = self.root / "commands.jsonl"
 
     def run_driver(self, failure=None):
         self.log.write_text("")
-        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
-                   BEAM_PROFILE_LOG=str(self.log), BEAM_PROFILE_FAIL=failure or "")
-        result = subprocess.run(["bash", "tests/test-macos-platform.sh"], cwd=self.root,
-                                env=env, capture_output=True, text=True, timeout=30)
+        env = dict(
+            os.environ,
+            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+            BEAM_PROFILE_LOG=str(self.log),
+            BEAM_PROFILE_FAIL=failure or "",
+        )
+        result = subprocess.run(
+            ["bash", "tests/test-macos-platform.sh"], cwd=self.root, env=env, capture_output=True, text=True, timeout=30
+        )
         records = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertTrue(records, result)
         self.assertIsNone(records[0]["session_root"], result)
@@ -86,13 +96,17 @@ class PlatformDriverTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result)
         build = records[0]
         self.assertEqual(build["command"], "lake")
-        for target in ["beam-cli-daemon-test", "beam-installation-stage-fixture",
-                       "beam-lake-helper-client-fixture"]:
+        for target in ["beam-cli-daemon-test", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
             self.assertIn(target, build["args"])
         commands = [(r["command"], r["args"]) for r in records]
         self.assertIn(("python3", ["tests/test-installation-entrypoints.py"]), commands)
-        self.assertIn(("python3", ["tests/lib/process_watchdog.py", "--timeout", "90", "--",
-                                  ".lake/build/bin/beam-cli-daemon-test"]), commands)
+        self.assertIn(
+            (
+                "python3",
+                ["tests/lib/process_watchdog.py", "--timeout", "90", "--", ".lake/build/bin/beam-cli-daemon-test"],
+            ),
+            commands,
+        )
         self.assertEqual(records[-1]["command"], "prune")
 
         # Compose the real native preflight with the actual shell driver's recorded calls.
@@ -115,20 +129,35 @@ class PlatformDriverTest(unittest.TestCase):
                 self.assertEqual(arguments[2], "utf8")
                 leaves.append(Path(arguments[3]).name)
             else:
-                self.assertEqual(arguments[1:5],
-                                 [str(ROOT / "tests/lib/process_watchdog.py"), "--timeout", "30", "--"])
+                self.assertEqual(arguments[1:5], [str(ROOT / "tests/lib/process_watchdog.py"), "--timeout", "30", "--"])
                 leaves.append(Path(arguments[-1]).name.removesuffix(".exe"))
-        self.assertEqual(Counter(leaves), Counter([
-            "beam-cli-daemon-test", "test-installation-entrypoints.py", "test-beam-prune.sh",
-            "beam-backend-process-test", "beam-transport-test", "beam-transaction-test",
-            "beam-publication-test", "beam-prune-lock-test", "test-system-contracts.py",
-            "test-client-doctor-native.py",
-            "test-save-trace-format.py", "test-installation-manifest.py",
-            "test-installation-construction.py", "test-installation-lookup.py",
-        ]))
+        self.assertEqual(
+            Counter(leaves),
+            Counter(
+                [
+                    "beam-cli-daemon-test",
+                    "test-installation-entrypoints.py",
+                    "test-beam-prune.sh",
+                    "beam-backend-process-test",
+                    "beam-transport-test",
+                    "beam-transaction-test",
+                    "beam-publication-test",
+                    "beam-prune-lock-test",
+                    "test-system-contracts.py",
+                    "test-client-doctor-native.py",
+                    "test-save-trace-format.py",
+                    "test-installation-manifest.py",
+                    "test-installation-construction.py",
+                    "test-installation-lookup.py",
+                ]
+            ),
+        )
         self.assertEqual(len(records), 4, records)  # Build plus the three standalone checks.
-        trace_call, = [call for call in run.call_args_list
-                       if str(ROOT / "tests/test-save-trace-format.py") in list(map(str, call.args[0]))]
+        (trace_call,) = [
+            call
+            for call in run.call_args_list
+            if str(ROOT / "tests/test-save-trace-format.py") in list(map(str, call.args[0]))
+        ]
         self.assertEqual(trace_call.args[0][-2:], ["--lean-prefix", sdk])
 
     def test_failure_stops_and_preserves_status(self):
@@ -153,16 +182,20 @@ class NativeSourceChecksTest(unittest.TestCase):
         sdk = ROOT / "fixture SDK"
         reached = RuntimeError("source checks reached")
         completed = subprocess.CompletedProcess([], 0, "fixture-commit\n", "")
-        with (tempfile.TemporaryDirectory(prefix="beam-native-profile-") as scratch,
-              mock.patch.object(native, "run", return_value=completed) as run,
-              mock.patch.object(native, "run_ordinary_source_checks", side_effect=reached) as checks):
+        with (
+            tempfile.TemporaryDirectory(prefix="beam-native-profile-") as scratch,
+            mock.patch.object(native, "run", return_value=completed) as run,
+            mock.patch.object(native, "run_ordinary_source_checks", side_effect=reached) as checks,
+        ):
             with self.assertRaises(RuntimeError) as raised:
                 native.qualify(SimpleNamespace(skip_build=False), sdk, Path(scratch).resolve())
         self.assertIs(raised.exception, reached)
         checks.assert_called_once()
         ordinary_build = run.call_args_list[-1]
-        self.assertEqual(ordinary_build.args[0][:6], [sdk / "bin/lake", "--reconfigure",
-                                                    "-KbeamToolchain=false", "--no-cache", "build", "beam-cli"])
+        self.assertEqual(
+            ordinary_build.args[0][:6],
+            [sdk / "bin/lake", "--reconfigure", "-KbeamToolchain=false", "--no-cache", "build", "beam-cli"],
+        )
         self.assertEqual(checks.call_args.args[0], sdk)
         self.assertIs(checks.call_args.args[1], ordinary_build.kwargs["env"])
         self.assertEqual(checks.call_args.args[1]["LEAN_SYSROOT"], str(sdk))
@@ -175,7 +208,10 @@ class StdioRepetitionsTest(unittest.TestCase):
                 with self.subTest(option=option, value=value):
                     result = subprocess.run(
                         [sys.executable, str(ROOT / "tests/test-mcp-stdio.py"), option, value],
-                        capture_output=True, text=True, timeout=15)
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
                     self.assertEqual(result.returncode, 2, result)
                     self.assertIn("must both be positive", result.stderr)
                     self.assertEqual(result.stdout, "", result)

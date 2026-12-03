@@ -4,34 +4,32 @@
 """Lake loading follows request cancellation and preserves operation outcomes through cleanup."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-from functools import partial
-from pathlib import Path
 import re
-import signal
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
-
-from installation_fixture import EXE, REPO, stage
-from lib.process_watchdog import process_is_running, run_with_watchdog
-from lib.pid_receipts import read_pid_receipt
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from pathlib import Path
 
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.json_wire import same_json_scalar
-from beam_test.mcp_text import extract_tool_text
 from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request, with_modern_metadata
+from beam_test.mcp_text import extract_tool_text
 from beam_test.preflight import require_executable, require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+from installation_fixture import EXE, REPO, stage
+from lib.pid_receipts import read_pid_receipt
+from lib.process_watchdog import process_is_running, run_with_watchdog
 
 if __name__ == "__main__":
     prepare_legacy_python()
-
 
 
 def wait_for(predicate, label, seconds=10):
@@ -49,35 +47,42 @@ def project(base, compiler, label, stall=True, abrupt=False):
     # Publish complete PID receipts before either observer may cancel/kill the owner. In
     # particular, abrupt helper exit must not kill the descendant midway through publication.
     descendant = root / "descendant.py"
-    descendant.write_text("from pathlib import Path\nimport os,time\n" +
-                          "os.write(1, 'child stdout α'.encode('utf-8'))\n" +
-                          "os.write(2, 'child stderr β'.encode('utf-8'))\n" +
-                          f"pid_path = Path({str(root / 'descendant.pid')!r})\n" +
-                          "pending_pid = pid_path.with_suffix('.pid.tmp')\n" +
-                          "pending_pid.write_text(str(os.getpid()), encoding='ascii')\n" +
-                          "pending_pid.replace(pid_path)\n" +
-                          f"while not Path({str(root / 'release-descendant')!r}).exists():\n" +
-                          f"    if Path({str(root / 'pulse-output')!r}).exists(): os.write(2, b'configuration output\\n')\n" +
-                          "    time.sleep(0.5)\n",
-                          encoding="utf-8")
+    descendant.write_text(
+        "from pathlib import Path\nimport os,time\n"
+        + "os.write(1, 'child stdout α'.encode('utf-8'))\n"
+        + "os.write(2, 'child stderr β'.encode('utf-8'))\n"
+        + f"pid_path = Path({str(root / 'descendant.pid')!r})\n"
+        + "pending_pid = pid_path.with_suffix('.pid.tmp')\n"
+        + "pending_pid.write_text(str(os.getpid()), encoding='ascii')\n"
+        + "pending_pid.replace(pid_path)\n"
+        + f"while not Path({str(root / 'release-descendant')!r}).exists():\n"
+        + f"    if Path({str(root / 'pulse-output')!r}).exists(): os.write(2, b'configuration output\\n')\n"
+        + "    time.sleep(0.5)\n",
+        encoding="utf-8",
+    )
     (root / "lakefile.lean").write_text(
-        "import Lake\nopen Lake DSL\nrun_cmd do\n" +
-        '  (← IO.getStdout).putStr "helper stdout α"\n' +
-        '  (← IO.getStdout).flush\n' +
-        '  (← IO.getStderr).putStr "helper stderr β"\n' +
-        '  (← IO.getStderr).flush\n' +
-        '  Lean.logWarning "helper configuration warning"\n' +
-        f"  IO.FS.writeFile {json.dumps(str(root / 'helper.pid.tmp'), ensure_ascii=False)} (toString (← IO.Process.getPID))\n" +
-        f"  IO.FS.rename {json.dumps(str(root / 'helper.pid.tmp'), ensure_ascii=False)} {json.dumps(str(root / 'helper.pid'), ensure_ascii=False)}\n" +
-        "  discard <| IO.Process.spawn {\n" +
-        f"    cmd := {json.dumps(sys.executable, ensure_ascii=False)}\n" +
-        f"    args := #[{json.dumps(str(descendant), ensure_ascii=False)}]\n" +
-        "    stdin := .null, stdout := .inherit, stderr := .inherit\n  }\n" +
-        f"  while !(← (System.FilePath.mk {json.dumps(str(root / 'descendant.pid'), ensure_ascii=False)}).pathExists) do IO.sleep 10\n" +
-        (f"  while !(← (System.FilePath.mk {json.dumps(str(root / 'release'), ensure_ascii=False)}).pathExists) do IO.sleep 10\n"
-         if stall else "") +
-        ("  (IO.Process.forceExit 23 : IO Unit)\n" if abrupt else "") +
-        "package helper_lifetime_fixture\nlean_lib Main\n", encoding="utf-8")
+        "import Lake\nopen Lake DSL\nrun_cmd do\n"
+        + '  (← IO.getStdout).putStr "helper stdout α"\n'
+        + "  (← IO.getStdout).flush\n"
+        + '  (← IO.getStderr).putStr "helper stderr β"\n'
+        + "  (← IO.getStderr).flush\n"
+        + '  Lean.logWarning "helper configuration warning"\n'
+        + f"  IO.FS.writeFile {json.dumps(str(root / 'helper.pid.tmp'), ensure_ascii=False)} (toString (← IO.Process.getPID))\n"
+        + f"  IO.FS.rename {json.dumps(str(root / 'helper.pid.tmp'), ensure_ascii=False)} {json.dumps(str(root / 'helper.pid'), ensure_ascii=False)}\n"
+        + "  discard <| IO.Process.spawn {\n"
+        + f"    cmd := {json.dumps(sys.executable, ensure_ascii=False)}\n"
+        + f"    args := #[{json.dumps(str(descendant), ensure_ascii=False)}]\n"
+        + "    stdin := .null, stdout := .inherit, stderr := .inherit\n  }\n"
+        + f"  while !(← (System.FilePath.mk {json.dumps(str(root / 'descendant.pid'), ensure_ascii=False)}).pathExists) do IO.sleep 10\n"
+        + (
+            f"  while !(← (System.FilePath.mk {json.dumps(str(root / 'release'), ensure_ascii=False)}).pathExists) do IO.sleep 10\n"
+            if stall
+            else ""
+        )
+        + ("  (IO.Process.forceExit 23 : IO Unit)\n" if abrupt else "")
+        + "package helper_lifetime_fixture\nlean_lib Main\n",
+        encoding="utf-8",
+    )
     return root
 
 
@@ -96,16 +101,20 @@ def pid_receipts(root):
 
 def entered(root, owner=None):
     pids = None
+
     def ready():
         nonlocal pids
         pids = pid_receipts(root)
         if pids is not None:
             return True
         if owner is not None and owner.poll() is not None:
-            raise AssertionError("helper fixture returned before project code: " +
-                                 (root / "owner.out").read_text(encoding="utf-8") +
-                                 (root / "owner.err").read_text(encoding="utf-8", errors="replace"))
+            raise AssertionError(
+                "helper fixture returned before project code: "
+                + (root / "owner.out").read_text(encoding="utf-8")
+                + (root / "owner.err").read_text(encoding="utf-8", errors="replace")
+            )
         return False
+
     wait_for(ready, f"Lake helper did not enter {root}")
     return pids
 
@@ -149,8 +158,14 @@ def cleanup_receipts(base, fixture):
         return
     responses = [
         {"ok": True, "result": {"env": [], "moreServerArgs": []}},
-        {"ok": False, "error": {"code": "contentModified", "message": "fixture changed",
-                                 "data": {"reason": "fixture", "snapshot": 42}}},
+        {
+            "ok": False,
+            "error": {
+                "code": "contentModified",
+                "message": "fixture changed",
+                "data": {"reason": "fixture", "snapshot": 42},
+            },
+        },
     ]
     for index, response in enumerate(responses):
         root = base / f"cleanup-receipt-{index}"
@@ -158,9 +173,14 @@ def cleanup_receipts(base, fixture):
         marker, receipt = root / "operation-finished", root / "job-receipt.json"
         request = {"response": response, "marker": str(marker), "receipt": str(receipt)}
         with (root / "owner.out").open("w") as stdout, (root / "owner.err").open("w") as stderr:
-            owner = subprocess.Popen([str(fixture), str(fixture), "server-env"],
-                                     stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, text=True,
-                                     env=prepare_execution_environment(root))
+            owner = subprocess.Popen(
+                [str(fixture), str(fixture), "server-env"],
+                stdin=subprocess.PIPE,
+                stdout=stdout,
+                stderr=stderr,
+                text=True,
+                env=prepare_execution_environment(root),
+            )
             try:
                 owner.stdin.write(json.dumps(request))
                 owner.stdin.close()
@@ -199,8 +219,13 @@ def direct(base, compiler, helper):
     subprocess.run([str(fixture), "--process-job-exited-groups"], check=True, timeout=30)
     cleanup_receipts(base, fixture)
     for scenario in ["success", "abrupt", "cancel", "parent-loss"]:
-        root = project(base, compiler, "direct-" + scenario,
-                       stall=scenario not in ["success", "abrupt"], abrupt=scenario == "abrupt")
+        root = project(
+            base,
+            compiler,
+            "direct-" + scenario,
+            stall=scenario not in ["success", "abrupt"],
+            abrupt=scenario == "abrupt",
+        )
         cancelled = root / "cancel"
         arguments = [str(fixture), str(helper), "server-env"]
         if scenario == "cancel":
@@ -208,8 +233,14 @@ def direct(base, compiler, helper):
         stdout_path, stderr_path = root / "owner.out", root / "owner.err"
         # File capture avoids waiting on an unread, platform-sized stdout pipe buffer.
         with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
-            owner = subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=stdout,
-                                     stderr=stderr, text=True, env=prepare_execution_environment(root))
+            owner = subprocess.Popen(
+                arguments,
+                stdin=subprocess.PIPE,
+                stdout=stdout,
+                stderr=stderr,
+                text=True,
+                env=prepare_execution_environment(root),
+            )
             owner.stdin.write(json.dumps({"root": str(root)}))
             owner.stdin.close()
             try:
@@ -247,11 +278,23 @@ def local_git_dependency(base):
     dependency = base / "dependency-source"
     dependency.mkdir()
     (dependency / "lakefile.toml").write_text('name = "fixture_dep"\n', encoding="utf-8")
-    for arguments in [["init", "--quiet"], ["add", "lakefile.toml"],
-                      ["-c", "user.name=Beam Fixture", "-c", "user.email=fixture@example.invalid",
-                       "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"]]:
-        subprocess.run(["git", *arguments], cwd=dependency, check=True,
-                       capture_output=True, text=True, timeout=10)
+    for arguments in [
+        ["init", "--quiet"],
+        ["add", "lakefile.toml"],
+        [
+            "-c",
+            "user.name=Beam Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    ]:
+        subprocess.run(["git", *arguments], cwd=dependency, check=True, capture_output=True, text=True, timeout=10)
     return dependency
 
 
@@ -283,8 +326,7 @@ def through_cli(base, compiler, cli, dependency=None):
             return response
 
         with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
-            owner = subprocess.Popen(command + ["serve"], stdout=stdout, stderr=stderr,
-                                     env=environment)
+            owner = subprocess.Popen(command + ["serve"], stdout=stdout, stderr=stderr, env=environment)
             pids = []
             try:
                 pids = entered(root, owner)
@@ -300,28 +342,34 @@ def through_cli(base, compiler, cli, dependency=None):
 
                 wait_for(raw_output_visible, "cold serve hid flushed Lake output until completion")
                 if scenario == "cold-success":
-                    assert "beam: loading Lake workspace configuration..." in stderr_path.read_text(), \
+                    assert "beam: loading Lake workspace configuration..." in stderr_path.read_text(), (
                         "serve must explain its configuration wait before readiness"
+                    )
                     # Hold project evaluation past the old 30-second deadline. The descendant
                     # has a separate latch, so successful cleanup must terminate it too.
                     active_until = time.monotonic() + 8
-                    initial_waits = re.findall(r"still preparing Lean workspace \((\d+)s\)",
-                                              stderr_path.read_text(encoding="utf-8"))
+                    initial_waits = re.findall(
+                        r"still preparing Lean workspace \((\d+)s\)", stderr_path.read_text(encoding="utf-8")
+                    )
 
                     def still_loading():
                         assert owner.poll() is None, stderr_path.read_text(errors="replace")
                         assert stdout_path.stat().st_size == 0, "serve completed before release"
                         if time.monotonic() < active_until:
-                            waits = re.findall(r"still preparing Lean workspace \((\d+)s\)",
-                                               stderr_path.read_text(encoding="utf-8"))
+                            waits = re.findall(
+                                r"still preparing Lean workspace \((\d+)s\)", stderr_path.read_text(encoding="utf-8")
+                            )
                             assert waits == initial_waits, "waiting reminders duplicated active Lake output"
                         else:
                             (root / "pulse-output").unlink(missing_ok=True)
 
                     hold_helper(pids, "cold server environment", still_loading)
-                    waits = [int(seconds) for seconds in re.findall(
-                        r"still preparing Lean workspace \((\d+)s\)",
-                        stderr_path.read_text(encoding="utf-8"))]
+                    waits = [
+                        int(seconds)
+                        for seconds in re.findall(
+                            r"still preparing Lean workspace \((\d+)s\)", stderr_path.read_text(encoding="utf-8")
+                        )
+                    ]
                     assert waits and waits[-1] >= 25, "quiet held serve must resume waiting reminders"
                     assert waits[0] >= 5, waits
                     assert all(later - earlier >= 5 for earlier, later in zip(waits, waits[1:])), waits
@@ -343,10 +391,12 @@ def through_cli(base, compiler, cli, dependency=None):
                     port = json.loads(registry.read_text(encoding="utf-8"))["port"]
                     with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
                         with connection.makefile("rb") as incoming:
+
                             def receive():
                                 header = incoming.readline()
                                 assert header, "wrapper daemon closed before returning its framed error"
                                 return json.loads(incoming.read(int(header)))
+
                             first_frame = receive()
                             assert first_frame["schemaVersion"] == 1
                             connection.sendall(b"16777217\n")
@@ -362,8 +412,9 @@ def through_cli(base, compiler, cli, dependency=None):
                     assert "warning" not in stopping, stopping
                     owner_status = owner.wait(timeout=15)
                     assert owner_status == 0, stderr_path.read_text(errors="replace")
-                    assert "forcing daemon termination" not in stderr_path.read_text(errors="replace"), \
+                    assert "forcing daemon termination" not in stderr_path.read_text(errors="replace"), (
                         "normal stop must release the owner pipe and let the daemon exit gracefully"
+                    )
                 elif scenario in signals:
                     owner.send_signal(signals[scenario])
                     owner_status = owner.wait(timeout=15)
@@ -372,11 +423,11 @@ def through_cli(base, compiler, cli, dependency=None):
                     assert response["ok"] is False, "interrupted cold serve became ready"
                     assert response["error"]["code"] == "requestCancelled", response
                     assert "uncaught exception:" not in stderr_path.read_text(errors="replace")
-                    assert "forcing daemon termination" not in stderr_path.read_text(errors="replace"), \
+                    assert "forcing daemon termination" not in stderr_path.read_text(errors="replace"), (
                         "interruption must release the owner pipe and let the daemon exit gracefully"
+                    )
                     status = invoke("status")
-                    assert status["result"]["state"] == "absent", \
-                        "handled termination must not require manual recovery"
+                    assert status["result"]["state"] == "absent", "handled termination must not require manual recovery"
                 else:
                     owner.kill()
                     owner.wait(timeout=5)
@@ -398,7 +449,8 @@ def through_mcp(base, compiler, server):
             stalling_config = (root / "lakefile.lean").read_text(encoding="utf-8")
             if scenario == "save-cancel-drop":
                 (root / "lakefile.lean").write_text(
-                    "import Lake\nopen Lake DSL\npackage helper_lifetime_fixture\nlean_lib Main\n", encoding="utf-8")
+                    "import Lake\nopen Lake DSL\npackage helper_lifetime_fixture\nlean_lib Main\n", encoding="utf-8"
+                )
             client = launch_mcp_client([server], cwd=REPO, timeout=10, label=label)
             with client:
                 if modern:
@@ -413,8 +465,10 @@ def through_mcp(base, compiler, server):
                     # Lake configuration is not open in the broker. Change it before save's
                     # fresh helper load; the existing document/Lean backend stays retained.
                     (root / "lakefile.lean").write_text(stalling_config, encoding="utf-8")
-                params = {"name": "lean_save" if scenario == "save-cancel-drop" else "lean_sync", "arguments": {
-                    "workspace": {"root": str(root)}, "path": "Main.lean"}}
+                params = {
+                    "name": "lean_save" if scenario == "save-cancel-drop" else "lean_sync",
+                    "arguments": {"workspace": {"root": str(root)}, "path": "Main.lean"},
+                }
                 if modern:
                     params = with_modern_metadata(params, log_level="info")
                 request = client.send_request("tools/call", params)
@@ -451,8 +505,9 @@ def through_mcp(base, compiler, server):
                     hold_helper(pids, "cold save preparation", still_preparing)
                 if cancel:
                     client.notify("notifications/cancelled", {"requestId": request})
-                    dropped = invoke("tools/call", {"name": "lean_drop_workspace", "arguments": {
-                        "workspace": {"root": str(root)}}})
+                    dropped = invoke(
+                        "tools/call", {"name": "lean_drop_workspace", "arguments": {"workspace": {"root": str(root)}}}
+                    )
                     text = extract_tool_text(dropped["result"], "lake-helper workspace drop")
                     assert text == "dropped: true", dropped
                 client.finish(unanswered=(request,))
@@ -462,8 +517,9 @@ def through_mcp(base, compiler, server):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native-prefix", type=Path,
-                        help="exercise an already installed native SDK instead of standalone staging")
+    parser.add_argument(
+        "--native-prefix", type=Path, help="exercise an already installed native SDK instead of standalone staging"
+    )
     args = parser.parse_args()
     require_loopback()
     temporary = tempfile.mkdtemp(prefix="beam-helper-lifetime-")
@@ -485,7 +541,7 @@ def main():
                 installation = base / "installation"
                 compiler = stage(installation)
                 record = json.loads((installation / "manifest.json").read_text())
-                target, = record["components"]["targets"]
+                (target,) = record["components"]["targets"]
             helper = installation / target["daemon"]
         if not args.native_prefix and os.name == "nt":
             # Standalone Windows installs declare native frontends; bin wrappers are shell scripts.
@@ -504,8 +560,10 @@ def main():
         # dependency; the standalone fast suite owns the real-clone/log-threshold assertion.
         dependency = None if args.native_prefix else local_git_dependency(base)
         with ThreadPoolExecutor(max_workers=2) as workers:
-            checks = [workers.submit(through_cli, base, compiler, cli, dependency),
-                      workers.submit(through_mcp, base, compiler, server)]
+            checks = [
+                workers.submit(through_cli, base, compiler, cli, dependency),
+                workers.submit(through_mcp, base, compiler, server),
+            ]
             for check in checks:
                 check.result()
     except BaseException:
@@ -517,8 +575,7 @@ def main():
                 try:
                     (descendant.parent / name).touch()
                 except OSError as error:
-                    print("Fixture latch release failed:", descendant.parent / name, error,
-                          file=sys.stderr)
+                    print("Fixture latch release failed:", descendant.parent / name, error, file=sys.stderr)
         raise
     else:
         shutil.rmtree(temporary)

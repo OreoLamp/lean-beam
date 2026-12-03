@@ -6,10 +6,8 @@
 import json
 
 import pytest
-
 from beam_test.mcp_protocol import OMITTED
 from beam_test.mcp_scenarios import call_tool, with_modern_metadata, workspace_arguments
-
 
 pytestmark = pytest.mark.unit
 
@@ -86,14 +84,24 @@ line = sys.stdin.readline()
 print(json.dumps({"jsonrpc": "2.0", "id": 7, "result": json.loads(line)}), flush=True)
 sys.stdin.read()
 """) as client:
-        response = client.request("tools/call", {
-            "name": "lean_sync", "arguments": {"workspace": [["root", "elsewhere"]]},
-            "_meta": [["progressToken", False]],
-        }, request_id=7)
+        response = client.request(
+            "tools/call",
+            {
+                "name": "lean_sync",
+                "arguments": {"workspace": [["root", "elsewhere"]]},
+                "_meta": [["progressToken", False]],
+            },
+            request_id=7,
+        )
         expected = {
-            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": {"name": "lean_sync", "arguments": {"workspace": [["root", "elsewhere"]]},
-                       "_meta": [["progressToken", False]]},
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "lean_sync",
+                "arguments": {"workspace": [["root", "elsewhere"]]},
+                "_meta": [["progressToken", False]],
+            },
         }
         assert json.dumps(response["result"], sort_keys=True) == json.dumps(expected, sort_keys=True)
         client.finish()
@@ -120,7 +128,9 @@ def test_modern_builder_rejects_non_object_metadata(value):
 def test_workspace_builder_preserves_explicit_fields(tmp_path):
     arguments = {"path": "Main.lean", "version": 0}
     assert workspace_arguments(tmp_path, arguments) == {
-        "workspace": {"root": str(tmp_path.resolve())}, "path": "Main.lean", "version": 0,
+        "workspace": {"root": str(tmp_path.resolve())},
+        "path": "Main.lean",
+        "version": 0,
     }
     assert arguments == {"path": "Main.lean", "version": 0}
 
@@ -130,12 +140,15 @@ def test_workspace_builder_preserves_ownership_of_an_explicit_workspace(tmp_path
         workspace_arguments(tmp_path, {"workspace": None})
 
 
-@pytest.mark.parametrize("key", [
-    "io.modelcontextprotocol/protocolVersion",
-    "io.modelcontextprotocol/clientCapabilities",
-    "io.modelcontextprotocol/clientInfo",
-    "io.modelcontextprotocol/logLevel",
-])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "io.modelcontextprotocol/protocolVersion",
+        "io.modelcontextprotocol/clientCapabilities",
+        "io.modelcontextprotocol/clientInfo",
+        "io.modelcontextprotocol/logLevel",
+    ],
+)
 def test_modern_builder_rejects_reserved_metadata(key):
     with pytest.raises(ValueError, match=key):
         with_modern_metadata({"_meta": {key: None}})

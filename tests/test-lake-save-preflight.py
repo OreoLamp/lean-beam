@@ -5,13 +5,12 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
-
-from installation_fixture import EXE, REPO, stage
+from pathlib import Path
 
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+from installation_fixture import EXE, REPO, stage
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -27,33 +26,44 @@ def check_preflight(base, compiler, helper, scope):
     # The marker is written when Lake fetches the dependency, including in no-build mode.
     # The supported control below proves that this is reachable from prepare-save.
     (root / "lakefile.lean").write_text(
-        "import Lake\nopen Lake DSL\n\npackage save_preflight where\n" +
-        (args if scope == "package" else "") +
-        '\ntarget preparationProbe pkg : Unit := do\n'
+        "import Lake\nopen Lake DSL\n\npackage save_preflight where\n"
+        + (args if scope == "package" else "")
+        + "\ntarget preparationProbe pkg : Unit := do\n"
         '  IO.FS.writeFile (pkg.dir / "dependency-entered") "entered"\n'
-        '  return Job.pure ()\n\n'
-        'lean_lib Main where\n  extraDepTargets := #[`preparationProbe]\n' +
-        (args if scope == "library" else "") +
-        ('  leanOptions := #[⟨`weak.batchOnlySetup, true⟩]\n' if scope == "structured" else ""),
-        encoding="utf-8")
+        "  return Job.pure ()\n\n"
+        "lean_lib Main where\n  extraDepTargets := #[`preparationProbe]\n"
+        + (args if scope == "library" else "")
+        + ("  leanOptions := #[⟨`weak.batchOnlySetup, true⟩]\n" if scope == "structured" else ""),
+        encoding="utf-8",
+    )
     # Rejection must not invalidate an existing trace or overwrite any prior output.
-    artifacts = [root / ".lake/build" / path for path in [
-        "lib/lean/Main.olean", "lib/lean/Main.ilean", "lib/lean/Main.trace", "ir/Main.c"]]
+    artifacts = [
+        root / ".lake/build" / path
+        for path in ["lib/lean/Main.olean", "lib/lean/Main.ilean", "lib/lean/Main.trace", "ir/Main.c"]
+    ]
     for path in artifacts:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"prior checkpoint\n")
     before = {path: path.read_bytes() for path in artifacts}
     mtime = source.stat().st_mtime_ns
-    request = {"root": str(root), "path": str(source),
-               # Deliberately stale: unsupported setup must win before source trace validation.
-               "sourceHash": "0000000000000000",
-               "sourceMTimeSec": mtime // 1_000_000_000,
-               "sourceMTimeNsec": mtime % 1_000_000_000}
+    request = {
+        "root": str(root),
+        "path": str(source),
+        # Deliberately stale: unsupported setup must win before source trace validation.
+        "sourceHash": "0000000000000000",
+        "sourceMTimeSec": mtime // 1_000_000_000,
+        "sourceMTimeNsec": mtime % 1_000_000_000,
+    }
     client = REPO / ".lake/build/bin" / ("beam-lake-helper-client-fixture" + EXE)
-    result = subprocess.run([str(client), str(helper), "prepare-save", "30000"],
-                            input=json.dumps(request), capture_output=True, text=True,
-                            timeout=40, check=True,
-                            env=prepare_execution_environment(root / "test-env"))
+    result = subprocess.run(
+        [str(client), str(helper), "prepare-save", "30000"],
+        input=json.dumps(request),
+        capture_output=True,
+        text=True,
+        timeout=40,
+        check=True,
+        env=prepare_execution_environment(root / "test-env"),
+    )
     response = json.loads(result.stdout)
     entered = (root / "dependency-entered").exists()
     if scope == "structured":
@@ -80,8 +90,11 @@ def main():
             installation = base / "installation"
             stage(installation)
         record = json.loads((installation / "manifest.json").read_text())
-        target = next(t for t in record["components"]["targets"] if
-                      t["toolchain"] == (REPO / "lean-toolchain").read_text().strip())
+        target = next(
+            t
+            for t in record["components"]["targets"]
+            if t["toolchain"] == (REPO / "lean-toolchain").read_text().strip()
+        )
         compiler = Path(target["lean"]).parent.parent
         helper = installation / target["daemon"]
         for scope in ["structured", "package", "library"]:

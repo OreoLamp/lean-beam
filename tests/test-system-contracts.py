@@ -5,10 +5,10 @@
 
 import csv
 import os
-from pathlib import Path
 import stat
 import subprocess
 import tempfile
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -22,8 +22,9 @@ COMMAND = ROOT / ".lake/build/bin" / ("beam-system-contract-test" + EXE)
 
 
 def run(args):
-    result = subprocess.run([str(arg) for arg in args], capture_output=True,
-                            text=True, encoding="utf-8", errors="replace", timeout=30)
+    result = subprocess.run(
+        [str(arg) for arg in args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
+    )
     assert result.returncode == 0, f"{args}: {result.returncode}\n{result.stdout}\n{result.stderr}"
     return result
 
@@ -60,8 +61,10 @@ def inspect_foreign_owner():
     # The OS account may use its directory concurrently; check the leaf's identity/access policy.
     fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid")
     assert all(getattr(before, field) == getattr(after, field) for field in fields), path
-    print(f"foreign-owner fixture: {path}, uid={before.st_uid}, "
-          f"euid={os.geteuid()}, mode={stat.S_IMODE(before.st_mode):04o}")
+    print(
+        f"foreign-owner fixture: {path}, uid={before.st_uid}, "
+        f"euid={os.geteuid()}, mode={stat.S_IMODE(before.st_mode):04o}"
+    )
 
 
 def main():

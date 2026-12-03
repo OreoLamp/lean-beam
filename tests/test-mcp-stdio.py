@@ -2,7 +2,6 @@
 
 import argparse
 import concurrent.futures
-from functools import partial
 import json
 import os
 import shutil
@@ -11,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 from beam_test.cleanup import cleanup_on_exit
@@ -71,7 +71,10 @@ def start_client(repo_root, project_root, timeout, *, server_command=None, serve
     if project_root is not None:
         context.insert(0, f"project root: {project_root}")
     return launch_mcp_client(
-        server_command, cwd=repo_root, timeout=timeout, context_lines=context,
+        server_command,
+        cwd=repo_root,
+        timeout=timeout,
+        context_lines=context,
         server_trace=server_trace,
         diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
         **options,
@@ -97,10 +100,7 @@ def format_duration_stats(values):
 
 def write_save_warning_file(project_root, marker):
     (project_root / "SaveSmoke" / "B.lean").write_text(
-        'import Lean\n'
-        'def bVal : Nat := 1\n'
-        'run_cmd Lean.logWarning "MCP diagnostic fixture warning"\n'
-        f'{marker}\n',
+        f'import Lean\ndef bVal : Nat := 1\nrun_cmd Lean.logWarning "MCP diagnostic fixture warning"\n{marker}\n',
         encoding="utf-8",
     )
 
@@ -119,7 +119,7 @@ def wait_for_progress_notification(client, token, timeout, label):
         return next(iter(progress_notifications(client, token)), None)
 
     return client.wait_for(
-        first_progress, deadline=time.monotonic() + timeout, label=f"{label} (progress token={token!r})",
+        first_progress, deadline=time.monotonic() + timeout, label=f"{label} (progress token={token!r})"
     )
 
 
@@ -149,7 +149,10 @@ def expect_diagnostic_log(client, *, level, severity, path):
         ):
             require("uri" not in data, f"diagnostic log should omit uri: {notification}")
             require(isinstance(data.get("range"), dict), f"diagnostic log missing range: {notification}")
-            require(isinstance(data.get("message"), str) and data["message"], f"diagnostic log missing message: {notification}")
+            require(
+                isinstance(data.get("message"), str) and data["message"],
+                f"diagnostic log missing message: {notification}",
+            )
             return notification
     fail(f"missing {level}/{severity} diagnostic log for {path}: {client.notifications}")
 
@@ -160,9 +163,7 @@ def expect_reply_diagnostic(sync, *, path, range_text, severity, message):
     lines = section.split("\n")
     require(
         any(
-            heading == f"{range_text}: {severity}"
-            and body == f"  {message}"
-            for heading, body in zip(lines, lines[1:])
+            heading == f"{range_text}: {severity}" and body == f"  {message}" for heading, body in zip(lines, lines[1:])
         ),
         f"{path}: missing {severity} at {range_text} with message {message!r}: {section}",
     )
@@ -190,10 +191,13 @@ def recorded_test_runtime(selector):
     """Read the test's constructed set; this does not implement production selection policy."""
     installation = Path(os.environ["BEAM_TEST_INSTALLATION"])
     manifest = json.loads((installation / "manifest.json").read_text())
-    target, = [target for target in manifest["components"]["targets"] if target["toolchain"] == selector]
-    return {"toolchain": selector, "lean_cmd": target["lean"],
-            "lean_plugin": str(installation / target["plugin"]),
-            "lean_lake_helper": str(installation / target["daemon"])}
+    (target,) = [target for target in manifest["components"]["targets"] if target["toolchain"] == selector]
+    return {
+        "toolchain": selector,
+        "lean_cmd": target["lean"],
+        "lean_plugin": str(installation / target["plugin"]),
+        "lean_lake_helper": str(installation / target["daemon"]),
+    }
 
 
 def require_version_mismatch_data(error, expected_version, accepted_version, label, *, expected_path=None):
@@ -215,10 +219,7 @@ def require_version_mismatch_data(error, expected_version, accepted_version, lab
     )
     if expected_path is not None:
         path = error.field("path")
-        require(
-            path == expected_path,
-            f"{label}: expected path={expected_path!r}, got {error}",
-        )
+        require(path == expected_path, f"{label}: expected path={expected_path!r}, got {error}")
 
 
 def require_success(label, structured):
@@ -248,10 +249,7 @@ def require_message_contains(label, structured, needle):
 
 def drop_workspace(client, root, *, expected_dropped=True):
     descriptor = workspace_descriptor(root)
-    structured = call_tool(
-        client, "lean_drop_workspace",
-        {"workspace": descriptor},
-    )
+    structured = call_tool(client, "lean_drop_workspace", {"workspace": descriptor})
     require(
         structured.flag("dropped") is expected_dropped,
         f"drop workspace returned wrong dropped={expected_dropped}: {structured}",
@@ -298,46 +296,53 @@ def run_iteration(client, project_root, suffix):
         "tools/call",
         {
             "name": "lean_run_at",
-            "arguments": workspace_arguments(project_root, {
-                "path": "CommandA.lean",
-                "version": command_version,
-                "line": 1,
-                "character": 2,
-                "text": "#check answerA",
-            }),
+            "arguments": workspace_arguments(
+                project_root,
+                {
+                    "path": "CommandA.lean",
+                    "version": command_version,
+                    "line": 1,
+                    "character": 2,
+                    "text": "#check answerA",
+                },
+            ),
         },
     )
     stale_error = expect_tool_error_code(stale_response, "contentModified")
     require_version_mismatch_data(
-        stale_error,
-        command_version,
-        accepted_version,
-        "stale MCP lean_run_at",
-        expected_path="CommandA.lean",
+        stale_error, command_version, accepted_version, "stale MCP lean_run_at", expected_path="CommandA.lean"
     )
 
     probe = call_tool(
-        client, "lean_run_at",
-        workspace_arguments(project_root, {
-            "path": "PositionEmptyLine.lean",
-            "version": version,
-            "line": 2,
-            "character": 0,
-            "text": f"def mcpProbe{suffix} : Nat :=\n  42",
-        }),
+        client,
+        "lean_run_at",
+        workspace_arguments(
+            project_root,
+            {
+                "path": "PositionEmptyLine.lean",
+                "version": version,
+                "line": 2,
+                "character": 0,
+                "text": f"def mcpProbe{suffix} : Nat :=\n  42",
+            },
+        ),
     )
     require_success("lean_run_at multiline probe", probe)
     require(probe.field("next_handle") is None, f"plain lean_run_at leaked a follow-up handle: {probe}")
 
     broken = call_tool(
-        client, "lean_run_at",
-        workspace_arguments(project_root, {
-            "path": "PositionEmptyLine.lean",
-            "version": version,
-            "line": 2,
-            "character": 0,
-            "text": f"def mcpBroken{suffix} : Nat := \"bad\"",
-        }),
+        client,
+        "lean_run_at",
+        workspace_arguments(
+            project_root,
+            {
+                "path": "PositionEmptyLine.lean",
+                "version": version,
+                "line": 2,
+                "character": 0,
+                "text": f'def mcpBroken{suffix} : Nat := "bad"',
+            },
+        ),
     )
     require_failure("semantic failure probe", broken)
     require(broken.field("next_handle") is None, f"semantic failure leaked a follow-up handle: {broken}")
@@ -347,34 +352,40 @@ def run_iteration(client, project_root, suffix):
     require(goal_version is not None, f"GoalSmoke sync did not return a version: {goal_update}")
 
     ascription = call_tool(
-        client, "lean_run_at",
-        workspace_arguments(project_root, {
-            "path": "GoalSmoke.lean",
-            "version": goal_version,
-            "line": 2,
-            "character": 2,
-            "text": "have htest := (Nat.succ : Nat)",
-        }),
+        client,
+        "lean_run_at",
+        workspace_arguments(
+            project_root,
+            {
+                "path": "GoalSmoke.lean",
+                "version": goal_version,
+                "line": 2,
+                "character": 2,
+                "text": "have htest := (Nat.succ : Nat)",
+            },
+        ),
     )
     require_failure("term-ascription probe", ascription)
     require_message_contains("term-ascription probe", ascription, "Type mismatch")
-    require(
-        ascription.field("next_handle") is None,
-        f"term-ascription failure leaked a follow-up handle: {ascription}",
-    )
+    require(ascription.field("next_handle") is None, f"term-ascription failure leaked a follow-up handle: {ascription}")
 
     goals_prev = call_tool(
-        client, "lean_goals",
-        workspace_arguments(project_root, {"path": "GoalSmoke.lean", "version": goal_version, "line": 2, "character": 2, "mode": "before"}),
+        client,
+        "lean_goals",
+        workspace_arguments(
+            project_root,
+            {"path": "GoalSmoke.lean", "version": goal_version, "line": 2, "character": 2, "mode": "before"},
+        ),
     )
-    require(
-        "⊢ True" in (goals_prev.section("goals") or ""),
-        f"goals before returned unexpected goal: {goals_prev}",
-    )
+    require("⊢ True" in (goals_prev.section("goals") or ""), f"goals before returned unexpected goal: {goals_prev}")
 
     goals_after = call_tool(
-        client, "lean_goals",
-        workspace_arguments(project_root, {"path": "GoalSmoke.lean", "version": goal_version, "line": 2, "character": 2, "mode": "after"}),
+        client,
+        "lean_goals",
+        workspace_arguments(
+            project_root,
+            {"path": "GoalSmoke.lean", "version": goal_version, "line": 2, "character": 2, "mode": "after"},
+        ),
     )
     require(
         goals_after.natural("goals") == 0 and goals_after.section("goals") is None,
@@ -382,16 +393,16 @@ def run_iteration(client, project_root, suffix):
     )
 
     search = call_tool(
-        client, "lean_search",
+        client,
+        "lean_search",
         workspace_arguments(project_root, {"path": "GoalSmoke.lean", "query": "Nat.add_comm", "limit": 5}),
     )
-    require(
-        "Nat.add_comm" in (search.section("hits") or ""),
-        f"lean_search did not find Nat.add_comm: {search}",
-    )
+    require("Nat.add_comm" in (search.section("hits") or ""), f"lean_search did not find Nat.add_comm: {search}")
 
     call_tool(client, "lean_close", workspace_arguments(project_root, {"path": "PositionEmptyLine.lean"}))
-    refreshed = call_tool(client, "lean_sync", workspace_arguments(project_root, {"path": "PositionEmptyLine.lean", "refresh": True}))
+    refreshed = call_tool(
+        client, "lean_sync", workspace_arguments(project_root, {"path": "PositionEmptyLine.lean", "refresh": True})
+    )
     require(refreshed.version is not None, f"lean_sync refresh did not return a version: {refreshed}")
     require(refreshed.flag("save_ready") is not None, f"lean_sync refresh did not return save_ready: {refreshed}")
     call_tool(client, "lean_close", workspace_arguments(project_root, {"path": "PositionEmptyLine.lean"}))
@@ -410,10 +421,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
                 discovery.get("supportedVersions") == [MCP_MODERN_PROTOCOL_VERSION],
                 f"unexpected supported protocol versions: {discovery}",
             )
-            require(
-                discovery.get("ttlMs") == MCP_PUBLIC_CACHE_TTL_MS,
-                f"discovery missing ttlMs: {discovery}",
-            )
+            require(discovery.get("ttlMs") == MCP_PUBLIC_CACHE_TTL_MS, f"discovery missing ttlMs: {discovery}")
             require(discovery.get("cacheScope") == "public", f"discovery missing cacheScope: {discovery}")
             capabilities = discovery.get("capabilities", {})
             require(
@@ -427,17 +435,11 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
             reuse_id = "modern-request-id-reuse"
             listed = expect_result(modern_request(client, "tools/list", request_id=reuse_id))
             require_modern_result_envelope(listed, "modern tools/list")
-            require(
-                listed.get("ttlMs") == MCP_PUBLIC_CACHE_TTL_MS,
-                f"modern tools/list missing ttlMs: {listed}",
-            )
+            require(listed.get("ttlMs") == MCP_PUBLIC_CACHE_TTL_MS, f"modern tools/list missing ttlMs: {listed}")
             require(listed.get("cacheScope") == "public", f"modern tools/list missing cacheScope: {listed}")
             require(isinstance(listed.get("tools"), list), f"modern tools/list missing tools: {listed}")
             modern_names = {tool.get("name") for tool in listed["tools"]}
-            require(
-                "lean_search" in modern_names,
-                f"modern tools/list missing lean_search: {listed}",
-            )
+            require("lean_search" in modern_names, f"modern tools/list missing lean_search: {listed}")
             require(
                 "beam_feedback_report" not in modern_names and "beam_stats" not in modern_names,
                 f"modern tools/list exposed removed maintenance tools: {listed}",
@@ -449,47 +451,24 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
                 reused_discovery.get("supportedVersions") == [MCP_MODERN_PROTOCOL_VERSION],
                 f"reused ID did not return server/discover: {reused_discovery}",
             )
+            expect_error_message_contains(client.request("tools/list"), -32602, "protocolVersion")
             expect_error_message_contains(
-                client.request("tools/list"),
-                -32602,
-                "protocolVersion",
-            )
-            expect_error_message_contains(
-                client.request("initialize", initialize_params()),
-                -32600,
-                "modern protocol family",
+                client.request("initialize", initialize_params()), -32600, "modern protocol family"
             )
 
             version_result = expect_result(
-                modern_request(
-                    client, "tools/call",
-                    {"name": "beam_version", "arguments": {}},
-                )
+                modern_request(client, "tools/call", {"name": "beam_version", "arguments": {}})
             )
             require_modern_result_envelope(version_result, "modern tools/call")
             extract_tool_text(version_result, "modern beam_version")
 
             expect_error_message_contains(
-                modern_request(
-                    client, "tools/call",
-                    {
-                        "name": "beam_version",
-                        "arguments": {},
-                        "requestState": {},
-                    },
-                ),
+                modern_request(client, "tools/call", {"name": "beam_version", "arguments": {}, "requestState": {}}),
                 -32602,
                 "input_required",
             )
             expect_error_message_contains(
-                modern_request(
-                    client, "tools/call",
-                    {
-                        "name": "beam_version",
-                        "arguments": {},
-                        "inputResponses": [],
-                    },
-                ),
+                modern_request(client, "tools/call", {"name": "beam_version", "arguments": {}, "inputResponses": []}),
                 -32602,
                 "input_required",
             )
@@ -497,12 +476,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
             expect_error_message_contains(client.request("server/discover", {}), -32602, "property not found: _meta")
             expect_error_message_contains(
                 client.request(
-                    "tools/list",
-                    {
-                        "_meta": {
-                            "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION,
-                        }
-                    },
+                    "tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION}}
                 ),
                 -32602,
                 "property not found: io.modelcontextprotocol/clientCapabilities",
@@ -557,21 +531,20 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
             )
 
             semantic_error_response = modern_request(
-                client, "tools/call",
-                {"name": "lean_sync", "arguments": workspace_arguments(project_root)},
+                client, "tools/call", {"name": "lean_sync", "arguments": workspace_arguments(project_root)}
             )
             error = expect_tool_error_code(semantic_error_response, "invalidInput")
-            require(error.field("message") == "path: required value is missing (string expected)",
-                    f"missing path should be the reason for the tool error: {error}")
-            require_modern_result_envelope(
-                expect_result(semantic_error_response),
-                "modern known-tool input error",
+            require(
+                error.field("message") == "path: required value is missing (string expected)",
+                f"missing path should be the reason for the tool error: {error}",
             )
+            require_modern_result_envelope(expect_result(semantic_error_response), "modern known-tool input error")
 
             progress_token = "modern-sync-progress"
             progress_result = expect_result(
                 modern_request(
-                    client, "tools/call",
+                    client,
+                    "tools/call",
                     {
                         "name": "lean_sync",
                         "arguments": workspace_arguments(project_root, {"path": "PositionEmptyLine.lean"}),
@@ -584,60 +557,39 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
             notifications = progress_notifications(client, progress_token)
             require_progress_sequence(notifications, progress_token, "modern lean_sync progress")
 
-            expect_error_code(
-                modern_request(client, "logging/setLevel", {"level": "error"}),
-                -32601,
-            )
+            expect_error_code(modern_request(client, "logging/setLevel", {"level": "error"}), -32601)
             expect_error_code(modern_request(client, "ping"), -32601)
             client.finish(timeout=timeout)
 
 
-def run_cycle(
-    repo_root,
-    fixture_root,
-    cycle,
-    iterations,
-    timeout,
-):
+def run_cycle(repo_root, fixture_root, cycle, iterations, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = start_client(
-            repo_root,
-            project_root,
-            timeout,
-            label=f"cycle-{cycle}",
-        )
+        client = start_client(repo_root, project_root, timeout, label=f"cycle-{cycle}")
         with client:
             pre_init = client.request("tools/list")
             expect_error_message_contains(pre_init, -32600, "initialize")
             initialize(client)
-            expect_error_message_contains(
-                modern_request(client, "tools/list"),
-                -32600,
-                "legacy protocol family",
-            )
+            expect_error_message_contains(modern_request(client, "tools/list"), -32600, "legacy protocol family")
 
-            raw_tool = client.request(
-                "tools/call",
-                {"name": "$/lean/runAt", "arguments": {}},
-            )
+            raw_tool = client.request("tools/call", {"name": "$/lean/runAt", "arguments": {}})
             expect_error_message_contains(raw_tool, -32602, 'expected Lean MCP tool name, got "$/lean/runAt"')
 
             bad_known_tool_input = client.request(
                 "tools/call",
                 {
                     "name": "lean_run_at",
-                    "arguments": workspace_arguments(project_root, {
-                        "path": "PositionEmptyLine.lean",
-                        "line": 1,
-                        "character": 0,
-                    }),
+                    "arguments": workspace_arguments(
+                        project_root, {"path": "PositionEmptyLine.lean", "line": 1, "character": 0}
+                    ),
                 },
             )
             error = expect_tool_error_code(bad_known_tool_input, "invalidInput")
-            require(error.field("message") == "text: required value is missing (string expected)",
-                    f"missing text should be the reason for the tool error: {error}")
+            require(
+                error.field("message") == "text: required value is missing (string expected)",
+                f"missing text should be the reason for the tool error: {error}",
+            )
 
             tools = expect_result(client.request("tools/list")).get("tools")
             names = {tool.get("name") for tool in tools}
@@ -660,7 +612,10 @@ def run_cycle(
             version = call_tool(client, "beam_version")
             require(version.field("name") == "lean-beam-mcp", f"beam_version returned wrong name: {version}")
             require(version.field("version") == "0.2.0", f"beam_version returned wrong version: {version}")
-            require(version.field("mcp_protocol") == MCP_MODERN_PROTOCOL_VERSION, f"beam_version returned wrong protocol: {version}")
+            require(
+                version.field("mcp_protocol") == MCP_MODERN_PROTOCOL_VERSION,
+                f"beam_version returned wrong protocol: {version}",
+            )
             require(version.field("server_binary"), f"beam_version missing server_binary: {version}")
             require(version.flag("runtime_active") is False, f"beam_version should not start runtime: {version}")
 
@@ -668,11 +623,7 @@ def run_cycle(
             version_result = expect_result(
                 client.request(
                     "tools/call",
-                    {
-                        "name": "beam_version",
-                        "arguments": {},
-                        "_meta": {"progressToken": version_progress_token},
-                    },
+                    {"name": "beam_version", "arguments": {}, "_meta": {"progressToken": version_progress_token}},
                 )
             )
             extract_tool_text(version_result, "beam_version with a progress token")
@@ -696,11 +647,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
             write_save_warning_file(project_root, "-- mcp stdio diagnostic log")
             path = "SaveSmoke/B.lean"
             sync = call_tool(
-                client, "lean_sync",
-                workspace_arguments(project_root, {
-                    "path": path,
-                    "diagnostics": "all",
-                }),
+                client, "lean_sync", workspace_arguments(project_root, {"path": path, "diagnostics": "all"})
             )
             require("saveReady" not in sync.fields, f"warning-only sync should omit legacy saveReady: {sync}")
             require("error_count" not in sync.fields, f"warning-only sync should omit legacy error_count: {sync}")
@@ -712,21 +659,22 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 f"warning-only sync should report diagnostic warning counts: {sync}",
             )
             expect_reply_diagnostic(
-                sync, path=path, range_text="3:0-3:7", severity="warning",
-                message="MCP diagnostic fixture warning",
+                sync, path=path, range_text="3:0-3:7", severity="warning", message="MCP diagnostic fixture warning"
             )
             expect_diagnostic_log(client, level="warning", severity="warning", path=path)
 
             expect_result(client.request("logging/setLevel", {"level": "error"}))
             client.clear_notifications()
             write_save_warning_file(project_root, "-- mcp stdio warning suppressed")
-            sync = call_tool(
-                client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"})
-            )
+            sync = call_tool(client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"}))
             require("saveReady" not in sync.fields, f"suppressed warning sync should omit legacy saveReady: {sync}")
-            require("warning_count" not in sync.fields, f"suppressed warning sync should omit legacy warning_count: {sync}")
+            require(
+                "warning_count" not in sync.fields, f"suppressed warning sync should omit legacy warning_count: {sync}"
+            )
             require(sync.flag("save_ready") is True, f"suppressed warning sync should be save-ready: {sync}")
-            require("warningCount" not in sync.fields, f"suppressed warning sync should omit legacy warningCount: {sync}")
+            require(
+                "warningCount" not in sync.fields, f"suppressed warning sync should omit legacy warningCount: {sync}"
+            )
             require(
                 sync.section("diagnostics") is None,
                 f"default sync reply should omit non-blocking diagnostic items: {sync}",
@@ -738,9 +686,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
 
             client.clear_notifications()
             (project_root / "SaveSmoke" / "B.lean").write_text('def bVal : Nat := "broken"\n', encoding="utf-8")
-            sync = call_tool(
-                client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"})
-            )
+            sync = call_tool(client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"}))
             require("saveReady" not in sync.fields, f"broken sync should omit legacy saveReady: {sync}")
             require("error_count" not in sync.fields, f"broken sync should omit legacy error_count: {sync}")
             require("warning_count" not in sync.fields, f"broken sync should omit legacy warning_count: {sync}")
@@ -752,8 +698,7 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
             )
             require(sync.flag("save_ready") is False, f"broken sync should not be save-ready: {sync}")
             require(
-                sync.field("reason") == "documentErrors",
-                f"broken sync should report documentErrors reason: {sync}",
+                sync.field("reason") == "documentErrors", f"broken sync should report documentErrors reason: {sync}"
             )
             blocking = sync.section("blocking") or ""
             require(
@@ -772,16 +717,18 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
             write_save_warning_file(project_root, "-- modern request without log opt-in")
             modern_silent = expect_result(
                 modern_request(
-                    modern_client, "tools/call",
+                    modern_client,
+                    "tools/call",
                     {
                         "name": "lean_sync",
-                        "arguments": workspace_arguments(project_root, {"path": "SaveSmoke/B.lean", "diagnostics": "all"}),
+                        "arguments": workspace_arguments(
+                            project_root, {"path": "SaveSmoke/B.lean", "diagnostics": "all"}
+                        ),
                     },
                 )
             )
             require(
-                modern_silent.get("resultType") == "complete",
-                f"modern lean_sync missing resultType: {modern_silent}",
+                modern_silent.get("resultType") == "complete", f"modern lean_sync missing resultType: {modern_silent}"
             )
             extract_tool_text(modern_silent, "modern lean_sync without log opt-in")
             require(
@@ -793,10 +740,13 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
             write_save_warning_file(project_root, "-- modern request warning opt-in")
             modern_logged = expect_result(
                 modern_request(
-                    modern_client, "tools/call",
+                    modern_client,
+                    "tools/call",
                     {
                         "name": "lean_sync",
-                        "arguments": workspace_arguments(project_root, {"path": "SaveSmoke/B.lean", "diagnostics": "all"}),
+                        "arguments": workspace_arguments(
+                            project_root, {"path": "SaveSmoke/B.lean", "diagnostics": "all"}
+                        ),
                     },
                     log_level="warning",
                 )
@@ -806,19 +756,11 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
                 f"modern logged lean_sync missing resultType: {modern_logged}",
             )
             extract_tool_text(modern_logged, "modern lean_sync with log opt-in")
-            expect_diagnostic_log(
-                modern_client,
-                level="warning",
-                severity="warning",
-                path="SaveSmoke/B.lean",
-            )
+            expect_diagnostic_log(modern_client, level="warning", severity="warning", path="SaveSmoke/B.lean")
             modern_client.finish(timeout=timeout)
 
 
-FOCUSED_SYNC_SCENARIOS = {
-    "progress-sync": {"progress": True},
-    "no-progress-sync": {"progress": False},
-}
+FOCUSED_SYNC_SCENARIOS = {"progress-sync": {"progress": True}, "no-progress-sync": {"progress": False}}
 
 
 def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, server_trace=None):
@@ -826,13 +768,7 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
     with tempfile.TemporaryDirectory(prefix=f"lean-beam-mcp-{scenario}-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = start_client(
-            repo_root,
-            project_root,
-            timeout,
-            label=label,
-            server_trace=server_trace,
-        )
+        client = start_client(repo_root, project_root, timeout, label=label, server_trace=server_trace)
         with client:
             init_started = time.monotonic()
             initialize(client)
@@ -857,8 +793,7 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
 
             else:
                 notifications = notifications_by_method(
-                    client.notifications[before_notifications:],
-                    "notifications/progress",
+                    client.notifications[before_notifications:], "notifications/progress"
                 )
                 require(
                     not notifications,
@@ -877,11 +812,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
         client = start_client(
-            repo_root,
-            project_root,
-            timeout,
-            label=f"{label_prefix}-explicit-root",
-            server_trace=server_trace,
+            repo_root, project_root, timeout, label=f"{label_prefix}-explicit-root", server_trace=server_trace
         )
         with client:
             initialize(client)
@@ -894,9 +825,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
                     "_meta": {"progressToken": True},
                 },
             )
-            expect_error_message_contains(
-                invalid_token, -32602, "_meta.progressToken must be a string or number",
-            )
+            expect_error_message_contains(invalid_token, -32602, "_meta.progressToken must be a string or number")
             decimal_token = client.request(
                 "tools/call",
                 {
@@ -908,16 +837,15 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
             decimal_result = expect_result(decimal_token)
             extract_tool_text(decimal_result, "lean_sync with decimal progress token")
             decimal_notifications = progress_notifications(client, 1.5)
-            require_progress_sequence(
-                decimal_notifications,
-                1.5,
-                "lean_sync decimal progress token",
-            )
+            require_progress_sequence(decimal_notifications, 1.5, "lean_sync decimal progress token")
 
             before_no_token = len(client.notifications)
             no_token = client.request(
                 "tools/call",
-                {"name": "lean_sync", "arguments": workspace_arguments(project_root, {"path": "PositionEmptyLine.lean"})},
+                {
+                    "name": "lean_sync",
+                    "arguments": workspace_arguments(project_root, {"path": "PositionEmptyLine.lean"}),
+                },
             )
             result = expect_result(no_token)
             extract_tool_text(result, "lean_sync without progress token")
@@ -950,8 +878,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
             token_notifications = [
                 notification
                 for notification in notifications_by_method(
-                    client.notifications[before_token:],
-                    "notifications/progress",
+                    client.notifications[before_token:], "notifications/progress"
                 )
             ]
             require_progress_sequence(token_notifications, token, "lean_sync progress")
@@ -970,14 +897,7 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
             )
             client.finish(timeout=timeout)
 
-    run_focused_sync_once(
-        repo_root,
-        fixture_root,
-        timeout,
-        f"{label_prefix}-descriptor",
-        "progress-sync",
-        server_trace,
-    )
+    run_focused_sync_once(repo_root, fixture_root, timeout, f"{label_prefix}-descriptor", "progress-sync", server_trace)
 
 
 def run_focused_sync_repro(repo_root, fixture_root, timeout, runs, slow_threshold, scenario, server_trace):
@@ -1042,38 +962,39 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             version = update.version
             require(version is not None, f"concurrency sync missing version: {update}")
             other_update = call_tool(
-                client, "lean_sync",
-                {
-                    "workspace": workspace_descriptor(other_project_root),
-                    "path": "McpConcurrency.lean",
-                },
+                client,
+                "lean_sync",
+                {"workspace": workspace_descriptor(other_project_root), "path": "McpConcurrency.lean"},
             )
             other_version = other_update.version
-            require(
-                other_version is not None,
-                f"cross-workspace concurrency update missing version: {other_update}",
-            )
+            require(other_version is not None, f"cross-workspace concurrency update missing version: {other_update}")
             source_lines = (project_root / "McpConcurrency.lean").read_text(encoding="utf-8").splitlines()
             line = source_lines.index("  trivial") + 1
             slow_params = {
                 "name": "lean_run_at",
-                "arguments": workspace_arguments(project_root, {
-                    "path": "McpConcurrency.lean",
-                    "version": version,
-                    "line": line,
-                    "character": 2,
-                    "text": "mcp_concurrency_gate",
-                }),
+                "arguments": workspace_arguments(
+                    project_root,
+                    {
+                        "path": "McpConcurrency.lean",
+                        "version": version,
+                        "line": line,
+                        "character": 2,
+                        "text": "mcp_concurrency_gate",
+                    },
+                ),
             }
             fast_params = {
                 "name": "lean_run_at",
-                "arguments": workspace_arguments(project_root, {
-                    "path": "McpConcurrency.lean",
-                    "version": version,
-                    "line": line,
-                    "character": 2,
-                    "text": "exact trivial",
-                }),
+                "arguments": workspace_arguments(
+                    project_root,
+                    {
+                        "path": "McpConcurrency.lean",
+                        "version": version,
+                        "line": line,
+                        "character": 2,
+                        "text": "exact trivial",
+                    },
+                ),
             }
             cross_workspace_fast_params = {
                 "name": "lean_run_at",
@@ -1098,14 +1019,9 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             )
             status_count = len(status_log_notifications(client, slow_id))
             cross_workspace_fast_id = client.send_request(
-                "tools/call",
-                cross_workspace_fast_params,
-                request_id="cross-workspace-fast",
+                "tools/call", cross_workspace_fast_params, request_id="cross-workspace-fast"
             )
-            cross_workspace_fast_response = client.read_response(
-                cross_workspace_fast_id,
-                timeout=overlap_timeout,
-            )
+            cross_workspace_fast_response = client.read_response(cross_workspace_fast_id, timeout=overlap_timeout)
             cross_workspace_fast_result = expect_result(cross_workspace_fast_response)
             cross_workspace_fast_structured = tool_payload(cross_workspace_fast_result, "cross-workspace fast runAt")
             require_success("cross-workspace fast runAt", cross_workspace_fast_structured)
@@ -1118,10 +1034,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             fast_result = expect_result(fast_response)
             fast_structured = tool_payload(fast_result, "fast runAt")
             require_success("fast concurrent runAt", fast_structured)
-            require(
-                not client.response_ready(slow_id),
-                "slow gated runAt completed before its release sentinel",
-            )
+            require(not client.response_ready(slow_id), "slow gated runAt completed before its release sentinel")
             release_path.write_text("release\n", encoding="utf-8")
             slow_response = client.read_response(slow_id)
             slow_result = expect_result(slow_response)
@@ -1135,14 +1048,14 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             for reuse_iteration in range(64):
                 version_result = expect_result(
                     client.request_reusing_id(
-                        "tools/call",
-                        {"name": "beam_version", "arguments": {}},
-                        request_id=async_reuse_id,
+                        "tools/call", {"name": "beam_version", "arguments": {}}, request_id=async_reuse_id
                     )
                 )
                 identity = tool_payload(version_result, "beam_version during ID reuse")
-                require(identity.field("name") == "lean-beam-mcp",
-                        f"reused ID did not return beam_version in iteration {reuse_iteration}: {identity}")
+                require(
+                    identity.field("name") == "lean-beam-mcp",
+                    f"reused ID did not return beam_version in iteration {reuse_iteration}: {identity}",
+                )
                 ping = expect_result(client.request_reusing_id("ping", request_id=async_reuse_id))
                 require(ping == {}, f"reused ID did not return ping in iteration {reuse_iteration}: {ping}")
             require(
@@ -1162,21 +1075,8 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 len(status_log_notifications(client)) == suppressed_status_count,
                 f"warning log level should suppress notice status: {client.notifications}",
             )
-            client.send_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": cancel_id,
-                    "method": "tools/list",
-                }
-            )
-            client.send_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": cancel_id,
-                    "method": "tools/list",
-                    "unexpected": True,
-                }
-            )
+            client.send_message({"jsonrpc": "2.0", "id": cancel_id, "method": "tools/list"})
+            client.send_message({"jsonrpc": "2.0", "id": cancel_id, "method": "tools/list", "unexpected": True})
             expect_result(client.request("ping", request_id="after-duplicate-active-id"))
             require(
                 not client.response_ready(cancel_id),
@@ -1184,20 +1084,11 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             )
             client.notify(
                 "notifications/cancelled",
-                {
-                    "requestId": cancel_id,
-                    "reason": "concurrency regression no longer needs the result",
-                },
+                {"requestId": cancel_id, "reason": "concurrency regression no longer needs the result"},
             )
             expect_result(client.request("ping", request_id="after-cancellation"))
-            require_success(
-                "post-cancellation fast runAt",
-                call_tool(client, "lean_run_at", fast_params["arguments"]),
-            )
-            require(
-                not client.response_ready(cancel_id),
-                "legacy cancelled request produced a terminal response",
-            )
+            require_success("post-cancellation fast runAt", call_tool(client, "lean_run_at", fast_params["arguments"]))
+            require(not client.response_ready(cancel_id), "legacy cancelled request produced a terminal response")
 
             burst = []
             for index in range(6):
@@ -1215,11 +1106,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 result = expect_result(response)
                 structured = tool_payload(result, f"burst runAt {request_id}")
                 require_success(f"burst runAt {request_id}", structured)
-                require_progress_sequence(
-                    progress_notifications(client, token),
-                    token,
-                    f"burst progress {request_id}",
-                )
+                require_progress_sequence(progress_notifications(client, token), token, f"burst progress {request_id}")
             expect_result(client.request("ping", request_id="after-burst"))
 
             expect_result(client.request("logging/setLevel", {"level": "notice"}))
@@ -1230,10 +1117,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             wait_for_file(started_path, timeout, "workspace-drop fence runAt gate sentinel")
             drop_id = client.send_request(
                 "tools/call",
-                {
-                    "name": "lean_drop_workspace",
-                    "arguments": {"workspace": workspace_descriptor(project_root)},
-                },
+                {"name": "lean_drop_workspace", "arguments": {"workspace": workspace_descriptor(project_root)}},
                 request_id="drop-fence-control",
             )
             queued_drop_token = "drop-fence-tokened-progress"
@@ -1248,16 +1132,12 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             )
             post_drop_id = client.send_request(
                 "tools/call",
-                {
-                    "name": "lean_sync",
-                    "arguments": workspace_arguments(project_root, {"path": "McpConcurrency.lean"}),
-                },
+                {"name": "lean_sync", "arguments": workspace_arguments(project_root, {"path": "McpConcurrency.lean"})},
                 request_id="post-drop-update",
             )
             expect_result(client.request("ping", request_id="after-drop-fence-admission"))
             require(
-                not client.response_ready(drop_id),
-                "workspace drop completed before previously admitted work drained",
+                not client.response_ready(drop_id), "workspace drop completed before previously admitted work drained"
             )
             require(
                 not client.response_ready(queued_drop_id),
@@ -1276,15 +1156,10 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 label="delayed workspace drop status",
             )
             queued_progress = wait_for_progress_notification(
-                client,
-                queued_drop_token,
-                min(timeout, 5.0),
-                "queued workspace drop progress",
+                client, queued_drop_token, min(timeout, 5.0), "queued workspace drop progress"
             )
             require_progress_message_contains(
-                [queued_progress],
-                "queued workspace drop progress",
-                "lean_drop_workspace: preparing workspace eviction",
+                [queued_progress], "queued workspace drop progress", "lean_drop_workspace: preparing workspace eviction"
             )
             release_path.write_text("release\n", encoding="utf-8")
             slow_response = client.read_response(drop_fence_id)
@@ -1292,18 +1167,11 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             extract_tool_text(slow_result, "runAt admitted before workspace drop")
             drop_response = expect_result(client.read_response(drop_id))
             dropped = tool_payload(drop_response, "workspace drop fence")
-            require(
-                dropped.flag("dropped") is True,
-                f"workspace drop fence did not evict the runtime: {drop_response}",
-            )
+            require(dropped.flag("dropped") is True, f"workspace drop fence did not evict the runtime: {drop_response}")
             queued_drop_response = expect_result(client.read_response(queued_drop_id))
             extract_tool_text(queued_drop_response, "second workspace drop")
             queued_notifications = progress_notifications(client, queued_drop_token)
-            require_progress_sequence(
-                queued_notifications,
-                queued_drop_token,
-                "queued workspace drop progress",
-            )
+            require_progress_sequence(queued_notifications, queued_drop_token, "queued workspace drop progress")
             require(
                 len(queued_notifications) == 1,
                 f"workspace drop emitted redundant terminal progress: {queued_notifications}",
@@ -1311,10 +1179,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             post_drop_result = expect_result(client.read_response(post_drop_id))
             post_drop_update = tool_payload(post_drop_result, "post-drop concurrency sync")
             version = post_drop_update.version
-            require(
-                version is not None,
-                f"post-drop concurrency sync missing version: {post_drop_update}",
-            )
+            require(version is not None, f"post-drop concurrency sync missing version: {post_drop_update}")
             slow_params["arguments"]["version"] = version
 
             # A cancelled producer that never observes cancellation must not fence a later drop.
@@ -1330,36 +1195,25 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             wait_for_file(started_path, timeout, "unresponsive runAt gate sentinel")
             unresponsive_drop_id = client.send_request(
                 "tools/call",
-                {
-                    "name": "lean_drop_workspace",
-                    "arguments": {"workspace": workspace_descriptor(project_root)},
-                },
+                {"name": "lean_drop_workspace", "arguments": {"workspace": workspace_descriptor(project_root)}},
                 request_id="unresponsive-drop",
             )
             fenced_update_id = client.send_request(
                 "tools/call",
-                {
-                    "name": "lean_sync",
-                    "arguments": workspace_arguments(project_root, {"path": "McpConcurrency.lean"}),
-                },
+                {"name": "lean_sync", "arguments": workspace_arguments(project_root, {"path": "McpConcurrency.lean"})},
                 request_id="unresponsive-post-drop-update",
             )
             fenced_version_id = client.send_request(
-                "tools/call",
-                {"name": "beam_version", "arguments": {}},
-                request_id="version-during-drop-fence",
+                "tools/call", {"name": "beam_version", "arguments": {}}, request_id="version-during-drop-fence"
             )
-            fenced_version = expect_result(
-                client.read_response(fenced_version_id, timeout=overlap_timeout)
-            )
+            fenced_version = expect_result(client.read_response(fenced_version_id, timeout=overlap_timeout))
             extract_tool_text(fenced_version, "beam_version during a workspace drop")
             require(
                 not client.response_ready(unresponsive_drop_id),
                 "workspace drop completed before uncancelled earlier work drained",
             )
             client.notify(
-                "notifications/cancelled",
-                {"requestId": unresponsive_id, "reason": "drop the stuck workspace"},
+                "notifications/cancelled", {"requestId": unresponsive_id, "reason": "drop the stuck workspace"}
             )
             unresponsive_drop = expect_result(client.read_response(unresponsive_drop_id))
             require(
@@ -1371,8 +1225,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             require(version is not None, f"post-drop update missing version: {fenced_update}")
             slow_params["arguments"]["version"] = version
             require(
-                not client.response_ready(unresponsive_id),
-                "cancelled unresponsive runAt produced a terminal response",
+                not client.response_ready(unresponsive_id), "cancelled unresponsive runAt produced a terminal response"
             )
 
             started_path.unlink()
@@ -1390,15 +1243,8 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 },
                 request_id="eof-workspace-drop",
             )
-            wait_for_progress_notification(
-                client,
-                eof_drop_token,
-                min(timeout, 5.0),
-                "EOF workspace drop admission",
-            )
-            client.finish(
-                timeout=timeout, unanswered=(cancel_id, unresponsive_id, eof_request_id, eof_drop_id),
-            )
+            wait_for_progress_notification(client, eof_drop_token, min(timeout, 5.0), "EOF workspace drop admission")
+            client.finish(timeout=timeout, unanswered=(cancel_id, unresponsive_id, eof_request_id, eof_drop_id))
 
         # Modern MCP uses the same coordinator and broker admission path, but keep an explicit
         # regression here so protocol-envelope changes cannot silently lose exact cancellation.
@@ -1420,7 +1266,8 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
         with modern_client, cleanup_on_exit(release_path.touch):
             update_result = expect_result(
                 modern_request(
-                    modern_client, "tools/call",
+                    modern_client,
+                    "tools/call",
                     {
                         "name": "lean_sync",
                         "arguments": workspace_arguments(project_root, {"path": "McpConcurrency.lean"}),
@@ -1434,13 +1281,16 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             modern_slow_params = with_modern_metadata(
                 {
                     "name": "lean_run_at",
-                    "arguments": workspace_arguments(project_root, {
-                        "path": "McpConcurrency.lean",
-                        "version": version,
-                        "line": line,
-                        "character": 2,
-                        "text": "mcp_concurrency_gate",
-                    }),
+                    "arguments": workspace_arguments(
+                        project_root,
+                        {
+                            "path": "McpConcurrency.lean",
+                            "version": version,
+                            "line": line,
+                            "character": 2,
+                            "text": "mcp_concurrency_gate",
+                        },
+                    ),
                 }
             )
 
@@ -1449,11 +1299,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 started_path.unlink(missing_ok=True)
                 release_path.unlink(missing_ok=True)
                 params = with_modern_metadata(
-                    {
-                        "name": "lean_run_at",
-                        "arguments": dict(modern_slow_params["arguments"]),
-                    },
-                    log_level=log_level,
+                    {"name": "lean_run_at", "arguments": dict(modern_slow_params["arguments"])}, log_level=log_level
                 )
                 modern_client.send_request("tools/call", params, request_id=request_id)
                 wait_for_file(started_path, timeout, f"{label} gate sentinel")
@@ -1482,11 +1328,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                     f"{label} emitted duplicate or post-response statuses: {modern_client.notifications}",
                 )
 
-            modern_client.send_request(
-                "tools/call",
-                modern_slow_params,
-                request_id=modern_cancel_id,
-            )
+            modern_client.send_request("tools/call", modern_slow_params, request_id=modern_cancel_id)
             wait_for_file(started_path, timeout, "modern cancelled runAt gate sentinel")
             time.sleep(0.5)
             require(
@@ -1495,10 +1337,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             )
             modern_client.notify(
                 "notifications/cancelled",
-                {
-                    "requestId": modern_cancel_id,
-                    "reason": "modern cancellation regression no longer needs the result",
-                },
+                {"requestId": modern_cancel_id, "reason": "modern cancellation regression no longer needs the result"},
             )
             listed = expect_result(modern_request(modern_client, "tools/list"))
             require_modern_result_envelope(listed, "modern tools/list after cancellation")
@@ -1517,13 +1356,7 @@ def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-concurrent-first-use-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = start_client(
-            repo_root,
-            project_root,
-            timeout,
-            label="concurrent-first-use",
-            server_trace=server_trace,
-        )
+        client = start_client(repo_root, project_root, timeout, label="concurrent-first-use", server_trace=server_trace)
         with client:
             initialize(client)
             requests = [
@@ -1536,10 +1369,7 @@ def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None
                 ),
                 (
                     "first-use-command",
-                    {
-                        "name": "lean_sync",
-                        "arguments": workspace_arguments(project_root, {"path": "CommandA.lean"}),
-                    },
+                    {"name": "lean_sync", "arguments": workspace_arguments(project_root, {"path": "CommandA.lean"})},
                 ),
             ]
             for request_id, params in requests:
@@ -1548,10 +1378,7 @@ def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None
                 response = client.read_response(request_id)
                 result = expect_result(response)
                 structured = tool_payload(result, "concurrent first-use sync")
-                require(
-                    structured.version is not None,
-                    f"concurrent first-use sync missing version: {structured}",
-                )
+                require(structured.version is not None, f"concurrent first-use sync missing version: {structured}")
             drop_workspace(client, project_root, expected_dropped=True)
             drop_workspace(client, project_root, expected_dropped=False)
             client.finish(timeout=timeout)
@@ -1565,10 +1392,7 @@ def run_concurrent_workspace_updates(client, roots, label):
             "tools/call",
             {
                 "name": "lean_sync",
-                "arguments": {
-                    "path": "PositionEmptyLine.lean",
-                    "workspace": workspace_descriptor(root),
-                },
+                "arguments": {"path": "PositionEmptyLine.lean", "workspace": workspace_descriptor(root)},
             },
             request_id=request_id,
         )
@@ -1576,25 +1400,15 @@ def run_concurrent_workspace_updates(client, roots, label):
     for request_id, root in reversed(pending):
         result = expect_result(client.read_response(request_id))
         structured = tool_payload(result, f"{label} sync")
-        require(
-            structured.version is not None,
-            f"{label} sync returned no version: {structured}",
-        )
+        require(structured.version is not None, f"{label} sync returned no version: {structured}")
 
 
 def require_active_lean_workspaces(client, roots, label):
     for root in roots:
         synced = call_tool(
-            client, "lean_sync",
-            {
-                "path": "PositionEmptyLine.lean",
-                "workspace": workspace_descriptor(root),
-            },
+            client, "lean_sync", {"path": "PositionEmptyLine.lean", "workspace": workspace_descriptor(root)}
         )
-        require(
-            synced.version is not None,
-            f"{label} did not retain an active Lean session for {root}: {synced}",
-        )
+        require(synced.version is not None, f"{label} did not retain an active Lean session for {root}: {synced}")
 
 
 def run_concurrent_multi_workspace_first_use(repo_root, fixture_root, timeout, server_trace=None):
@@ -1604,11 +1418,7 @@ def run_concurrent_multi_workspace_first_use(repo_root, fixture_root, timeout, s
         for root in roots:
             copy_project_fixture(fixture_root, root)
         client = start_client(
-            repo_root,
-            roots[0],
-            timeout,
-            label="concurrent-multi-workspace-first-use",
-            server_trace=server_trace,
+            repo_root, roots[0], timeout, label="concurrent-multi-workspace-first-use", server_trace=server_trace
         )
         with client:
             initialize(client)
@@ -1632,8 +1442,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
             lakefile = root / "lakefile.toml"
             lakefile.write_text(
                 lakefile.read_text(encoding="utf-8").replace(
-                    "\n[[lean_lib]]",
-                    '\nmoreGlobalServerArgs = ["-Dpp.universes=true"]\n\n[[lean_lib]]',
+                    "\n[[lean_lib]]", '\nmoreGlobalServerArgs = ["-Dpp.universes=true"]\n\n[[lean_lib]]'
                 ),
                 encoding="utf-8",
             )
@@ -1646,16 +1455,24 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
                 f"beam-cli selected the wrong toolchain for {root}: {config}",
             )
             lean_cmd = config.get("lean_cmd")
-            require(isinstance(lean_cmd, str) and lean_cmd, f"construction record omitted lean_cmd for {root}: {config}")
+            require(
+                isinstance(lean_cmd, str) and lean_cmd, f"construction record omitted lean_cmd for {root}: {config}"
+            )
             lake_helper = config.get("lean_lake_helper")
             require(
                 isinstance(lake_helper, str) and Path(lake_helper).is_file(),
                 f"construction record omitted the target Lake helper for {root}: {config}",
             )
             helper_env = subprocess.run(
-                [str(repo_root / ".lake/build/bin" / ("beam-lake-helper-client-fixture" +
-                                                      (".exe" if os.name == "nt" else ""))),
-                 lake_helper, "server-env"],
+                [
+                    str(
+                        repo_root
+                        / ".lake/build/bin"
+                        / ("beam-lake-helper-client-fixture" + (".exe" if os.name == "nt" else ""))
+                    ),
+                    lake_helper,
+                    "server-env",
+                ],
                 input=json.dumps({"root": str(root)}),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1702,22 +1519,14 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
         )
 
         client = start_client(
-            repo_root,
-            roots[0],
-            timeout,
-            label="multi-toolchain-workspaces",
-            server_trace=server_trace,
+            repo_root, roots[0], timeout, label="multi-toolchain-workspaces", server_trace=server_trace
         )
         with client:
             initialize(client)
             run_concurrent_workspace_updates(client, roots, "toolchain-first-use")
             for root in roots:
                 saved = call_tool(
-                    client, "lean_save",
-                    {
-                        "path": "SaveSmoke/B.lean",
-                        "workspace": workspace_descriptor(root),
-                    },
+                    client, "lean_save", {"path": "SaveSmoke/B.lean", "workspace": workspace_descriptor(root)}
                 )
                 require(
                     saved.field("module") == "SaveSmoke.B",
@@ -1731,15 +1540,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
             client.finish(timeout=timeout)
 
 
-def run_parallel_progress_smoke_repro(
-    repo_root,
-    fixture_root,
-    timeout,
-    runs,
-    workers,
-    slow_threshold,
-    server_trace,
-):
+def run_parallel_progress_smoke_repro(repo_root, fixture_root, timeout, runs, workers, slow_threshold, server_trace):
     require(runs > 0, "--repro-runs must be positive")
     require(workers > 0, "--parallel-workers must be positive")
     stop_event = threading.Event()
@@ -1755,11 +1556,7 @@ def run_parallel_progress_smoke_repro(
             run_started = time.monotonic()
             try:
                 run_progress_notification_smoke(
-                    repo_root,
-                    fixture_root,
-                    timeout,
-                    server_trace=server_trace,
-                    label_prefix=label,
+                    repo_root, fixture_root, timeout, server_trace=server_trace, label_prefix=label
                 )
             except Exception as err:
                 stop_event.set()
@@ -1773,9 +1570,7 @@ def run_parallel_progress_smoke_repro(
         with print_lock:
             if durations:
                 print(
-                    f"parallel worker {worker_index + 1} summary: "
-                    f"{format_duration_stats(durations)}",
-                    file=sys.stderr,
+                    f"parallel worker {worker_index + 1} summary: {format_duration_stats(durations)}", file=sys.stderr
                 )
             elif stop_event.is_set():
                 print(f"parallel worker {worker_index + 1} stopped before starting", file=sys.stderr)
@@ -1810,8 +1605,7 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
         with tempfile.TemporaryDirectory(prefix=f"lean-beam-mcp-pipes-{family}-") as tmp:
             root = Path(tmp) / "project"
             copy_project_fixture(fixture_root, root)
-            (root / "PipeCleanup.lean").write_text(
-                "theorem pipeCleanup : 1 = 1 := by\n  rfl\n", encoding="utf-8")
+            (root / "PipeCleanup.lean").write_text("theorem pipeCleanup : 1 = 1 := by\n  rfl\n", encoding="utf-8")
             client = start_client(repo_root, root, timeout, label=f"workspace-pipes-{family}")
             with client:
                 if modern:
@@ -1821,9 +1615,7 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
                 request = partial(modern_request, client) if modern else client.request
 
                 def tool(name, arguments):
-                    result = expect_result(request("tools/call", {
-                        "name": name, "arguments": arguments,
-                    }))
+                    result = expect_result(request("tools/call", {"name": name, "arguments": arguments}))
                     return tool_payload(result, f"{family} {name}")
 
                 def pipes():
@@ -1841,25 +1633,36 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
                 initial_pipes = set(pipes().values()) if sys.platform == "linux" else None
                 for cycle in range(3):
                     updated = tool("lean_sync", workspace_arguments(root, {"path": "PipeCleanup.lean"}))
-                    probe = tool("lean_run_at", workspace_arguments(root, {
-                        "path": "PipeCleanup.lean", "version": updated.version,
-                        "line": 2, "character": 2, "text": "rfl",
-                    }))
+                    probe = tool(
+                        "lean_run_at",
+                        workspace_arguments(
+                            root,
+                            {
+                                "path": "PipeCleanup.lean",
+                                "version": updated.version,
+                                "line": 2,
+                                "character": 2,
+                                "text": "rfl",
+                            },
+                        ),
+                    )
                     require(probe.flag("success") is True, f"{family} cycle {cycle}: {probe}")
                     dropped = tool("lean_drop_workspace", workspace_arguments(root))
                     require(dropped.flag("dropped") is True, f"{family} cycle {cycle}: {dropped}")
                     dropped_again = tool("lean_drop_workspace", workspace_arguments(root))
-                    require(dropped_again.flag("dropped") is False,
-                            f"{family} drop retained workspace: {dropped_again}")
+                    require(
+                        dropped_again.flag("dropped") is False, f"{family} drop retained workspace: {dropped_again}"
+                    )
                     if initial_pipes is not None:
                         deadline = time.monotonic() + min(timeout, 5)
                         while True:
-                            retained = {fd: target for fd, target in pipes().items()
-                                        if target not in initial_pipes}
+                            retained = {fd: target for fd, target in pipes().items() if target not in initial_pipes}
                             if not retained:
                                 break
-                            require(time.monotonic() < deadline,
-                                    f"{family} drop cycle {cycle} retained process pipes: {retained}")
+                            require(
+                                time.monotonic() < deadline,
+                                f"{family} drop cycle {cycle} retained process pipes: {retained}",
+                            )
                             time.sleep(0.02)
                 client.finish(timeout=timeout)
 
@@ -1878,14 +1681,14 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
         alias_a.symlink_to(root_a, target_is_directory=True)
         file_root.write_text("not a workspace directory\n", encoding="utf-8")
         empty_root.mkdir()
-        client = start_client(repo_root, root_a, timeout, label="stateless-workspaces",
-                              server_trace=True, stderr_receipt=trace_phase)
+        client = start_client(
+            repo_root, root_a, timeout, label="stateless-workspaces", server_trace=True, stderr_receipt=trace_phase
+        )
         with client:
             initialize(client)
 
             missing = client.request(
-                "tools/call",
-                {"name": "lean_sync", "arguments": {"path": "PositionEmptyLine.lean"}},
+                "tools/call", {"name": "lean_sync", "arguments": {"path": "PositionEmptyLine.lean"}}
             )
             missing_error = expect_tool_error_code(missing, "invalidInput")
             require(
@@ -1897,10 +1700,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 "tools/call",
                 {
                     "name": "lean_sync",
-                    "arguments": {
-                        "path": "PositionEmptyLine.lean",
-                        "workspace": {"root": "relative/project"},
-                    },
+                    "arguments": {"path": "PositionEmptyLine.lean", "workspace": {"root": "relative/project"}},
                 },
             )
             relative_error = expect_tool_error_code(relative, "invalidInput")
@@ -1939,17 +1739,17 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 (blocked_root / "lakefile.toml").write_text('name = "UnreadableProject"\n')
                 blocked_parent.chmod(0)
                 try:
-                    response = client.request("tools/call", {
-                        "name": "lean_sync",
-                        "arguments": {
-                            "path": "Probe.lean", "workspace": {"root": str(blocked_root)},
+                    response = client.request(
+                        "tools/call",
+                        {
+                            "name": "lean_sync",
+                            "arguments": {"path": "Probe.lean", "workspace": {"root": str(blocked_root)}},
                         },
-                    })
+                    )
                     error = expect_tool_error_code(response, "invalidInput")
-                    message = (error.field("message") or "")
+                    message = error.field("message") or ""
                     require(
-                        blocked_root.name in message
-                        and ("inaccessible" in message or "permission denied" in message),
+                        blocked_root.name in message and ("inaccessible" in message or "permission denied" in message),
                         f"unreadable workspace must not be reported as known missing: {error}",
                     )
                 finally:
@@ -1967,14 +1767,19 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             # external file.
             escape = root_a / "outside-link"
             escape.symlink_to(root_b, target_is_directory=True)
-            for path in [str(file_root), str(root_b / "PositionEmptyLine.lean"),
-                         "../project-b/PositionEmptyLine.lean", "outside-link/PositionEmptyLine.lean"]:
-                for tool, fields in [("lean_sync", {}),
-                                     ("lean_run_at", {"version": 1, "line": 1, "character": 0,
-                                                      "text": "#check Nat"})]:
-                    response = client.request("tools/call", {
-                        "name": tool, "arguments": workspace_arguments(root_a, {"path": path, **fields}),
-                    })
+            for path in [
+                str(file_root),
+                str(root_b / "PositionEmptyLine.lean"),
+                "../project-b/PositionEmptyLine.lean",
+                "outside-link/PositionEmptyLine.lean",
+            ]:
+                for tool, fields in [
+                    ("lean_sync", {}),
+                    ("lean_run_at", {"version": 1, "line": 1, "character": 0, "text": "#check Nat"}),
+                ]:
+                    response = client.request(
+                        "tools/call", {"name": tool, "arguments": workspace_arguments(root_a, {"path": path, **fields})}
+                    )
                     error = expect_tool_error_code(response, "invalidParams")
                     require(
                         "resolves outside workspace root" in (error.field("message") or "")
@@ -1983,10 +1788,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                     )
 
             first_a = call_tool(client, "lean_sync", workspace_arguments(root_a, {"path": "PositionEmptyLine.lean"}))
-            require(
-                first_a.version is not None,
-                f"first request did not lazily select workspace A: {first_a}",
-            )
+            require(first_a.version is not None, f"first request did not lazily select workspace A: {first_a}")
 
             alias_descriptor = {"root": str(alias_a.absolute())}
             require(
@@ -1994,11 +1796,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 f"canonical alias fixture did not preserve its symlink spelling: {alias_descriptor}",
             )
             alias_sync = call_tool(
-                client, "lean_sync",
-                {
-                    "path": "PositionEmptyLine.lean",
-                    "workspace": alias_descriptor,
-                },
+                client, "lean_sync", {"path": "PositionEmptyLine.lean", "workspace": alias_descriptor}
             )
             require(
                 alias_sync.version == first_a.version,
@@ -2006,11 +1804,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             )
 
             first_b = call_tool(
-                client, "lean_sync",
-                {
-                    "path": "PositionEmptyLine.lean",
-                    "workspace": workspace_descriptor(root_b),
-                },
+                client, "lean_sync", {"path": "PositionEmptyLine.lean", "workspace": workspace_descriptor(root_b)}
             )
             version_b = first_b.version
             require(version_b is not None, f"workspace B sync returned no version: {first_b}")
@@ -2022,10 +1816,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                     "tools/call",
                     {
                         "name": "lean_sync",
-                        "arguments": {
-                            "path": "PositionEmptyLine.lean",
-                            "workspace": workspace_descriptor(root),
-                        },
+                        "arguments": {"path": "PositionEmptyLine.lean", "workspace": workspace_descriptor(root)},
                     },
                     request_id=request_id,
                 )
@@ -2033,10 +1824,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             for request_id, root in reversed(parallel):
                 result = expect_result(client.read_response(request_id))
                 structured = tool_payload(result, f"parallel workspace sync {request_id}")
-                require(
-                    structured.version is not None,
-                    f"parallel workspace sync missing version: {structured}",
-                )
+                require(structured.version is not None, f"parallel workspace sync missing version: {structured}")
 
             invalid_drop_token = "invalid-workspace-drop-progress"
             invalid_drop = client.request(
@@ -2057,10 +1845,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                 "invalid workspace drop emitted progress before semantic input validation",
             )
 
-            missing_drop = client.request(
-                "tools/call",
-                {"name": "lean_drop_workspace", "arguments": {}},
-            )
+            missing_drop = client.request("tools/call", {"name": "lean_drop_workspace", "arguments": {}})
             missing_drop_error = expect_tool_error_code(missing_drop, "invalidInput")
             require(
                 "workspace is required" in (missing_drop_error.field("message") or ""),
@@ -2084,19 +1869,13 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
             )
             client.notify(
                 "notifications/cancelled",
-                {
-                    "requestId": drop_id,
-                    "reason": "started cache eviction must commit and report final state",
-                },
+                {"requestId": drop_id, "reason": "started cache eviction must commit and report final state"},
             )
             recreate_id = client.send_request(
                 "tools/call",
                 {
                     "name": "lean_sync",
-                    "arguments": {
-                        "path": "PositionEmptyLine.lean",
-                        "workspace": workspace_descriptor(root_b),
-                    },
+                    "arguments": {"path": "PositionEmptyLine.lean", "workspace": workspace_descriptor(root_b)},
                 },
                 request_id="sync-after-drop",
             )
@@ -2164,11 +1943,7 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
         {
             "name": "discover_does_not_select_protocol_family",
             "actions": [
-                {
-                    "request": "server/discover",
-                    "params": with_modern_metadata(),
-                    "expect": {"kind": "result"},
-                },
+                {"request": "server/discover", "params": with_modern_metadata(), "expect": {"kind": "result"}},
                 {"request": "initialize", "params": initialize_params(), "expect": {"kind": "result"}},
                 {"notify": "notifications/initialized", "params": OMITTED},
                 {"request": "tools/list", "params": OMITTED, "expect": {"kind": "result"}},
@@ -2181,7 +1956,7 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
                     "request": "ping",
                     "params": OMITTED,
                     "expect": {"kind": "error", "code": -32600, "message_contains": "initialize"},
-                },
+                }
             ],
         },
         {
@@ -2191,7 +1966,7 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
                     "request": "initialize",
                     "params": initialize_params(protocol_version="2025-06-18"),
                     "expect": {"kind": "result", "protocol_version": MCP_LEGACY_PROTOCOL_VERSION},
-                },
+                }
             ],
         },
         {
@@ -2204,8 +1979,11 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
                         "capabilities": [],
                         "clientInfo": {"name": "invalid", "version": "0"},
                     },
-                    "expect": {"kind": "error", "code": -32602,
-                               "message_contains": "initialize client capabilities must be an object"},
+                    "expect": {
+                        "kind": "error",
+                        "code": -32602,
+                        "message_contains": "initialize client capabilities must be an object",
+                    },
                 },
                 {"request": "initialize", "params": initialize_params(), "expect": {"kind": "result"}},
             ],
@@ -2217,7 +1995,7 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
                     "request": "tools/call",
                     "params": {"name": "lean_sync", "arguments": {"path": "PositionEmptyLine.lean"}},
                     "expect": {"kind": "error", "code": -32600, "message_contains": "initialize"},
-                },
+                }
             ],
         },
         {
@@ -2274,45 +2052,59 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
                 {
                     "request": "ping",
                     "params": [],
-                    "expect": {"kind": "error", "code": -32602,
-                               "message_contains": "ping params must be an object, got []"},
+                    "expect": {
+                        "kind": "error",
+                        "code": -32602,
+                        "message_contains": "ping params must be an object, got []",
+                    },
                 },
                 {
                     "request": "ping",
                     "params": None,
-                    "expect": {"kind": "error", "code": -32602,
-                               "message_contains": "ping params must be an object, got null"},
+                    "expect": {
+                        "kind": "error",
+                        "code": -32602,
+                        "message_contains": "ping params must be an object, got null",
+                    },
                 },
                 {
                     "request": "ping",
                     "params": {"unexpected": True},
-                    "expect": {"kind": "error", "code": -32602,
-                               "message_contains": "ping params accepts no undeclared fields: unexpected"},
+                    "expect": {
+                        "kind": "error",
+                        "code": -32602,
+                        "message_contains": "ping params accepts no undeclared fields: unexpected",
+                    },
                 },
                 {
                     "request": "tools/list",
                     "params": {"cursor": "not-issued-by-beam"},
-                    "expect": {"kind": "error", "code": -32602,
-                               "message_contains": "cursor is invalid because this server does not paginate"},
+                    "expect": {
+                        "kind": "error",
+                        "code": -32602,
+                        "message_contains": "cursor is invalid because this server does not paginate",
+                    },
                 },
                 {
                     "request": "tools/list",
                     "params": {"_meta": []},
-                    "expect": {"kind": "error", "code": -32602,
-                               "message_contains": "tools/list params _meta must be an object"},
+                    "expect": {
+                        "kind": "error",
+                        "code": -32602,
+                        "message_contains": "tools/list params _meta must be an object",
+                    },
                 },
-                {
-                    "request": "ping",
-                    "params": {"_meta": {}},
-                    "expect": {"kind": "result"},
-                },
+                {"request": "ping", "params": {"_meta": {}}, "expect": {"kind": "result"}},
             ],
         },
         {
             "name": "unknown_method_before_initialize",
             "actions": [
-                {"request": "unknown/method", "params": OMITTED,
-                 "expect": {"kind": "error", "code": -32600, "message_contains": "initialize"}},
+                {
+                    "request": "unknown/method",
+                    "params": OMITTED,
+                    "expect": {"kind": "error", "code": -32600, "message_contains": "initialize"},
+                }
             ],
         },
         {
@@ -2320,8 +2112,11 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
             "actions": [
                 {"request": "initialize", "params": initialize_params(), "expect": {"kind": "result"}},
                 {"notify": "notifications/initialized", "params": OMITTED},
-                {"request": "unknown/method", "params": OMITTED,
-                 "expect": {"kind": "error", "code": -32601, "message_contains": "unknown/method"}},
+                {
+                    "request": "unknown/method",
+                    "params": OMITTED,
+                    "expect": {"kind": "error", "code": -32601, "message_contains": "unknown/method"},
+                },
             ],
         },
     ]
@@ -2344,17 +2139,10 @@ def run_blank_line_regression(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-blank-line-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
-        client = start_client(
-            repo_root,
-            project_root,
-            timeout,
-            label="blank-line-regression",
-            drain_stdout=False,
-        )
+        client = start_client(repo_root, project_root, timeout, label="blank-line-regression", drain_stdout=False)
         with client:
             client.send_raw(b"\n")
-            parse_error = client.read_raw_message(
-                "blank input did not produce a JSON-RPC parse error", timeout=timeout)
+            parse_error = client.read_raw_message("blank input did not produce a JSON-RPC parse error", timeout=timeout)
             expect_null_id_error(parse_error, -32700)
 
             discover_request = {
@@ -2370,7 +2158,8 @@ def run_blank_line_regression(repo_root, fixture_root, timeout):
             }
             client.send_message(discover_request)
             invalid_id = client.read_raw_message(
-                "fractional request id did not produce a JSON-RPC error", timeout=timeout)
+                "fractional request id did not produce a JSON-RPC error", timeout=timeout
+            )
             expect_null_id_error(invalid_id, -32600)
 
             discover = client.request("server/discover", discover_request["params"], request_id="after-blank-line")
@@ -2396,29 +2185,66 @@ def run_output_limit_isolation(repo_root, fixture_root, timeout):
         copy_project_fixture(fixture_root, peer)
         client = start_client(repo_root, root, timeout, label="output-limit-isolation")
         with client:
-            update = tool_payload(expect_result(modern_request(client, "tools/call", {
-                "name": "lean_sync", "arguments": workspace_arguments(root, {"path": "McpConcurrency.lean"}),
-            })), "output-limit sync")
-            peer_update = tool_payload(expect_result(modern_request(client, "tools/call", {
-                "name": "lean_sync", "arguments": {
-                    "path": "McpConcurrency.lean", "workspace": workspace_descriptor(peer),
-                },
-            })), "output-limit peer sync")
+            update = tool_payload(
+                expect_result(
+                    modern_request(
+                        client,
+                        "tools/call",
+                        {"name": "lean_sync", "arguments": workspace_arguments(root, {"path": "McpConcurrency.lean"})},
+                    )
+                ),
+                "output-limit sync",
+            )
+            peer_update = tool_payload(
+                expect_result(
+                    modern_request(
+                        client,
+                        "tools/call",
+                        {
+                            "name": "lean_sync",
+                            "arguments": {"path": "McpConcurrency.lean", "workspace": workspace_descriptor(peer)},
+                        },
+                    )
+                ),
+                "output-limit peer sync",
+            )
             # A 9 MiB value exceeds the 8 MiB encoded-response limit without costly list printing.
-            large = client.send_request("tools/call", with_modern_metadata({
-                "name": "lean_run_at", "arguments": workspace_arguments(root, {
-                    "path": "McpConcurrency.lean", "version": update.version,
-                    "line": 3, "character": 0,
-                    "text": "#eval String.ofList (List.replicate (9 * 1024 * 1024) 'x')",
-                }),
-            }), request_id="oversized-result")
-            other = client.send_request("tools/call", with_modern_metadata({
-                "name": "lean_run_at", "arguments": {
-                    "path": "McpConcurrency.lean", "version": peer_update.version,
-                    "workspace": workspace_descriptor(peer),
-                    "line": 3, "character": 0, "text": "#eval 42",
-                },
-            }), request_id="unaffected-peer")
+            large = client.send_request(
+                "tools/call",
+                with_modern_metadata(
+                    {
+                        "name": "lean_run_at",
+                        "arguments": workspace_arguments(
+                            root,
+                            {
+                                "path": "McpConcurrency.lean",
+                                "version": update.version,
+                                "line": 3,
+                                "character": 0,
+                                "text": "#eval String.ofList (List.replicate (9 * 1024 * 1024) 'x')",
+                            },
+                        ),
+                    }
+                ),
+                request_id="oversized-result",
+            )
+            other = client.send_request(
+                "tools/call",
+                with_modern_metadata(
+                    {
+                        "name": "lean_run_at",
+                        "arguments": {
+                            "path": "McpConcurrency.lean",
+                            "version": peer_update.version,
+                            "workspace": workspace_descriptor(peer),
+                            "line": 3,
+                            "character": 0,
+                            "text": "#eval 42",
+                        },
+                    }
+                ),
+                request_id="unaffected-peer",
+            )
             limited = client.read_response(large)
             expect_error_code(limited, -32023)
             require(limited["error"]["data"].get("operation_may_have_completed") is True, limited)
@@ -2434,19 +2260,31 @@ def run_admission_overload(repo_root, fixture_root, timeout):
         started = Path(tmp) / "started"
         release = Path(tmp) / "release"
         copy_project_fixture(fixture_root, root)
-        client = start_client(repo_root, root, timeout, label="admission-overload", extra_env={
-            "BEAM_MCP_GATE_STARTED": started, "BEAM_MCP_GATE_RELEASE": release,
-        })
+        client = start_client(
+            repo_root,
+            root,
+            timeout,
+            label="admission-overload",
+            extra_env={"BEAM_MCP_GATE_STARTED": started, "BEAM_MCP_GATE_RELEASE": release},
+        )
         with client, cleanup_on_exit(release.touch):
             initialize(client)
             version = call_tool(client, "lean_sync", workspace_arguments(root, {"path": "McpConcurrency.lean"})).version
             line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial") + 1
-            params = {"name": "lean_run_at", "arguments": workspace_arguments(root, {
-                "path": "McpConcurrency.lean", "version": version,
-                "line": line, "character": 2, "text": "mcp_concurrency_gate",
-            })}
-            requests = [client.send_request("tools/call", params, request_id=f"burst-{i}")
-                        for i in range(40)]
+            params = {
+                "name": "lean_run_at",
+                "arguments": workspace_arguments(
+                    root,
+                    {
+                        "path": "McpConcurrency.lean",
+                        "version": version,
+                        "line": line,
+                        "character": 2,
+                        "text": "mcp_concurrency_gate",
+                    },
+                ),
+            }
+            requests = [client.send_request("tools/call", params, request_id=f"burst-{i}") for i in range(40)]
             wait_for_file(started, timeout, "overload execution gate")
             # The first 32 remain gated. Each excess request must get its own error without
             # cancelling admitted work or closing the process, even before that work finishes.
@@ -2454,9 +2292,11 @@ def run_admission_overload(repo_root, fixture_root, timeout):
                 expect_error_code(client.read_response(request), -32024)
             require(client.proc.poll() is None, "admission overload terminated the MCP server")
             # Observation keeps a reserve beyond the saturated ordinary pool.
-            observed = expect_result(client.request(
-                "tools/call", {"name": "beam_version", "arguments": {}},
-                request_id="version-under-overload"))
+            observed = expect_result(
+                client.request(
+                    "tools/call", {"name": "beam_version", "arguments": {}}, request_id="version-under-overload"
+                )
+            )
             extract_tool_text(observed, "beam_version under overload")
             expect_result(client.request("ping", request_id="ping-under-overload"))
             release.write_text("release\n")
@@ -2472,13 +2312,10 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
     exe = installation / "bin/lean-beam-mcp"
     for value in ["0", "-1", "1025", "99999999999999999999", "two", ""]:
         rejected = subprocess.run(
-            [str(exe), "--max-unfinished-requests", value],
-            input="", capture_output=True, text=True, timeout=timeout,
+            [str(exe), "--max-unfinished-requests", value], input="", capture_output=True, text=True, timeout=timeout
         )
         require(
-            rejected.returncode != 0
-            and rejected.stdout == ""
-            and "--max-unfinished-requests" in rejected.stderr,
+            rejected.returncode != 0 and rejected.stdout == "" and "--max-unfinished-requests" in rejected.stderr,
             f"invalid --max-unfinished-requests {value!r} was not rejected before serving: {rejected}",
         )
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-recovery-capacity-") as tmp:
@@ -2487,7 +2324,10 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
         release = Path(tmp) / "release"
         copy_project_fixture(fixture_root, root)
         client = start_client(
-            repo_root, root, timeout, label="recovery-capacity",
+            repo_root,
+            root,
+            timeout,
+            label="recovery-capacity",
             server_command=[exe, "--max-unfinished-requests", "2"],
             extra_env={"BEAM_MCP_GATE_STARTED": started, "BEAM_MCP_GATE_RELEASE": release},
         )
@@ -2497,10 +2337,19 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
             initialize(client)
             version = call_tool(client, "lean_sync", workspace_arguments(root, {"path": "McpConcurrency.lean"})).version
             line = (root / "McpConcurrency.lean").read_text().splitlines().index("  trivial") + 1
-            stuck_params = {"name": "lean_run_at", "arguments": workspace_arguments(root, {
-                "path": "McpConcurrency.lean", "version": version,
-                "line": line, "character": 2, "text": "mcp_unresponsive_gate",
-            })}
+            stuck_params = {
+                "name": "lean_run_at",
+                "arguments": workspace_arguments(
+                    root,
+                    {
+                        "path": "McpConcurrency.lean",
+                        "version": version,
+                        "line": line,
+                        "character": 2,
+                        "text": "mcp_unresponsive_gate",
+                    },
+                ),
+            }
             # Fill the configured ordinary pool with producers that ignore cancellation.
             stuck = []
             for index in range(2):
@@ -2511,44 +2360,53 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
             expect_error_code(client.read_response(busy), -32024)
             # Uncancelled producers fence drops. Two drops queue in the control reserve; a third
             # is rejected without executing, and observation stays available beside them.
-            drops = [client.send_request("tools/call", drop_params, request_id=f"drop-{index}")
-                     for index in range(2)]
+            drops = [client.send_request("tools/call", drop_params, request_id=f"drop-{index}") for index in range(2)]
             excess = client.send_request("tools/call", drop_params, request_id="drop-busy")
             expect_error_code(client.read_response(excess), -32024)
-            observed = expect_result(client.request(
-                "tools/call", {"name": "beam_version", "arguments": {}},
-                request_id="version-beside-queued-drops"))
+            observed = expect_result(
+                client.request(
+                    "tools/call", {"name": "beam_version", "arguments": {}}, request_id="version-beside-queued-drops"
+                )
+            )
             extract_tool_text(observed, "beam_version with queued drops")
             expect_result(client.request("ping", request_id="ping-beside-queued-drops"))
-            require(not any(client.response_ready(drop) for drop in drops),
-                    "a drop ran before uncancelled earlier work drained")
+            require(
+                not any(client.response_ready(drop) for drop in drops),
+                "a drop ran before uncancelled earlier work drained",
+            )
             for request in stuck:
                 client.notify("notifications/cancelled", {"requestId": request, "reason": "recover"})
             first = expect_result(client.read_response(drops[0]))
-            require(tool_payload(first, "recovery drop 0").flag("dropped") is True,
-                    f"saturated recovery drop did not evict: {first}")
+            require(
+                tool_payload(first, "recovery drop 0").flag("dropped") is True,
+                f"saturated recovery drop did not evict: {first}",
+            )
             second = expect_result(client.read_response(drops[1]))
-            require(tool_payload(second, "recovery drop 1").flag("dropped") is False,
-                    f"repeated drop did not report an absent workspace: {second}")
+            require(
+                tool_payload(second, "recovery drop 1").flag("dropped") is False,
+                f"repeated drop did not report an absent workspace: {second}",
+            )
             # Backend shutdown settles the cancelled producers; their capacity then returns.
             deadline = time.monotonic() + timeout
             attempt = 0
             while True:
                 attempt += 1
-                response = client.read_response(client.send_request(
-                    "tools/call", update_params, request_id=f"fresh-update-{attempt}"))
+                response = client.read_response(
+                    client.send_request("tools/call", update_params, request_id=f"fresh-update-{attempt}")
+                )
                 if "error" in response:
                     expect_error_code(response, -32024)
-                    require(time.monotonic() < deadline,
-                            "cancelled producers never released ordinary capacity after the drop")
+                    require(
+                        time.monotonic() < deadline,
+                        "cancelled producers never released ordinary capacity after the drop",
+                    )
                     time.sleep(0.05)
                     continue
                 fresh = expect_result(response)
                 extract_tool_text(fresh, "fresh work after recovery")
                 break
             for index in range(2):
-                reused = expect_result(client.request(
-                    "tools/call", update_params, request_id=f"reused-update-{index}"))
+                reused = expect_result(client.request("tools/call", update_params, request_id=f"reused-update-{index}"))
                 extract_tool_text(reused, "sync using returned capacity")
             client.finish(timeout=timeout, unanswered=stuck)
 
@@ -2558,42 +2416,70 @@ def run_diagnostic_overflow(repo_root, fixture_root, timeout):
         root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, root)
         (root / "ManyErrors.lean").write_text(
-            "import Lean\n" + "".join(f"#check missingDeclaration{i}\n" for i in range(150)),
-            encoding="utf-8",
+            "import Lean\n" + "".join(f"#check missingDeclaration{i}\n" for i in range(150)), encoding="utf-8"
         )
         client = start_client(
-            repo_root, root, timeout, label="diagnostic-overflow",
-            drain_stdout=False, server_trace=True, stderr_receipt=trace_phase,
+            repo_root,
+            root,
+            timeout,
+            label="diagnostic-overflow",
+            drain_stdout=False,
+            server_trace=True,
+            stderr_receipt=trace_phase,
         )
         with client:
-            update_id = client.send_request("tools/call", with_modern_metadata({
-                "name": "lean_sync", "arguments": workspace_arguments(root, {"path": "McpConcurrency.lean"}),
-            }))
+            update_id = client.send_request(
+                "tools/call",
+                with_modern_metadata(
+                    {"name": "lean_sync", "arguments": workspace_arguments(root, {"path": "McpConcurrency.lean"})}
+                ),
+            )
             updated = client.read_response(update_id)
             version = tool_payload(expect_result(updated), "diagnostic fixture sync").version
             require(version is not None, f"diagnostic fixture sync missing version: {updated}")
             # Keep the sole writer occupied until sync has queued its diagnostics and reply.
-            blocker = client.send_request("tools/call", with_modern_metadata({
-                "name": "lean_run_at", "arguments": workspace_arguments(root, {
-                    "path": "McpConcurrency.lean", "version": version,
-                    "line": 3, "character": 0,
-                    "text": "#eval String.ofList (List.replicate (512 * 1024) 'x')",
-                }),
-            }), request_id="diagnostic-writer-blocker")
+            blocker = client.send_request(
+                "tools/call",
+                with_modern_metadata(
+                    {
+                        "name": "lean_run_at",
+                        "arguments": workspace_arguments(
+                            root,
+                            {
+                                "path": "McpConcurrency.lean",
+                                "version": version,
+                                "line": 3,
+                                "character": 0,
+                                "text": "#eval String.ofList (List.replicate (512 * 1024) 'x')",
+                            },
+                        ),
+                    }
+                ),
+                request_id="diagnostic-writer-blocker",
+            )
             wait_for_trace(client, "stdout write start", "diagnostic writer did not block", request_id=blocker)
-            sync = client.send_request("tools/call", with_modern_metadata({
-                "name": "lean_sync", "arguments": workspace_arguments(root, {"path": "ManyErrors.lean"}),
-            }, log_level="debug"), request_id="many-diagnostics")
+            sync = client.send_request(
+                "tools/call",
+                with_modern_metadata(
+                    {"name": "lean_sync", "arguments": workspace_arguments(root, {"path": "ManyErrors.lean"})},
+                    log_level="debug",
+                ),
+                request_id="many-diagnostics",
+            )
             wait_for_trace(client, "terminal response ready", "diagnostic overflow stalled execution", request_id=sync)
-            require(not client.has_stderr_receipt(("stdout write putStr done", blocker)),
-                    "diagnostic writer completed before sync queued its reply")
+            require(
+                not client.has_stderr_receipt(("stdout write putStr done", blocker)),
+                "diagnostic writer completed before sync queued its reply",
+            )
             client.start_stdout_reader()
             extract_tool_text(expect_result(client.read_response(blocker)), "diagnostic writer blocker")
             result = expect_result(client.read_response(sync))
             extract_tool_text(result, "diagnostic overflow sync")
             output = result.get("_meta", {}).get("lean-beam/output", {})
-            require(output.get("diagnostics_omitted", 0) > 0,
-                    f"blocked diagnostic writer did not produce an omission report: {output}")
+            require(
+                output.get("diagnostics_omitted", 0) > 0,
+                f"blocked diagnostic writer did not produce an omission report: {output}",
+            )
             require(diagnostic_log_notifications(client), "no diagnostic prefix was delivered")
             expect_result(modern_request(client, "tools/list"))
             require(client.proc.poll() is None, "diagnostic overflow terminated the MCP server")
@@ -2629,10 +2515,12 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
             with client:
                 update_id = client.send_request(
                     "tools/call",
-                    with_modern_metadata({
-                        "name": "lean_sync",
-                        "arguments": workspace_arguments(project_root, {"path": "McpConcurrency.lean"}),
-                    }),
+                    with_modern_metadata(
+                        {
+                            "name": "lean_sync",
+                            "arguments": workspace_arguments(project_root, {"path": "McpConcurrency.lean"}),
+                        }
+                    ),
                 )
                 update_response = client.read_response(update_id)
                 update_result = expect_result(update_response)
@@ -2647,16 +2535,21 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                 )
                 client.send_request(
                     "tools/call",
-                    with_modern_metadata({
-                        "name": "lean_run_at",
-                        "arguments": workspace_arguments(project_root, {
-                            "path": "McpConcurrency.lean",
-                            "version": version,
-                            "line": 3,
-                            "character": 0,
-                            "text": probe,
-                        }),
-                    }),
+                    with_modern_metadata(
+                        {
+                            "name": "lean_run_at",
+                            "arguments": workspace_arguments(
+                                project_root,
+                                {
+                                    "path": "McpConcurrency.lean",
+                                    "version": version,
+                                    "line": 3,
+                                    "character": 0,
+                                    "text": probe,
+                                },
+                            ),
+                        }
+                    ),
                     request_id=blocked_id,
                 )
                 wait_for_trace(
@@ -2674,16 +2567,21 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                 require(process_is_running(pid), "file worker exited before the stdout block")
                 client.send_request(
                     "tools/call",
-                    with_modern_metadata({
-                        "name": "lean_run_at",
-                        "arguments": workspace_arguments(project_root, {
-                            "path": "McpConcurrency.lean",
-                            "version": version,
-                            "line": 3,
-                            "character": 0,
-                            "text": "#eval 42",
-                        }),
-                    }),
+                    with_modern_metadata(
+                        {
+                            "name": "lean_run_at",
+                            "arguments": workspace_arguments(
+                                project_root,
+                                {
+                                    "path": "McpConcurrency.lean",
+                                    "version": version,
+                                    "line": 3,
+                                    "character": 0,
+                                    "text": "#eval 42",
+                                },
+                            ),
+                        }
+                    ),
                     request_id=waiting_id,
                 )
                 wait_for_trace(
@@ -2701,10 +2599,12 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                     require(not artifact.exists(), "save fixture already contains the output artifact")
                     client.send_request(
                         "tools/call",
-                        with_modern_metadata({
-                            "name": "lean_save",
-                            "arguments": workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"}),
-                        }),
+                        with_modern_metadata(
+                            {
+                                "name": "lean_save",
+                                "arguments": workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"}),
+                            }
+                        ),
                         request_id=save_id,
                     )
                     wait_for_trace(
@@ -2715,15 +2615,16 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                     )
                     require(artifact.is_file(), "save did not commit its artifact before delivery")
                     require(
-                        artifact.with_suffix(".trace").is_file(),
-                        "save did not commit its Lake trace before delivery",
+                        artifact.with_suffix(".trace").is_file(), "save did not commit its Lake trace before delivery"
                     )
                     client.send_request(
                         "tools/call",
-                        with_modern_metadata({
-                            "name": "lean_drop_workspace",
-                            "arguments": {"workspace": workspace_descriptor(project_root)},
-                        }),
+                        with_modern_metadata(
+                            {
+                                "name": "lean_drop_workspace",
+                                "arguments": {"workspace": workspace_descriptor(project_root)},
+                            }
+                        ),
                         request_id=drop_id,
                     )
                     marker_literal = json.dumps(str(reopened_marker), ensure_ascii=False)
@@ -2737,10 +2638,12 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
                     )
                     client.send_request(
                         "tools/call",
-                        with_modern_metadata({
-                            "name": "lean_sync",
-                            "arguments": workspace_arguments(project_root, {"path": "ReopenedAfterDrop.lean"}),
-                        }),
+                        with_modern_metadata(
+                            {
+                                "name": "lean_sync",
+                                "arguments": workspace_arguments(project_root, {"path": "ReopenedAfterDrop.lean"}),
+                            }
+                        ),
                         request_id=reopened_id,
                     )
                     wait_for_trace(
@@ -2823,12 +2726,7 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
             )
 
         control_client = start_client(
-            repo_root,
-            project_root,
-            timeout,
-            label="closed-stdout-control",
-            drain_stdout=False,
-            trace_only_stderr=True,
+            repo_root, project_root, timeout, label="closed-stdout-control", drain_stdout=False, trace_only_stderr=True
         )
         with control_client:
             initialize(control_client)
@@ -2840,12 +2738,8 @@ def run_closed_stdout_regression(repo_root, fixture_root, timeout):
                     "method": "tools/call",
                     "params": {
                         "name": "lean_drop_workspace",
-                        "arguments": {
-                            "workspace": workspace_descriptor(project_root),
-                        },
-                        "_meta": {
-                            "progressToken": "closed-stdout-control-progress",
-                        },
+                        "arguments": {"workspace": workspace_descriptor(project_root)},
+                        "_meta": {"progressToken": "closed-stdout-control-progress"},
                     },
                 },
             )
@@ -2861,29 +2755,42 @@ def run_process_identity_snapshot(repo_root, timeout):
         original = manifest.read_text()
         expected_source = json.loads(original)["sourceCommit"]
         server = installation / "bin/lean-beam-mcp"
-        client = start_client(repo_root, home, timeout, label="process identity",
-                           server_command=[str(server)], extra_env={"BEAM_HOME": str(home / "foreign")})
+        client = start_client(
+            repo_root,
+            home,
+            timeout,
+            label="process identity",
+            server_command=[str(server)],
+            extra_env={"BEAM_HOME": str(home / "foreign")},
+        )
         with client:
             initialize(client)
             identity = client.request("tools/call", {"name": "beam_version", "arguments": {}}, request_id=2)
-            require(tool_payload(expect_result(identity), "beam_version").field("source_commit") == expected_source,
-                    f"missing recorded process identity: {identity}")
+            require(
+                tool_payload(expect_result(identity), "beam_version").field("source_commit") == expected_source,
+                f"missing recorded process identity: {identity}",
+            )
             replacement = json.loads(original)
             replacement["sourceCommit"] = "replacement-generation"
             manifest.write_text(json.dumps(replacement))
             denied = client.request("tools/call", {"name": "beam_version", "arguments": {}}, request_id=3)
             expect_error_message_contains(denied, -32603, "generation changed")
-            require("result" in client.request("tools/list", {}, request_id=4),
-                    "changed installation blocked protocol discovery")
+            require(
+                "result" in client.request("tools/list", {}, request_id=4),
+                "changed installation blocked protocol discovery",
+            )
             require(not (home / ".beam").exists(), "version reporting provisioned project state")
             client.finish(timeout=timeout)
         manifest.unlink()
-        client = start_client(repo_root, home, timeout, label="unavailable process metadata",
-                           server_command=[str(server)])
+        client = start_client(
+            repo_root, home, timeout, label="unavailable process metadata", server_command=[str(server)]
+        )
         with client:
             initialize(client)
-            require("result" in client.request("tools/list", {}, request_id=2),
-                    "unavailable process metadata blocked protocol discovery")
+            require(
+                "result" in client.request("tools/list", {}, request_id=2),
+                "unavailable process metadata blocked protocol discovery",
+            )
             client.finish(timeout=timeout)
 
 
@@ -2892,8 +2799,7 @@ def require_test_installation(repo_root, fixture_root, scenario):
     required = [(fixture_root / "lean-toolchain").read_text(encoding="utf-8").strip()]
     if scenario == MULTI_TOOLCHAIN_SCENARIO:
         required.append((repo_root / "lean-toolchain").read_text(encoding="utf-8").strip())
-    return require_installation(os.environ.get("BEAM_TEST_INSTALLATION"),
-                                required, ["bin/lean-beam-mcp"])
+    return require_installation(os.environ.get("BEAM_TEST_INSTALLATION"), required, ["bin/lean-beam-mcp"])
 
 
 def main():
@@ -2904,22 +2810,12 @@ def main():
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument(
         "--scenario",
-        choices=[
-            "full",
-            CONCURRENT_DISPATCH_SCENARIO,
-            MULTI_TOOLCHAIN_SCENARIO,
-            PARALLEL_PROGRESS_SMOKE_SCENARIO,
-        ]
+        choices=["full", CONCURRENT_DISPATCH_SCENARIO, MULTI_TOOLCHAIN_SCENARIO, PARALLEL_PROGRESS_SMOKE_SCENARIO]
         + sorted(FOCUSED_SYNC_SCENARIOS),
         default="full",
         help="run the full smoke suite or a focused repro scenario",
     )
-    parser.add_argument(
-        "--repro-runs",
-        type=int,
-        default=1,
-        help="number of focused scenario repetitions",
-    )
+    parser.add_argument("--repro-runs", type=int, default=1, help="number of focused scenario repetitions")
     parser.add_argument(
         "--parallel-workers",
         type=int,
@@ -2969,32 +2865,12 @@ def main():
         )
         return
     if args.scenario == MULTI_TOOLCHAIN_SCENARIO:
-        run_multi_toolchain_workspaces(
-            repo_root,
-            fixture_root,
-            args.timeout,
-            server_trace=args.server_trace,
-        )
+        run_multi_toolchain_workspaces(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)
         return
     if args.scenario == CONCURRENT_DISPATCH_SCENARIO:
-        run_concurrent_dispatch(
-            repo_root,
-            fixture_root,
-            args.timeout,
-            server_trace=args.server_trace,
-        )
-        run_concurrent_first_use(
-            repo_root,
-            fixture_root,
-            args.timeout,
-            server_trace=args.server_trace,
-        )
-        run_concurrent_multi_workspace_first_use(
-            repo_root,
-            fixture_root,
-            args.timeout,
-            server_trace=args.server_trace,
-        )
+        run_concurrent_dispatch(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)
+        run_concurrent_first_use(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)
+        run_concurrent_multi_workspace_first_use(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)
         run_stateless_workspace_matrix(repo_root, fixture_root, args.timeout)
         run_workspace_pipe_cleanup(repo_root, fixture_root, args.timeout)
         return
@@ -3006,12 +2882,7 @@ def main():
     run_progress_notification_smoke(repo_root, fixture_root, args.timeout)
     run_concurrent_dispatch(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)
     run_concurrent_first_use(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)
-    run_concurrent_multi_workspace_first_use(
-        repo_root,
-        fixture_root,
-        args.timeout,
-        server_trace=args.server_trace,
-    )
+    run_concurrent_multi_workspace_first_use(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)
     run_stateless_workspace_matrix(repo_root, fixture_root, args.timeout)
     run_workspace_pipe_cleanup(repo_root, fixture_root, args.timeout)
     run_lifecycle_matrix(repo_root, fixture_root, args.timeout)

@@ -6,13 +6,13 @@
 
 import importlib.util
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -34,9 +34,13 @@ def kill_fixture_process(pid):
         except ProcessLookupError:
             pass
     else:
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=5, check=False)
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
 
 
 class ProcessWatchdog(unittest.TestCase):
@@ -95,9 +99,12 @@ time.sleep(60)
             script.write_text(code)
             try:
                 with (root / "out").open("w+b") as out, (root / "err").open("w+b") as err:
-                    result = subprocess.run([sys.executable, str(HELPER), "--timeout", "2", "--",
-                                             sys.executable, str(script)],
-                                            stdout=out, stderr=err, timeout=15)
+                    result = subprocess.run(
+                        [sys.executable, str(HELPER), "--timeout", "2", "--", sys.executable, str(script)],
+                        stdout=out,
+                        stderr=err,
+                        timeout=15,
+                    )
                     out.seek(0)
                     err.seek(0)
                     self.assertEqual(result.returncode, 124)

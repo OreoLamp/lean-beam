@@ -7,12 +7,12 @@
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from beam_test.test_env import prepare_legacy_python, startup_environment
@@ -32,13 +32,16 @@ class MacOSCoverageTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "repo with spaces"
         self.root.mkdir()
-        self.env = dict(startup_environment(),
-                        GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
-                        GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+        self.env = dict(
+            startup_environment(),
+            GIT_AUTHOR_NAME="Fixture",
+            GIT_AUTHOR_EMAIL="fixture@example.invalid",
+            GIT_COMMITTER_NAME="Fixture",
+            GIT_COMMITTER_EMAIL="fixture@example.invalid",
+        )
         # Scope every Git subprocess, including the classifier and shallow clones. Automatic
         # maintenance and filesystem monitoring have no place in a temporary history fixture.
-        settings = {"maintenance.auto": "false", "gc.auto": "0", "gc.autoDetach": "false",
-                    "core.fsmonitor": "false"}
+        settings = {"maintenance.auto": "false", "gc.auto": "0", "gc.autoDetach": "false", "core.fsmonitor": "false"}
         inherited_settings = int(self.env["GIT_CONFIG_COUNT"])
         self.env["GIT_CONFIG_COUNT"] = str(inherited_settings + len(settings))
         for index, (key, value) in enumerate(settings.items(), start=inherited_settings):
@@ -53,9 +56,17 @@ class MacOSCoverageTest(unittest.TestCase):
         self.base = self.commit()
 
     def git(self, *arguments):
-        return subprocess.check_output(["git", "-c", "commit.gpgsign=false", *arguments],
-                                       cwd=self.root, env=self.env, stderr=subprocess.PIPE,
-                                       timeout=15).decode().strip()
+        return (
+            subprocess.check_output(
+                ["git", "-c", "commit.gpgsign=false", *arguments],
+                cwd=self.root,
+                env=self.env,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+            .decode()
+            .strip()
+        )
 
     def write(self, path, text="fixture\n"):
         file = self.root / path
@@ -69,15 +80,12 @@ class MacOSCoverageTest(unittest.TestCase):
 
     def pull_request(self):
         head = self.commit()
-        merge = self.git("commit-tree", "HEAD^{tree}", "-p", self.base, "-p", head,
-                         "-m", "synthetic PR merge")
+        merge = self.git("commit-tree", "HEAD^{tree}", "-p", self.base, "-p", head, "-m", "synthetic PR merge")
         self.git("update-ref", "HEAD", merge)
-        return {"pull_request": {"base": {"sha": self.base}, "head": {"sha": head},
-                                 "merge_commit_sha": merge}}
+        return {"pull_request": {"base": {"sha": self.base}, "head": {"sha": head}, "merge_commit_sha": merge}}
 
     def profile(self, event, repo=None, name="pull_request", merge=None):
-        return coverage.classify_macos(repo or self.root, name, event,
-                                       merge or self.git("rev-parse", "HEAD"))[0]
+        return coverage.classify_macos(repo or self.root, name, event, merge or self.git("rev-parse", "HEAD"))[0]
 
     def required(self, event, **options):
         return self.profile(event, **options) != coverage.Profile.SKIP
@@ -95,49 +103,84 @@ class MacOSCoverageTest(unittest.TestCase):
         trace = Path(self.temporary.name) / "git-trace.jsonl"
         self.env["GIT_TRACE2_EVENT"] = str(trace)
         self.commit()
-        children = [event.get("argv", []) for line in trace.read_text().splitlines()
-                    if (event := json.loads(line)).get("event") == "child_start"]
-        self.assertFalse(any("maintenance" in command or "gc" in command
-                             or "fsmonitor--daemon" in command for command in children), children)
+        children = [
+            event.get("argv", [])
+            for line in trace.read_text().splitlines()
+            if (event := json.loads(line)).get("event") == "child_start"
+        ]
+        self.assertFalse(
+            any("maintenance" in command or "gc" in command or "fsmonitor--daemon" in command for command in children),
+            children,
+        )
 
     def test_verified_source_uses_platform_profile(self):
-        for path in ["Beam/Probe.lean", "native/control_dir.c",
-                     "scripts/install-beam.sh"]:
+        for path in ["Beam/Probe.lean", "native/control_dir.c", "scripts/install-beam.sh"]:
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)
                 self.write(path, "changed\n")
                 self.assertEqual(self.profile(self.pull_request()), coverage.Profile.PLATFORM)
 
     def test_ci_and_driver_changes_use_full_profile(self):
-        for path in ["tests/test-probe.py", "tests/fixtures/data.json", ".github/workflows/ci.yml",
-                     "tests/test-beam-fast.sh", "tests/test-beam-slow.sh", "tests/test-beam-install.sh",
-                     "tests/test-beam-wrapper.sh", "tests/test-lsp.sh", "tests/test-macos-platform.sh",
-                     "tests/test-native-toolchain.py", "tests/test-lake-helper-lifetime.py",
-                     "tests/lean/BeamTest/TestHarness.lean", "tests/lean/BeamTest/LSP/TestRunner.lean",
-                     "tests/lean/BeamTest/LSP/ScenarioRunner.lean", "tests/lsp-coverage/cases.json",
-                     "tests/lean/BeamTest/Fixtures/lakefile.lean", "tests/interactive/lakefile.lean",
-                     "scripts/ci-macos.py", "scripts/validate-defensive.sh", "scripts/check-links.sh",
-                     "scripts/build-toolchain.cmake", "scripts/install-toolchain.cmake",
-                     "scripts/toolchain-manifest.cmake", "lean-toolchain", "validated-lean-toolchains",
-                     "compatible-lean-release-lines", "lake-manifest.json", "lakefile.toml", "lakefile.lean",
-                     "tests/BeamTest/Probe.lean", "BeamTest/Probe.lean"]:
+        for path in [
+            "tests/test-probe.py",
+            "tests/fixtures/data.json",
+            ".github/workflows/ci.yml",
+            "tests/test-beam-fast.sh",
+            "tests/test-beam-slow.sh",
+            "tests/test-beam-install.sh",
+            "tests/test-beam-wrapper.sh",
+            "tests/test-lsp.sh",
+            "tests/test-macos-platform.sh",
+            "tests/test-native-toolchain.py",
+            "tests/test-lake-helper-lifetime.py",
+            "tests/lean/BeamTest/TestHarness.lean",
+            "tests/lean/BeamTest/LSP/TestRunner.lean",
+            "tests/lean/BeamTest/LSP/ScenarioRunner.lean",
+            "tests/lsp-coverage/cases.json",
+            "tests/lean/BeamTest/Fixtures/lakefile.lean",
+            "tests/interactive/lakefile.lean",
+            "scripts/ci-macos.py",
+            "scripts/validate-defensive.sh",
+            "scripts/check-links.sh",
+            "scripts/build-toolchain.cmake",
+            "scripts/install-toolchain.cmake",
+            "scripts/toolchain-manifest.cmake",
+            "lean-toolchain",
+            "validated-lean-toolchains",
+            "compatible-lean-release-lines",
+            "lake-manifest.json",
+            "lakefile.toml",
+            "lakefile.lean",
+            "tests/BeamTest/Probe.lean",
+            "BeamTest/Probe.lean",
+        ]:
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)
                 self.write(path, "changed\n")
                 self.assertEqual(self.profile(self.pull_request()), coverage.Profile.FULL)
 
     def test_regressions_and_complete_leaves_can_accompany_product_changes(self):
-        for path in ["tests/lean/BeamTest/Broker/ProtocolTest.lean",
-                     "tests/lean/BeamTest/Broker/BackendProcessTestMain.lean",
-                     "tests/lean/BeamTest/Fixtures/Deps/DepA.lean",
-                     "tests/scenario/docs/CloseFixture.lean", "tests/scenario/closePending.scn",
-                     "tests/interactive/proofBasis.lean", "tests/interactive/expected/proofBasis.out",
-                     "tests/test-system-contracts.py", "tests/test-installation-entrypoints.py",
-                     "tests/test-beam-prune.sh", "tests/test-install-lock.sh",
-                     "tests/test-mcp-stdio.py", "tests/test-beam-wrapper-daemon.sh",
-                     "tests/test-beam-wrapper-sync-save.sh", "tests/test-beam-deferred-save.py",
-                     "tests/test-beam-checkpoint-hashes.py", "tests/test-native-provenance.py",
-                     "tests/lib/installed-mcp-smoke.py", "tests/lib/bundled-mcp-lifetime.py"]:
+        for path in [
+            "tests/lean/BeamTest/Broker/ProtocolTest.lean",
+            "tests/lean/BeamTest/Broker/BackendProcessTestMain.lean",
+            "tests/lean/BeamTest/Fixtures/Deps/DepA.lean",
+            "tests/scenario/docs/CloseFixture.lean",
+            "tests/scenario/closePending.scn",
+            "tests/interactive/proofBasis.lean",
+            "tests/interactive/expected/proofBasis.out",
+            "tests/test-system-contracts.py",
+            "tests/test-installation-entrypoints.py",
+            "tests/test-beam-prune.sh",
+            "tests/test-install-lock.sh",
+            "tests/test-mcp-stdio.py",
+            "tests/test-beam-wrapper-daemon.sh",
+            "tests/test-beam-wrapper-sync-save.sh",
+            "tests/test-beam-deferred-save.py",
+            "tests/test-beam-checkpoint-hashes.py",
+            "tests/test-native-provenance.py",
+            "tests/lib/installed-mcp-smoke.py",
+            "tests/lib/bundled-mcp-lifetime.py",
+        ]:
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)
                 self.write("Beam/Probe.lean", "product change\n")
@@ -145,8 +188,12 @@ class MacOSCoverageTest(unittest.TestCase):
                 self.assertEqual(self.profile(self.pull_request()), coverage.Profile.PLATFORM)
 
     def test_unknown_test_neighbors_stay_full(self):
-        for path in ["tests/test-mcp-stdio-extra.py", "tests/lean/BeamTest/Unknown.lean",
-                     "tests/interactive/expected/proofBasis.txt", "tests/scenario/nested/extra.scn"]:
+        for path in [
+            "tests/test-mcp-stdio-extra.py",
+            "tests/lean/BeamTest/Unknown.lean",
+            "tests/interactive/expected/proofBasis.txt",
+            "tests/scenario/nested/extra.scn",
+        ]:
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)
                 self.write(path)
@@ -173,9 +220,19 @@ class MacOSCoverageTest(unittest.TestCase):
         self.assertFalse(self.required(self.pull_request()))
 
     def test_source_workflow_native_and_unknown_paths(self):
-        for path in ["Beam/Probe.lean", "Beam/README.md", "native/README.md", "native/test.c",
-                     ".github/workflows/notes.md", ".github/workflows/ci.yml", "scripts/test.sh",
-                     "lean-toolchain", "unknown.md", "docs/data.json", "docs/Guide.MD"]:
+        for path in [
+            "Beam/Probe.lean",
+            "Beam/README.md",
+            "native/README.md",
+            "native/test.c",
+            ".github/workflows/notes.md",
+            ".github/workflows/ci.yml",
+            "scripts/test.sh",
+            "lean-toolchain",
+            "unknown.md",
+            "docs/data.json",
+            "docs/Guide.MD",
+        ]:
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)
                 self.write(path, "changed\n")
@@ -234,13 +291,11 @@ class MacOSCoverageTest(unittest.TestCase):
         event = self.pull_request()
         event["pull_request"]["merge_commit_sha"] = None
         self.assertFalse(self.required(event))
-        self.assertEqual(coverage.classify_macos(self.root, "pull_request", event, None)[0],
-                         coverage.Profile.FULL)
+        self.assertEqual(coverage.classify_macos(self.root, "pull_request", event, None)[0], coverage.Profile.FULL)
 
     def test_missing_repository(self):
         self.write("docs/New.md")
-        self.assertEqual(self.profile(self.pull_request(), repo=self.root / "missing"),
-                         coverage.Profile.FULL)
+        self.assertEqual(self.profile(self.pull_request(), repo=self.root / "missing"), coverage.Profile.FULL)
 
     def test_two_commit_checkout_depth(self):
         self.write("docs/New.md")
@@ -260,10 +315,18 @@ class MacOSCoverageTest(unittest.TestCase):
         event_file = Path(self.temporary.name) / "event.json"
         for contents, expected in [(json.dumps(event), "skip"), ("invalid JSON", "full")]:
             event_file.write_text(contents)
-            result = subprocess.run([sys.executable, str(script)], env=dict(
-                self.env, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event_file),
-                GITHUB_SHA=event["pull_request"]["merge_commit_sha"]),
-                capture_output=True, text=True, timeout=15)
+            result = subprocess.run(
+                [sys.executable, str(script)],
+                env=dict(
+                    self.env,
+                    GITHUB_EVENT_NAME="pull_request",
+                    GITHUB_EVENT_PATH=str(event_file),
+                    GITHUB_SHA=event["pull_request"]["merge_commit_sha"],
+                ),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(result.stdout, f"profile={expected}\n", result)
 

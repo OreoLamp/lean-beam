@@ -6,11 +6,11 @@
 
 """Validate the supported Lean toolchains and emit their CI matrix values as JSON."""
 
-from collections import Counter
 import json
-from pathlib import Path
 import re
 import sys
+from collections import Counter
+from pathlib import Path
 
 canonical_toolchain_re = re.compile(
     r"^leanprover/lean4:v"
@@ -64,14 +64,11 @@ def validated_toolchains(root: Path) -> list[str]:
     for line_no, toolchain in validated_entries:
         match = canonical_toolchain_re.fullmatch(toolchain)
         if match is None:
-            failures.append(
-                f"{validated_registry_path}:{line_no}: expected a canonical Lean toolchain: {toolchain}"
-            )
+            failures.append(f"{validated_registry_path}:{line_no}: expected a canonical Lean toolchain: {toolchain}")
             continue
         if match.group("rc") is not None and toolchain != pinned_toolchain:
             failures.append(
-                f"{validated_registry_path}:{line_no}: only the pinned default may be a release "
-                f"candidate: {toolchain}"
+                f"{validated_registry_path}:{line_no}: only the pinned default may be a release candidate: {toolchain}"
             )
         release_line = f"leanprover/lean4:v{match.group('major')}.{match.group('minor')}"
         points_per_line[release_line] += 1
@@ -81,9 +78,7 @@ def validated_toolchains(root: Path) -> list[str]:
                 f"compatible-lean-release-lines: {toolchain}"
             )
     for line_no, toolchain in validated_duplicates:
-        failures.append(
-            f"{validated_registry_path}:{line_no}: duplicate validated Lean toolchain: {toolchain}"
-        )
+        failures.append(f"{validated_registry_path}:{line_no}: duplicate validated Lean toolchain: {toolchain}")
 
     for line_no, release_line in compatible_entries:
         if release_line_re.fullmatch(release_line) is None:
@@ -91,16 +86,13 @@ def validated_toolchains(root: Path) -> list[str]:
                 f"{compatible_registry_path}:{line_no}: invalid compatible Lean release line: {release_line}"
             )
     for line_no, release_line in compatible_duplicates:
-        failures.append(
-            f"{compatible_registry_path}:{line_no}: duplicate compatible Lean release line: {release_line}"
-        )
+        failures.append(f"{compatible_registry_path}:{line_no}: duplicate compatible Lean release line: {release_line}")
 
     for release_line in compatible:
         count = points_per_line[release_line]
         if count != 1:
             failures.append(
-                f"{validated_registry_path}: expected exactly one validated point for {release_line}, "
-                f"found {count}"
+                f"{validated_registry_path}: expected exactly one validated point for {release_line}, found {count}"
             )
 
     if pinned_toolchain not in validated:

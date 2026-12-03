@@ -4,262 +4,232 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
-import Beam.Broker.Protocol
 import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
-import Lean
+
+/-!
+The transcript peer owns one LSP exchange. The fixture owns its process and both pipe readers
+until they settle, including when a broker assertion fails.
+-/
 
 open Lean
+open Beam.Broker
 
 namespace BeamTest.Broker.StreamDedupTest
 
-private def fixtureWorkspaceId : Beam.Broker.WorkspaceId :=
+private def fixtureWorkspaceId : WorkspaceId :=
   "stream-dedup-fixture"
 
-private def jsonPos (line character : Nat) : Json :=
-  Json.mkObj [
-    ("line", toJson line),
-    ("character", toJson character)
-  ]
+private def sourceName : String := "Tracked.lean"
 
-private def jsonRangeFull (line character endLine endCharacter : Nat) : Json :=
+private def diagnostic (start finish : Lsp.Position) (severity : Nat) (message : String) : Json :=
   Json.mkObj [
-    ("start", jsonPos line character),
-    ("end", jsonPos endLine endCharacter)
-  ]
-
-private def jsonRange (line character endCharacter : Nat) : Json :=
-  jsonRangeFull line character line endCharacter
-
-private def jsonDiagnosticWithRange (range : Json) (severity : Nat) (message : String) : Json :=
-  Json.mkObj [
-    ("range", range),
+    ("range", toJson ({ start, «end» := finish } : Lsp.Range)),
     ("severity", toJson severity),
     ("message", toJson message)
   ]
 
-private def jsonDiagnostic (line character endCharacter severity : Nat) (message : String) : Json :=
-  jsonDiagnosticWithRange (jsonRange line character endCharacter) severity message
-
-private def jsonPublishDiagnostics
-    (uri : String)
-    (version : Nat)
-    (diagnostics : Array Json) : Json :=
+private def publishDiagnostics (uri : String) (diagnostics : Array Json) : Json :=
   Json.mkObj [
     ("jsonrpc", toJson ("2.0" : String)),
     ("method", toJson ("textDocument/publishDiagnostics" : String)),
-    ("params", Json.mkObj [
-      ("uri", toJson uri),
-      ("version", toJson version),
-      ("diagnostics", Json.arr diagnostics)
-    ])
+    ("params", Json.mkObj [("uri", toJson uri), ("version", toJson (1 : Nat)),
+      ("diagnostics", Json.arr diagnostics)])
   ]
 
-private def jsonResponse (id : Nat) (result : Json := Json.mkObj []) : Json :=
-  Json.mkObj [
-    ("jsonrpc", toJson ("2.0" : String)),
-    ("id", toJson id),
-    ("result", result)
-  ]
+private def oneRequestTranscriptPython : String := r#"
+import json
+import os
+import sys
 
-private def lspFrame (json : Json) : String :=
-  let body := json.compress
-  s!"Content-Length: {body.toUTF8.size}\r\n\r\n{body}"
+transcript, method = sys.argv[1:]
+request_input = sys.stdin.buffer
 
-private def oneRequestTranscriptPython : String :=
-  String.intercalate "\n" [
-    "import re, sys, time",
-    "header = b''",
-    "while not header.endswith(b'\\r\\n\\r\\n'):",
-    "    chunk = sys.stdin.buffer.read(1)",
-    "    if not chunk:",
-    "        break",
-    "    header += chunk",
-    "match = re.search(br'Content-Length:\\s*(\\d+)', header, re.IGNORECASE)",
-    "if match:",
-    "    sys.stdin.buffer.read(int(match.group(1)))",
-    "with open(sys.argv[1], 'rb') as transcript:",
-    "    sys.stdout.buffer.write(transcript.read())",
-    "sys.stdout.buffer.flush()",
-    "time.sleep(1)",
-    ""
-  ]
+# This peer expects the one Content-Length header emitted by Lean's LSP writer.
+name, sep, length = request_input.readline().partition(b':')
+if name != b'Content-Length' or not sep or request_input.readline() != b'\r\n':
+    sys.exit('fixture peer: missing Content-Length header or separator')
+size = int(length)
+if size <= 0:
+    sys.exit('fixture peer: empty LSP request body')
+body = request_input.read(size)
+if len(body) != size:
+    sys.exit('fixture peer: incomplete LSP request body')
+request = json.loads(body)
+if request.get('method') != method or type(request.get('id')) is not int or request['id'] != 1:
+    sys.exit(f'fixture peer: expected {method} with ID 1, got {request!r}')
 
-private def writeTranscript (root : System.FilePath) (messages : Array Json) : IO System.FilePath := do
-  let path := root / "worker transcript.lsp"
-  IO.FS.writeFile path <| String.intercalate "" <| messages.toList.map lspFrame
-  pure path
+try:
+    with open(transcript, 'rb') as messages:
+        sys.stdout.buffer.write(messages.read())
+    sys.stdout.buffer.flush()
+except BrokenPipeError:
+    os._exit(0)
 
-private def fakeOneRequestProcess (root transcript : System.FilePath) :
-    IO (IO.Process.Child Beam.Broker.brokerStdio) := do
-  IO.Process.spawn {
-    toStdioConfig := Beam.Broker.brokerStdio
+# Both a release byte and EOF (including runner abort) end the peer's lifetime.
+if request_input.read(1) not in (b'!', b''):
+    sys.exit('fixture peer: unexpected release byte')
+os._exit(0)
+"#
+
+private def settlementTimeoutMs : Nat := 3000
+
+private def terminationIssues (proc : BackendProcess) : IO (Array String) := do
+  match ← proc.terminate settlementTimeoutMs with
+  | .exited 0 => pure #[]
+  | .exited code => pure #[s!"fixture peer exited with status {code} during cleanup"]
+  | .unconfirmed waitError? signalError? =>
+      let wait := (waitError?.map IO.Error.toString).getD "no exit observed"
+      let signal := (signalError?.map IO.Error.toString).getD "no signal error"
+      pure #[s!"fixture peer exit unconfirmed (wait: {wait}, signal: {signal})"]
+
+private def releasePeer (session : Session) : IO Unit := do
+  -- The reader holds a session reference, so dropping the caller's stdin would not send EOF.
+  session.stdin.putStr "!"
+  session.stdin.flush
+  match ← session.proc.waitForExit settlementTimeoutMs with
+  | some (.exited 0) => pure ()
+  | some (.exited code) => throw <| IO.userError s!"fixture peer exited with status {code}"
+  | some (.waitFailed err) => throw <| IO.userError s!"fixture peer wait failed: {err}"
+  | none => throw <| IO.userError "fixture peer did not exit after release"
+
+private def awaitReaders
+    (reader : Task (Except IO.Error Unit)) (capture : Beam.StderrCapture) : IO (Array String) := do
+  let stdoutIssues ← match ← Beam.waitTaskWithTimeout reader settlementTimeoutMs with
+    | some (.ok ()) => pure #[]
+    | some (.error err) => pure #[s!"fixture stdout reader failed: {err}"]
+    | none => pure #["fixture stdout reader did not finish"]
+  let stderrIssues ← match ← capture.awaitCompletion settlementTimeoutMs with
+    | .drained => pure #[]
+    | .sourceFailed err => pure #[s!"fixture stderr drain failed: {err}"]
+    | .pipeStillOpen => pure #["fixture stderr pipe remained open"]
+  pure (stdoutIssues ++ stderrIssues)
+
+private def finishFixture (outcome : Except IO.Error Unit) (issues : Array String) : IO Unit := do
+  if issues.isEmpty then
+    IO.ofExcept outcome
+  else
+    let failures := match outcome with
+      | .ok () => issues
+      | .error err => #[err.toString] ++ issues
+    throw <| IO.userError (String.intercalate "\n" failures.toList)
+
+private def withScratch (check : System.FilePath → IO Unit) : IO Unit := do
+  let allocated ← IO.FS.createTempDir
+  let outcome ← (do check (← IO.FS.realPath allocated)).toBaseIO
+  let issues ← match ← (IO.FS.removeDirAll allocated).toBaseIO with
+    | .ok () => pure #[]
+    | .error err => pure #[s!"fixture scratch cleanup failed at {allocated}: {err}"]
+  finishFixture outcome issues
+
+private def withPeer
+    (root : System.FilePath) (method : String) (publications : Array Json)
+    (result : Json) (docs : Std.TreeMap String DocState)
+    (check : Session → IO Unit) : IO Unit := do
+  let transcript := root / "worker transcript.lsp"
+  IO.FS.withFile transcript .write fun handle => do
+    let stream := IO.FS.Stream.ofHandle handle
+    for message in publications do
+      stream.writeSerializedLspMessage message.compress
+    stream.writeLspResponse ({ id := 1, result } : JsonRpc.Response Json)
+  let child ← IO.Process.spawn {
+    toStdioConfig := brokerStdio
     cmd := "python3"
-    args := #["-c", oneRequestTranscriptPython, transcript.toString]
+    args := #["-E", "-S", "-c", oneRequestTranscriptPython, transcript.toString, method]
     cwd := root.toString
   }
-
-private def fakeTrackedSession (root transcript : System.FilePath) : IO Beam.Broker.Session := do
-  let proc ← fakeOneRequestProcess root transcript
-  let pending ← Beam.Broker.PendingRequestStore.create
-  let stderrCapture ← Beam.Broker.startBackendStderrCapture proc.stderr
-  let session : Beam.Broker.Session := {
+  let proc ← BackendProcess.create child.pid child.tryWait child.kill
+  let capture ← match ← (startBackendStderrCapture child.stderr).toBaseIO with
+    | .ok capture => pure capture
+    | .error err =>
+        finishFixture (.error err) (← terminationIssues proc)
+        return
+  let session : Session := {
     workspaceId := fixtureWorkspaceId
     workspaceGeneration := 1
     root
     epoch := 1
-    sessionToken := "fake-tracked-session"
-    proc := ← Beam.Broker.BackendProcess.create proc.pid proc.tryWait proc.kill
-    stdin := IO.FS.Stream.ofHandle proc.stdin
-    stdout := IO.FS.Stream.ofHandle proc.stdout
-    stderrCapture
-    pending
-  }
-  let _ ← IO.asTask (prio := Task.Priority.dedicated) <| Beam.Broker.sessionReaderLoop session
-  pure session
-
-private def fakeSessionWithSyncedDoc
-    (root path transcript : System.FilePath)
-    (version : Nat := 1) : IO Beam.Broker.Session := do
-  let proc ← fakeOneRequestProcess root transcript
-  let pending ← Beam.Broker.PendingRequestStore.create
-  let stderrCapture ← Beam.Broker.startBackendStderrCapture proc.stderr
-  let text ← IO.FS.readFile path
-  let textMTime ← Lake.getFileMTime path
-  let uri := Beam.Broker.sessionUri path
-  let snapshot := Beam.Broker.DocumentState.FileSnapshot.ofText text textMTime (readSeq := 1)
-  let docs := ({} : Std.TreeMap String Beam.Broker.DocState).insert uri
-    (← DocumentFixture.accepted snapshot version)
-  let session : Beam.Broker.Session := {
-    workspaceId := fixtureWorkspaceId
-    workspaceGeneration := 1
-    root
-    epoch := 1
-    sessionToken := "fake-run-at-session"
-    proc := ← Beam.Broker.BackendProcess.create proc.pid proc.tryWait proc.kill
-    stdin := IO.FS.Stream.ofHandle proc.stdin
-    stdout := IO.FS.Stream.ofHandle proc.stdout
-    stderrCapture
-    pending
+    sessionToken := "fake-stream-session"
+    proc
+    stdin := IO.FS.Stream.ofHandle child.stdin
+    stdout := IO.FS.Stream.ofHandle child.stdout
+    stderrCapture := capture
+    pending := ← PendingRequestStore.create
     docs
   }
-  let _ ← IO.asTask (prio := Task.Priority.dedicated) <| Beam.Broker.sessionReaderLoop session
-  pure session
+  let reader ← IO.asTask (prio := .dedicated) <| sessionReaderLoop session
+  let outcome ← (do
+    check session
+    releasePeer session).toBaseIO
+  let peerIssues ← if outcome.isOk then pure #[] else terminationIssues proc
+  let issues := peerIssues ++ (← awaitReaders reader capture)
+  let stderr ← if outcome.isOk && issues.isEmpty then pure "" else capture.snapshot
+  finishFixture outcome (if stderr.isEmpty then issues else issues.push s!"fixture peer stderr:\n{stderr}")
 
-private def fakeServerWithLeanSession
-    (root : System.FilePath)
-    (session : Beam.Broker.Session) : IO Beam.Broker.ServerRuntime := do
-  let config : Beam.Broker.BrokerConfig := { root }
-  let workspace : Beam.Broker.WorkspaceState := {
-    generation := 1
-    config
-    lean := { nextEpoch := 1, session? := some session }
-  }
-  let server ← Beam.Broker.ServerRuntime.create config fixtureWorkspaceId
+private def serverWithSession (session : Session) : IO ServerRuntime := do
+  let server ← ServerRuntime.create { root := session.root } session.workspaceId
   server.state.atomically do
-    set ({
-      bootstrapConfig := config
-      workspaces := Std.TreeMap.empty.insert fixtureWorkspaceId workspace
-    } : Beam.Broker.State)
+    let state ← get
+    let some workspace := state.workspaces.get? session.workspaceId
+      | throw <| IO.userError "fixture server did not create its initial workspace"
+    let workspace := { workspace with lean := { workspace.lean with session? := some session } }
+    set { state with workspaces := state.workspaces.insert session.workspaceId workspace }
   pure server
 
-def checkRunAtStreamsSetupDiagnostics : IO Unit := do
-  let rootBase := System.FilePath.mk s!"/tmp/beam-daemon-run-at-stream-{← IO.monoNanosNow}"
-  IO.FS.createDir rootBase
-  let root ← IO.FS.realPath rootBase
-  let path := root / "Tracked.lean"
-  IO.FS.writeFile path "def tracked : Nat := 1\n"
-  let uri := Beam.Broker.sessionUri path
-  let setupProgress := jsonDiagnosticWithRange (jsonRangeFull 0 0 1 0) 3
-    "✔ [1/2] Built Tracked (1s)\n"
-  let ordinaryError := jsonDiagnostic 2 0 6 1 "regular file error"
-  let transcript ← writeTranscript root #[
-    jsonPublishDiagnostics uri 1 #[setupProgress, ordinaryError],
-    jsonResponse 1 (Json.mkObj [("success", toJson true)])
-  ]
-  let session ← fakeSessionWithSyncedDoc root path transcript
-  let server ← fakeServerWithLeanSession root session
-  let streamedRef ← IO.mkRef #[]
-  try
+def trackedDiagnostics : IO Unit := withScratch fun root => do
+  let uri := sessionUri (root / sourceName)
+  let method := "textDocument/waitForDiagnostics"
+  -- A first-seen warning is later in the file and reappears after a different snapshot.
+  let a := diagnostic ⟨2, 0⟩ ⟨2, 4⟩ 2 "first warning"
+  let b := diagnostic ⟨1, 2⟩ ⟨1, 6⟩ 2 "second warning"
+  let publications := #[#[a], #[a], #[b], #[a, b], #[b]].map (publishDiagnostics uri)
+  withPeer root method publications (Json.mkObj []) {} fun session => do
+    let streamed ← IO.mkRef #[]
+    let result ← sendRequestJsonTrackedDetailed session method
+      (toJson <| Lsp.WaitForDiagnosticsParams.mk uri 1)
+      (tracked := some (uri, 1)) (diagnosticScope := .all)
+      (emitDiagnostic? := some fun event => streamed.modify (·.push event))
+    let (_, _, _, diagnostics) ← match result with
+      | .ok reply => pure reply
+      | .error failure =>
+          throw <| IO.userError s!"expected tracked request success, got {(toJson failure.toResponse).compress}"
+    let events ← streamed.get
+    unless events.map (fun event => (event.path, event.message)) ==
+        #[("Tracked.lean", "first warning"), ("Tracked.lean", "second warning")] do
+      throw <| IO.userError s!"expected relative paths and first-seen stream, got {(toJson events).compress}"
+    unless diagnostics.map (·.message) == #["second warning"] do
+      throw <| IO.userError s!"expected only the latest diagnostic snapshot, got {(toJson diagnostics).compress}"
+
+def runAtSetup : IO Unit := withScratch fun root => do
+  let path := root / sourceName
+  let text := "def tracked : Nat := 1\n"
+  IO.FS.writeFile path text
+  let uri := sessionUri path
+  let snapshot := DocumentState.FileSnapshot.ofText text (← Lake.getFileMTime path) (readSeq := 1)
+  let doc ← DocumentFixture.accepted snapshot
+  let setupProgress := diagnostic ⟨0, 0⟩ ⟨1, 0⟩ 3 "✔ [1/2] Built Tracked (1s)\n"
+  let ordinaryError := diagnostic ⟨2, 0⟩ ⟨2, 6⟩ 1 "regular file error"
+  let publications := #[publishDiagnostics uri #[setupProgress, ordinaryError]]
+  let result := Json.mkObj [("success", toJson true)]
+  let docs := ({} : Std.TreeMap String DocState).insert uri doc
+  withPeer root "$/lean/runAt" publications result docs fun session => do
+    let server ← serverWithSession session
+    let streamed ← IO.mkRef #[]
     let resp ← server.dispatchRequest {
       payload := .runAt {
-        path := "Tracked.lean"
+        path := sourceName
         version? := some 1
         line := 0
         character := 2
         text := "#check tracked"
       }
       workspaceId? := some fixtureWorkspaceId
-    } (emitDiagnostic? := some fun diagnostic =>
-      streamedRef.modify fun seen => seen.push diagnostic)
-    if !resp.ok then
+    } (emitDiagnostic? := some fun event => streamed.modify (·.push event))
+    unless resp.ok do
       throw <| IO.userError s!"expected run_at success, got {(toJson resp).compress}"
-    let streamed ← streamedRef.get
-    unless streamed.map (·.message) == #["✔ [1/2] Built Tracked (1s)\n"] do
-      throw <| IO.userError
-        s!"expected run_at to stream default setup-file progress only, got {(toJson streamed).compress}"
-    unless streamed.all (fun diagnostic =>
-        diagnostic.path == "Tracked.lean" && diagnostic.severity? == some .information) do
-      throw <| IO.userError
-        s!"expected run_at setup diagnostics to stay informational and relative, got {(toJson streamed).compress}"
-  finally
-    try
-      discard <| session.proc.terminate 1000
-    catch _ =>
-      pure ()
-    try
-      IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
-
-def check : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-daemon-dedup-{← IO.monoNanosNow}"
-  IO.FS.createDir root
-  let path := root / "Tracked.lean"
-  IO.FS.writeFile path "-- fake tracked file\n"
-  let uri := Beam.Broker.sessionUri path
-  let first := jsonDiagnostic 0 0 4 2 "first warning"
-  let second := jsonDiagnostic 1 2 6 2 "second warning"
-  let transcript ← writeTranscript root #[
-    jsonPublishDiagnostics uri 1 #[first],
-    jsonPublishDiagnostics uri 1 #[first],
-    jsonPublishDiagnostics uri 1 #[first, second],
-    jsonPublishDiagnostics uri 1 #[first, second],
-    jsonResponse 1
-  ]
-  let session ← fakeTrackedSession root transcript
-  let streamedRef ← IO.mkRef #[]
-  try
-    let trackedResult ←
-      Beam.Broker.sendRequestJsonTrackedDetailed session "textDocument/waitForDiagnostics"
-        (toJson <| Lean.Lsp.WaitForDiagnosticsParams.mk uri 1)
-        (tracked := some (uri, 1))
-        (diagnosticScope := .all)
-        (emitDiagnostic? := some fun diagnostic =>
-          streamedRef.modify fun seen => seen.push diagnostic)
-    let (_session, _result, _progress?, diagnostics) ←
-      match trackedResult with
-      | .ok result => pure result
-      | .error failure =>
-          throw <| IO.userError
-            s!"expected tracked request success, got {(toJson failure.toResponse).compress}"
-    let streamed ← streamedRef.get
-    if streamed.size != 2 then
-      throw <| IO.userError s!"expected two deduped streamed diagnostics, got {(toJson streamed).compress}"
-    unless streamed.all (fun diagnostic => diagnostic.path == "Tracked.lean") do
-      throw <| IO.userError s!"expected deduped diagnostic paths to stay relative, got {(toJson streamed).compress}"
-    unless streamed.map (·.message) == #["first warning", "second warning"] do
-      throw <| IO.userError s!"expected deduped diagnostics in first-seen order, got {(toJson streamed).compress}"
-    unless diagnostics.map (·.message) == #["first warning", "second warning"] do
-      throw <| IO.userError s!"expected final tracked diagnostics snapshot to keep both warnings, got {(toJson diagnostics).compress}"
-  finally
-    try
-      discard <| session.proc.terminate 1000
-    catch _ =>
-      pure ()
-    IO.FS.removeDirAll root
-
-#eval check
-#eval checkRunAtStreamsSetupDiagnostics
+    let events ← streamed.get
+    unless events.map (fun event => (event.path, event.severity?, event.message)) ==
+        #[("Tracked.lean", some .information, "✔ [1/2] Built Tracked (1s)\n")] do
+      throw <| IO.userError s!"expected only relative informational setup progress, got {(toJson events).compress}"
 
 end BeamTest.Broker.StreamDedupTest

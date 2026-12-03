@@ -14,14 +14,11 @@ import re
 import sys
 from collections import defaultdict
 
-
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 METHODS_PATH = ROOT / "tests" / "lsp-coverage" / "methods.json"
 CASES_PATH = ROOT / "tests" / "lsp-coverage" / "cases.json"
 PLUGIN_PATH = ROOT / "Beam" / "LSP" / "Plugin.lean"
-REGISTER_HANDLER_RE = re.compile(
-    r"\bregisterLspRequestHandler\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
-)
+REGISTER_HANDLER_RE = re.compile(r"\bregisterLspRequestHandler\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)")
 
 
 def fail(message: str) -> None:
@@ -134,10 +131,7 @@ def main() -> int:
         methods[method] = raw
         method_symbols[symbol] = method
 
-    missing_registry_entries = [
-        symbol for symbol in registered_symbols
-        if symbol not in method_symbols
-    ]
+    missing_registry_entries = [symbol for symbol in registered_symbols if symbol not in method_symbols]
     if missing_registry_entries:
         fail(
             "registered LSP methods missing from tests/lsp-coverage/methods.json: "

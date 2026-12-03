@@ -35,8 +35,9 @@ def process_is_running(pid):
             return status == 258  # WAIT_TIMEOUT
         finally:
             kernel.CloseHandle(handle)
-    result = subprocess.run(["ps", "-p", str(pid), "-o", "stat="],
-                            capture_output=True, text=True, timeout=5, check=False)
+    result = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, timeout=5, check=False
+    )
     if result.returncode not in (0, 1):
         raise RuntimeError(f"ps failed: {result.stderr}")
     state = result.stdout.strip()
@@ -63,9 +64,13 @@ def _terminate_tree(proc):
         # Scope cleanup to the process this watchdog started and its descendants.
         cleanup_error = None
         try:
-            result = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=5, check=False)
+            result = subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
             if result.returncode != 0 and proc.poll() is None:
                 cleanup_error = OSError(f"taskkill exited with code {result.returncode}")
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -92,9 +97,15 @@ def run_with_watchdog(command, *, timeout, cwd=None, env=None):
         raise ValueError("watchdog timeout must be finite and positive")
     command = [os.fspath(arg) for arg in command]
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=err,
-                                start_new_session=(os.name == "posix"))
+        proc = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            start_new_session=(os.name == "posix"),
+        )
         try:
             proc.wait(timeout=timeout)
         except BaseException as failure:

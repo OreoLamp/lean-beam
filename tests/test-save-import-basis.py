@@ -4,22 +4,21 @@
 """A checkpoint is refused unless its loaded imports still match the files Lake will trust."""
 
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-
-from lib.process_watchdog import run_with_watchdog
+from contextlib import contextmanager
+from pathlib import Path
 
 from beam_test.host_skips import require_loopback
 from beam_test.preflight import require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+from lib.process_watchdog import run_with_watchdog
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -53,8 +52,7 @@ class Case:
         return result
 
     def beam(self, *args):
-        result = run_with_watchdog([self.wrapper, "--root", self.root, *args], cwd=self.root,
-                                   env=self.env, timeout=300)
+        result = run_with_watchdog([self.wrapper, "--root", self.root, *args], cwd=self.root, env=self.env, timeout=300)
         try:
             return json.loads(result.stdout)
         except ValueError:
@@ -86,8 +84,13 @@ class Case:
     def owner(self, **env):
         log = self.root.parent / "owner.stderr"
         with log.open("w") as err:
-            process = subprocess.Popen([self.wrapper, "--root", self.root, "serve"], cwd=self.root,
-                                       env=dict(self.env, **env), stdout=subprocess.DEVNULL, stderr=err)
+            process = subprocess.Popen(
+                [self.wrapper, "--root", self.root, "serve"],
+                cwd=self.root,
+                env=dict(self.env, **env),
+                stdout=subprocess.DEVNULL,
+                stderr=err,
+            )
             try:
                 deadline = time.monotonic() + 60
                 while "serving Beam session" not in log.read_text():
@@ -109,9 +112,13 @@ def digest(paths):
 
 
 def external_rebuild(case):
-    case.project({"W.lean": "import W.B\n",
-                  "W/A.lean": "def double (n : Nat) : Nat := n + n\n",
-                  "W/B.lean": "import W.A\n\ntheorem dz : double 1 = 2 := rfl\n"})
+    case.project(
+        {
+            "W.lean": "import W.B\n",
+            "W/A.lean": "def double (n : Nat) : Nat := n + n\n",
+            "W/B.lean": "import W.A\n\ntheorem dz : double 1 = 2 := rfl\n",
+        }
+    )
     with case.owner():
         case.ok("sync", "W/B.lean")
         case.write({"W/A.lean": "def double (n : Nat) : Nat := n + n + 1\n"})
@@ -127,10 +134,14 @@ def external_rebuild(case):
 
 
 def transitive_unchanged_olean(case):
-    case.project({"W.lean": "import W.B\n",
-                  "W/C.lean": "def c : Nat := 1\n",
-                  "W/A.lean": "import W.C\n\ndef aa : Nat := 0\n",
-                  "W/B.lean": "import W.A\n\ntheorem tc : c = 1 := rfl\n"})
+    case.project(
+        {
+            "W.lean": "import W.B\n",
+            "W/C.lean": "def c : Nat := 1\n",
+            "W/A.lean": "import W.C\n\ndef aa : Nat := 0\n",
+            "W/B.lean": "import W.A\n\ntheorem tc : c = 1 := rfl\n",
+        }
+    )
     with case.owner():
         case.ok("sync", "W/B.lean")
         olean = case.root / ".lake/build/lib/lean/W/A.olean"
@@ -143,10 +154,14 @@ def transitive_unchanged_olean(case):
 
 
 def legacy_private_body(case):
-    case.project({"W.lean": "import W.A\n",
-                  "W/C.lean": "module\n\npublic def value : Nat := 0\n",
-                  "W/B.lean": "module\n\npublic import W.C\n",
-                  "W/A.lean": "import W.B\n\ntheorem p : value = 0 := rfl\n"})
+    case.project(
+        {
+            "W.lean": "import W.A\n",
+            "W/C.lean": "module\n\npublic def value : Nat := 0\n",
+            "W/B.lean": "module\n\npublic import W.C\n",
+            "W/A.lean": "import W.B\n\ntheorem p : value = 0 := rfl\n",
+        }
+    )
     with case.owner():
         case.ok("sync", "W/A.lean")
         b_trace = case.root / ".lake/build/lib/lean/W/B.trace"
@@ -160,15 +175,24 @@ def legacy_private_body(case):
 
 def split_namespace(case):
     dependency = case.root.parent / "dependency"
-    case.write({"lean-toolchain": case.toolchain + "\n",
-                "lakefile.toml": 'name = "dep"\n[[lean_lib]]\nname = "Remote"\nroots = ["Shared.Remote"]\n',
-                "Shared/Remote.lean": "def remote : Nat := 1\n"}, root=dependency)
-    case.project({"Shared/Local.lean": "def localValue : Nat := 0\n",
-                  "App.lean": "import Shared.Local\nimport Shared.Remote\n\ntheorem q : localValue = 0 := rfl\n"},
-                 lakefile='name = "app"\ndefaultTargets = ["Local", "App"]\n'
-                          '[[require]]\nname = "dep"\npath = "../dependency"\n'
-                          '[[lean_lib]]\nname = "Local"\nroots = ["Shared.Local"]\n'
-                          '[[lean_lib]]\nname = "App"\n')
+    case.write(
+        {
+            "lean-toolchain": case.toolchain + "\n",
+            "lakefile.toml": 'name = "dep"\n[[lean_lib]]\nname = "Remote"\nroots = ["Shared.Remote"]\n',
+            "Shared/Remote.lean": "def remote : Nat := 1\n",
+        },
+        root=dependency,
+    )
+    case.project(
+        {
+            "Shared/Local.lean": "def localValue : Nat := 0\n",
+            "App.lean": "import Shared.Local\nimport Shared.Remote\n\ntheorem q : localValue = 0 := rfl\n",
+        },
+        lakefile='name = "app"\ndefaultTargets = ["Local", "App"]\n'
+        '[[require]]\nname = "dep"\npath = "../dependency"\n'
+        '[[lean_lib]]\nname = "Local"\nroots = ["Shared.Local"]\n'
+        '[[lean_lib]]\nname = "App"\n',
+    )
     with case.owner():
         case.ok("sync", "App.lean")
         case.write({"Shared/Local.lean": "def localValue : Nat := 1\n"})
@@ -178,9 +202,13 @@ def split_namespace(case):
 
 
 def rejected_close_save(case):
-    case.project({"W.lean": "import W.B\n",
-                  "W/A.lean": "def a : Nat := 1\n",
-                  "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := by\n  rfl\n"})
+    case.project(
+        {
+            "W.lean": "import W.B\n",
+            "W/A.lean": "def a : Nat := 1\n",
+            "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := by\n  rfl\n",
+        }
+    )
     outputs = [case.root / ".lake/build/lib/lean/W" / f"B.{ext}" for ext in ("olean", "ilean", "trace")]
     with case.owner():
         version = case.ok("sync", "W/B.lean")["version"]
@@ -197,9 +225,13 @@ def rejected_close_save(case):
 
 
 def beam_saved_dependency(case):
-    case.project({"W.lean": "import W.B\n",
-                  "W/A.lean": "def a : Nat := 1\n",
-                  "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n"})
+    case.project(
+        {
+            "W.lean": "import W.B\n",
+            "W/A.lean": "def a : Nat := 1\n",
+            "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n",
+        }
+    )
     with case.owner():
         case.ok("sync", "W/B.lean")
         case.write({"W/A.lean": "def a : Nat := 1\ndef a2 : Nat := 2\n"})
@@ -212,12 +244,20 @@ def beam_saved_dependency(case):
 
 
 def unchanged_imports(case):
-    case.project({"W.lean": "import W.B\n",
-                  "W/A.lean": "def a : Nat := 1\n",
-                  "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n"})
+    case.project(
+        {
+            "W.lean": "import W.B\n",
+            "W/A.lean": "def a : Nat := 1\n",
+            "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n",
+        }
+    )
     with case.owner():
         for index in range(3):
-            case.write({"W/B.lean": f"import W.A\n\ntheorem ta : a = 1 := rfl\ntheorem t{index} : a + {index} = {index + 1} := rfl\n"})
+            case.write(
+                {
+                    "W/B.lean": f"import W.A\n\ntheorem ta : a = 1 := rfl\ntheorem t{index} : a + {index} = {index + 1} := rfl\n"
+                }
+            )
             case.ok("save", "W/B.lean")
         case.trusted("W.B")
 
@@ -228,10 +268,14 @@ def trace_fingerprint(path):
 
 
 def source_dir_resave(case):
-    case.project({"src/W.lean": "import W.B\n",
-                  "src/W/A.lean": "def a : Nat := 1\n",
-                  "src/W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n"},
-                 lakefile='name = "w"\ndefaultTargets = ["W"]\n[[lean_lib]]\nname = "W"\nsrcDir = "src"\n')
+    case.project(
+        {
+            "src/W.lean": "import W.B\n",
+            "src/W/A.lean": "def a : Nat := 1\n",
+            "src/W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n",
+        },
+        lakefile='name = "w"\ndefaultTargets = ["W"]\n[[lean_lib]]\nname = "W"\nsrcDir = "src"\n',
+    )
     trace = case.root / ".lake/build/lib/lean/W/A.trace"
     with case.owner():
         case.ok("sync", "src/W/B.lean")
@@ -246,9 +290,13 @@ def source_dir_resave(case):
 
 
 def inherited_search_path(case):
-    case.project({"W.lean": "import W.B\n",
-                  "W/A.lean": "def a : Nat := 1\n",
-                  "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n"})
+    case.project(
+        {
+            "W.lean": "import W.B\n",
+            "W/A.lean": "def a : Nat := 1\n",
+            "W/B.lean": "import W.A\n\ntheorem ta : a = 1 := rfl\n",
+        }
+    )
     # As under `lake env lean-beam serve`: Lake prepends the same library directory again.
     with case.owner(LEAN_PATH=str(case.root / ".lake/build/lib/lean")):
         case.ok("save", "W/B.lean")
@@ -257,9 +305,17 @@ def inherited_search_path(case):
         case.trusted("W.B")
 
 
-CASES = [external_rebuild, transitive_unchanged_olean, legacy_private_body, split_namespace,
-         rejected_close_save, beam_saved_dependency, unchanged_imports, inherited_search_path,
-         source_dir_resave]
+CASES = [
+    external_rebuild,
+    transitive_unchanged_olean,
+    legacy_private_body,
+    split_namespace,
+    rejected_close_save,
+    beam_saved_dependency,
+    unchanged_imports,
+    inherited_search_path,
+    source_dir_resave,
+]
 
 
 def main():
@@ -271,7 +327,7 @@ def main():
     installation = require_installation(args.installation, [args.toolchain], ["bin/lean-beam"])
     require_loopback()
     manifest = json.loads((installation / "manifest.json").read_text())
-    target, = [t for t in manifest["components"]["targets"] if t["toolchain"] == args.toolchain]
+    (target,) = [t for t in manifest["components"]["targets"] if t["toolchain"] == args.toolchain]
     base = Path(tempfile.mkdtemp(prefix="beam-save-import-basis-")).resolve()
     try:
         for case in CASES:

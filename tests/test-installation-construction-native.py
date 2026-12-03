@@ -9,13 +9,12 @@ constructions for the independent rebuild check before using a fixture-owned cac
 
 import hashlib
 import json
-import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 from beam_test.host_skips import host_skip
 from beam_test.test_env import legacy_python_environment, prepare_construction_environment, selected_elan_home
@@ -43,7 +42,9 @@ def qualification_failing_sdk(original, sdk):
         f"  --print-prefix) printf '%s\\n' {shlex.quote(str(sdk))} ;;\n"
         f"  --print-libdir) printf '%s\\n' {shlex.quote(str(sdk / 'lib/lean'))} ;;\n"
         f'  *) exec {shlex.quote(str(original / "bin/lean"))} "$@" ;;\n'
-        "esac\n", encoding="utf-8")
+        "esac\n",
+        encoding="utf-8",
+    )
     (sdk / "bin/lean").chmod(0o755)
 
 
@@ -60,24 +61,27 @@ def qualify(validation):
         if not source.is_dir():
             raise SystemExit(f"Missing SDK {selector}. Run: elan toolchain install {selector}")
         (fixture_elan / "toolchains" / name).symlink_to(source, target_is_directory=True)
-    env = prepare_construction_environment(validation / "env", overrides={
-        "ELAN_HOME": fixture_elan,
-        "LAKE_CACHE_DIR": "",
-    })
-
+    env = prepare_construction_environment(
+        validation / "env", overrides={"ELAN_HOME": fixture_elan, "LAKE_CACHE_DIR": ""}
+    )
 
     def install(label, *options, ok=True):
         print(f"[install-construction] {label}", flush=True)
         start = time.perf_counter()
         try:
-            result = subprocess.run(["bash", "scripts/install-beam.sh", "--dont-ask", *options],
-                                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=900)
+            result = subprocess.run(
+                ["bash", "scripts/install-beam.sh", "--dont-ask", *options],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=900,
+            )
         finally:
             print(f"[install-construction] {label} finished in {time.perf_counter() - start:.3f}s", flush=True)
         if ok and result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         return result
-
 
     options = [option for target in targets for option in ["--toolchain", target]]
     install("first independent construction (cache disabled)", *options)
@@ -88,7 +92,9 @@ def qualify(validation):
     record = json.loads(record_bytes)
     assert record["schemaVersion"] == 4
     assert len(record["components"]["targets"]) == 2
-    assert record["components"]["frontends"]["compilerRevision"] != record["components"]["targets"][0]["compilerRevision"]
+    assert (
+        record["components"]["frontends"]["compilerRevision"] != record["components"]["targets"][0]["compilerRevision"]
+    )
     assert {entry["toolchain"] for entry in record["components"]["targets"]} == set(targets)
     assert generation.name == record["payloadHash"]
     for artifact in record["artifacts"]:
@@ -109,8 +115,10 @@ def qualify(validation):
     if reinstalled != generation:
         # Name the artifacts whose bytes differ, so a non-reproducible build is diagnosable.
         before = {artifact["destination"]: artifact["hash"] for artifact in record["artifacts"]}
-        after = {artifact["destination"]: artifact["hash"]
-                 for artifact in json.loads((reinstalled / "manifest.json").read_text())["artifacts"]}
+        after = {
+            artifact["destination"]: artifact["hash"]
+            for artifact in json.loads((reinstalled / "manifest.json").read_text())["artifacts"]
+        }
         differing = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
         raise AssertionError(f"unchanged reinstall published another generation; differing artifacts: {differing}")
     assert record_path.read_bytes() == record_bytes, "reuse rewrote the immutable generation"
@@ -143,8 +151,14 @@ def qualify(validation):
     assert sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*")) == legacy_before
     print("reinstall left an earlier construction cache untouched and wrote nothing new", flush=True)
 
-    failed = install("reject missing later target (fixture cache)",
-                     "--toolchain", targets[0], "--custom-toolchain", "construction-missing", ok=False)
+    failed = install(
+        "reject missing later target (fixture cache)",
+        "--toolchain",
+        targets[0],
+        "--custom-toolchain",
+        "construction-missing",
+        ok=False,
+    )
     assert failed.returncode != 0
     assert (install_root / "current").resolve() == generation
     assert record_path.read_bytes() == record_bytes
@@ -152,22 +166,30 @@ def qualify(validation):
     assert not list(install_root.glob(".staging-*")), "failed construction retained a publishable partial tree"
     print("failed later-target construction preserved publication and removed owned staging", flush=True)
 
-
     # A later target that builds and stages but whose staged plugin fails qualification must not publish.
     qualification_sdk = (host_elan / "toolchains" / targets[1].replace("/", "--").replace(":", "---")).resolve()
     with (qualification_sdk / "bin/lake").open("rb") as launcher:
         launcher_script = launcher.read(2) == b"#!"
     if launcher_script:
-        host_skip("installation-failing-plugin-sdk",
-                  "use an SDK with a relocatable native bin/lake for the plugin rejection fixture")
+        host_skip(
+            "installation-failing-plugin-sdk",
+            "use an SDK with a relocatable native bin/lake for the plugin rejection fixture",
+        )
     else:
         failing_name = "qualification-fails"
         failing_sdk = validation / "qualification-fails-sdk"
         qualification_failing_sdk(qualification_sdk, failing_sdk)
-        subprocess.run(["elan", "toolchain", "link", failing_name, failing_sdk], env=env, check=True,
-                       capture_output=True)
-        failed = install("reject later plugin qualification (fixture cache)",
-                         "--toolchain", targets[0], "--custom-toolchain", failing_name, ok=False)
+        subprocess.run(
+            ["elan", "toolchain", "link", failing_name, failing_sdk], env=env, check=True, capture_output=True
+        )
+        failed = install(
+            "reject later plugin qualification (fixture cache)",
+            "--toolchain",
+            targets[0],
+            "--custom-toolchain",
+            failing_name,
+            ok=False,
+        )
         assert failed.returncode != 0, failed.stdout + failed.stderr
         assert f"failed to qualify the Beam runtime for target {failing_name}" in failed.stderr, failed.stderr
         assert "fixture SDK refuses plugin loads" in failed.stderr, failed.stderr

@@ -23,18 +23,13 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 DEFAULT_REPO = "leanprover/lean-beam"
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args],
-        capture_output=True,
-        text=True,
-        check=check,
-    )
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=check)
 
 
 def ref_exists(ref: str) -> bool:
@@ -118,10 +113,7 @@ def pr_head_ref(pr: dict, ns: str, repo: str) -> str | None:
 
 
 def fetch_github_json(url: str) -> list | dict | None:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "lean-beam-check-upstream-overlap",
-    }
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "lean-beam-check-upstream-overlap"}
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -154,23 +146,27 @@ def report_base_freshness(repo: str, base: str, use_github: bool) -> None:
     local = git("rev-parse", "--verify", "--quiet", base, check=False).stdout.strip()
     fetch_head = git("rev-parse", "--git-path", "FETCH_HEAD", check=False).stdout.strip()
     if fetch_head and os.path.exists(fetch_head):
-        age = datetime.now(timezone.utc) - datetime.fromtimestamp(os.path.getmtime(fetch_head), timezone.utc)
+        age = datetime.now(UTC) - datetime.fromtimestamp(os.path.getmtime(fetch_head), UTC)
         print(f"last fetch: {age.days}d {age.seconds // 3600}h ago")
     if not use_github or not local:
         return
     branch = fetch_github_json(f"https://api.github.com/repos/{repo}/branches/main")
     remote = (branch or {}).get("commit", {}).get("sha") if isinstance(branch, dict) else None
     if remote and remote != local:
+
         def ancestor(a: str, b: str) -> bool:
             return git("merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+
         if git("cat-file", "-e", f"{remote}^{{commit}}", check=False).returncode != 0 or ancestor(local, remote):
             state = "is behind"
         elif ancestor(remote, local):
             state = "is ahead of"
         else:
             state = "has diverged from"
-        print(f"note: local {base} ({local[:8]}) {state} GitHub main ({remote[:8]}); "
-              "rerun with --fetch for current results")
+        print(
+            f"note: local {base} ({local[:8]}) {state} GitHub main ({remote[:8]}); "
+            "rerun with --fetch for current results"
+        )
 
 
 def matches_target(path: str, targets: list[str]) -> bool:
@@ -230,9 +226,7 @@ def print_branch_drift(base: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "paths",
-        nargs="*",
-        help="Planned files or directories to check. Defaults to files changed in <base>...HEAD.",
+        "paths", nargs="*", help="Planned files or directories to check. Defaults to files changed in <base>...HEAD."
     )
     parser.add_argument("--base", default=None, help="Base ref (default: first of <remote>/main, origin/main, main).")
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"GitHub owner/repo (default: {DEFAULT_REPO}).")
@@ -295,7 +289,7 @@ def main() -> int:
                     f"rerun with --fetch or add a remote for {args.repo}"
                 )
 
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=args.days)).strftime("%Y-%m-%d")
+        cutoff = (datetime.now(UTC) - timedelta(days=args.days)).strftime("%Y-%m-%d")
         active_hits = []
         stale_hits = []
         for ref, updated, label in candidates:

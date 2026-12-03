@@ -7,6 +7,7 @@ import os
 
 def _windows_error(code, path):
     import ctypes
+
     error = ctypes.WinError(code)
     error.filename = str(path)
     return error
@@ -17,12 +18,23 @@ def _windows_api():
     from ctypes import wintypes
 
     api = ctypes.WinDLL("kernel32", use_last_error=True)
-    api.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                               ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
-                               wintypes.HANDLE]
+    api.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
     api.CreateFileW.restype = wintypes.HANDLE
-    api.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    api.ReadFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
     api.ReadFile.restype = wintypes.BOOL
     api.CloseHandle.argtypes = [wintypes.HANDLE]
     api.CloseHandle.restype = wintypes.BOOL
@@ -51,7 +63,7 @@ def _windows_read(path):
                 raise _windows_error(ctypes.get_last_error(), path)
             if count.value == 0:
                 return b"".join(parts).decode("ascii")
-            parts.append(buffer.raw[:count.value])
+            parts.append(buffer.raw[: count.value])
     except BaseException:
         failed = True
         raise

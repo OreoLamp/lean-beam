@@ -5,12 +5,12 @@
 """Timing must preserve failures, caller cleanup, and compact successful logs."""
 
 import os
-from pathlib import Path
 import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -29,8 +29,13 @@ class StepTest(unittest.TestCase):
         self.env.pop("GITHUB_ACTIONS", None)
 
     def run_shell(self, source):
-        return subprocess.run(["bash", "-eu", "-c", f". {shlex.quote(str(STEPS))}\n{source}"],
-                              env=self.env, text=True, capture_output=True, timeout=10)
+        return subprocess.run(
+            ["bash", "-eu", "-c", f". {shlex.quote(str(STEPS))}\n{source}"],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
 
     def command(self, code):
         program = f"import sys; print('child stdout'); print('child stderr', file=sys.stderr); sys.exit({code})"

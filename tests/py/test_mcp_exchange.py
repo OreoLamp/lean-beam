@@ -3,20 +3,18 @@
 
 """Check tracked request identity, reader handoff, and MCP frame validation."""
 
-from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-
 
 pytestmark = pytest.mark.unit
 
 
 def test_reading_unknown_id_fails_without_waiting(mcp_child):
-    with mcp_child("sys.stdin.read()") as client:
-        with pytest.raises(RuntimeError, match="unknown MCP request id"):
-            client.read_response("unknown", timeout=0)
+    with mcp_child("sys.stdin.read()") as client, pytest.raises(RuntimeError, match="unknown MCP request id"):
+        client.read_response("unknown", timeout=0)
 
 
 @pytest.mark.parametrize("request_id", [True, 1.0])
@@ -74,8 +72,7 @@ def test_partial_request_write_has_uncertain_delivery(mcp_child, tmp_path):
 def test_manual_reader_accounts_for_replies_across_handoff(mcp_child):
     replies = b'{"jsonrpc":"2.0","id":2,"result":"second"}\n{"jsonrpc":"2.0","id":1,"result":"first"}\n'
     with mcp_child(
-        f"sys.stdin.readline(); sys.stdin.readline(); os.write(1, {replies!r}); sys.stdin.read()",
-        drain_stdout=False,
+        f"sys.stdin.readline(); sys.stdin.readline(); os.write(1, {replies!r}); sys.stdin.read()", drain_stdout=False
     ) as client:
         first = client.send_request("first")
         second = client.send_request("second")

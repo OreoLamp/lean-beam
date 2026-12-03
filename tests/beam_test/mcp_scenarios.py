@@ -3,14 +3,14 @@
 
 """Launch test scenarios and provide opt-in request builders and assertions."""
 
-from contextlib import ExitStack
 import os
 import platform
-from pathlib import Path
 import re
 import shutil
 import tempfile
 import time
+from contextlib import ExitStack
+from pathlib import Path
 
 from .cleanup import cleanup_on_exit
 from .json_wire import same_json_scalar
@@ -96,7 +96,11 @@ def launch_mcp_client(
             f"status delay (ms): {env.get('LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS', '<unset>')}",
         )
         return McpClient(
-            command, cwd=cwd, env=env, timeout=timeout, server_trace=server_trace,
+            command,
+            cwd=cwd,
+            env=env,
+            timeout=timeout,
+            server_trace=server_trace,
             context_lines=(*settings, *context_lines),
             take_environment_cleanup=lambda: cleanup.pop_all().close,
             **transport_options,
@@ -124,12 +128,12 @@ def trace_phase(line):
     header = MCP_TRACE_HEADER.match(line)
     if header is None:
         return None
-    body = line[header.end():]
+    body = line[header.end() :]
     claimed = body.lstrip()
     for phase, pattern in _TRACE_PHASES.items():
         if not claimed.startswith(phase):
             continue
-        match = pattern.fullmatch(claimed[len(phase):])
+        match = pattern.fullmatch(claimed[len(phase) :])
         if match is None or body != " " + claimed:
             raise ValueError(f"malformed MCP trace for {phase!r}: {line}")
         if phase == _TRACE_CLOSE:
@@ -164,11 +168,7 @@ def progress_notifications(client, token):
 
 
 def modern_request(client, method, params=OMITTED, *, request_id=None, log_level=None):
-    return client.request(
-        method,
-        with_modern_metadata(params, log_level=log_level),
-        request_id=request_id,
-    )
+    return client.request(method, with_modern_metadata(params, log_level=log_level), request_id=request_id)
 
 
 def initialize(client):
@@ -212,8 +212,10 @@ def expect_result(response):
 def expect_error_code(response, code):
     error = response.get("error") if isinstance(response, dict) else None
     require(
-        isinstance(error, dict) and "result" not in response
-        and type(error.get("code")) is int and isinstance(error.get("message"), str),
+        isinstance(error, dict)
+        and "result" not in response
+        and type(error.get("code")) is int
+        and isinstance(error.get("message"), str),
         f"expected JSON-RPC error with integer code and string message, got {response}",
     )
     require(error.get("code") == code, f"expected JSON-RPC error code {code}, got {response}")
@@ -250,10 +252,7 @@ def notifications_by_method(notifications, method):
 
 
 def notification_params(notification, method, label):
-    require(
-        notification.get("method") == method,
-        f"{label}: unexpected notification method: {notification}",
-    )
+    require(notification.get("method") == method, f"{label}: unexpected notification method: {notification}")
     params = notification.get("params")
     require(isinstance(params, dict), f"{label}: notification missing params: {notification}")
     return params
@@ -261,10 +260,8 @@ def notification_params(notification, method, label):
 
 def progress_notification_params(notification, label):
     params = notification_params(notification, "notifications/progress", label)
-    require(type(params.get("progressToken")) in (str, int, float),
-            f"{label}: invalid progress token: {notification}")
-    require(type(params.get("progress")) in (int, float),
-            f"{label}: progress is not numeric: {notification}")
+    require(type(params.get("progressToken")) in (str, int, float), f"{label}: invalid progress token: {notification}")
+    require(type(params.get("progress")) in (int, float), f"{label}: progress is not numeric: {notification}")
     return params
 
 
@@ -274,14 +271,15 @@ def require_progress_sequence(notifications, token, label):
     progress_values = []
     for notification in notifications:
         params = progress_notification_params(notification, label)
-        require(same_json_scalar(params["progressToken"], token),
-                f"{label}: wrong progress token: {notification}")
+        require(same_json_scalar(params["progressToken"], token), f"{label}: wrong progress token: {notification}")
         progress = params["progress"]
         if progress_values:
             require(progress > progress_values[-1], f"{label}: progress is not strictly increasing: {notifications}")
         progress_values.append(progress)
         message = params.get("message")
-        require(message is None or isinstance(message, str), f"{label}: progress message is not a string: {notification}")
+        require(
+            message is None or isinstance(message, str), f"{label}: progress message is not a string: {notification}"
+        )
     return progress_values
 
 
@@ -305,7 +303,7 @@ def wait_for_status_log(client, request_id, timeout, label):
         return next(iter(status_log_notifications(client, request_id)), None)
 
     return client.wait_for(
-        first_status, deadline=time.monotonic() + timeout, label=f"{label} (beam.status requestId={request_id!r})",
+        first_status, deadline=time.monotonic() + timeout, label=f"{label} (beam.status requestId={request_id!r})"
     )
 
 

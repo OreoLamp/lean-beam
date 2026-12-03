@@ -7,10 +7,10 @@ Only `unit` runs here so far. The other suites still run through the `tests/test
 until the orchestrator cutover (TEST_SUITE_TODO T3).
 """
 
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from .test_env import prepare_execution_environment, require_unoptimized_python
 
@@ -27,13 +27,11 @@ def main(argv=None):
         return 2
     suite, rest = args[0], args[1:]
     if suite != "unit":
-        print(f"beam-test {suite}: not implemented yet; use the tests/test-*.sh runners",
-              file=sys.stderr)
+        print(f"beam-test {suite}: not implemented yet; use the tests/test-*.sh runners", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory(prefix="beam-test-unit-") as root:
         return subprocess.call(
-            [sys.executable, "-m", "pytest", "-m", "unit", *rest], cwd=ROOT,
-            env=prepare_execution_environment(
-                Path(root).resolve(), overrides={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
-            ),
+            [sys.executable, "-m", "pytest", "-m", "unit", *rest],
+            cwd=ROOT,
+            env=prepare_execution_environment(Path(root).resolve(), overrides={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}),
         )

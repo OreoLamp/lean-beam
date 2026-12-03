@@ -6,11 +6,11 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 from beam_test.fixture_files import link_for_test
 from beam_test.host_skips import host_skip
@@ -56,8 +56,12 @@ def check(prefix, environment):
         target = directory / "empty-link-target"
         target.mkdir()
         if os.name == "nt":
-            subprocess.run(["cmd", "/d", "/c", "mklink", "/J", linked / "extra", target],
-                           check=True, capture_output=True, timeout=15)
+            subprocess.run(
+                ["cmd", "/d", "/c", "mklink", "/J", linked / "extra", target],
+                check=True,
+                capture_output=True,
+                timeout=15,
+            )
         else:
             (linked / "extra").symlink_to(target, target_is_directory=True)
         (directory / "existing-construction-dir/.construction").mkdir(parents=True)
@@ -69,7 +73,8 @@ def check(prefix, environment):
             (directory / "existing-construction-target/sentinel").write_text("link target")
             (directory / "existing-construction-link").mkdir()
             (directory / "existing-construction-link/.construction").symlink_to(
-                directory / "existing-construction-target", target_is_directory=True)
+                directory / "existing-construction-target", target_is_directory=True
+            )
             toolchain_lib = directory / "toolchain/lib/lean/Init"
             toolchain_lib.mkdir(parents=True)
             (toolchain_lib / "Prelude.olean").write_text("toolchain bytes")
@@ -84,8 +89,16 @@ def check(prefix, environment):
         installation = directory / "one-target"
         assert (installation / "payload.bin").read_bytes() == bytes([0, 10, 13, 10, 26, 128, 255])
         manifest = json.loads((installation / "manifest.json").read_text(encoding="utf-8"))
-        expected = {"LICENSE", "libexec/beam-cli", "libexec/lean-beam-mcp", "payload.bin",
-                    "runtimes/0/daemon", "runtimes/0/plugin", "runtimes/1/daemon", "runtimes/1/plugin"}
+        expected = {
+            "LICENSE",
+            "libexec/beam-cli",
+            "libexec/lean-beam-mcp",
+            "payload.bin",
+            "runtimes/0/daemon",
+            "runtimes/0/plugin",
+            "runtimes/1/daemon",
+            "runtimes/1/plugin",
+        }
         assert {artifact["destination"] for artifact in manifest["artifacts"]} == expected
         for artifact in manifest["artifacts"]:
             assert artifact["source"] == artifact["destination"], artifact
@@ -101,16 +114,14 @@ def selected_sdk(environment):
         if found is None:
             raise FileNotFoundError(f"compiler not found on PATH: {compiler!r}")
         compiler = found
-    prefix = subprocess.check_output([compiler, "--print-prefix"], cwd=ROOT,
-                                     env=environment, text=True).strip()
+    prefix = subprocess.check_output([compiler, "--print-prefix"], cwd=ROOT, env=environment, text=True).strip()
     assert prefix, "selected compiler returned no SDK prefix"
     return Path(prefix).resolve()
 
 
 def check_selected_sdk(sdk):
     compiler = sdk / "bin" / ("lean" + suffix)
-    environment = dict(os.environ, LEAN_SYSROOT=str(sdk),
-                       PATH=str(sdk / "bin") + os.pathsep + os.environ["PATH"])
+    environment = dict(os.environ, LEAN_SYSROOT=str(sdk), PATH=str(sdk / "bin") + os.pathsep + os.environ["PATH"])
     environment.pop("LEAN", None)
     default_sdk = selected_sdk(environment)
     assert default_sdk == sdk, "default selection ignored lean on PATH"
@@ -156,39 +167,51 @@ def check_lake_environment(sdk):
         directory = Path(temporary)
         library = "bin/fixture.lib" if os.name == "nt" else "lib/lean/fixture.lib"
         lakefile = (
-            "import Lake\nopen Lake DSL\npackage construction_env\n" +
-            "script beamSharedRuntimeFiles do\n" +
-            "  let some observed ← IO.getEnv \"BEAM_TEST_OBSERVED_ENV\"\n" +
-            "    | throw <| IO.userError \"missing BEAM_TEST_OBSERVED_ENV\"\n" +
-            f"  let keys := {json.dumps(variables)}\n" +
-            "  let values ← keys.mapM fun key => do\n" +
-            "    return (key, Lean.toJson (← IO.getEnv key))\n" +
-            "  IO.FS.writeFile observed (Lean.Json.mkObj values).compress\n" +
-            f"  IO.println {json.dumps(json.dumps([library]))}\n  return 0\n")
+            "import Lake\nopen Lake DSL\npackage construction_env\n"
+            + "script beamSharedRuntimeFiles do\n"
+            + '  let some observed ← IO.getEnv "BEAM_TEST_OBSERVED_ENV"\n'
+            + '    | throw <| IO.userError "missing BEAM_TEST_OBSERVED_ENV"\n'
+            + f"  let keys := {json.dumps(variables)}\n"
+            + "  let values ← keys.mapM fun key => do\n"
+            + "    return (key, Lean.toJson (← IO.getEnv key))\n"
+            + "  IO.FS.writeFile observed (Lean.Json.mkObj values).compress\n"
+            + f"  IO.println {json.dumps(json.dumps([library]))}\n  return 0\n"
+        )
 
         def observe(label, command, environment):
             workspace = directory / label
             workspace.mkdir()
             (workspace / "lakefile.lean").write_text(lakefile, encoding="utf-8")
             observed = directory / f"{label}.json"
-            subprocess.run(command(workspace), env=dict(environment, BEAM_TEST_OBSERVED_ENV=str(observed)),
-                           cwd=workspace, stdout=subprocess.DEVNULL, check=True, timeout=60)
+            subprocess.run(
+                command(workspace),
+                env=dict(environment, BEAM_TEST_OBSERVED_ENV=str(observed)),
+                cwd=workspace,
+                stdout=subprocess.DEVNULL,
+                check=True,
+                timeout=60,
+            )
             return json.loads(observed.read_text(encoding="utf-8"))
 
         clean = {key: value for key, value in os.environ.items() if key not in variables}
-        baseline = observe("baseline", lambda _: [sdk / "bin" / ("lake" + suffix), "script", "run",
-                                                  "beamSharedRuntimeFiles"], clean)
+        baseline = observe(
+            "baseline", lambda _: [sdk / "bin" / ("lake" + suffix), "script", "run", "beamSharedRuntimeFiles"], clean
+        )
         polluted = dict(os.environ, **{key: sentinel for key in variables})
-        through_beam = observe("construction", lambda workspace: [fixture, "lake-environment", sdk,
-                                                                  workspace], polluted)
+        through_beam = observe(
+            "construction", lambda workspace: [fixture, "lake-environment", sdk, workspace], polluted
+        )
         leaked = sorted(key for key, value in through_beam.items() if value == sentinel)
         assert not leaked, f"construction passed inherited values to Lake: {leaked}"
-        assert through_beam == baseline, \
+        assert through_beam == baseline, (
             f"construction changed Lake's environment: {through_beam} != SDK baseline {baseline}"
+        )
         for key in variables:
             if baseline[key] is not None:
-                host_skip(f"construction-lake-environment-{key}",
-                          f"the SDK sets {key} before observation, which can mask an inherited value")
+                host_skip(
+                    f"construction-lake-environment-{key}",
+                    f"the SDK sets {key} before observation, which can mask an inherited value",
+                )
     print("standalone construction matches the clean SDK baseline", flush=True)
 
 
@@ -205,7 +228,7 @@ def check_installer_environment():
         commands.mkdir()
         (commands / "elan").write_text('#!/bin/sh\nprintf "%s\\n" "$BEAM_TEST_SELECTED_SDK"\n')
         (commands / "elan").chmod(0o755)
-        (sdk / "bin/lake").write_text('''#!/bin/sh
+        (sdk / "bin/lake").write_text("""#!/bin/sh
 set -eu
 for key in LAKE_HOME LEAN_PATH LEAN_SRC_PATH LEAN_CC LEAN_AR LEAN_ABORT_ON_PANIC; do
   if env | grep -q "^$key="; then
@@ -217,19 +240,34 @@ done
 [ "$LEAN_SYSROOT" = "$BEAM_TEST_SDK" ]
 [ "$1" = build ]
 touch "$BEAM_TEST_ENV_OBSERVED"
-''')
+""")
         (sdk / "bin/lake").chmod(0o755)
-        environment = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"],
-                           BEAM_TEST_SELECTED_SDK=str(selected_sdk), BEAM_TEST_SDK=str(sdk),
-                           BEAM_TEST_ENV_OBSERVED=str(directory / "observed"))
+        environment = dict(
+            os.environ,
+            PATH=str(commands) + os.pathsep + os.environ["PATH"],
+            BEAM_TEST_SELECTED_SDK=str(selected_sdk),
+            BEAM_TEST_SDK=str(sdk),
+            BEAM_TEST_ENV_OBSERVED=str(directory / "observed"),
+        )
         for key in ["LAKE_HOME", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_CC", "LEAN_AR", "LEAN_ABORT_ON_PANIC"]:
             environment[key] = "unrelated-frontend-override"
-        result = subprocess.run(["bash", "-c", '''
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                """
 source scripts/install-beam.sh
 dont_ask=1
 runtime_artifacts_ready() { test -f "$BEAM_TEST_ENV_OBSERVED"; }
 ensure_runtime_artifacts
-'''], cwd=ROOT, env=environment, capture_output=True, text=True, timeout=15)
+""",
+            ],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
         assert result.returncode == 0, result.stdout + result.stderr
         assert (directory / "observed").is_file()
     print("installer frontend uses a clean selected-SDK environment", flush=True)
@@ -255,24 +293,37 @@ def main():
                 tool = Path(temporary) / name
                 tool.symlink_to(executable)
                 environment = dict(os.environ, PATH=temporary)
-                for prefix in ["beam construction-", "beam construction-back\\slash-",
-                               "beam construction-new\nline-"]:
+                for prefix in ["beam construction-", "beam construction-back\\slash-", "beam construction-new\nline-"]:
                     check(prefix, environment)
                 print(f"construction raw-byte hashes and escaped filenames: {name} passed", flush=True)
 
         valid = "a" * 64
-        for label, token, exit_code in [("empty", "", 0), ("short", "abc", 0), ("bad-hex", "g" * 64, 0),
-                                        ("double-marker", "\\\\" + valid, 0), ("nonzero", valid, 7)]:
+        for label, token, exit_code in [
+            ("empty", "", 0),
+            ("short", "abc", 0),
+            ("bad-hex", "g" * 64, 0),
+            ("double-marker", "\\\\" + valid, 0),
+            ("nonzero", valid, 7),
+        ]:
             with tempfile.TemporaryDirectory(prefix="beam-checksum-reject-") as temporary:
                 directory = Path(temporary)
                 tool = directory / "sha256sum"
-                tool.write_text('#!/bin/sh\nif [ "${1-}" = --version ]; then exit 0; fi\n' +
-                                "printf '%s\\n' " + shlex.quote(token + "  -") +
-                                f"\nexit {exit_code}\n", encoding="utf-8")
+                tool.write_text(
+                    '#!/bin/sh\nif [ "${1-}" = --version ]; then exit 0; fi\n'
+                    + "printf '%s\\n' "
+                    + shlex.quote(token + "  -")
+                    + f"\nexit {exit_code}\n",
+                    encoding="utf-8",
+                )
                 tool.chmod(0o755)
-                result = subprocess.run([fixture, directory / "construction"],
-                                        env=dict(os.environ, PATH=temporary),
-                                        capture_output=True, text=True, encoding="utf-8", timeout=90)
+                result = subprocess.run(
+                    [fixture, directory / "construction"],
+                    env=dict(os.environ, PATH=temporary),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=90,
+                )
                 message = "SHA-256 command failed" if exit_code else "invalid SHA-256 digest"
                 assert result.returncode != 0 and message in result.stderr, (label, result)
                 assert not (directory / "construction/one-target/manifest.json").exists(), label

@@ -15,21 +15,19 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import time
-
-from mcp_test_util import shared_lib_name
+from pathlib import Path
 
 from beam_test.test_env import legacy_python_environment
+from mcp_test_util import shared_lib_name
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def live(pid):
-    result = subprocess.run(["ps", "-p", str(pid), "-o", "stat="],
-                            capture_output=True, text=True, check=False)
+    result = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, check=False)
     state = result.stdout.strip()
     return bool(state) and not state.startswith("Z")
 
@@ -65,22 +63,41 @@ def main():
     daemon = REPO / ".lake" / "build" / "bin" / "beam-daemon-fixture"
     missing = [str(path) for path in (production_plugin, plugin, daemon) if not path.is_file()]
     if missing:
-        raise RuntimeError("Missing probe build artifacts: " + ", ".join(missing) +
-                           "; run lake build Beam.LSP:shared BeamPrivateSaveGate:shared beam-daemon-fixture")
+        raise RuntimeError(
+            "Missing probe build artifacts: "
+            + ", ".join(missing)
+            + "; run lake build Beam.LSP:shared BeamPrivateSaveGate:shared beam-daemon-fixture"
+        )
     # Lean plugins on POSIX leave imported-library symbols for the loader. Load the production
     # plugin first using Lake's normal server arguments; the broker appends the gate plugin.
     server_args = json.dumps([f"--plugin={production_plugin}"])
     (project / "lakefile.toml").write_text(
-        'name = "Main"\nmoreGlobalServerArgs = ' + server_args + '\n[[lean_lib]]\nname = "Main"\n')
-    command = [str(daemon), "--lean-cmd", str(prefix / "bin" / "lean"),
-               "--lean-plugin", str(plugin), "private-publication-test", str(project)]
+        'name = "Main"\nmoreGlobalServerArgs = ' + server_args + '\n[[lean_lib]]\nname = "Main"\n'
+    )
+    command = [
+        str(daemon),
+        "--lean-cmd",
+        str(prefix / "bin" / "lean"),
+        "--lean-plugin",
+        str(plugin),
+        "private-publication-test",
+        str(project),
+    ]
     started = time.monotonic()
     with (output / "fixture.stdout").open("w") as stdout, (output / "fixture.stderr").open("w") as stderr:
-        proc = subprocess.Popen(command, cwd=REPO, stdout=stdout, stderr=stderr,
-                                start_new_session=True,
-                                env=dict(os.environ, BEAM_PRIVATE_EFFECT_GATE=str(output),
-                                         BEAM_PRIVATE_ORDINARY="1" if args.ordinary else "0",
-                                         BEAM_PRIVATE_MODULE="1" if args.module else "0"))
+        proc = subprocess.Popen(
+            command,
+            cwd=REPO,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+            env=dict(
+                os.environ,
+                BEAM_PRIVATE_EFFECT_GATE=str(output),
+                BEAM_PRIVATE_ORDINARY="1" if args.ordinary else "0",
+                BEAM_PRIVATE_MODULE="1" if args.module else "0",
+            ),
+        )
         verified_cleanup = False
         try:
             try:
@@ -102,38 +119,61 @@ def main():
             leader = report["oldBackendPid"]
             deadline = time.monotonic() + 5
             while (live(worker) or live(leader)) and time.monotonic() < deadline:
-                time.sleep(.05)
+                time.sleep(0.05)
             cleanup = {"leaderAlive": live(leader), "workerAlive": live(worker)}
             report["realOwnerCleanup"] = cleanup
             report["elapsedSeconds"] = round(time.monotonic() - started, 3)
-            report["sourceCommit"] = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-            sources = ("Beam/Broker/Server.lean", "Beam/Broker/Publication.lean", "Beam/LSP/Save.lean",
-                       "Beam/Broker/LakeSave.lean", "Beam/Broker/LakeHelper.lean",
-                       "model/BeamModel/Publication.lean", "model/BeamModel/PublicationLaws.lean",
-                       "lakefile.lean", "tests/lean/BeamTest/Broker/DaemonFixture.lean",
-                       "tests/lean/BeamPrivateSaveGate.lean", "tests/lean/BeamTest/Broker/PrivatePublicationTest.lean",
-                       "tests/test-private-save-publication.py")
+            report["sourceCommit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+            sources = (
+                "Beam/Broker/Server.lean",
+                "Beam/Broker/Publication.lean",
+                "Beam/LSP/Save.lean",
+                "Beam/Broker/LakeSave.lean",
+                "Beam/Broker/LakeHelper.lean",
+                "model/BeamModel/Publication.lean",
+                "model/BeamModel/PublicationLaws.lean",
+                "lakefile.lean",
+                "tests/lean/BeamTest/Broker/DaemonFixture.lean",
+                "tests/lean/BeamPrivateSaveGate.lean",
+                "tests/lean/BeamTest/Broker/PrivatePublicationTest.lean",
+                "tests/test-private-save-publication.py",
+            )
             report["fixtureSourceSha256"] = {
-                name: hashlib.sha256((REPO / name).read_bytes()).hexdigest() for name in sources}
+                name: hashlib.sha256((REPO / name).read_bytes()).hexdigest() for name in sources
+            }
             report["productionPluginSha256"] = hashlib.sha256(production_plugin.read_bytes()).hexdigest()
             report["gatePluginSha256"] = hashlib.sha256(plugin.read_bytes()).hexdigest()
             report["fixtureExecutableSha256"] = hashlib.sha256(daemon.read_bytes()).hexdigest()
             report["sourceStatus"] = subprocess.check_output(
-                ["git", "status", "--short"], cwd=REPO, text=True).splitlines()
+                ["git", "status", "--short"], cwd=REPO, text=True
+            ).splitlines()
             report["evidenceLimit"] = (
                 "Injected BackendProcess wait failure and one-shot pre-handler gate; original production "
                 "save handler generates both artifact sets. This checks one selected "
-                "schedule, not arbitrary publication coherence or crash atomicity.")
+                "schedule, not arbitrary publication coherence or crash atomicity."
+            )
             (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
             if any(cleanup.values()):
                 stop_owned_group(proc)
                 raise RuntimeError(f"private publication experiment left a live owned process: {cleanup}")
             verified_cleanup = True
-            print(json.dumps({key: report[key] for key in (
-                "replacementFinishedWhileOldHeld", "replacementPublishedWhileOldHeld",
-                "canonicalUnchangedAfterOldCompletion",
-                "controlledFailedWaits", "controlledSignals", "realOwnerCleanup", "elapsedSeconds")}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        key: report[key]
+                        for key in (
+                            "replacementFinishedWhileOldHeld",
+                            "replacementPublishedWhileOldHeld",
+                            "canonicalUnchangedAfterOldCompletion",
+                            "controlledFailedWaits",
+                            "controlledSignals",
+                            "realOwnerCleanup",
+                            "elapsedSeconds",
+                        )
+                    },
+                    indent=2,
+                )
+            )
             print(f"Regression evidence: {output / 'report.json'}")
         finally:
             (output / "release").touch()

@@ -4,26 +4,24 @@
 """A checkpoint must invalidate output hashes before an unchanged consumer is built."""
 
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-
-from lib.process_watchdog import run_with_watchdog
+from contextlib import contextmanager
+from pathlib import Path
 
 from beam_test.host_skips import require_loopback
 from beam_test.preflight import require_installation
 from beam_test.test_env import legacy_python_environment
+from lib.process_watchdog import run_with_watchdog
 
 REPO = Path(__file__).resolve().parent.parent
-CASES = ["save", "close-save", "save-module", "close-save-module",
-         "hash-error", "close-hash-error"]
+CASES = ["save", "close-save", "save-module", "close-save-module", "hash-error", "close-hash-error"]
 OUTPUT_FIELDS = ["olean", "ilean", "c", "olean_server", "olean_private", "ir", "ir_sig", "bc"]
 OUTPUT_SUFFIXES = (".olean", ".olean.server", ".olean.private", ".ilean", ".c", ".ir", ".ir.sig", ".bc")
 
@@ -38,27 +36,34 @@ def inventory(paths):
 
 def family(project, name):
     build = project / ".lake/build"
-    return [path for directory in [build / "lib/lean/Freshness", build / "ir/Freshness"]
-            for path in directory.glob(name + ".*") if path.is_file()]
+    return [
+        path
+        for directory in [build / "lib/lean/Freshness", build / "ir/Freshness"]
+        for path in directory.glob(name + ".*")
+        if path.is_file()
+    ]
 
 
 def publication_leftovers(project):
     build = project / ".lake/build"
-    return sorted(str(path) for directory in [build / "lib/lean/Freshness", build / "ir/Freshness"]
-                  for path in directory.iterdir()
-                  if path.name.startswith(".beam-publication-"))
+    return sorted(
+        str(path)
+        for directory in [build / "lib/lean/Freshness", build / "ir/Freshness"]
+        for path in directory.iterdir()
+        if path.name.startswith(".beam-publication-")
+    )
 
 
 def command(report, directory, args, *, check=True):
-    env = dict(os.environ, BEAM_SESSION_ROOT=report["session_root"],
-               LAKE_CACHE_DIR=report["lake_cache"])
+    env = dict(os.environ, BEAM_SESSION_ROOT=report["session_root"], LAKE_CACHE_DIR=report["lake_cache"])
     result = run_with_watchdog(args, cwd=directory, env=env, timeout=90)
     index = len(report["commands"])
     log = Path(report["evidence"]) / f"command-{index}"
     log.with_suffix(".stdout").write_text(result.stdout)
     log.with_suffix(".stderr").write_text(result.stderr)
-    report["commands"].append({"cwd": str(directory), "argv": [str(x) for x in args],
-                               "exit_code": result.returncode, "log": str(log)})
+    report["commands"].append(
+        {"cwd": str(directory), "argv": [str(x) for x in args], "exit_code": result.returncode, "log": str(log)}
+    )
     if check:
         assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
     return result
@@ -73,10 +78,13 @@ def owner(report, project, wrapper):
     stdout = Path(report["evidence"]) / "owner.stdout"
     stderr = Path(report["evidence"]) / "owner.stderr"
     with stdout.open("w") as out, stderr.open("w") as err:
-        process = subprocess.Popen([wrapper, "--root", project, "serve"],
-                                   cwd=project, stdout=out, stderr=err,
-                                   env=dict(os.environ, BEAM_SESSION_ROOT=report["session_root"],
-                                            LAKE_CACHE_DIR=report["lake_cache"]))
+        process = subprocess.Popen(
+            [wrapper, "--root", project, "serve"],
+            cwd=project,
+            stdout=out,
+            stderr=err,
+            env=dict(os.environ, BEAM_SESSION_ROOT=report["session_root"], LAKE_CACHE_DIR=report["lake_cache"]),
+        )
         report["owner_pid"] = process.pid
         try:
             deadline = time.monotonic() + 60
@@ -122,7 +130,7 @@ def mapped_runtime(owner_pid, lean, plugin):
                 pending.extend(int(p) for p in (task / "children").read_text().split())
             executable = (proc / "exe").resolve(strict=True)
             mappings = (proc / "maps").read_text().splitlines()
-        except (FileNotFoundError, ProcessLookupError):
+        except FileNotFoundError, ProcessLookupError:
             continue
         for line in mappings:
             fields = line.split(maxsplit=5)
@@ -138,20 +146,32 @@ def check_case(base, case, installation, target, report):
     evidence.mkdir()
     project = evidence / "project"
     (project / "Freshness").mkdir(parents=True)
-    case_report = {"evidence": str(evidence), "session_root": str(evidence / "sessions"),
-                   "lake_cache": str(evidence / "lake-cache"), "commands": [], "cleanup_errors": []}
+    case_report = {
+        "evidence": str(evidence),
+        "session_root": str(evidence / "sessions"),
+        "lake_cache": str(evidence / "lake-cache"),
+        "commands": [],
+        "cleanup_errors": [],
+    }
     report["cases"][case] = case_report
     module = case.endswith("-module")
     public = "public " if module else ""
     prefix = "module\n\n" if module else ""
-    original = (prefix + "namespace Freshness\n" + ("@[expose] " if module else "") +
-                public + "def value : Nat := 7\n" +
-                public + "theorem value_eq : value = 7 := rfl\nend Freshness\n")
+    original = (
+        prefix
+        + "namespace Freshness\n"
+        + ("@[expose] " if module else "")
+        + public
+        + "def value : Nat := 7\n"
+        + public
+        + "theorem value_eq : value = 7 := rfl\nend Freshness\n"
+    )
     weakened = original.replace("value_eq : value = 7 := rfl", "value_eq : True := by trivial")
     provider = project / "Freshness/Provider.lean"
     provider.write_text(original)
     (project / "Freshness/Consumer.lean").write_text(
-        "import Freshness.Provider\nexample : Freshness.value = 7 := Freshness.value_eq\n")
+        "import Freshness.Provider\nexample : Freshness.value = 7 := Freshness.value_eq\n"
+    )
     (project / "lakefile.toml").write_text('name = "Freshness"\n[[lean_lib]]\nname = "Freshness"\n')
     (project / "lean-toolchain").write_text(target["toolchain"] + "\n")
     lean = Path(target["lean"]).resolve(strict=True)
@@ -165,8 +185,10 @@ def check_case(base, case, installation, target, report):
     assert sidecars and all(path.is_file() for path in sidecars), sidecars
     case_report["consumer_before"] = consumer_before
     case_report["provider_before"] = inventory(family(project, "Provider"))
-    sentinels = [project / ".lake/build/lib/lean/Freshness/Provider.ltar.hash",
-                 project / ".lake/build/lib/lean/Freshness/Unrelated.olean.hash"]
+    sentinels = [
+        project / ".lake/build/lib/lean/Freshness/Provider.ltar.hash",
+        project / ".lake/build/lib/lean/Freshness/Unrelated.olean.hash",
+    ]
     for sentinel in sentinels:
         if not sentinel.exists():
             sentinel.write_text("0123456789abcdef")
@@ -198,7 +220,8 @@ def check_case(base, case, installation, target, report):
         else:
             assert result.returncode == 0 and response["ok"], response
     case_report["consumer_before_verdict"] = inventory(
-        [project / "Freshness/Consumer.lean", *family(project, "Consumer")])
+        [project / "Freshness/Consumer.lean", *family(project, "Consumer")]
+    )
     assert case_report["consumer_before_verdict"] == consumer_before, "checkpoint changed the consumer"
     assert inventory(sentinels) == sentinel_before, "checkpoint invalidated an unwritten output hash"
     if blocked:
@@ -233,19 +256,33 @@ def main(evidence_parent):
     manifest = json.loads((installation / "manifest.json").read_text())
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     assert manifest["sourceCommit"] == source, "test installation was not constructed from this source head"
-    target, = [t for t in manifest["components"]["targets"] if t["toolchain"] == args.toolchain]
-    paths = [installation / "manifest.json", installation / "bin/lean-beam",
-             installation / manifest["components"]["frontends"]["cli"],
-             installation / target["daemon"], installation / target["plugin"], Path(target["lean"])]
+    (target,) = [t for t in manifest["components"]["targets"] if t["toolchain"] == args.toolchain]
+    paths = [
+        installation / "manifest.json",
+        installation / "bin/lean-beam",
+        installation / manifest["components"]["frontends"]["cli"],
+        installation / target["daemon"],
+        installation / target["plugin"],
+        Path(target["lean"]),
+    ]
     identity = inventory(paths)
     lean_revision = subprocess.check_output([target["lean"], "--githash"], text=True).strip()
     assert lean_revision == target["compilerRevision"], (lean_revision, target)
-    base = (args.keep.resolve() if args.keep else
-            Path(tempfile.mkdtemp(prefix="beam-checkpoint-hashes-", dir=evidence_parent)).resolve())
+    base = (
+        args.keep.resolve()
+        if args.keep
+        else Path(tempfile.mkdtemp(prefix="beam-checkpoint-hashes-", dir=evidence_parent)).resolve()
+    )
     if args.keep:
         base.mkdir(parents=True, exist_ok=False)
-    report = {"source_head": source, "installation": str(installation), "target": target,
-              "native_identity": identity, "cases": {}, "ok": False}
+    report = {
+        "source_head": source,
+        "installation": str(installation),
+        "target": target,
+        "native_identity": identity,
+        "cases": {},
+        "ok": False,
+    }
     try:
         for case in [args.case] if args.case else CASES:
             check_case(base, case, installation, target, report)

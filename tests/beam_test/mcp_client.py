@@ -11,20 +11,19 @@ IDs before sending and preserves their disposition after settlement.
 """
 
 import collections
-from contextlib import contextmanager
-from dataclasses import dataclass
-from enum import Enum
-from itertools import islice
 import json
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import Enum
+from itertools import islice
 
 from .cleanup import run_cleanup
 from .json_wire import encode_frame
 from .mcp_protocol import MCP_TRACE_HEADER, OMITTED, canonical_request_id, decode_mcp_frame, decode_tracked_message
 from .pipe_lines import PipeLineReader
-
 
 # Production terminal frames cap at 8 MiB. The stderr smoke writes a 256 KiB line.
 _STDOUT_FRAME_BYTES = 16 * 1024 * 1024
@@ -40,7 +39,7 @@ _DIAGNOSTIC_TEXT = 2048
 def _abbreviate(text, limit):
     if len(text) <= limit:
         return text
-    return text[:limit - 3] + "..."
+    return text[: limit - 3] + "..."
 
 
 def compact_json(value, limit=700):
@@ -216,9 +215,7 @@ class McpClient:
         self.stdout_thread = None
         self.stderr_thread = None
         self.proc = subprocess.Popen(
-            command, cwd=cwd, env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            bufsize=0,
+            command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
         try:
             if take_environment_cleanup is not None:
@@ -289,8 +286,10 @@ class McpClient:
                 raise RuntimeError(f"lean-beam-mcp emitted forbidden server request {message['method']!r}: {message}")
             summary = notification_summary(message)
             with self._state_changed:
-                if (len(self._notifications) >= _NOTIFICATION_COUNT
-                        or self._notification_bytes + len(line) > _NOTIFICATION_BYTES):
+                if (
+                    len(self._notifications) >= _NOTIFICATION_COUNT
+                    or self._notification_bytes + len(line) > _NOTIFICATION_BYTES
+                ):
                     raise RuntimeError("MCP notification retention limit exceeded")
                 self.last_notification_at = time.monotonic()
                 self._notifications.append(message)
@@ -465,7 +464,9 @@ class McpClient:
     def _active_pipes(self, deadline):
         active = []
         for name, thread in (
-            ("stdin", self.stdin_thread), ("stdout", self.stdout_thread), ("stderr", self.stderr_thread),
+            ("stdin", self.stdin_thread),
+            ("stdout", self.stdout_thread),
+            ("stderr", self.stderr_thread),
         ):
             if thread is not None and thread.ident is not None:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
@@ -495,8 +496,7 @@ class McpClient:
         except subprocess.TimeoutExpired:
             self._check_reader_errors()
             raise RuntimeError(
-                f"timed out waiting {seconds:.1f}s for lean-beam-mcp to exit after EOF\n"
-                f"{self.diagnostic_context()}"
+                f"timed out waiting {seconds:.1f}s for lean-beam-mcp to exit after EOF\n{self.diagnostic_context()}"
             ) from None
         active = self._active_pipes(deadline)
         self._check_reader_errors()
@@ -509,12 +509,12 @@ class McpClient:
 
         if status != expected_exit:
             raise RuntimeError(
-                f"lean-beam-mcp exited with code {status}, expected {expected_exit}\n"
-                f"{self.diagnostic_context()}"
+                f"lean-beam-mcp exited with code {status}, expected {expected_exit}\n{self.diagnostic_context()}"
             )
         with self._state_changed:
-            unresolved = {request_id for request_id, state in self._request_history.items()
-                          if state is _RequestState.UNANSWERED}
+            unresolved = {
+                request_id for request_id, state in self._request_history.items() if state is _RequestState.UNANSWERED
+            }
             unread = []
             for request_id, request in self._outstanding.items():
                 if request.response is None:
@@ -533,8 +533,7 @@ class McpClient:
             raise RuntimeError("lean-beam-mcp wrote unexpected stderr:\n" + "\n".join(self.stderr_lines))
         if self._first_non_trace_stderr is not None:
             raise RuntimeError(
-                f"lean-beam-mcp wrote unexpected non-trace stderr for {self.label!r}: "
-                f"{self._first_non_trace_stderr!r}"
+                f"lean-beam-mcp wrote unexpected non-trace stderr for {self.label!r}: {self._first_non_trace_stderr!r}"
             )
         with self._state_changed:
             for request_id in expected:
@@ -639,9 +638,12 @@ class McpClient:
                 for request_id, request in islice(self._outstanding.items(), _DIAGNOSTIC_PENDING_COUNT)
             )
             return _DiagnosticSnapshot(
-                time.monotonic(), _DiagnosticRows(pending, len(self._outstanding)),
-                self._completed_requests.snapshot(), self._event_log.snapshot(),
-                self._stderr_lines.snapshot(), self.last_notification_at,
+                time.monotonic(),
+                _DiagnosticRows(pending, len(self._outstanding)),
+                self._completed_requests.snapshot(),
+                self._event_log.snapshot(),
+                self._stderr_lines.snapshot(),
+                self.last_notification_at,
             )
 
     def diagnostic_context(self):

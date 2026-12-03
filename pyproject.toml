@@ -34,3 +34,11 @@ markers = [
     "integration: tests requiring a Lean runtime or staged installation",
     "slow: heavyweight or multi-toolchain qualification tests",
 ]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = [".venvs", ".pixi"]
+fix-only = true
+target-version = "py314"
+format.skip-magic-trailing-comma = true
+lint.dummy-variable-rgx = "^_$"

@@ -5,12 +5,12 @@
 # Author: Emilio J. Gallego Arias
 
 import os
-from pathlib import Path
 import shlex
 import signal
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -45,9 +45,9 @@ class CompatibilityOwnerTests(unittest.TestCase):
 set -euo pipefail
 . tests/lib/wait.sh
 . tests/lib/toolchain-compat-owner.sh
-stale_owner_stdout={shlex.quote(str(root / 'owner.out'))}
-stale_owner_stderr={shlex.quote(str(root / 'owner.err'))}
-export OWNER_PID_FILE={shlex.quote(str(root / 'owner.pid'))}
+stale_owner_stdout={shlex.quote(str(root / "owner.out"))}
+stale_owner_stderr={shlex.quote(str(root / "owner.err"))}
+export OWNER_PID_FILE={shlex.quote(str(root / "owner.pid"))}
 stale_owner_pid=""
 stale_wrapper_command=(python3 {shlex.quote(str(owner))})
 run_stale_wrapper() {{ "${{stale_wrapper_command[@]}}" "$@"; }}
@@ -55,8 +55,12 @@ print_toolchain_context() {{ echo "$*" >&2; }}
 {commands}
 """
             proc = subprocess.Popen(
-                ["bash", "-c", script], cwd=ROOT, start_new_session=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                ["bash", "-c", script],
+                cwd=ROOT,
+                start_new_session=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
             )
             try:
                 proc.wait(timeout=5)
@@ -70,7 +74,7 @@ print_toolchain_context() {{ echo "$*" >&2; }}
             self.assertEqual(proc.returncode, expected, out + err)
 
     def test_old_readiness_cannot_admit_a_new_owner(self):
-        self.run_owner_shell(r'''
+        self.run_owner_shell(r"""
 printf 'serving Beam session: old generation\n' > "$stale_owner_stderr"
 mkfifo "$stale_owner_stdout"
 eval "$(declare -f wait_for_file_text | sed '1s/wait_for_file_text/wait_for_current_owner/')"
@@ -89,10 +93,10 @@ start_stale_owner
 test "$stale_owner_pid" = "$(cat "$OWNER_PID_FILE")"
 cleanup_stale_owner
 wait "$fifo_reader_pid"
-''')
+""")
 
     def test_cleanup_escalates_for_an_unresponsive_owner(self):
-        self.run_owner_shell(r'''
+        self.run_owner_shell(r"""
 export STUBBORN_OWNER=1
 start_stale_owner
 owner_pid="$stale_owner_pid"
@@ -102,14 +106,17 @@ cleanup_stale_owner
 test -z "$stale_owner_pid"
 ! kill -0 "$owner_pid" 2>/dev/null
 cleanup_stale_owner
-''')
+""")
 
     def test_exit_cleanup_preserves_the_test_failure(self):
-        self.run_owner_shell(r'''
+        self.run_owner_shell(
+            r"""
 trap cleanup_stale_owner EXIT
 start_stale_owner
 exit 37
-''', expected=37)
+""",
+            expected=37,
+        )
 
 
 if __name__ == "__main__":

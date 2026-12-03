@@ -6,9 +6,9 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 
 from beam_test.preflight import require_executable, require_fixture_filesystem, require_pinned_sdk
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
@@ -39,9 +39,15 @@ def check_write_failure(fixture, root, env):
     spec["tracePath"] = str(candidate_dir / "Saved.trace.candidate")
     try:
         spec_path.write_text(json.dumps(spec), encoding="utf-8")
-        result = subprocess.run([str(fixture), "write-prepared-trace", str(root)], cwd=REPO,
-                                preexec_fn=limit_file_size, capture_output=True, text=True,
-                                timeout=30, env=env)
+        result = subprocess.run(
+            [str(fixture), "write-prepared-trace", str(root)],
+            cwd=REPO,
+            preexec_fn=limit_file_size,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+        )
         assert result.returncode > 0, result
         candidate = Path(spec["tracePath"])
         assert candidate.is_file() and candidate.stat().st_size == 0, result
@@ -59,8 +65,11 @@ def main():
     suffix = ".exe" if os.name == "nt" else ""
     fixture = REPO / ".lake/build/bin" / ("beam-lake-helper-client-fixture" + suffix)
     require_executable(fixture, "Run lake build beam-lake-helper-client-fixture first.")
-    prefixes = [path.resolve() for path in args.lean_prefix] if args.lean_prefix else [
-        require_pinned_sdk(REPO / "lean-toolchain")]
+    prefixes = (
+        [path.resolve() for path in args.lean_prefix]
+        if args.lean_prefix
+        else [require_pinned_sdk(REPO / "lean-toolchain")]
+    )
     for prefix in prefixes:
         require_executable(prefix / "bin" / ("lean" + suffix), "Supply a complete SDK via --lean-prefix.")
     oracle = REPO / "tests/lean/BeamTest/Broker/SaveTraceOracle.lean"
@@ -68,16 +77,15 @@ def main():
     def check(root):
         require_fixture_filesystem(root)
         env = prepare_execution_environment(root / "test-env")
-        subprocess.run([str(fixture), "save-trace-fixture", str(root)], cwd=REPO,
-                       check=True, timeout=30, env=env)
+        subprocess.run([str(fixture), "save-trace-fixture", str(root)], cwd=REPO, check=True, timeout=30, env=env)
         check_write_failure(fixture, root, env)
         for prefix in prefixes:
             compiler = prefix / "bin" / ("lean" + suffix)
-            actual = Path(subprocess.check_output([str(compiler), "--print-prefix"],
-                                                 text=True, env=env, timeout=10).strip())
+            actual = Path(
+                subprocess.check_output([str(compiler), "--print-prefix"], text=True, env=env, timeout=10).strip()
+            )
             assert actual.resolve() == prefix.resolve(), (prefix, actual)
-            subprocess.run([str(compiler), "--run", str(oracle), str(root)],
-                           cwd=REPO, env=env, check=True, timeout=30)
+            subprocess.run([str(compiler), "--run", str(oracle), str(root)], cwd=REPO, env=env, check=True, timeout=30)
             print(f"save trace format: {prefix}: passed", flush=True)
 
     if args.keep:

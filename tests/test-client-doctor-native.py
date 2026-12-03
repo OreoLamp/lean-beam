@@ -4,14 +4,14 @@
 """Portable static client checks against the already-built native CLI; no client is launched."""
 
 import hashlib
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import tempfile
+from contextlib import contextmanager
+from pathlib import Path
 
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
@@ -45,15 +45,15 @@ def snapshot(root):
     for path in root.rglob("*"):
         metadata = path.lstat()
         result[str(path.relative_to(root))] = (
-            metadata.st_mode, metadata.st_mtime_ns,
+            metadata.st_mode,
+            metadata.st_mtime_ns,
             hashlib.sha256(path.read_bytes()).hexdigest() if stat.S_ISREG(metadata.st_mode) else None,
         )
     return result
 
 
 def main():
-    with (tempfile.TemporaryDirectory(prefix="beam client doctor Ω ") as temporary,
-          inspection_cli() as cli):
+    with tempfile.TemporaryDirectory(prefix="beam client doctor Ω ") as temporary, inspection_cli() as cli:
         root = Path(temporary).resolve()
         home, workspace = root / "home", root / "workspace"
         workspace.mkdir()
@@ -62,9 +62,15 @@ def main():
 
         def inspect(*args, expected=0, environment=None, report=True):
             before = snapshot(root)
-            result = subprocess.run([cli, "doctor", "clients", *args, "--json"], cwd=workspace,
-                                    env=env if environment is None else environment,
-                                    capture_output=True, text=True, encoding="utf-8", timeout=15)
+            result = subprocess.run(
+                [cli, "doctor", "clients", *args, "--json"],
+                cwd=workspace,
+                env=env if environment is None else environment,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+            )
             assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
             value = json.loads(result.stdout)
             assert snapshot(root) == before, "client inspection wrote files or created Beam state"
@@ -83,8 +89,10 @@ def main():
         launcher.chmod(0o700)
         codex = home / ".codex/config.toml"
         codex.parent.mkdir()
-        codex.write_text("[mcp_servers.alias]\ncommand = " + json.dumps(str(launcher)) +
-                         "\nsupports_parallel_tool_calls = true\n", encoding="utf-8")
+        codex.write_text(
+            "[mcp_servers.alias]\ncommand = " + json.dumps(str(launcher)) + "\nsupports_parallel_tool_calls = true\n",
+            encoding="utf-8",
+        )
         expected = 2 if os.name == "nt" else 0
         result = inspect("codex", expected=expected)
         findings = {finding["code"] for finding in result["clients"][0]["findings"]}
@@ -103,25 +111,31 @@ def main():
             codes = {f["code"] for f in value["clients"][0]["findings"]}
             assert "launch.file" in codes and "mcp.invalidEntry" not in codes, value
         opencode.write_text(json.dumps({"mcp": {"lean-beam": {**local, "enabled": False}}}), encoding="utf-8")
-        (workspace / "opencode.json").write_text(json.dumps({"mcp": {"lean-beam": {
-            **local, "disabled": False, "timeout": 5000}}}), encoding="utf-8")
+        (workspace / "opencode.json").write_text(
+            json.dumps({"mcp": {"lean-beam": {**local, "disabled": False, "timeout": 5000}}}), encoding="utf-8"
+        )
         value = inspect("opencode", expected=2)
         assert value["clients"][0]["mcp"] == "unverified", value
         assert any(f["code"] == "config.sourceUnsupported" for f in value["clients"][0]["findings"]), value
         vibe = home / ".vibe/config.toml"
         vibe.parent.mkdir()
-        vibe.write_text("[[mcp_servers]]\nname = 'lean-beam'\ntransport = 'stdio'\ndisabled = true\n"
-                        "command = " + json.dumps(str(launcher)) + "\n", encoding="utf-8")
+        vibe.write_text(
+            "[[mcp_servers]]\nname = 'lean-beam'\ntransport = 'stdio'\ndisabled = true\n"
+            "command = " + json.dumps(str(launcher)) + "\n",
+            encoding="utf-8",
+        )
         result = inspect("vibe", expected=1)
         assert any(f["code"] == "mcp.disabled" for f in result["clients"][0]["findings"]), result
         agy = home / ".gemini/config/mcp_config.json"
         agy.parent.mkdir(parents=True)
-        agy.write_text(json.dumps({"mcpServers": {"lean-beam": {
-            "command": str(launcher), "disabled": False}}}), encoding="utf-8")
+        agy.write_text(
+            json.dumps({"mcpServers": {"lean-beam": {"command": str(launcher), "disabled": False}}}), encoding="utf-8"
+        )
         result = inspect("agy", expected=expected)
         assert any(f["code"] == "launch.file" for f in result["clients"][0]["findings"]), result
-        agy.write_text(json.dumps({"mcpServers": {"lean-beam": {
-            "command": str(launcher), "disabled": True}}}), encoding="utf-8")
+        agy.write_text(
+            json.dumps({"mcpServers": {"lean-beam": {"command": str(launcher), "disabled": True}}}), encoding="utf-8"
+        )
         result = inspect("agy", expected=1)
         assert any(f["code"] == "mcp.disabled" for f in result["clients"][0]["findings"]), result
         if os.name == "nt":

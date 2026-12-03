@@ -195,6 +195,25 @@ Default Beam entrypoints:
 - [tests/test-beam-install.sh](../tests/test-beam-install.sh): installer and installed-runtime layout
 - [tests/test-beam.sh](../tests/test-beam.sh): aggregate default Beam surface
 
+Fast builds the Lake target `beam-fast-test` and runs `--suite pure` and `--suite runtime`
+under the process watchdog before installation staging. The binary also accepts `--list` to
+show suite names and case IDs, or `--filter PREFIX` to run matching IDs across both suites.
+Invoke it with no arguments to run both suites. It prints `start <suite> <id>` and
+`pass <suite> <id>` receipts and reports failed case IDs together.
+
+For focused execution from the repository root, use the fixture-owned scratch paths described in
+[Test Environments](#test-environments) and set `LEAN_ABORT_ON_PANIC=1` for the binary after
+applying the environment policy. Listing works with the variable unset.
+
+```sh
+python3 tests/lib/process_watchdog.py --timeout 60 -- env LEAN_ABORT_ON_PANIC=1 \
+  .lake/build/bin/beam-fast-test --suite runtime
+```
+
+The runtime selection needs Python for the fake peer. Pure case bodies perform no subprocess or
+clock I/O. Model proofs and negative elaboration checks run at build time through their existing
+targets and dependencies.
+
 Additional Beam lanes:
 
 - [tests/test-beam-doctor.py](../tests/test-beam-doctor.py): missing-toolchain and missing-project-marker

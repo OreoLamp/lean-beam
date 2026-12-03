@@ -4,7 +4,6 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 # Author: Emilio J. Gallego Arias
 
-from pathlib import Path
 import json
 import os
 import select
@@ -14,9 +13,9 @@ import subprocess
 import sys
 import threading
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import legacy_python_environment
-
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -40,8 +39,7 @@ def save_receipt(source_hash="saved-source"):
             "path": "Main.lean",
             "version": 1,
             "diagnostics": {
-                "counts": {"error": 0, "warning": 0, "information": 0,
-                           "hint": 0, "unknown": 0, "total": 0},
+                "counts": {"error": 0, "warning": 0, "information": 0, "hint": 0, "unknown": 0, "total": 0},
                 "items": [],
             },
             "readiness": {
@@ -71,11 +69,7 @@ def projected_save_receipt(source_hash="saved-source"):
         "ir_sig": "Main.ir.sig",
         "bc": "Main.bc",
         # The public sync projection omits zero counts, empty arrays, and the default `ok` reason.
-        "sync": {
-            "path": "Main.lean",
-            "version": 1,
-            "readiness": {"save_ready": True},
-        },
+        "sync": {"path": "Main.lean", "version": 1, "readiness": {"save_ready": True}},
     }
 
 
@@ -85,7 +79,10 @@ class InterruptWatcherTest(unittest.TestCase):
     def check_mode(self, mode, final_signal=signal.SIGINT):
         result = subprocess.run(
             [str(self.binary.resolve()), "--interrupt-watcher", mode],
-            cwd=REPO_ROOT, capture_output=True, text=True, timeout=15,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         details = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         self.assertIn("watcher cleanup complete", result.stdout, details)
@@ -113,34 +110,40 @@ class InterruptWatcherTest(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "requires POSIX signal delivery")
     def test_repeated_signals_leave_owner_scope_alive(self):
         for termination in [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]:
-            with self.subTest(signal=termination):
-                with subprocess.Popen(
-                    [str(self.binary.resolve()), "--interrupt-watcher", "owner-held"],
-                    cwd=REPO_ROOT, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                ) as child:
-                    try:
-                        self.assertTrue(select.select([child.stdout], [], [], 5)[0],
-                                        "owner watcher did not become ready")
-                        self.assertEqual(child.stdout.readline(), b"owner watcher ready\n")
-                        child.send_signal(termination)
-                        self.assertTrue(select.select([child.stdout], [], [], 5)[0],
-                                        "owner watcher did not latch the first signal")
-                        self.assertEqual(child.stdout.readline(), b"owner stop latched\n")
-                        child.send_signal(termination)
-                        # This is a survival check, not an acknowledgement or count of delivery.
-                        # The scope stays open until fixture cleanup; no signal can race teardown.
-                        with self.assertRaises(subprocess.TimeoutExpired):
-                            child.wait(timeout=0.2)
-                    finally:
-                        if child.poll() is None:
-                            child.kill()
-                        child.wait(timeout=5)
+            with self.subTest(signal=termination), subprocess.Popen(
+                [str(self.binary.resolve()), "--interrupt-watcher", "owner-held"],
+                cwd=REPO_ROOT,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ) as child:
+                try:
+                    self.assertTrue(
+                        select.select([child.stdout], [], [], 5)[0], "owner watcher did not become ready"
+                    )
+                    self.assertEqual(child.stdout.readline(), b"owner watcher ready\n")
+                    child.send_signal(termination)
+                    self.assertTrue(
+                        select.select([child.stdout], [], [], 5)[0], "owner watcher did not latch the first signal"
+                    )
+                    self.assertEqual(child.stdout.readline(), b"owner stop latched\n")
+                    child.send_signal(termination)
+                    # This is a survival check, not an acknowledgement or count of delivery.
+                    # The scope stays open until fixture cleanup; no signal can race teardown.
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        child.wait(timeout=0.2)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=5)
 
     def test_cancellation_during_owner_acquisition_fails_before_readiness(self):
         result = subprocess.run(
             [str(self.binary.resolve()), "--interrupt-watcher", "owner-acquisition"],
-            cwd=REPO_ROOT, capture_output=True, text=True, timeout=30,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         self.assertEqual(result.returncode, 130, result.stderr)
         self.assertEqual(json.loads(result.stdout)["error"]["code"], "requestCancelled")
@@ -154,14 +157,17 @@ class InterruptWatcherTest(unittest.TestCase):
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
             with subprocess.Popen(
-                [str(self.binary.resolve()), "--blocked-output", "progress-start",
-                 str(listener.getsockname()[1])],
-                cwd=REPO_ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, env=dict(os.environ, BEAM_PROGRESS="1"),
+                [str(self.binary.resolve()), "--blocked-output", "progress-start", str(listener.getsockname()[1])],
+                cwd=REPO_ROOT,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=dict(os.environ, BEAM_PROGRESS="1"),
             ) as child:
                 try:
-                    self.assertTrue(select.select([child.stdout], [], [], 5)[0],
-                                    "request did not reach its initial progress write")
+                    self.assertTrue(
+                        select.select([child.stdout], [], [], 5)[0], "request did not reach its initial progress write"
+                    )
                     self.assertEqual(child.stdout.readline(), b"progress start reached\n")
                     child.send_signal(signal.SIGINT)
                     stdout, stderr = child.communicate(input=b"release\n", timeout=5)
@@ -188,26 +194,30 @@ class InterruptWatcherTest(unittest.TestCase):
                 connection, _ = listener.accept()
                 with connection:
                     connection.settimeout(5)
-                    send_frame(connection, {"schemaVersion": 1, "identity": {
-                        "daemonId": "test-generation", "configHash": "test-config",
-                    }})
+                    send_frame(
+                        connection,
+                        {"schemaVersion": 1, "identity": {"daemonId": "test-generation", "configHash": "test-config"}},
+                    )
                     with connection.makefile("rb") as incoming:
                         size = int(incoming.readline())
                         request = json.loads(incoming.read(size))
                         requests.append(request)
                         if stream == "stderr":
-                            value = {"kind": "diagnostic", "payload": {
-                                "path": "Main.lean", "uri": "file:///Main.lean",
-                                "range": {"start": {"line": 0, "character": 0},
-                                          "end": {"line": 0, "character": 1}},
-                                "message": "x" * 1024,
-                                "completionBlocking": False,
-                            }}
+                            value = {
+                                "kind": "diagnostic",
+                                "payload": {
+                                    "path": "Main.lean",
+                                    "uri": "file:///Main.lean",
+                                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                                    "message": "x" * 1024,
+                                    "completionBlocking": False,
+                                },
+                            }
                         else:
-                            value = {"kind": "response", "payload": {
-                                "ok": True,
-                                "result": save_receipt("x" * (1024 * 1024)),
-                            }}
+                            value = {
+                                "kind": "response",
+                                "payload": {"ok": True, "result": save_receipt("x" * (1024 * 1024))},
+                            }
                         if "clientRequestId" in request:
                             value["clientRequestId"] = request["clientRequestId"]
                         send_frame(connection, value)
@@ -241,12 +251,13 @@ class InterruptWatcherTest(unittest.TestCase):
                         pass
                     os.set_blocking(stderr_write, True)
                 child = subprocess.Popen(
-                    [str(self.binary.resolve()), "--blocked-output", stream,
-                     str(listener.getsockname()[1])],
-                    cwd=REPO_ROOT, stdin=subprocess.DEVNULL,
+                    [str(self.binary.resolve()), "--blocked-output", stream, str(listener.getsockname()[1])],
+                    cwd=REPO_ROOT,
+                    stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=stderr_write if stream == "stderr" else subprocess.DEVNULL,
-                    env=dict(os.environ, BEAM_PROGRESS="0"), start_new_session=True,
+                    env=dict(os.environ, BEAM_PROGRESS="0"),
+                    start_new_session=True,
                 )
                 if stderr_write is not None:
                     os.close(stderr_write)
@@ -336,9 +347,10 @@ class OutputFailureTest(unittest.TestCase):
                 connection, _ = listener.accept()
                 with connection:
                     connection.settimeout(5)
-                    send_frame(connection, {"schemaVersion": 1, "identity": {
-                        "daemonId": "test-generation", "configHash": "test-config",
-                    }})
+                    send_frame(
+                        connection,
+                        {"schemaVersion": 1, "identity": {"daemonId": "test-generation", "configHash": "test-config"}},
+                    )
                     with connection.makefile("rb") as incoming:
                         request = json.loads(incoming.read(int(incoming.readline())))
                     self.assertEqual(request["clientRequestId"], "writer-test")
@@ -346,22 +358,31 @@ class OutputFailureTest(unittest.TestCase):
                     self.assertEqual(request["path"], "Main.lean")
                     if stream.startswith("stderr-"):
                         payloads = {
-                            "diagnostic": {"path": "Main.lean", "uri": "file:///Main.lean",
-                                "range": {"start": {"line": 0, "character": 0},
-                                          "end": {"line": 0, "character": 1}},
-                                "message": "fixture diagnostic", "completionBlocking": False},
-                            "workspaceOutput": {"source": "stderr", "text": "Lake configuration ünïcödé\n",
-                                                "omittedBefore": False},
+                            "diagnostic": {
+                                "path": "Main.lean",
+                                "uri": "file:///Main.lean",
+                                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                                "message": "fixture diagnostic",
+                                "completionBlocking": False,
+                            },
+                            "workspaceOutput": {
+                                "source": "stderr",
+                                "text": "Lake configuration ünïcödé\n",
+                                "omittedBefore": False,
+                            },
                             "fileProgress": {"updates": 1, "done": False},
                         }
-                        send_frame(connection, {"kind": event_kind, "clientRequestId": "writer-test",
-                                                "payload": payloads[event_kind]})
+                        send_frame(
+                            connection,
+                            {"kind": event_kind, "clientRequestId": "writer-test", "payload": payloads[event_kind]},
+                        )
                         # The writer acknowledges its failure on stdout before the server
                         # returns a response or disconnects. No timing assumption is needed.
                         self.assertTrue(failed.wait(5), "stderr writer never failed")
                     if response is not None:
-                        send_frame(connection, {"kind": "response", "clientRequestId": "writer-test",
-                                                "payload": response})
+                        send_frame(
+                            connection, {"kind": "response", "clientRequestId": "writer-test", "payload": response}
+                        )
             except Exception as error:
                 errors.append(error)
 
@@ -373,11 +394,15 @@ class OutputFailureTest(unittest.TestCase):
             server = threading.Thread(target=serve, args=(listener,))
             server.start()
             with subprocess.Popen(
-                [str(self.binary.resolve()), "--blocked-output", stream,
-                 str(listener.getsockname()[1])], cwd=REPO_ROOT,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=dict(os.environ, BEAM_PROGRESS="1" if event_kind == "fileProgress" else "0",
-                         BEAM_REQUEST_ID="writer-test"),
+                [str(self.binary.resolve()), "--blocked-output", stream, str(listener.getsockname()[1])],
+                cwd=REPO_ROOT,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=dict(
+                    os.environ,
+                    BEAM_PROGRESS="1" if event_kind == "fileProgress" else "0",
+                    BEAM_REQUEST_ID="writer-test",
+                ),
             ) as child:
                 reader = None
                 try:
@@ -391,8 +416,7 @@ class OutputFailureTest(unittest.TestCase):
                         self.assertEqual(marker, [b"fixture stderr failed\n"])
                         failed.set()
                     stdout, stderr = child.communicate(timeout=10)
-                    result = subprocess.CompletedProcess(child.args, child.returncode,
-                                                         stdout.decode(), stderr.decode())
+                    result = subprocess.CompletedProcess(child.args, child.returncode, stdout.decode(), stderr.decode())
                 finally:
                     failed.set()
                     if child.poll() is None:
@@ -441,9 +465,14 @@ class OutputFailureTest(unittest.TestCase):
         self.assertIn("request outcome is unchanged", result.stderr)
 
     def test_optional_stderr_failure_preserves_committed_error_receipt(self):
-        response = {"ok": False, "error": {"code": "contentModified",
-                    "message": "checkpoint saved, document changed",
-                    "data": {"reason": "savedDocumentChanged", "saved": self.receipt, "closed": False}}}
+        response = {
+            "ok": False,
+            "error": {
+                "code": "contentModified",
+                "message": "checkpoint saved, document changed",
+                "data": {"reason": "savedDocumentChanged", "saved": self.receipt, "closed": False},
+            },
+        }
         result = self.exchange("stderr-fails", response)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads(result.stdout), self.public_response(response))
@@ -459,8 +488,11 @@ class OutputFailureTest(unittest.TestCase):
         self.assertIn("operation may have completed", response["error"]["message"])
 
     def test_projection_failure_preserves_observed_save_receipt(self):
-        response = {"ok": True, "result": {"module": "Main", "sourceHash": "saved-source"},
-                    "fileProgress": {"updates": 2, "done": True}}
+        response = {
+            "ok": True,
+            "result": {"module": "Main", "sourceHash": "saved-source"},
+            "fileProgress": {"updates": 2, "done": True},
+        }
         result = self.exchange("stdout", response)
         self.assertEqual(result.returncode, 1, result.stderr)
         failure = json.loads(result.stdout)["error"]
@@ -469,9 +501,13 @@ class OutputFailureTest(unittest.TestCase):
         self.assertEqual(failure["document_progress"], {"updates": 2, "done": True})
 
     def test_final_stdout_write_is_never_replaced(self):
-        for response in [{"ok": True, "result": self.receipt},
-                         {"ok": False, "error": {"code": "contentModified",
-                          "message": "checkpoint saved", "data": {"saved": self.receipt}}}]:
+        for response in [
+            {"ok": True, "result": self.receipt},
+            {
+                "ok": False,
+                "error": {"code": "contentModified", "message": "checkpoint saved", "data": {"saved": self.receipt}},
+            },
+        ]:
             for stream in ["stdout-fails", "stdout-flush-fails"]:
                 with self.subTest(response=response, stream=stream):
                     result = self.exchange(stream, response)
@@ -489,7 +525,10 @@ class OutputFailureTest(unittest.TestCase):
             with self.subTest(stream=stream):
                 result = subprocess.run(
                     [str(self.binary.resolve()), "--cli-error", "owner-output", stream],
-                    cwd=REPO_ROOT, capture_output=True, text=True, timeout=15,
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
                 )
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("fixture owner cleanup failed", result.stderr)

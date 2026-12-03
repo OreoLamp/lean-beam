@@ -5,12 +5,11 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
-
 from beam_test.test_env import (
     construction_environment,
     prepare_construction_environment,
@@ -25,19 +24,25 @@ READ_ENV = "import json, os; print(json.dumps(dict(os.environ)))"
 
 def observe(env, program=READ_ENV):
     child = subprocess.run(
-        [sys.executable, "-c", program], env=env, check=True, text=True,
-        capture_output=True, timeout=10,
+        [sys.executable, "-c", program], env=env, check=True, text=True, capture_output=True, timeout=10
     )
     return json.loads(child.stdout)
 
 
 def test_construction_keeps_platform_and_compiler_inputs():
-    actual = observe(construction_environment({
-        **startup_environment(),
-        "ELAN_HOME": "/selected/sdk-store", "ELAN_TOOLCHAIN": "ambient-sdk",
-        "CC": "/selected/cc", "CFLAGS": "-O2 -g", "LEAN_CC": "/other/compiler",
-        "LAKE_CACHE_DIR": "/other/cache",
-    }))
+    actual = observe(
+        construction_environment(
+            {
+                **startup_environment(),
+                "ELAN_HOME": "/selected/sdk-store",
+                "ELAN_TOOLCHAIN": "ambient-sdk",
+                "CC": "/selected/cc",
+                "CFLAGS": "-O2 -g",
+                "LEAN_CC": "/other/compiler",
+                "LAKE_CACHE_DIR": "/other/cache",
+            }
+        )
+    )
     assert actual["ELAN_HOME"] == "/selected/sdk-store"
     assert actual["CC"] == "/selected/cc"
     assert actual["CFLAGS"] == "-O2 -g"
@@ -52,15 +57,27 @@ def test_execution_uses_owned_destinations(tmp_path):
     sentinel.write_text("unchanged", encoding="utf-8")
     root = tmp_path / "fixture with spaces"
     polluted = {
-        key: str(outside) for key in (
-            "HOME", "USERPROFILE", "APPDATA", "XDG_DATA_HOME", "TMPDIR", "LAKE_CACHE_DIR",
-            "BEAM_INSTALL_ROOT", "BEAM_BIN_HOME", "BEAM_CLAUDE_MCP_CONFIG", "BEAM_SESSION_ROOT",
-            "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+        key: str(outside)
+        for key in (
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "XDG_DATA_HOME",
+            "TMPDIR",
+            "LAKE_CACHE_DIR",
+            "BEAM_INSTALL_ROOT",
+            "BEAM_BIN_HOME",
+            "BEAM_CLAUDE_MCP_CONFIG",
+            "BEAM_SESSION_ROOT",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
         )
     }
     polluted["BEAM_CLAUDE_MCP_CONFIG"] = str(sentinel)
     env = prepare_execution_environment(root, {**os.environ, **polluted})
-    actual = observe(env, """
+    actual = observe(
+        env,
+        """
 import os
 from pathlib import Path
 for key in ("BEAM_INSTALL_ROOT", "BEAM_BIN_HOME", "BEAM_SESSION_ROOT"):
@@ -68,7 +85,9 @@ for key in ("BEAM_INSTALL_ROOT", "BEAM_BIN_HOME", "BEAM_SESSION_ROOT"):
         (Path(os.environ[key]) / "unexpected-write").write_text(key)
 if "BEAM_CLAUDE_MCP_CONFIG" in os.environ:
     Path(os.environ["BEAM_CLAUDE_MCP_CONFIG"]).write_text("unexpected-write")
-""" + READ_ENV)
+"""
+        + READ_ENV,
+    )
     home = root / "home"
     for key in ("HOME", "USERPROFILE"):
         assert Path(actual[key]) == home
@@ -77,20 +96,28 @@ if "BEAM_CLAUDE_MCP_CONFIG" in os.environ:
     assert Path(actual["XDG_DATA_HOME"]) == home / ".local/share"
     assert Path(actual["APPDATA"]) == home / "AppData/Roaming"
     assert Path(actual["LAKE_CACHE_DIR"]) == root / "lake-cache"
-    assert actual.keys().isdisjoint({
-        "BEAM_INSTALL_ROOT", "BEAM_BIN_HOME", "BEAM_CLAUDE_MCP_CONFIG", "BEAM_SESSION_ROOT",
-        "CODEX_HOME", "CLAUDE_CONFIG_DIR",
-    })
+    assert actual.keys().isdisjoint(
+        {
+            "BEAM_INSTALL_ROOT",
+            "BEAM_BIN_HOME",
+            "BEAM_CLAUDE_MCP_CONFIG",
+            "BEAM_SESSION_ROOT",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+        }
+    )
     assert list(outside.iterdir()) == [sentinel]
     assert sentinel.read_text(encoding="utf-8") == "unchanged"
 
 
 def test_explicit_case_overrides_are_applied_after_execution_defaults(tmp_path):
-    actual = observe(prepare_execution_environment(
-        tmp_path, {**os.environ, "BEAM_SESSION_ROOT": "/ambient", "LEAN_BEAM_MCP_TRACE": "0"},
-        overrides={"BEAM_SESSION_ROOT": tmp_path / "sessions", "LEAN_BEAM_MCP_TRACE": "1",
-                   "LAKE_CACHE_DIR": None},
-    ))
+    actual = observe(
+        prepare_execution_environment(
+            tmp_path,
+            {**os.environ, "BEAM_SESSION_ROOT": "/ambient", "LEAN_BEAM_MCP_TRACE": "0"},
+            overrides={"BEAM_SESSION_ROOT": tmp_path / "sessions", "LEAN_BEAM_MCP_TRACE": "1", "LAKE_CACHE_DIR": None},
+        )
+    )
     assert Path(actual["BEAM_SESSION_ROOT"]) == tmp_path / "sessions"
     assert actual["LEAN_BEAM_MCP_TRACE"] == "1"
     assert "LAKE_CACHE_DIR" not in actual
@@ -98,13 +125,18 @@ def test_explicit_case_overrides_are_applied_after_execution_defaults(tmp_path):
 
 def test_ordinary_execution_ignores_ambient_trace_and_selectors(tmp_path):
     keys = {
-        "LEAN_BEAM_MCP_TRACE", "LEAN_BEAM_BROKER_TRACE", "BEAM_MCP_SERVER_TRACE",
-        "LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS", "ELAN_TOOLCHAIN", "LEAN_PATH", "LEAN_SRC_PATH",
-        "LEAN_SYSROOT", "LAKE_HOME", "CC",
+        "LEAN_BEAM_MCP_TRACE",
+        "LEAN_BEAM_BROKER_TRACE",
+        "BEAM_MCP_SERVER_TRACE",
+        "LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS",
+        "ELAN_TOOLCHAIN",
+        "LEAN_PATH",
+        "LEAN_SRC_PATH",
+        "LEAN_SYSROOT",
+        "LAKE_HOME",
+        "CC",
     }
-    actual = observe(prepare_execution_environment(
-        tmp_path, {**os.environ, **dict.fromkeys(keys, "polluted")},
-    ))
+    actual = observe(prepare_execution_environment(tmp_path, {**os.environ, **dict.fromkeys(keys, "polluted")}))
     assert actual.keys().isdisjoint(keys)
 
 
@@ -115,21 +147,34 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require
     startup.write_text('export BEAM_BIN_HOME="/ran-startup"\nexport STARTUP_RAN=yes\n', encoding="utf-8")
     fixture = tmp_path / "owned '$HOME' path"
     result = subprocess.run(
-        ["bash", "-ec", """
+        [
+            "bash",
+            "-ec",
+            """
             source tests/lib/test-env.sh
             export BASH_ENV="$1" ENV="$1" PYTHONOPTIMIZE=1 PYTHONHOME=/invalid PYTHONPATH=/invalid
             export BEAM_BIN_HOME=/outside
             beam_test_configure_env execution "$2"
             bash -c 'exec "$@"' child "$3" -c "$4"
-        """, "outer", startup, fixture, sys.executable, READ_ENV],
-        cwd=ROOT, env=startup_environment(), check=True, capture_output=True, text=True, timeout=10,
+        """,
+            "outer",
+            startup,
+            fixture,
+            sys.executable,
+            READ_ENV,
+        ],
+        cwd=ROOT,
+        env=startup_environment(),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     actual = json.loads(result.stdout)
     assert Path(actual["HOME"]) == fixture / "home"
-    assert actual.keys().isdisjoint({
-        "BASH_ENV", "ENV", "PYTHONOPTIMIZE", "PYTHONHOME", "PYTHONPATH",
-        "BEAM_BIN_HOME", "STARTUP_RAN",
-    })
+    assert actual.keys().isdisjoint(
+        {"BASH_ENV", "ENV", "PYTHONOPTIMIZE", "PYTHONHOME", "PYTHONPATH", "BEAM_BIN_HOME", "STARTUP_RAN"}
+    )
 
 
 LEGACY_RUNNER = """
@@ -146,15 +191,23 @@ with legacy_python_environment(sys.argv[2], overrides=json.loads(sys.argv[3])):
 
 def run_legacy_runner(phase, env, overrides=None):
     child = subprocess.run(
-        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), phase, json.dumps(overrides)], env=env,
-        check=True, capture_output=True, text=True, timeout=10,
+        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), phase, json.dumps(overrides)],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     return json.loads(child.stdout)
 
 
 def test_direct_legacy_runner_owns_a_root_and_removes_it(tmp_path):
-    ambient = {**startup_environment(), "HOME": str(tmp_path / "ambient home"),
-               "BEAM_SESSION_ROOT": str(tmp_path / "sessions"), "LEAN_BEAM_MCP_TRACE": "1"}
+    ambient = {
+        **startup_environment(),
+        "HOME": str(tmp_path / "ambient home"),
+        "BEAM_SESSION_ROOT": str(tmp_path / "sessions"),
+        "LEAN_BEAM_MCP_TRACE": "1",
+    }
     ambient.pop("BEAM_TEST_ENV_ROOT", None)
     observed = run_legacy_runner("execution", ambient)
     env = observed["env"]
@@ -169,15 +222,22 @@ def test_direct_legacy_runner_owns_a_root_and_removes_it(tmp_path):
 def test_legacy_runner_fails_if_its_root_cannot_be_removed(tmp_path):
     child = subprocess.run(
         [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), "execution", "null", "refuse-cleanup"],
-        env=dict(startup_environment(), TMPDIR=str(tmp_path)), capture_output=True, text=True, timeout=10,
+        env=dict(startup_environment(), TMPDIR=str(tmp_path)),
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     assert child.returncode != 0
     assert "fixture removal refused" in child.stderr
 
 
 def test_stale_owner_marker_does_not_bypass_isolation(tmp_path):
-    ambient = dict(startup_environment(), BEAM_TEST_ENV_ROOT=str(tmp_path / "missing"),
-                   HOME=str(tmp_path / "outside"), BEAM_SESSION_ROOT=str(tmp_path / "sessions"))
+    ambient = dict(
+        startup_environment(),
+        BEAM_TEST_ENV_ROOT=str(tmp_path / "missing"),
+        HOME=str(tmp_path / "outside"),
+        BEAM_SESSION_ROOT=str(tmp_path / "sessions"),
+    )
     env = run_legacy_runner("execution", ambient)["env"]
     assert Path(env["HOME"]) != tmp_path / "outside"
     assert "BEAM_SESSION_ROOT" not in env
@@ -185,9 +245,9 @@ def test_stale_owner_marker_does_not_bypass_isolation(tmp_path):
 
 
 def test_execution_leaf_normalizes_construction_environment(tmp_path):
-    parent = prepare_construction_environment(tmp_path / "aggregate", overrides={
-        "CC": "construction-compiler", "LEAN_BEAM_MCP_TRACE": "1",
-    })
+    parent = prepare_construction_environment(
+        tmp_path / "aggregate", overrides={"CC": "construction-compiler", "LEAN_BEAM_MCP_TRACE": "1"}
+    )
     env = run_legacy_runner("execution", parent)["env"]
     assert Path(env["BEAM_TEST_ENV_ROOT"]).parent == tmp_path / "aggregate/tmp"
     assert env.keys().isdisjoint({"CC", "LEAN_BEAM_MCP_TRACE"})
@@ -207,28 +267,28 @@ def test_git_fixture_cannot_redirect_repository_or_index(tmp_path, require_host_
     for repo in (source, fixture):
         subprocess.run(["git", "init", "-q", repo], env=clean, check=True, timeout=10)
     foreign_index = tmp_path / "foreign-index"
-    env = prepare_execution_environment(tmp_path / "environment", {
-        **clean, "GIT_DIR": str(source / ".git"), "GIT_WORK_TREE": str(source),
-        "GIT_INDEX_FILE": str(foreign_index),
-    })
+    env = prepare_execution_environment(
+        tmp_path / "environment",
+        {**clean, "GIT_DIR": str(source / ".git"), "GIT_WORK_TREE": str(source), "GIT_INDEX_FILE": str(foreign_index)},
+    )
     (fixture / "fixture.txt").write_text("fixture bytes", encoding="utf-8")
     subprocess.run(["git", "-C", fixture, "add", "fixture.txt"], env=env, check=True, timeout=10)
-    result = subprocess.run(["git", "-C", fixture, "ls-files"], env=clean, check=True,
-                            text=True, capture_output=True, timeout=10)
+    result = subprocess.run(
+        ["git", "-C", fixture, "ls-files"], env=clean, check=True, text=True, capture_output=True, timeout=10
+    )
     assert result.stdout.splitlines() == ["fixture.txt"]
     assert not (source / ".git/index").exists()
     assert not foreign_index.exists()
 
 
-@pytest.mark.parametrize(("flags", "extra_env"), [
-    (["-O"], {}),
-    ([], {"PYTHONOPTIMIZE": "1"}),
-])
+@pytest.mark.parametrize(("flags", "extra_env"), [(["-O"], {}), ([], {"PYTHONOPTIMIZE": "1"})])
 def test_direct_legacy_guard_rejects_optimized_python(flags, extra_env):
     child = subprocess.run(
         [sys.executable, *flags, ROOT / "tests/test-session-remedies.py"],
         env={**startup_environment(), **extra_env},
-        capture_output=True, text=True, timeout=10,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     assert child.returncode != 0
     assert "Beam tests require Python assertions" in child.stderr

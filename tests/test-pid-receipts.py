@@ -3,25 +3,24 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 """PID readiness preserves real failures and tolerates a publisher's rename handle."""
 
-from contextlib import contextmanager
 import ctypes
 import importlib.util
 import os
-from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
-from unittest.mock import Mock
-
-from lib.pid_receipts import _windows_api, _windows_read, read_pid_receipt
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from beam_test.test_env import prepare_legacy_python
+from lib.pid_receipts import _windows_api, _windows_read, read_pid_receipt
 
 if __name__ == "__main__":
     prepare_legacy_python()
 
 spec = importlib.util.spec_from_file_location(
-    "helper_lifetime", Path(__file__).with_name("test-lake-helper-lifetime.py"))
+    "helper_lifetime", Path(__file__).with_name("test-lake-helper-lifetime.py")
+)
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 
@@ -53,9 +52,8 @@ class ReceiptsTest(unittest.TestCase):
         error = OSError("read failed")
         api.ReadFile.side_effect = error
         api.CloseHandle.return_value = False
-        with patch("lib.pid_receipts._windows_api", return_value=api):
-            with self.assertRaises(OSError) as caught:
-                _windows_read(Path("unused"))
+        with patch("lib.pid_receipts._windows_api", return_value=api), self.assertRaises(OSError) as caught:
+            _windows_read(Path("unused"))
         self.assertIs(caught.exception, error)
         api.CloseHandle.assert_called_once_with(42)
 
@@ -64,9 +62,11 @@ class ReceiptsTest(unittest.TestCase):
         api.CreateFileW.return_value = 42
         api.ReadFile.return_value = False
         error = OSError("native read failed")
-        with patch("lib.pid_receipts._windows_api", return_value=api), \
-                patch.object(ctypes, "get_last_error", return_value=5, create=True), \
-                patch.object(ctypes, "WinError", return_value=error, create=True) as winerror:
+        with (
+            patch("lib.pid_receipts._windows_api", return_value=api),
+            patch.object(ctypes, "get_last_error", return_value=5, create=True),
+            patch.object(ctypes, "WinError", return_value=error, create=True) as winerror,
+        ):
             with self.assertRaises(OSError) as caught:
                 _windows_read(Path("unused"))
         self.assertIs(caught.exception, error)
@@ -75,6 +75,7 @@ class ReceiptsTest(unittest.TestCase):
 
     def test_native_short_reads_and_successful_close(self):
         from ctypes import wintypes
+
         api = Mock()
         api.CreateFileW.return_value = 42
         parts = iter([b"12", b"3", b""])

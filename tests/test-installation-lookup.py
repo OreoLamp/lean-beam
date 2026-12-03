@@ -5,11 +5,11 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
@@ -30,26 +30,41 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
         command.parent.mkdir(parents=True)
         command.write_text(f'#!/bin/sh\nprintf invoked >> "{calls}"\nexit 99\n')
         command.chmod(0o755)
-    environment = prepare_execution_environment(directory, overrides={
-        "ELAN_HOME": directory / "elan",
-        "BEAM_HOME": directory / "foreign",
-        "BEAM_TEST_PYTHON": sys.executable,
-    })
+    environment = prepare_execution_environment(
+        directory,
+        overrides={
+            "ELAN_HOME": directory / "elan",
+            "BEAM_HOME": directory / "foreign",
+            "BEAM_TEST_PYTHON": sys.executable,
+        },
+    )
     elan = shutil.which("elan")
     assert elan, "local link fixtures require elan"
 
     def link(alias, target):
         # Elan uses directory junctions on Windows; no developer-mode symlink privilege.
-        subprocess.run([elan, "toolchain", "link", alias, directory / target],
-                       env=environment, check=True, capture_output=True, timeout=15)
+        subprocess.run(
+            [elan, "toolchain", "link", alias, directory / target],
+            env=environment,
+            check=True,
+            capture_output=True,
+            timeout=15,
+        )
 
     def run_lookup(*arguments):
-        subprocess.run([ROOT / ".lake/build/bin" / ("beam-installation-lookup-test" + suffix),
-                        directory, *arguments], env=environment, check=True, timeout=90)
+        subprocess.run(
+            [ROOT / ".lake/build/bin" / ("beam-installation-lookup-test" + suffix), directory, *arguments],
+            env=environment,
+            check=True,
+            timeout=90,
+        )
 
-    for alias, target in [("fixture-alias", "sdk-0"), ("fixture-second", "sdk-1"),
-                          ("foreign-alias", "foreign"),
-                          ("leanprover--lean4---v4.34.1", "sdk-0")]:
+    for alias, target in [
+        ("fixture-alias", "sdk-0"),
+        ("fixture-second", "sdk-1"),
+        ("foreign-alias", "foreign"),
+        ("leanprover--lean4---v4.34.1", "sdk-0"),
+    ]:
         link(alias, target)
     for name in ["ordinary-local", "stable", "beta", "nightly", "lean-toolchain"]:
         ordinary = tools / name
@@ -57,8 +72,12 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
         # A matching compiler behind an inner link must not turn this ordinary leaf into
         # a custom Elan link or admit a floating selector.
         if os.name == "nt":
-            subprocess.run(["cmd", "/d", "/c", "mklink", "/J", ordinary / "bin",
-                            directory / "sdk-0/bin"], check=True, capture_output=True, timeout=15)
+            subprocess.run(
+                ["cmd", "/d", "/c", "mklink", "/J", ordinary / "bin", directory / "sdk-0/bin"],
+                check=True,
+                capture_output=True,
+                timeout=15,
+            )
         else:
             (ordinary / "bin").symlink_to(directory / "sdk-0/bin", target_is_directory=True)
     (directory / "project").mkdir()
@@ -80,9 +99,17 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
+
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                      wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
         kernel.CreateFileW.restype = wintypes.HANDLE
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
         locked_handle = kernel.CreateFileW(str(unreadable), 0x80000000, 0, None, 3, 0x80, None)
@@ -106,8 +133,12 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
         try:
             run_lookup("external-availability", "dangling")
             if os.name == "nt":
-                subprocess.run(["cmd", "/d", "/c", "mklink", "/J", second_sdk,
-                                directory / "foreign"], check=True, capture_output=True, timeout=15)
+                subprocess.run(
+                    ["cmd", "/d", "/c", "mklink", "/J", second_sdk, directory / "foreign"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
             else:
                 second_sdk.symlink_to(directory / "foreign", target_is_directory=True)
             try:
@@ -158,15 +189,21 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
     # Execute only a fake source installer: verify the emitted POSIX quoting and complete target set.
     recipe = subprocess.run(
         [ROOT / ".lake/build/bin" / ("beam-installation-lookup-test" + suffix), directory, "remedy"],
-        env=environment, check=True, capture_output=True, text=True, timeout=30)
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     remedy = json.loads(recipe.stdout)
     checkout = directory / "Beam checkout's"
     (checkout / "scripts").mkdir(parents=True)
     installer = checkout / "scripts/install-beam.sh"
     # Explicit LF is required for a POSIX shebang on native Windows Python. Record shell
     # values directly, avoiding another interpreter or MSYS argument conversion boundary.
-    installer.write_text('#!/bin/sh\nprintf \'%s\\0\' "$BEAM_INSTALL_ROOT" "$@" > remedy-arguments\n',
-                         encoding="utf-8", newline="\n")
+    installer.write_text(
+        '#!/bin/sh\nprintf \'%s\\0\' "$BEAM_INSTALL_ROOT" "$@" > remedy-arguments\n', encoding="utf-8", newline="\n"
+    )
     installer.chmod(0o755)
     bash = shutil.which("bash")
     if os.name == "nt":
@@ -174,16 +211,25 @@ with tempfile.TemporaryDirectory(prefix="beam installation lookup-") as temporar
         # belonging to the Git/MSYS installation already required by native qualification.
         git = shutil.which("git")
         assert git, "remedy qualification requires Git and its POSIX Bash"
-        bash = next((parent / "bin/bash.exe" for parent in Path(git).resolve().parents
-                     if (parent / "bin/bash.exe").is_file()), None)
+        bash = next(
+            (parent / "bin/bash.exe" for parent in Path(git).resolve().parents if (parent / "bin/bash.exe").is_file()),
+            None,
+        )
     assert bash, "remedy qualification requires POSIX Bash"
-    executed = subprocess.run([bash, "-c", remedy["command"]], cwd=checkout,
-                              env=environment, capture_output=True, text=True, timeout=15)
+    executed = subprocess.run(
+        [bash, "-c", remedy["command"]], cwd=checkout, env=environment, capture_output=True, text=True, timeout=15
+    )
     assert executed.returncode == 0, (executed.args, executed.stdout, executed.stderr)
     arguments = (checkout / "remedy-arguments").read_bytes().split(b"\0")
     terminator = arguments.pop()
     assert terminator == b"", arguments
     assert [argument.decode("utf-8") for argument in arguments] == [
-        remedy["installRoot"], "--toolchain", "leanprover/lean4:v4.35.0",
-        "--custom-toolchain", "retained'alias", "--custom-toolchain", "requested'alias"]
+        remedy["installRoot"],
+        "--toolchain",
+        "leanprover/lean4:v4.35.0",
+        "--custom-toolchain",
+        "retained'alias",
+        "--custom-toolchain",
+        "requested'alias",
+    ]
     assert not calls.exists(), "rendering a remedy invoked a candidate compiler"

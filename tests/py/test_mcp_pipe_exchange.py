@@ -3,17 +3,15 @@
 
 """Check pipe framing and notification/reply exchange through McpClient."""
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
-
 from beam_test import mcp_client, pipe_lines
-
 
 pytestmark = pytest.mark.unit
 
@@ -40,9 +38,8 @@ def test_notification_and_reply_in_one_write_are_demultiplexed(mcp_child):
 def test_unexpected_reply_id_fails_the_waiting_request(mcp_child):
     wrong_reply = _wire({"jsonrpc": "2.0", "id": 3, "result": "wrong"})
     action = f"sys.stdin.readline(); os.write(1, {wrong_reply!r}); sys.stdin.read()"
-    with mcp_child(action) as client:
-        with pytest.raises(RuntimeError, match="response for unknown request id 3"):
-            client.request("fixture")
+    with mcp_child(action) as client, pytest.raises(RuntimeError, match="response for unknown request id 3"):
+        client.request("fixture")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="manual deadline reads use POSIX pipe readiness")
@@ -58,13 +55,17 @@ def test_partial_response_timeout_leaves_the_frame_for_completion(mcp_child, mon
         "os.write(1, frame[8:]); sys.stdin.read()"
     )
     with mcp_child(
-        action, server_trace=True,
+        action,
+        server_trace=True,
         stderr_receipt=lambda line: receipt if line == "fixture partial frame ready" else None,
         drain_stdout=False,
     ) as client:
         request = client.send_request("fixture")
-        client.wait_for(lambda: client.has_stderr_receipt(receipt), deadline=time.monotonic() + 3,
-                        label="fixture partial-frame gate")
+        client.wait_for(
+            lambda: client.has_stderr_receipt(receipt),
+            deadline=time.monotonic() + 3,
+            label="fixture partial-frame gate",
+        )
         now = 0.0
         clock = SimpleNamespace(monotonic=lambda: now)
         read = pipe_lines.os.read

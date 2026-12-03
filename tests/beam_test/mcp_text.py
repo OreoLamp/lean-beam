@@ -82,8 +82,8 @@ class ToolText:
             if heading[1] == name:
                 following = next(headings, None)
                 if following is None:
-                    return self.text[heading.end():]
-                body = self.text[heading.end():following.start()]
+                    return self.text[heading.end() :]
+                body = self.text[heading.end() : following.start()]
                 return body.removesuffix("\n\n") if body.endswith("\n\n") else body.removesuffix("\n")
         return None
 

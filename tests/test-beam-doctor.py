@@ -3,15 +3,13 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
-
 from installation_fixture import stage
-
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +19,11 @@ class PartialSetupDoctorTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="beam-doctor-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
-        installation = Path(os.environ["BEAM_TEST_INSTALLATION"]) if "BEAM_TEST_INSTALLATION" in os.environ else self.root / "installation"
+        installation = (
+            Path(os.environ["BEAM_TEST_INSTALLATION"])
+            if "BEAM_TEST_INSTALLATION" in os.environ
+            else self.root / "installation"
+        )
         if "BEAM_TEST_INSTALLATION" not in os.environ:
             stage(installation)
         self.cli = installation / "libexec/beam-cli"
@@ -31,24 +33,35 @@ class PartialSetupDoctorTest(unittest.TestCase):
         fake_bin.mkdir()
         elan = fake_bin / "elan"
         elan.write_text(
-            '#!/bin/sh\n'
+            "#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$BEAM_TEST_ELAN_LOG"\n'
             'echo "fixture: toolchain is not installed" >&2\n'
-            'exit 1\n'
+            "exit 1\n"
         )
         elan.chmod(0o755)
         self.elan_log = self.root / "elan.log"
-        self.env = prepare_execution_environment(self.root, overrides={
-            "BEAM_HOME": REPO_ROOT,
-            "ELAN_HOME": self.root / "elan",
-            "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
-            "BEAM_TEST_ELAN_LOG": self.elan_log,
-        })
+        self.env = prepare_execution_environment(
+            self.root,
+            overrides={
+                "BEAM_HOME": REPO_ROOT,
+                "ELAN_HOME": self.root / "elan",
+                "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
+                "BEAM_TEST_ELAN_LOG": self.elan_log,
+            },
+        )
 
     def doctor(self, *selectors, stdout=subprocess.PIPE, json_output=False, pretty=False, args=()):
         return subprocess.run(
-            [str(self.cli), *(["--pretty"] if pretty else []), "--root", str(self.project),
-             *selectors, "doctor", *args, *(["--json"] if json_output else [])],
+            [
+                str(self.cli),
+                *(["--pretty"] if pretty else []),
+                "--root",
+                str(self.project),
+                *selectors,
+                "doctor",
+                *args,
+                *(["--json"] if json_output else []),
+            ],
             env=self.env,
             text=True,
             stdout=stdout,
@@ -103,11 +116,8 @@ class PartialSetupDoctorTest(unittest.TestCase):
         incidents = control / "daemon-failures"
         incidents.mkdir(mode=0o700)
         incident = incidents / "20261016-fixture.json"
-        incident.write_text('{}\n')
-        before = {
-            path.relative_to(control): path.read_bytes()
-            for path in control.rglob("*") if path.is_file()
-        }
+        incident.write_text("{}\n")
+        before = {path.relative_to(control): path.read_bytes() for path in control.rglob("*") if path.is_file()}
         before_paths = {path.relative_to(control) for path in control.rglob("*")}
         result = self.doctor("--session-dir", str(control), json_output=True)
         self.assertNotEqual(result.returncode, 0)
@@ -118,10 +128,7 @@ class PartialSetupDoctorTest(unittest.TestCase):
         report = "\n".join(json.loads(result.stdout)["error"]["data"]["diagnostics"])
         self.assertIn("daemon status: recovery required", report)
         self.assertIn(f"daemon incident: {incident}", report)
-        after = {
-            path.relative_to(control): path.read_bytes()
-            for path in control.rglob("*") if path.is_file()
-        }
+        after = {path.relative_to(control): path.read_bytes() for path in control.rglob("*") if path.is_file()}
         self.assertEqual(before, after)
         self.assertEqual(before_paths, {path.relative_to(control) for path in control.rglob("*")})
         self.assertFalse((self.project / ".beam").exists())
@@ -172,7 +179,8 @@ class PartialSetupDoctorTest(unittest.TestCase):
             self.assertEqual(result.stdout.count("\n") > 1, pretty)
         for json_output in [False, True]:
             args = [str(self.cli), "--root", str(self.project / "missing"), "doctor"]
-            if json_output: args.append("--json")
+            if json_output:
+                args.append("--json")
             result = subprocess.run(args, env=self.env, text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 2)
             if json_output:
@@ -187,9 +195,14 @@ class PartialSetupDoctorTest(unittest.TestCase):
         for mode in ["text", "json"]:
             for stream in ["stdout-fails", "stdout-flush-fails"]:
                 with self.subTest(mode=mode, stream=stream):
-                    result = subprocess.run([str(fixture), "--doctor-report-output", mode, stream],
-                                            cwd=self.project, env=self.env, text=True,
-                                            capture_output=True, timeout=15)
+                    result = subprocess.run(
+                        [str(fixture), "--doctor-report-output", mode, stream],
+                        cwd=self.project,
+                        env=self.env,
+                        text=True,
+                        capture_output=True,
+                        timeout=15,
+                    )
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("fixture response write attempts: 1", result.stderr)
                     self.assertNotIn('"ok":false', result.stdout)

@@ -7,10 +7,8 @@ import os
 from pathlib import Path
 
 import pytest
-
 from beam_test.fixture_files import link_or_copy
 from beam_test.preflight import require_alternate_target, require_installation, require_pinned_sdk
-
 
 pytestmark = pytest.mark.unit
 
@@ -23,9 +21,16 @@ def installation(tmp_path):
         path = root / name
         path.touch()
         path.chmod(0o755)
-    (root / "manifest.json").write_text(json.dumps({"components": {"targets": [
-        {"toolchain": "fixture-sdk", "lean": "lean", "daemon": "daemon", "plugin": "plugin"},
-    ]}}), encoding="utf-8")
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "components": {
+                    "targets": [{"toolchain": "fixture-sdk", "lean": "lean", "daemon": "daemon", "plugin": "plugin"}]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
     return root
 
 
@@ -49,9 +54,9 @@ def test_unusable_installation_target_names_its_missing_file(installation):
 def test_wrapper_drift_selects_and_validates_the_other_manifest_runtime(installation, plugin, missing):
     manifest = installation / "manifest.json"
     record = json.loads(manifest.read_text(encoding="utf-8"))
-    record["components"]["targets"].append({
-        "toolchain": "different-sdk", "lean": "lean", "daemon": "daemon", "plugin": plugin,
-    })
+    record["components"]["targets"].append(
+        {"toolchain": "different-sdk", "lean": "lean", "daemon": "daemon", "plugin": plugin}
+    )
     manifest.write_text(json.dumps(record), encoding="utf-8")
     if missing:
         with pytest.raises(SystemExit, match=r"Missing plugin .* for different-sdk"):

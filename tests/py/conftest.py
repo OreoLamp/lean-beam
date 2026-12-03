@@ -3,14 +3,13 @@
 
 import ctypes
 import os
-from pathlib import Path
 import shutil
 import sys
 import tempfile
 import threading
+from pathlib import Path
 
 import pytest
-
 from beam_test.host_skips import host_skip
 from beam_test.mcp_client import McpClient
 from beam_test.test_env import require_unoptimized_python, startup_environment
@@ -98,6 +97,7 @@ def require_host_tool(capsys):
             with capsys.disabled():
                 host_skip(case, reason)
             pytest.skip(reason)
+
     return require
 
 
@@ -113,7 +113,7 @@ def reply():
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": "reply"}), flush=True)
 """
         return McpClient(
-            [sys.executable, "-c", source + action], cwd=tmp_path, env=startup_environment(),
-            timeout=timeout, **options,
+            [sys.executable, "-c", source + action], cwd=tmp_path, env=startup_environment(), timeout=timeout, **options
         )
+
     return start

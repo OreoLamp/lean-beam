@@ -64,9 +64,7 @@ run_quiet_step "build runtime and fixtures" lake build \
   beam-system-contract-test \
   beam-transaction-test \
   beam-prune-lock-test \
-  BeamTest.SystemTimeTest \
-  BeamTest.Broker.StreamDedupTest \
-  BeamTest.Broker.RequestHandleTest \
+  beam-fast-test \
   beam-backend-process-test \
   beam-transport-test \
   beam-broker-protocol-test \
@@ -92,6 +90,12 @@ run_quiet_step "build runtime and fixtures" lake build \
   beam-mcp-protocol-test
 
 beam_test_configure_env execution "$beam_fast_state_root"
+run_step "Lean pure cases" python3 tests/lib/process_watchdog.py \
+  --timeout 30 -- env LEAN_ABORT_ON_PANIC=1 \
+  .lake/build/bin/beam-fast-test --suite pure
+run_step "Lean runtime cases" python3 tests/lib/process_watchdog.py \
+  --timeout 60 -- env LEAN_ABORT_ON_PANIC=1 \
+  .lake/build/bin/beam-fast-test --suite runtime
 export BEAM_SESSION_ROOT="$beam_fast_state_root/sessions"
 export BEAM_TEST_INSTALLATION="$beam_fast_state_root/installation"
 export BEAM_TEST_PROJECT="$beam_fast_state_root/project"

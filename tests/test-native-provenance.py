@@ -3,18 +3,18 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 """Exercise native construction provenance and qualification reports with fixture compiler probes."""
 
-from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 from beam_test.fixture_files import link_for_test
@@ -22,8 +22,13 @@ from beam_test.test_env import legacy_python_environment
 
 REPO = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
-PLUGIN = ("beam_Beam_LSP.dll" if os.name == "nt" else
-          "libbeam_Beam_LSP.dylib" if sys.platform == "darwin" else "libbeam_Beam_LSP.so")
+PLUGIN = (
+    "beam_Beam_LSP.dll"
+    if os.name == "nt"
+    else "libbeam_Beam_LSP.dylib"
+    if sys.platform == "darwin"
+    else "libbeam_Beam_LSP.so"
+)
 
 
 class NativeBuildRecordTest(unittest.TestCase):
@@ -42,12 +47,11 @@ class NativeBuildRecordTest(unittest.TestCase):
         self.compiled = self.revision
         self.destination_revision = self.revision
         self.version = 'Lean fixture "quoted" \\stage; λ'
-        self.lake = 'Lake \\cache; ' + ''.join(chr(i) for i in range(1, 32)) + ' end'
+        self.lake = "Lake \\cache; " + "".join(chr(i) for i in range(1, 32)) + " end"
         self.sdk = self.root / "SDK"
         (self.sdk / "bin").mkdir(parents=True)
         self.build = self.source / ".lake/toolchain-build"
-        for name in [f"bin/beam-cli{EXE}", f"bin/beam-daemon{EXE}",
-                     f"bin/lean-beam-mcp{EXE}", f"lib/{PLUGIN}"]:
+        for name in [f"bin/beam-cli{EXE}", f"bin/beam-daemon{EXE}", f"bin/lean-beam-mcp{EXE}", f"lib/{PLUGIN}"]:
             artifact = self.build / name
             artifact.parent.mkdir(parents=True, exist_ok=True)
             artifact.write_bytes(b"fixture artifact\n")
@@ -55,7 +59,8 @@ class NativeBuildRecordTest(unittest.TestCase):
         (self.resource / "include").mkdir(parents=True)
         (self.resource / "include/x86intrin.h").touch()
         self.driver = self.root / "fixture.cmake"
-        self.driver.write_text('''file(READ "${FIXTURE}" fixture)
+        self.driver.write_text(
+            """file(READ "${FIXTURE}" fixture)
 foreach(field version lake revision compiled destination_revision)
   string(JSON fixture_${field} GET "${fixture}" ${field})
 endforeach()
@@ -110,30 +115,51 @@ if(FORCE_WINDOWS_SDK)
   set(CMAKE_HOST_APPLE FALSE)
 endif()
 include("${SCRIPT}")
-''', encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
 
     def run_script(self, name, destination=None, *, system_includes=None, windows_sdk=False):
         fixture = self.root / "fixture.json"
-        fixture.write_text(json.dumps(dict(version=self.version, lake=self.lake,
-                                          revision=self.revision, compiled=self.compiled,
-                                          destination_revision=self.destination_revision)), encoding="utf-8")
-        args = ["cmake", f"-DLEAN_PREFIX={self.sdk}", f"-DFIXTURE={fixture}",
-                f"-DNATIVE_CLANG_RESOURCE_DIR={self.resource}",
-                f"-DSCRIPT={self.source / 'scripts' / name}"]
+        fixture.write_text(
+            json.dumps(
+                dict(
+                    version=self.version,
+                    lake=self.lake,
+                    revision=self.revision,
+                    compiled=self.compiled,
+                    destination_revision=self.destination_revision,
+                )
+            ),
+            encoding="utf-8",
+        )
+        args = [
+            "cmake",
+            f"-DLEAN_PREFIX={self.sdk}",
+            f"-DFIXTURE={fixture}",
+            f"-DNATIVE_CLANG_RESOURCE_DIR={self.resource}",
+            f"-DSCRIPT={self.source / 'scripts' / name}",
+        ]
         if destination is not None:
             args.append(f"-DPREFIX={destination}")
         if system_includes is not None:
-            args.append("-DNATIVE_SYSTEM_INCLUDE_DIRS=" + ";".join(
-                str(path).replace(";", "\\;") for path in system_includes))
+            args.append(
+                "-DNATIVE_SYSTEM_INCLUDE_DIRS=" + ";".join(str(path).replace(";", "\\;") for path in system_includes)
+            )
         if windows_sdk:
-            for artifact in ["bin/beam-cli.exe", "bin/beam-daemon.exe",
-                             "bin/lean-beam-mcp.exe", "lib/beam_Beam_LSP.dll"]:
+            for artifact in [
+                "bin/beam-cli.exe",
+                "bin/beam-daemon.exe",
+                "bin/lean-beam-mcp.exe",
+                "lib/beam_Beam_LSP.dll",
+            ]:
                 path = self.build / artifact
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture Windows artifact\n")
             args.extend(["-DFORCE_WINDOWS_SDK=ON", f"-DSDK_CAPTURE={self.root}"])
-        return subprocess.run([*args, "-P", str(self.driver)], capture_output=True,
-                              text=True, encoding="utf-8", timeout=15)
+        return subprocess.run(
+            [*args, "-P", str(self.driver)], capture_output=True, text=True, encoding="utf-8", timeout=15
+        )
 
     def build_record(self):
         result = self.run_script("build-toolchain.cmake")
@@ -143,11 +169,12 @@ include("${SCRIPT}")
         directories = [self.root / "native headers λ", self.root / "extra;headers"]
         for directory in directories:
             directory.mkdir()
-        result = self.run_script("build-toolchain.cmake", system_includes=directories,
-                                 windows_sdk=True)
+        result = self.run_script("build-toolchain.cmake", system_includes=directories, windows_sdk=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads((self.root / "includes.json").read_text(encoding="utf-8")),
-                         [directory.resolve().as_posix() for directory in directories])
+        self.assertEqual(
+            json.loads((self.root / "includes.json").read_text(encoding="utf-8")),
+            [directory.resolve().as_posix() for directory in directories],
+        )
         self.assertEqual((self.root / "resource.txt").read_text(encoding="utf-8"), str(self.resource))
 
     def test_windows_sdk_with_no_explicit_system_directories_forwards_an_empty_list(self):
@@ -159,7 +186,8 @@ include("${SCRIPT}")
     def test_windows_sdk_environment_survives_real_child_processes(self):
         # Keep execute_process intact: the child must observe the actual cmake -E env arguments.
         probe = self.root / "probe.py"
-        probe.write_text('''import json
+        probe.write_text(
+            """import json
 import os
 from pathlib import Path
 import sys
@@ -181,19 +209,29 @@ elif name == "lake.exe":
         loadedLeanRevision=revision, buildId=build_id, sourceRevision="1" * 40)), encoding="utf-8")
 else:
     print((root / "build-info.json").read_text(encoding="utf-8"))
-''', encoding="utf-8")
-        for executable in [self.sdk / "bin/lean.exe", self.sdk / "bin/lake.exe",
-                           self.root / "git", self.build / "bin/beam-cli.exe"]:
-            executable.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} '
-                                  f'{shlex.quote(str(probe))} "$0" "$@"\n', encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
+        for executable in [
+            self.sdk / "bin/lean.exe",
+            self.sdk / "bin/lake.exe",
+            self.root / "git",
+            self.build / "bin/beam-cli.exe",
+        ]:
+            executable.write_text(
+                f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(probe))} "$0" "$@"\n', encoding="utf-8"
+            )
             executable.chmod(0o755)
         for artifact in ["bin/beam-daemon.exe", "bin/lean-beam-mcp.exe", "lib/beam_Beam_LSP.dll"]:
             (self.build / artifact).write_bytes(b"fixture Windows artifact\n")
         driver = self.root / "real-process.cmake"
-        driver.write_text('''set(CMAKE_HOST_WIN32 TRUE)
+        driver.write_text(
+            """set(CMAKE_HOST_WIN32 TRUE)
 set(CMAKE_HOST_APPLE FALSE)
 include("${SCRIPT}")
-''', encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
         directories = [self.root / "headers λ", self.root / "extra;headers"]
         for directory in directories:
             directory.mkdir()
@@ -209,23 +247,34 @@ include("${SCRIPT}")
                 for includes in [[], directories]:
                     with self.subTest(resource=value, includes=includes):
                         encoded = ";".join(str(path).replace(";", "\\;") for path in includes)
-                        result = subprocess.run([
-                            "cmake", f"-DLEAN_PREFIX={self.sdk}",
-                            f"-DNATIVE_CLANG_RESOURCE_DIR={value}",
-                            f"-DNATIVE_SYSTEM_INCLUDE_DIRS={encoded}",
-                            f"-DSCRIPT={self.source / 'scripts/build-toolchain.cmake'}",
-                            "-P", str(driver)],
+                        result = subprocess.run(
+                            [
+                                "cmake",
+                                f"-DLEAN_PREFIX={self.sdk}",
+                                f"-DNATIVE_CLANG_RESOURCE_DIR={value}",
+                                f"-DNATIVE_SYSTEM_INCLUDE_DIRS={encoded}",
+                                f"-DSCRIPT={self.source / 'scripts/build-toolchain.cmake'}",
+                                "-P",
+                                str(driver),
+                            ],
                             env=dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]),
-                            capture_output=True, text=True, encoding="utf-8", timeout=15)
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            timeout=15,
+                        )
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         actual = json.loads((self.root / "child-env.json").read_text(encoding="utf-8"))
                         self.assertEqual(actual["BEAM_NATIVE_CLANG_RESOURCE_DIR"], value)
-                        self.assertEqual(json.loads(actual["BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"]),
-                                         [path.resolve().as_posix() for path in includes])
+                        self.assertEqual(
+                            json.loads(actual["BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"]),
+                            [path.resolve().as_posix() for path in includes],
+                        )
 
     def test_missing_windows_system_headers_fail_before_lake_or_manifest_publication(self):
-        result = self.run_script("build-toolchain.cmake",
-                                 system_includes=[self.root / "missing headers λ"], windows_sdk=True)
+        result = self.run_script(
+            "build-toolchain.cmake", system_includes=[self.root / "missing headers λ"], windows_sdk=True
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("native Windows system include directory", result.stderr)
         self.assertFalse((self.root / "includes.json").exists())
@@ -233,22 +282,35 @@ include("${SCRIPT}")
 
     def mutate_record(self, mutation):
         script = self.root / "mutate.cmake"
-        script.write_text('''file(READ "${RECORD}" record)
-''' + mutation + '''
+        script.write_text(
+            """file(READ "${RECORD}" record)
+"""
+            + mutation
+            + """
 beam_manifest_payload_hash("${record}" payload)
 string(JSON record SET "${record}" payloadHash "\\\"${payload}\\\"")
 file(WRITE "${RECORD}" "${record}\\n")
-''', encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
         # Use the production digest for the relationship and inventory together.
-        script.write_text(f'include("{self.source.as_posix()}/scripts/toolchain-manifest.cmake")\n' +
-                          script.read_text(encoding="utf-8"), encoding="utf-8")
-        subprocess.run(["cmake", f"-DRECORD={self.source / '.lake/toolchain-build.json'}",
-                        "-P", str(script)], check=True, capture_output=True,
-                       text=True, encoding="utf-8")
+        script.write_text(
+            f'include("{self.source.as_posix()}/scripts/toolchain-manifest.cmake")\n'
+            + script.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        subprocess.run(
+            ["cmake", f"-DRECORD={self.source / '.lake/toolchain-build.json'}", "-P", str(script)],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
 
     def test_native_digest_scope_and_fixed_encoding(self):
         script = self.root / "digest.cmake"
-        script.write_text('''include("${MANIFEST_SCRIPT}")
+        script.write_text(
+            """include("${MANIFEST_SCRIPT}")
 file(READ "${FIXTURE}" fixture)
 string(JSON record GET "${fixture}" native record)
 string(JSON expected GET "${fixture}" native sha256)
@@ -271,17 +333,29 @@ foreach(field_path "components;targets;0;toolchain" "artifacts;0;hash")
     message(FATAL_ERROR "native payload digest omitted ${field_path}")
   endif()
 endforeach()
-''', encoding="utf-8")
-        result = subprocess.run([
-            "cmake", f"-DMANIFEST_SCRIPT={self.source / 'scripts/toolchain-manifest.cmake'}",
-            f"-DFIXTURE={REPO / 'tests/fixtures/installation-digests.json'}", "-P", str(script)],
-            capture_output=True, text=True, encoding="utf-8", timeout=15)
+""",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [
+                "cmake",
+                f"-DMANIFEST_SCRIPT={self.source / 'scripts/toolchain-manifest.cmake'}",
+                f"-DFIXTURE={REPO / 'tests/fixtures/installation-digests.json'}",
+                "-P",
+                str(script),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipIf(os.name == "nt", "Darwin file replacement is exercised on POSIX hosts")
     def test_darwin_executables_are_independent_of_cache_hard_links(self):
-        self.driver.write_text(self.driver.read_text().replace(
-            'include("${SCRIPT}")', 'set(CMAKE_HOST_APPLE TRUE)\ninclude("${SCRIPT}")'))
+        self.driver.write_text(
+            self.driver.read_text().replace('include("${SCRIPT}")', 'set(CMAKE_HOST_APPLE TRUE)\ninclude("${SCRIPT}")')
+        )
         if PLUGIN != "libbeam_Beam_LSP.dylib":
             shutil.copy2(self.build / "lib" / PLUGIN, self.build / "lib/libbeam_Beam_LSP.dylib")
         cached = []
@@ -306,9 +380,10 @@ endforeach()
         self.build_record()
         record = json.loads((self.source / ".lake/toolchain-build.json").read_text(encoding="utf-8"))
         components = record["components"]
-        self.assertEqual(components["frontends"], {
-            "cli": f"bin/lean-beam{EXE}", "mcp": f"bin/lean-beam-mcp{EXE}",
-            "compilerRevision": self.revision})
+        self.assertEqual(
+            components["frontends"],
+            {"cli": f"bin/lean-beam{EXE}", "mcp": f"bin/lean-beam-mcp{EXE}", "compilerRevision": self.revision},
+        )
         self.assertEqual(len(components["targets"]), 1)
         target = components["targets"][0]
         self.assertEqual(target["lean"], f"bin/lean{EXE}")
@@ -319,23 +394,23 @@ endforeach()
     def test_invalid_component_sets_are_rejected_before_writing(self):
         mutations = {
             "missing daemon": 'string(JSON record REMOVE "${record}" artifacts 1)',
-            "duplicate destination": '''string(JSON path GET "${record}" artifacts 0 destination)
-string(JSON record SET "${record}" artifacts 1 destination "\\\"${path}\\\"")''',
+            "duplicate destination": """string(JSON path GET "${record}" artifacts 0 destination)
+string(JSON record SET "${record}" artifacts 1 destination "\\\"${path}\\\"")""",
             "empty targets": 'string(JSON record SET "${record}" components targets "[]")',
-            "duplicate target": '''string(JSON target GET "${record}" components targets 0)
-string(JSON record SET "${record}" components targets 1 "${target}")''',
-            "foreign helper": 'string(JSON record SET "${record}" components targets 0 daemon "\\\"/other/beam-daemon\\\"")',
+            "duplicate target": """string(JSON target GET "${record}" components targets 0)
+string(JSON record SET "${record}" components targets 1 "${target}")""",
+            "foreign helper": 'string(JSON record SET "${record}" components targets 0 daemon "\\"/other/beam-daemon\\"")',
         }
         for field in ["toolchain", "leanVersion", "lakeVersion"]:
-            mutations["empty " + field] = f'string(JSON record SET "${{record}}" components targets 0 {field} "\\\"\\\"")'
+            mutations["empty " + field] = f'string(JSON record SET "${{record}}" components targets 0 {field} "\\"\\"")'
         mutations["numeric description"] = 'string(JSON record SET "${record}" components targets 0 leanVersion "17")'
-        mutations["numeric frontend"] = '''string(JSON record SET "${record}" components frontends cli "17")
-string(JSON record SET "${record}" artifacts 0 destination "\\\"17\\\"")'''
-        mutations["numeric license"] = '''string(JSON record SET "${record}" components license "17")
-string(JSON record SET "${record}" artifacts 4 destination "\\\"17\\\"")'''
+        mutations["numeric frontend"] = """string(JSON record SET "${record}" components frontends cli "17")
+string(JSON record SET "${record}" artifacts 0 destination "\\\"17\\\"")"""
+        mutations["numeric license"] = """string(JSON record SET "${record}" components license "17")
+string(JSON record SET "${record}" artifacts 4 destination "\\\"17\\\"")"""
         for path in ["bin/CON.exe", "bin/lpt¹.dll", "bin/helper.", "bin/helper ", "bin/plug?in"]:
-            mutations[path] = f'''string(JSON record SET "${{record}}" artifacts 1 destination "\\\"{path}\\\"")
-string(JSON record SET "${{record}}" components targets 0 daemon "\\\"{path}\\\"")'''
+            mutations[path] = f"""string(JSON record SET "${{record}}" artifacts 1 destination "\\\"{path}\\\"")
+string(JSON record SET "${{record}}" components targets 0 daemon "\\\"{path}\\\"")"""
         for name, mutation in mutations.items():
             with self.subTest(name=name):
                 self.build_record()
@@ -359,7 +434,7 @@ string(JSON record SET "${{record}}" components targets 0 daemon "\\\"{path}\\\"
                 if "reference" in case:
                     record["components"]["targets"][0]["daemon"] = case["reference"].replace("@EXE@", EXE)
                 path.write_text(json.dumps(record), encoding="utf-8")
-                self.mutate_record("") # Recompute the production digest, so admission tests structure.
+                self.mutate_record("")  # Recompute the production digest, so admission tests structure.
                 record = json.loads(path.read_text(encoding="utf-8"))
                 materialized.append(dict(name=case["name"], valid=case["valid"], record=record))
                 destination = self.root / ("contract-" + case["name"])
@@ -373,8 +448,8 @@ string(JSON record SET "${{record}}" components targets 0 daemon "\\\"{path}\\\"
             Path(output).write_text(json.dumps(materialized), encoding="utf-8")
 
     def test_actual_writer_round_trip(self):
-        self.version += ' ]==] suffix'
-        self.lake += ' ]=] ]==] suffix'
+        self.version += " ]==] suffix"
+        self.lake += " ]=] ]==] suffix"
         self.build_record()
         destination = self.root / "installed toolchain"
         result = self.run_script("install-toolchain.cmake", destination)
@@ -387,7 +462,7 @@ string(JSON record SET "${{record}}" components targets 0 daemon "\\\"{path}\\\"
 
     def test_exact_source_revision_for_empty_and_populated_staging(self):
         self.build_record()
-        self.revision = "3" * 40 # Display version is unchanged.
+        self.revision = "3" * 40  # Display version is unchanged.
         for populated in [False, True]:
             with self.subTest(populated=populated):
                 destination = self.root / ("populated" if populated else "empty")
@@ -432,11 +507,19 @@ class NativeQualificationReportTest(unittest.TestCase):
             root = Path(temporary)
             # A missing SDK stops before qualify() recursively invokes this test suite.
             prefix = root / "missing SDK λ"
-            result = subprocess.run([
-                sys.executable, REPO / "tests/test-native-toolchain.py", prefix,
-                "--scratch", root / "reports", "--skip-build",
-            ], env=dict(os.environ, PYTHONIOENCODING="cp1252:strict"),
-                capture_output=True, timeout=30)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    REPO / "tests/test-native-toolchain.py",
+                    prefix,
+                    "--scratch",
+                    root / "reports",
+                    "--skip-build",
+                ],
+                env=dict(os.environ, PYTHONIOENCODING="cp1252:strict"),
+                capture_output=True,
+                timeout=30,
+            )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing SDK λ", result.stdout.decode("utf-8"))
             self.assertIn("FileNotFoundError", result.stderr.decode("utf-8"))
@@ -446,8 +529,7 @@ class NativeQualificationReportTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="beam-native-report-")
         self.addCleanup(temp.cleanup)
         self.scratch = Path(temp.name)
-        spec = importlib.util.spec_from_file_location(
-            "native_qualification", REPO / "tests/test-native-toolchain.py")
+        spec = importlib.util.spec_from_file_location("native_qualification", REPO / "tests/test-native-toolchain.py")
         self.native = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.native)
         self.arguments = [str(self.scratch / "SDK"), "--scratch", str(self.scratch)]
@@ -464,13 +546,19 @@ class NativeQualificationReportTest(unittest.TestCase):
 
     def observe(self, args):
         args = [str(arg) for arg in args]
-        output = {"rev-parse": "beam-fixture-commit", "status": "", "--version": "fixture version",
-                  "--githash": "compiler-fixture-commit"}[args[1]]
+        output = {
+            "rev-parse": "beam-fixture-commit",
+            "status": "",
+            "--version": "fixture version",
+            "--githash": "compiler-fixture-commit",
+        }[args[1]]
         return subprocess.CompletedProcess(args, 0, output, "")
 
     def reports(self):
-        return [json.loads(path.read_text(encoding="utf-8"))
-                for path in self.scratch.glob("beam-toolchain-*/qualification.json")]
+        return [
+            json.loads(path.read_text(encoding="utf-8"))
+            for path in self.scratch.glob("beam-toolchain-*/qualification.json")
+        ]
 
     def test_default_success_removes_the_allocated_scratch(self):
         allocated = []
@@ -479,7 +567,7 @@ class NativeQualificationReportTest(unittest.TestCase):
             mock.patch.object(self.native, "qualify", side_effect=lambda _, __, root: allocated.append(root)),
         ):
             self.invoke(retain=False)
-        root, = allocated
+        (root,) = allocated
         self.assertEqual(root.parent, self.scratch.resolve())
         self.assertFalse(root.exists())
 
@@ -490,16 +578,18 @@ class NativeQualificationReportTest(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "qualification failed"),
         ):
             self.invoke(retain=False)
-        report, = self.reports()
+        (report,) = self.reports()
         self.assertEqual(report["result"], "failed")
 
     def test_failed_run_and_successful_rerun_keep_distinct_evidence(self):
         failure = RuntimeError("native qualification failed")
+
         def fail_qualification(*_):
-            report, = self.reports()
+            (report,) = self.reports()
             self.assertEqual(report["result"], "running")
             self.assertEqual(report["lean_githash"], "compiler-fixture-commit")
             raise failure
+
         with mock.patch.object(self.native, "qualify", side_effect=fail_qualification):
             with self.assertRaises(RuntimeError) as raised:
                 self.invoke()
@@ -513,8 +603,9 @@ class NativeQualificationReportTest(unittest.TestCase):
             self.assertEqual(report["beam_commit"], "beam-fixture-commit")
             self.assertFalse(report["source_dirty"])
             self.assertEqual(report["options"]["build_only"], report["result"] == "passed")
-            self.assertEqual(report["options"]["native_system_include_dirs"],
-                             ["SDK headers"] if report["result"] == "passed" else [])
+            self.assertEqual(
+                report["options"]["native_system_include_dirs"], ["SDK headers"] if report["result"] == "passed" else []
+            )
             self.assertIn("finished_at", report)
             if report["result"] == "failed":
                 self.assertIn("RuntimeError: native qualification failed", report["failure"])
@@ -524,9 +615,14 @@ class NativeQualificationReportTest(unittest.TestCase):
     def test_missing_sdk_fails_through_the_actual_cli(self):
         result = subprocess.run(
             [sys.executable, str(REPO / "tests/test-native-toolchain.py"), *self.arguments],
-            cwd=REPO, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        report, = self.reports()
+        (report,) = self.reports()
         self.assertEqual(report["result"], "failed")
         self.assertEqual(Path(report["lean_prefix"]), (self.scratch / "SDK").resolve())
         self.assertTrue(report["beam_commit"])
@@ -566,13 +662,14 @@ class NativeQualificationReportTest(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), previous)
 
     def test_timeout_retains_compiler_output(self):
-        failure = subprocess.TimeoutExpired(["lake", "build"], 600,
-                                           output="compiler output λ\n".encode(), stderr=b"compiler stderr\n")
+        failure = subprocess.TimeoutExpired(
+            ["lake", "build"], 600, output="compiler output λ\n".encode(), stderr=b"compiler stderr\n"
+        )
         with mock.patch.object(self.native, "qualify", side_effect=failure):
             with self.assertRaises(subprocess.TimeoutExpired) as raised:
                 self.invoke()
         self.assertIs(raised.exception, failure)
-        report, = self.reports()
+        (report,) = self.reports()
         self.assertEqual(report["result"], "failed")
         self.assertIn("TimeoutExpired", report["failure"])
         self.assertEqual(report["stdout"], "compiler output λ\n")
@@ -582,7 +679,8 @@ class NativeQualificationReportTest(unittest.TestCase):
 class ClientDoctorExecutableTest(unittest.TestCase):
     def test_inspection_copy_preserves_cache_alias_and_cleans_up_after_failure(self):
         spec = importlib.util.spec_from_file_location(
-            "client_doctor_native", REPO / "tests/test-client-doctor-native.py")
+            "client_doctor_native", REPO / "tests/test-client-doctor-native.py"
+        )
         doctor = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(doctor)
         with tempfile.TemporaryDirectory(prefix="beam-client-doctor-cache-") as temporary:

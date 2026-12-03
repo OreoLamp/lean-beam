@@ -5,45 +5,75 @@
 
 import argparse
 import concurrent.futures
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
-from mcp_test_util import shared_lib_name
 from beam_test.cleanup import cleanup_on_exit
-
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.preflight import require_executable, require_fixture_filesystem, require_pinned_sdk
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+from mcp_test_util import shared_lib_name
 
 if __name__ == "__main__":
     prepare_legacy_python()
 
 REPO = Path(__file__).resolve().parent.parent
 WORKSPACE = "save-finalization-test"
-REPLY_CASES = ["remote-invalid-params", "remote-owner-loss", "remote-cancelled",
-               "malformed-completion", "handler-failure", "cancelled-handler-failure", "cancelled-remote-owner-loss",
-               "remote-worker-crashed", "cancelled-remote-worker-crashed"]
+REPLY_CASES = [
+    "remote-invalid-params",
+    "remote-owner-loss",
+    "remote-cancelled",
+    "malformed-completion",
+    "handler-failure",
+    "cancelled-handler-failure",
+    "cancelled-remote-owner-loss",
+    "remote-worker-crashed",
+    "cancelled-remote-worker-crashed",
+]
 REPLY_CASES += ["ordinary-" + case for case in REPLY_CASES]
-WRITE_CASES = [prefix + case for prefix in ("", "ordinary-")
-               for case in ("uncertain-save", "uncertain-save-flush")]
-WORKER_CANCEL_CASES = [prefix + "cancel-prepared-" + operation
-                       for prefix in ("", "module-") for operation in ("save", "close")]
-PRIVATE_GATE_OWNER_CASES = {*WORKER_CANCEL_CASES, "workspace-replace", "backend-restart",
-                            "distinct-runtime", "uncertain-close"}
+WRITE_CASES = [prefix + case for prefix in ("", "ordinary-") for case in ("uncertain-save", "uncertain-save-flush")]
+WORKER_CANCEL_CASES = [
+    prefix + "cancel-prepared-" + operation for prefix in ("", "module-") for operation in ("save", "close")
+]
+PRIVATE_GATE_OWNER_CASES = {
+    *WORKER_CANCEL_CASES,
+    "workspace-replace",
+    "backend-restart",
+    "distinct-runtime",
+    "uncertain-close",
+}
 PREPARE_GATE_CASES = {"preflight-exclusive", "cancel-before-dispatch", "before-dispatch"}
 CLEANUP_CASES = ["preparation-cleanup-failure"]
-OWNER_CASES = ["workspace-replace", "backend-restart", "distinct-runtime",
-               "delayed-admission", "uncertain-close", "rejected-close"] + REPLY_CASES + WRITE_CASES + WORKER_CANCEL_CASES + CLEANUP_CASES
-CLOSING_CASES = ["exclusive", "preflight-exclusive", "cancel-before-dispatch", "cancel-close",
-                 "cancel-failed-close", "failed-close"]
+OWNER_CASES = (
+    [
+        "workspace-replace",
+        "backend-restart",
+        "distinct-runtime",
+        "delayed-admission",
+        "uncertain-close",
+        "rejected-close",
+    ]
+    + REPLY_CASES
+    + WRITE_CASES
+    + WORKER_CANCEL_CASES
+    + CLEANUP_CASES
+)
+CLOSING_CASES = [
+    "exclusive",
+    "preflight-exclusive",
+    "cancel-before-dispatch",
+    "cancel-close",
+    "cancel-failed-close",
+    "failed-close",
+]
 CASES = ["exact", "save-update", "save-reopen", "save-reopen-identical", "drop", "before-dispatch"]
 CASES += CLOSING_CASES
 CASES += OWNER_CASES
@@ -143,8 +173,7 @@ def assert_canonical_present(saved):
 
 def tracked(port):
     view = ok(request(port, "open_docs"))
-    return next((f for f in view.get("session", {}).get("files", [])
-                 if f["path"] == "Main.lean"), None)
+    return next((f for f in view.get("session", {}).get("files", []) if f["path"] == "Main.lean"), None)
 
 
 def stop_broker(proc, port, base):
@@ -164,8 +193,12 @@ def stop_broker(proc, port, base):
         try:
             response = request(port, "shutdown", wait_seconds=3)
             result = response.get("result") if isinstance(response, dict) else None
-            if (not isinstance(result, dict) or result.get("shutdown") is not True
-                    or response.get("ok") is not True or "error" in response):
+            if (
+                not isinstance(result, dict)
+                or result.get("shutdown") is not True
+                or response.get("ok") is not True
+                or "error" in response
+            ):
                 problems.append(f"daemon rejected shutdown ({response})")
         except (OSError, AssertionError, ValueError, TypeError, KeyError) as error:
             problems.append(f"shutdown request failed ({error})")
@@ -199,21 +232,41 @@ def broker(base, lean, plugin, daemon, gate_operation):
     bound_port = base / "bound-port"
     port = None
     with (base / "daemon.log").open("w") as log:
-        proc = subprocess.Popen([str(daemon), "--root", str(project), "--port", "0",
-                                 "--bound-port-file", str(bound_port),
-                                 "--workspace-id", WORKSPACE, "--lean-cmd", str(lean),
-                                 "--lean-plugin", str(selected_plugin)],
-                                cwd=REPO, stdout=log, stderr=log,
-                                env=prepare_execution_environment(base, overrides={
-                                    "BEAM_TEST_SAVE_GATE_DIR": base,
-                                    "BEAM_TEST_SAVE_GATE_OP": gate_operation,
-                                    "BEAM_PRIVATE_EFFECT_GATE": base if worker_gate else "",
-                                    "BEAM_PRIVATE_EFFECT_PHASE": "after-serialization" if worker_gate else "",
-                                }))
+        proc = subprocess.Popen(
+            [
+                str(daemon),
+                "--root",
+                str(project),
+                "--port",
+                "0",
+                "--bound-port-file",
+                str(bound_port),
+                "--workspace-id",
+                WORKSPACE,
+                "--lean-cmd",
+                str(lean),
+                "--lean-plugin",
+                str(selected_plugin),
+            ],
+            cwd=REPO,
+            stdout=log,
+            stderr=log,
+            env=prepare_execution_environment(
+                base,
+                overrides={
+                    "BEAM_TEST_SAVE_GATE_DIR": base,
+                    "BEAM_TEST_SAVE_GATE_OP": gate_operation,
+                    "BEAM_PRIVATE_EFFECT_GATE": base if worker_gate else "",
+                    "BEAM_PRIVATE_EFFECT_PHASE": "after-serialization" if worker_gate else "",
+                },
+            ),
+        )
         with cleanup_on_exit(lambda: stop_broker(proc, port, base)):
+
             def ready():
                 assert proc.poll() is None, (base / "daemon.log").read_text()
                 return bound_port.is_file()
+
             wait_until(ready, 15, "broker listener")
             port = int(bound_port.read_text(encoding="utf-8"))
             assert 0 < port < 65536, port
@@ -224,23 +277,41 @@ def closing_case(base, case, lean, plugin, daemon):
     operation = "prepare-save" if case in PREPARE_GATE_CASES else "artifacts"
     with broker(base, lean, plugin, daemon, operation) as (port, source):
         initial = ok(request(port, "sync_file", path="Main.lean"))
-        seed = ok(request(port, "run_at", path="Main.lean", version=initial["version"],
-                          line=2, character=2, text="skip", storeHandle=True))
+        seed = ok(
+            request(
+                port,
+                "run_at",
+                path="Main.lean",
+                version=initial["version"],
+                line=2,
+                character=2,
+                text="skip",
+                storeHandle=True,
+            )
+        )
         prior = checkpoint(ok(request(port, "save_olean", path="Main.lean")))
         (base / "enabled").touch()
         spec = None
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            pending = executor.submit(request, port, "close", path="Main.lean", saveArtifacts=True,
-                                      clientRequestId="closing-save")
+            pending = executor.submit(
+                request, port, "close", path="Main.lean", saveArtifacts=True, clientRequestId="closing-save"
+            )
             try:
-                wait_until(lambda: (base / "entered").exists() or (base / "entered.json").exists(),
-                           35, "reserved close-save preparation")
+                wait_until(
+                    lambda: (base / "entered").exists() or (base / "entered.json").exists(),
+                    35,
+                    "reserved close-save preparation",
+                )
                 if operation == "artifacts":
                     spec = json.loads((base / "entered.json").read_text())["params"]
                     assert all(path not in prior for path in private_paths(spec)), spec
                 conflicts = [
-                    ("update_file", {}), ("sync_file", {}), ("refresh_file", {}),
-                    ("close", {}), ("close", {"saveArtifacts": True}), ("save_olean", {}),
+                    ("update_file", {}),
+                    ("sync_file", {}),
+                    ("refresh_file", {}),
+                    ("close", {}),
+                    ("close", {"saveArtifacts": True}),
+                    ("save_olean", {}),
                     ("hover", {"version": initial["version"], "line": 0, "character": 4}),
                     ("run_with", {"handle": seed["handle"], "text": "skip"}),
                     ("release", {"handle": seed["handle"]}),
@@ -262,7 +333,7 @@ def closing_case(base, case, lean, plugin, daemon):
                     assert cancellation["cancelled"]
                     if case != "cancel-before-dispatch":
                         try:
-                            pending.result(timeout=.1)
+                            pending.result(timeout=0.1)
                         except concurrent.futures.TimeoutError:
                             pass
                         else:
@@ -323,26 +394,39 @@ def check_case(base, case, lean, plugin, daemon):
         project = base / "project"
         project.mkdir()
         worker_gate = case in PRIVATE_GATE_OWNER_CASES
-        plugin_args = ("moreGlobalServerArgs = " + json.dumps([f"--plugin={plugin}"]) + "\n"
-                       if worker_gate else "")
+        plugin_args = "moreGlobalServerArgs = " + json.dumps([f"--plugin={plugin}"]) + "\n" if worker_gate else ""
         (project / "lakefile.toml").write_text('name = "Main"\n' + plugin_args + '[[lean_lib]]\nname = "Main"\n')
         (project / "lean-toolchain").write_text((REPO / "lean-toolchain").read_text())
         (project / "Main.lean").write_text(("module\npublic " if case.startswith("module-") else "") + SOURCE)
         selected_plugin = private_gate_plugin(plugin) if worker_gate else plugin
-        environment = dict(BEAM_TEST_SAVE_GATE_DIR=str(base),
-                           BEAM_TEST_SAVE_GATE_OP=(
-                               "prepare-save" if case in WRITE_CASES or case in REPLY_CASES or case in CLEANUP_CASES
-                               else "artifacts"),
-                           BEAM_PRIVATE_EFFECT_GATE=str(base) if worker_gate else "",
-                           BEAM_PRIVATE_EFFECT_PHASE="after-serialization" if worker_gate else "")
+        environment = dict(
+            BEAM_TEST_SAVE_GATE_DIR=str(base),
+            BEAM_TEST_SAVE_GATE_OP=(
+                "prepare-save" if case in WRITE_CASES or case in REPLY_CASES or case in CLEANUP_CASES else "artifacts"
+            ),
+            BEAM_PRIVATE_EFFECT_GATE=str(base) if worker_gate else "",
+            BEAM_PRIVATE_EFFECT_PHASE="after-serialization" if worker_gate else "",
+        )
         if case in CLEANUP_CASES:
             helper_temporary = base / "helper-temporary"
             helper_temporary.mkdir()
-            environment.update(TMPDIR=str(helper_temporary), TMP=str(helper_temporary),
-                               TEMP=str(helper_temporary))
-        subprocess.run([str(daemon), "--lean-cmd", str(lean), "--lean-plugin", str(selected_plugin),
-                        "save-owner-test", case, str(project)], cwd=REPO, check=True, timeout=60,
-                       env=prepare_execution_environment(base, overrides=environment))
+            environment.update(TMPDIR=str(helper_temporary), TMP=str(helper_temporary), TEMP=str(helper_temporary))
+        subprocess.run(
+            [
+                str(daemon),
+                "--lean-cmd",
+                str(lean),
+                "--lean-plugin",
+                str(selected_plugin),
+                "save-owner-test",
+                case,
+                str(project),
+            ],
+            cwd=REPO,
+            check=True,
+            timeout=60,
+            env=prepare_execution_environment(base, overrides=environment),
+        )
         return
     before_dispatch = case == "before-dispatch"
     with broker(base, lean, plugin, daemon, "prepare-save" if before_dispatch else "artifacts") as (port, source):
@@ -351,8 +435,13 @@ def check_case(base, case, lean, plugin, daemon):
         (base / "enabled").touch()
         close_after = case in ("exact", "drop")
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            pending = executor.submit(request, port, "close" if close_after else "save_olean",
-                                      path="Main.lean", **({"saveArtifacts": True} if close_after else {}))
+            pending = executor.submit(
+                request,
+                port,
+                "close" if close_after else "save_olean",
+                path="Main.lean",
+                **({"saveArtifacts": True} if close_after else {}),
+            )
             try:
                 entered = base / ("entered" if before_dispatch else "entered.json")
                 wait_until(entered.exists, 35, "save preparation")
@@ -376,8 +465,18 @@ def check_case(base, case, lean, plugin, daemon):
                     # reuses an earlier one.
                     assert version == (1 if "identical" in case or before_dispatch else 2), update
                     # A fresh replacement context must survive refused old finalization.
-                    seed = ok(request(port, "run_at", path="Main.lean", version=version,
-                                      line=2, character=2, text="skip", storeHandle=True))
+                    seed = ok(
+                        request(
+                            port,
+                            "run_at",
+                            path="Main.lean",
+                            version=version,
+                            line=2,
+                            character=2,
+                            text="skip",
+                            storeHandle=True,
+                        )
+                    )
                     handle = seed["handle"]
                     observed_document = tracked(port)
                     assert observed_document["checkpointed"] is False
@@ -414,8 +513,9 @@ def check_case(base, case, lean, plugin, daemon):
             assert current and current["version"] == version and not current["checkpointed"], current
             continued = ok(request(port, "run_with", path="Main.lean", handle=handle, text="trivial"))
             assert continued["success"], continued
-            assert source.read_text() == (SOURCE if "identical" in case or before_dispatch
-                                          else SOURCE.replace("11", "22"))
+            assert source.read_text() == (
+                SOURCE if "identical" in case or before_dispatch else SOURCE.replace("11", "22")
+            )
     print(f"save finalization ({case}): passed", flush=True)
 
 
@@ -446,6 +546,7 @@ def main():
         require_fixture_filesystem(base)
         for case in cases:
             check_case(base / case, case, lean, plugin, daemon)
+
     if args.keep:
         args.keep.mkdir(parents=True, exist_ok=False)
         run(args.keep.resolve())

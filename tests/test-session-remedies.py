@@ -6,13 +6,12 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
-
-from installation_fixture import EXE, REPO, stage
+from pathlib import Path
 
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+from installation_fixture import EXE, REPO, stage
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -20,8 +19,15 @@ if __name__ == "__main__":
 
 def invoke(command, *, cwd, env):
     assert set(command) == {"executable", "arguments"}, command
-    result = subprocess.run([command["executable"], *command["arguments"]], cwd=cwd,
-                            env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    result = subprocess.run(
+        [command["executable"], *command["arguments"]],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
     assert result.returncode == 0, (result.args, result.returncode, result.stdout, result.stderr)
     return json.loads(result.stdout)
 
@@ -45,13 +51,20 @@ def main():
         control = scratch / "session's Ω"
         generation = "generation 'Ω'\t\n\x1b\\tail\\"
         fixture = REPO / ".lake/build/bin" / ("beam-cli-daemon-test" + EXE)
-        commands = invoke({
-            "executable": str(fixture),
-            "arguments": ["--session-commands", str(installation), str(project), str(control), generation],
-        }, cwd=scratch, env=env)
+        commands = invoke(
+            {
+                "executable": str(fixture),
+                "arguments": ["--session-commands", str(installation), str(project), str(control), generation],
+            },
+            cwd=scratch,
+            env=env,
+        )
         selectors = ["--root", str(project), "--session-dir", str(control)]
-        for operation, tail in [("status", ["status"]), ("stop", ["stop"]),
-                                ("recover", ["recover", "--generation", generation])]:
+        for operation, tail in [
+            ("status", ["status"]),
+            ("stop", ["stop"]),
+            ("recover", ["recover", "--generation", generation]),
+        ]:
             command = commands[operation]
             assert command == {
                 "executable": str(installation / "bin" / ("lean-beam" + EXE)),
@@ -59,10 +72,11 @@ def main():
             }, command
             # Observe the generated vector through a real native receiver, without executing
             # recovery or treating its presence as proof that producers have stopped.
-            received = invoke({
-                "executable": str(fixture),
-                "arguments": ["--record-invocation", *command["arguments"], ""],
-            }, cwd=scratch, env=env)
+            received = invoke(
+                {"executable": str(fixture), "arguments": ["--record-invocation", *command["arguments"], ""]},
+                cwd=scratch,
+                env=env,
+            )
             assert received == [*command["arguments"], ""], received
         # Read-only status is safe for this fixture-owned absent session. Execute the actual
         # owning installation, rather than another lean-beam selected from PATH.

@@ -6,8 +6,8 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 if __package__:
     from .test_env import selected_elan_home
@@ -36,7 +36,7 @@ def _require_target(manifest, targets, selector, recovery):
     matching = [target for target in targets if target["toolchain"] == selector]
     if len(matching) != 1:
         raise SystemExit(f"{manifest} must declare exactly one runtime for {selector}. {recovery}")
-    target, = matching
+    (target,) = matching
     try:
         for component in ("lean", "daemon"):
             require_executable(manifest.parent / target[component], recovery)
@@ -49,8 +49,10 @@ def _require_target(manifest, targets, selector, recovery):
 
 def require_installation(configured, selectors, executables, *, cwd=None):
     selectors = tuple(dict.fromkeys(selectors))
-    recovery = ("Set BEAM_TEST_INSTALLATION to a complete installation built for "
-                f"{', '.join(selectors)}. Run bash tests/test-beam-slow.sh to build one.")
+    recovery = (
+        "Set BEAM_TEST_INSTALLATION to a complete installation built for "
+        f"{', '.join(selectors)}. Run bash tests/test-beam-slow.sh to build one."
+    )
     if not configured:
         raise SystemExit(recovery)
     installation = ((cwd or Path.cwd()) / configured).resolve()
@@ -66,8 +68,10 @@ def require_installation(configured, selectors, executables, *, cwd=None):
 def require_alternate_target(installation, selector):
     """Choose and validate the first manifest target distinct from the fixture's target."""
     manifest = installation / "manifest.json"
-    recovery = ("Set BEAM_TEST_INSTALLATION to a complete installation containing the fixture "
-                f"runtime for {selector} and a second runtime for a different toolchain.")
+    recovery = (
+        "Set BEAM_TEST_INSTALLATION to a complete installation containing the fixture "
+        f"runtime for {selector} and a second runtime for a different toolchain."
+    )
     targets = _installation_targets(manifest, recovery)
     alternate = next((target["toolchain"] for target in targets if target["toolchain"] != selector), None)
     if alternate is None:
@@ -120,8 +124,11 @@ def main():
     filesystem.add_argument("--symlinks", action="store_true")
     args = parser.parse_args()
     if args.command == "installation":
-        print(require_installation(os.environ.get("BEAM_TEST_INSTALLATION"), args.selector,
-                                   args.executables, cwd=args.cwd))
+        print(
+            require_installation(
+                os.environ.get("BEAM_TEST_INSTALLATION"), args.selector, args.executables, cwd=args.cwd
+            )
+        )
     elif args.command == "alternate-target":
         print(require_alternate_target(args.installation, args.selector))
     else:

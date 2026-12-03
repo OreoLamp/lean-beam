@@ -11,9 +11,9 @@ import sys
 def host_skip(name, reason):
     reason = " ".join(str(reason).split())
     message = f"{name}: {reason}"
-    if (os.environ.get("BEAM_TEST_FORBID_HOST_SKIPS") == "1"
-            or any(os.environ.get(key, "").lower() in {"1", "true"}
-                   for key in ("CI", "GITHUB_ACTIONS"))):
+    if os.environ.get("BEAM_TEST_FORBID_HOST_SKIPS") == "1" or any(
+        os.environ.get(key, "").lower() in {"1", "true"} for key in ("CI", "GITHUB_ACTIONS")
+    ):
         raise SystemExit(f"host skip forbidden: {message}")
     print(f"host skip {message}", file=sys.stderr, flush=True)
 
@@ -25,8 +25,7 @@ def require_loopback():
             listener.listen(1)
     except OSError as error:
         raise SystemExit(
-            f"Beam broker tests require IPv4 loopback TCP: {error}. "
-            "Run on a host that permits local TCP listeners."
+            f"Beam broker tests require IPv4 loopback TCP: {error}. Run on a host that permits local TCP listeners."
         ) from None
 
 

@@ -9,7 +9,6 @@ import shutil
 
 from .host_skips import host_skip
 
-
 _LINK_UNAVAILABLE = {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK}
 
 

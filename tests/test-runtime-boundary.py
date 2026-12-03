@@ -4,9 +4,9 @@
 
 """Reject installation dependencies in Beam's shared execution modules."""
 
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -16,12 +16,19 @@ if __name__ == "__main__":
 
 REPO = Path(__file__).resolve().parents[1]
 ROOTS = (
-    "Beam.Version", "Beam.Runtime", "Beam.BuildInfo", "Beam.Broker.Config", "Beam.Cli.DaemonConfig", "Beam.Cli.DaemonManager",
-    "Beam.Mcp.Projection", "Beam.Mcp.Protocol", "Beam.Mcp.Reporting", "Beam.Mcp.Server", "Beam.Mcp.StdioServer",
+    "Beam.Version",
+    "Beam.Runtime",
+    "Beam.BuildInfo",
+    "Beam.Broker.Config",
+    "Beam.Cli.DaemonConfig",
+    "Beam.Cli.DaemonManager",
+    "Beam.Mcp.Projection",
+    "Beam.Mcp.Protocol",
+    "Beam.Mcp.Reporting",
+    "Beam.Mcp.Server",
+    "Beam.Mcp.StdioServer",
 )
-INSTALL_MODULES = (
-    "Beam.Install", "Beam.Installation", "Beam.Cli.Installation", "Beam.Mcp.Application",
-)
+INSTALL_MODULES = ("Beam.Install", "Beam.Installation", "Beam.Cli.Installation", "Beam.Mcp.Application")
 # Shipped executables and the plugin; none of them may contain the source-side installer.
 SHIPPED_ROOTS = ("Beam.Cli", "Beam.Broker.ServerMain", "Beam.Mcp.ServerMain", "Beam.LSP")
 
@@ -47,29 +54,36 @@ def violations_for(roots, forbidden):
                 failures.append("missing local module: " + " -> ".join(chain))
                 continue
             if source.is_file():
-                imports = re.findall(r"^(?:public[ \t]+)?import[ \t]+([^\n]+)",
-                                     source.read_text(), re.MULTILINE)
+                imports = re.findall(r"^(?:public[ \t]+)?import[ \t]+([^\n]+)", source.read_text(), re.MULTILINE)
                 for line in imports:
-                    pending.extend((name, chain + [name])
-                                   for name in line.split("--", 1)[0].split())
+                    pending.extend((name, chain + [name]) for name in line.split("--", 1)[0].split())
     return failures
 
 
 def violations():
-    shared_installation = ("Beam.Installation.Lookup", "Beam.Installation.Manifest",
-                           "Beam.Installation.StandaloneLayout",
-                           "Beam.Installation.Bundled", "Beam.Mcp.Application", "Beam.Broker.ServerMain")
-    return (violations_for(ROOTS, INSTALL_MODULES) + violations_for(shared_installation, ("Beam.Cli",)) +
-            violations_for(("Beam.Mcp.Reporting",),
-                           ("Beam.Broker.Server", "Beam.Mcp.Server", "Beam.Mcp.StdioServer", "Beam.Cli.DaemonManager")) +
-            violations_for(SHIPPED_ROOTS, ("Beam.Install",)))
+    shared_installation = (
+        "Beam.Installation.Lookup",
+        "Beam.Installation.Manifest",
+        "Beam.Installation.StandaloneLayout",
+        "Beam.Installation.Bundled",
+        "Beam.Mcp.Application",
+        "Beam.Broker.ServerMain",
+    )
+    return (
+        violations_for(ROOTS, INSTALL_MODULES)
+        + violations_for(shared_installation, ("Beam.Cli",))
+        + violations_for(
+            ("Beam.Mcp.Reporting",),
+            ("Beam.Broker.Server", "Beam.Mcp.Server", "Beam.Mcp.StdioServer", "Beam.Cli.DaemonManager"),
+        )
+        + violations_for(SHIPPED_ROOTS, ("Beam.Install",))
+    )
 
 
 def main():
     failures = violations()
     if failures:
-        print("Installation dependencies leaked into core Beam:\n" + "\n".join(failures),
-              file=sys.stderr)
+        print("Installation dependencies leaked into core Beam:\n" + "\n".join(failures), file=sys.stderr)
         return 1
     return 0
 

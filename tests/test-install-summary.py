@@ -5,11 +5,11 @@
 """Installer summaries describe this run without inspecting or rewriting client config."""
 
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import legacy_python_environment
 
@@ -27,19 +27,38 @@ class InstallSummaryTest(unittest.TestCase):
         self.config.write_text('[mcp_servers.lean-beam]\ncommand = "/existing/lean-beam-mcp"\n')
 
     def summary(self, actions="", selected_home=None):
-        before = {p.relative_to(self.home): (p.read_bytes(), p.stat().st_mtime_ns)
-                  for p in self.home.rglob("*") if p.is_file()}
-        result = subprocess.run([
-            "bash", "-eu", "-c", """
+        before = {
+            p.relative_to(self.home): (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in self.home.rglob("*")
+            if p.is_file()
+        }
+        result = subprocess.run(
+            [
+                "bash",
+                "-eu",
+                "-c",
+                """
 . scripts/install-beam.sh
 set_codex_home "$1"
 bin_home="$HOME/bin"
-""" + actions + "\nprint_agent_setup_summary\n", "installer-summary", str(selected_home or self.codex)],
-            cwd=ROOT, env=dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.codex)),
-            capture_output=True, text=True, timeout=10)
+"""
+                + actions
+                + "\nprint_agent_setup_summary\n",
+                "installer-summary",
+                str(selected_home or self.codex),
+            ],
+            cwd=ROOT,
+            env=dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.codex)),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         self.assertEqual(result.returncode, 0, result)
-        after = {p.relative_to(self.home): (p.read_bytes(), p.stat().st_mtime_ns)
-                 for p in self.home.rglob("*") if p.is_file()}
+        after = {
+            p.relative_to(self.home): (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in self.home.rglob("*")
+            if p.is_file()
+        }
         self.assertEqual(before, after, "summary must not rewrite or create client configuration")
         self.assertIn("Agent Setup This Run", result.stderr)
         self.assertIn("only this run; existing client setup is not checked here", result.stderr)
@@ -63,13 +82,13 @@ bin_home="$HOME/bin"
         self.assertIn("MCP: not registered this run", output)
 
     def test_current_run_actions_and_manual_instructions_are_distinct(self):
-        output = self.summary('''
+        output = self.summary("""
 installed_skill_targets=("Codex: fixture" "Claude Code: fixture" "Pi Agent: fixture"
                          "OpenCode: fixture" "Mistral Vibe: fixture" "Antigravity: fixture")
 registered_mcp_targets=("Codex: lean-beam" "Claude Code: lean-beam" "Mistral Vibe: lean-beam"
                         "Antigravity: lean-beam")
 manual_mcp_targets=("OpenCode: lean-beam")
-''')
+""")
         self.assertEqual(output.count("MCP: registered this run"), 4)
         self.assertEqual(output.count("skills: lean-beam installed this run"), 6)
         self.assertIn("MCP: opencode mcp add shown this run", output)
@@ -78,11 +97,11 @@ manual_mcp_targets=("OpenCode: lean-beam")
         self.assertNotIn("--agy-mcp", output)
 
     def test_mixed_client_actions_keep_rows_and_hints_independent(self):
-        output = self.summary('''
+        output = self.summary("""
 installed_skill_targets=("Codex: fixture" "Pi Agent: fixture")
 registered_mcp_targets=("Claude Code: lean-beam")
 manual_mcp_targets=("OpenCode: lean-beam")
-''')
+""")
         expected = {
             "Codex": "skills: lean-beam installed this run; MCP: not registered this run",
             "Claude Code": "skills: not installed this run; MCP: registered this run",

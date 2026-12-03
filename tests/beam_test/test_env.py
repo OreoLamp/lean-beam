@@ -4,41 +4,83 @@
 """Environment policy for test launches. Explicit per-case overrides are applied last."""
 
 import argparse
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
-
+from contextlib import contextmanager
+from pathlib import Path
 
 # Set in every owned environment to identify its destinations.
 OWNED_ROOT = "BEAM_TEST_ENV_ROOT"
 
-_STARTUP = frozenset({
-    "BASH_ENV", "ENV", "PYTHONHOME", "PYTHONPATH", "PYTHONOPTIMIZE",
-    "PYTHONPYCACHEPREFIX", "PYTHONUSERBASE", "PYTHONINSPECT", "PYTHONSAFEPATH",
-    "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONWARNINGS", "PYTHONDEVMODE",
-    "PYTEST_ADDOPTS", "PYTEST_PLUGINS",
-})
-_SELECTORS = frozenset({
-    "ELAN_TOOLCHAIN", "LEAN", "LEANC", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT",
-    "LEAN_CC", "LEAN_AR", "LEAN_ABORT_ON_PANIC", "LAKE", "LAKE_HOME", "LAKE_OVERRIDE_LEAN",
-    "LAKE_CACHE_DIR", "LAKE_ARTIFACT_CACHE",
-})
-_CLIENT_LOCATIONS = frozenset({
-    "CODEX_HOME", "CLAUDE_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR",
-    "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "VIBE_HOME",
-})
-_RUNTIME_OVERRIDES = frozenset({
-    "BEAM_AGY_HOME", "BEAM_BIN_HOME", "BEAM_CLAUDE_MCP_CONFIG", "BEAM_HOME",
-    "BEAM_INSTALL_ROOT", "BEAM_SESSION_ROOT", "BEAM_WRAPPER_PATH",
-    "BEAM_REQUEST_ID", "BEAM_CONTROL_LOCK_TIMEOUT_MS", "BEAM_TIMEOUT",
-    "BEAM_DEBUG_TEXT", "BEAM_PROGRESS", "BEAM_MCP_SERVER_TRACE",
-})
-_COMPILER_OVERRIDES = frozenset({
-    "AR", "AS", "CC", "CXX", "CPPFLAGS", "CFLAGS", "CXXFLAGS", "LDFLAGS", "RANLIB",
-})
+_STARTUP = frozenset(
+    {
+        "BASH_ENV",
+        "ENV",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PYTHONOPTIMIZE",
+        "PYTHONPYCACHEPREFIX",
+        "PYTHONUSERBASE",
+        "PYTHONINSPECT",
+        "PYTHONSAFEPATH",
+        "PYTHONIOENCODING",
+        "PYTHONUTF8",
+        "PYTHONWARNINGS",
+        "PYTHONDEVMODE",
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+    }
+)
+_SELECTORS = frozenset(
+    {
+        "ELAN_TOOLCHAIN",
+        "LEAN",
+        "LEANC",
+        "LEAN_PATH",
+        "LEAN_SRC_PATH",
+        "LEAN_SYSROOT",
+        "LEAN_CC",
+        "LEAN_AR",
+        "LEAN_ABORT_ON_PANIC",
+        "LAKE",
+        "LAKE_HOME",
+        "LAKE_OVERRIDE_LEAN",
+        "LAKE_CACHE_DIR",
+        "LAKE_ARTIFACT_CACHE",
+    }
+)
+_CLIENT_LOCATIONS = frozenset(
+    {
+        "CODEX_HOME",
+        "CLAUDE_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR",
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_CONFIG_DIR",
+        "VIBE_HOME",
+    }
+)
+_RUNTIME_OVERRIDES = frozenset(
+    {
+        "BEAM_AGY_HOME",
+        "BEAM_BIN_HOME",
+        "BEAM_CLAUDE_MCP_CONFIG",
+        "BEAM_HOME",
+        "BEAM_INSTALL_ROOT",
+        "BEAM_SESSION_ROOT",
+        "BEAM_WRAPPER_PATH",
+        "BEAM_REQUEST_ID",
+        "BEAM_CONTROL_LOCK_TIMEOUT_MS",
+        "BEAM_TIMEOUT",
+        "BEAM_DEBUG_TEXT",
+        "BEAM_PROGRESS",
+        "BEAM_MCP_SERVER_TRACE",
+    }
+)
+_COMPILER_OVERRIDES = frozenset({"AR", "AS", "CC", "CXX", "CPPFLAGS", "CFLAGS", "CXXFLAGS", "LDFLAGS", "RANLIB"})
 _CONSTRUCTION_OVERRIDES = _SELECTORS | _CLIENT_LOCATIONS | _RUNTIME_OVERRIDES
 
 _GIT_FIXTURE_CONFIG = {
@@ -55,8 +97,7 @@ _GIT_FIXTURE_CONFIG = {
 
 def git_fixture_environment(source):
     """Keep Git fixture commands bound to the repository and config selected by the test."""
-    return {**{key: value for key, value in source.items() if not key.startswith("GIT_")},
-            **_GIT_FIXTURE_CONFIG}
+    return {**{key: value for key, value in source.items() if not key.startswith("GIT_")}, **_GIT_FIXTURE_CONFIG}
 
 
 def require_unoptimized_python():
@@ -92,10 +133,7 @@ def _replace_environment(env):
 @contextmanager
 def legacy_python_environment(phase, *, overrides=None):
     """Own a legacy runner's environment and propagate cleanup errors to its exit status."""
-    prepare = {
-        "execution": prepare_execution_environment,
-        "construction": prepare_construction_environment,
-    }[phase]
+    prepare = {"execution": prepare_execution_environment, "construction": prepare_construction_environment}[phase]
     original = dict(os.environ)
     prepare_legacy_python()
     try:
@@ -141,9 +179,9 @@ def _with_overrides(env, overrides):
 def construction_environment(source=None, *, overrides=None):
     """Keep host tool discovery, compiler/linker flags, and OS settings for construction."""
     env = {
-        key: value for key, value in startup_environment(source).items()
-        if key not in _CONSTRUCTION_OVERRIDES
-        and not key.startswith("LEAN_BEAM_")
+        key: value
+        for key, value in startup_environment(source).items()
+        if key not in _CONSTRUCTION_OVERRIDES and not key.startswith("LEAN_BEAM_")
     }
     # Lake's default can be inside the selected SDK. A cache test can opt in with an owned path.
     env["LAKE_ARTIFACT_CACHE"] = "false"
@@ -157,12 +195,18 @@ def _owned_paths(root):
     # Installer defaults follow the fake home, even when an individual case changes HOME again.
     home, temp = root / "home", root / "tmp"
     paths = {
-        "HOME": home, "USERPROFILE": home,
-        "XDG_CONFIG_HOME": home / ".config", "XDG_DATA_HOME": home / ".local/share",
-        "XDG_CACHE_HOME": home / ".cache", "XDG_STATE_HOME": home / ".local/state",
+        "HOME": home,
+        "USERPROFILE": home,
+        "XDG_CONFIG_HOME": home / ".config",
+        "XDG_DATA_HOME": home / ".local/share",
+        "XDG_CACHE_HOME": home / ".cache",
+        "XDG_STATE_HOME": home / ".local/state",
         "XDG_RUNTIME_DIR": root / "run",
-        "APPDATA": home / "AppData/Roaming", "LOCALAPPDATA": home / "AppData/Local",
-        "TMPDIR": temp, "TMP": temp, "TEMP": temp,
+        "APPDATA": home / "AppData/Roaming",
+        "LOCALAPPDATA": home / "AppData/Local",
+        "TMPDIR": temp,
+        "TMP": temp,
+        "TEMP": temp,
         "LAKE_CACHE_DIR": root / "lake-cache",
     }
     if os.name == "nt":
@@ -178,8 +222,7 @@ def selected_elan_home(source=None):
         return Path(explicit).resolve()
     home = source.get("USERPROFILE" if os.name == "nt" else "HOME")
     if home:
-        for path in (Path(home) / ".elan",
-                     Path(source.get("XDG_DATA_HOME") or Path(home) / ".local/share") / "elan"):
+        for path in (Path(home) / ".elan", Path(source.get("XDG_DATA_HOME") or Path(home) / ".local/share") / "elan"):
             if path.is_dir():
                 return path.resolve()
     return None

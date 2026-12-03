@@ -8,10 +8,10 @@
 import importlib.util
 import io
 import json
-from pathlib import Path
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from beam_test.test_env import prepare_legacy_python
@@ -21,7 +21,8 @@ if __name__ == "__main__":
 
 
 spec = importlib.util.spec_from_file_location(
-    "extended_ci", Path(__file__).resolve().parents[1] / "scripts/extended-ci.py")
+    "extended_ci", Path(__file__).resolve().parents[1] / "scripts/extended-ci.py"
+)
 ci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
 SHA = "a" * 40
@@ -32,8 +33,7 @@ class ExtendedCiTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
         self.dirty = ""
-        self.metadata = {"full_name": FORK, "fork": True,
-                         "parent": {"full_name": ci.UPSTREAM}}
+        self.metadata = {"full_name": FORK, "fork": True, "parent": {"full_name": ci.UPSTREAM}}
         self.variable = "true"
         self.workflow_state = "active"
         self.remote_sha = ""
@@ -56,23 +56,21 @@ class ExtendedCiTest(unittest.TestCase):
             return f"{self.remote_sha}\trefs/heads/extended-ci/{SHA}" if self.remote_sha else ""
         if args[:3] == ("gh", "run", "list"):
             return json.dumps(self.runs)
-        if args == ("gh", "workflow", "run", "ci.yml", "--repo", FORK,
-                    "--ref", f"extended-ci/{SHA}"):
+        if args == ("gh", "workflow", "run", "ci.yml", "--repo", FORK, "--ref", f"extended-ci/{SHA}"):
             self.runs = [{"databaseId": 42, "headSha": SHA, "url": "https://example.test/run/42"}]
             return ""
-        if args == ("git", "push", f"git@github.com:{FORK}.git",
-                    f"{SHA}:refs/heads/extended-ci/{SHA}"):
+        if args == ("git", "push", f"git@github.com:{FORK}.git", f"{SHA}:refs/heads/extended-ci/{SHA}"):
             return ""
         raise AssertionError(f"unexpected external command: {args}")
 
     def submit(self, **kwargs):
-        with patch.object(ci, "run", side_effect=self.command), patch.object(ci.time, "sleep"), \
-                patch("builtins.print"):
+        with patch.object(ci, "run", side_effect=self.command), patch.object(ci.time, "sleep"), patch("builtins.print"):
             return ci.submit(FORK, **kwargs)
 
     def assert_no_push_or_dispatch(self):
-        self.assertFalse(any(call[:2] == ("git", "push") or
-                             call[:3] == ("gh", "workflow", "run") for call in self.calls))
+        self.assertFalse(
+            any(call[:2] == ("git", "push") or call[:3] == ("gh", "workflow", "run") for call in self.calls)
+        )
 
     def test_redirect_to_upstream_is_rejected_before_writes(self):
         self.metadata["full_name"] = ci.UPSTREAM
@@ -121,8 +119,7 @@ class ExtendedCiTest(unittest.TestCase):
     def test_stale_run_cannot_satisfy_current_revision(self):
         self.runs = [{"databaseId": 1, "headSha": "b" * 40, "url": "stale"}]
         self.assertEqual(self.submit()["databaseId"], 42)
-        self.assertIn(("git", "push", f"git@github.com:{FORK}.git",
-                       f"{SHA}:refs/heads/extended-ci/{SHA}"), self.calls)
+        self.assertIn(("git", "push", f"git@github.com:{FORK}.git", f"{SHA}:refs/heads/extended-ci/{SHA}"), self.calls)
 
     def test_existing_exact_revision_run_is_reused(self):
         self.runs = [{"databaseId": 7, "headSha": SHA, "url": "existing"}]
@@ -138,8 +135,12 @@ class ExtendedCiTest(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args, stderr="CI failed")
             return original(*args)
 
-        with patch.object(ci, "run", side_effect=failing_watch), patch.object(ci.time, "sleep"), \
-                patch("builtins.print"), self.assertRaises(subprocess.CalledProcessError):
+        with (
+            patch.object(ci, "run", side_effect=failing_watch),
+            patch.object(ci.time, "sleep"),
+            patch("builtins.print"),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
             ci.submit(FORK, wait=True)
 
     def test_command_runner_streams_output_and_preserves_exit_status(self):
@@ -162,17 +163,22 @@ except ci.subprocess.CalledProcessError as error:
 
     def test_cli_reports_stdout_only_errors(self):
         error = subprocess.CalledProcessError(1, ["gh"], output="workflow dispatch failed", stderr="")
-        with patch.object(ci, "submit", side_effect=error), patch.object(sys, "argv", ["extended-ci"]), \
-                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+        with (
+            patch.object(ci, "submit", side_effect=error),
+            patch.object(sys, "argv", ["extended-ci"]),
+            patch.object(sys, "stderr", new_callable=io.StringIO) as stderr,
+        ):
             self.assertEqual(ci.main(), 1)
             self.assertIn("workflow dispatch failed", stderr.getvalue())
 
     def test_cli_reports_missing_commands_and_uncaptured_failures(self):
-        for error in [FileNotFoundError("gh is not installed"),
-                      subprocess.CalledProcessError(7, ["gh"])]:
-            with self.subTest(error=error), patch.object(ci, "submit", side_effect=error), \
-                    patch.object(sys, "argv", ["extended-ci"]), \
-                    patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+        for error in [FileNotFoundError("gh is not installed"), subprocess.CalledProcessError(7, ["gh"])]:
+            with (
+                self.subTest(error=error),
+                patch.object(ci, "submit", side_effect=error),
+                patch.object(sys, "argv", ["extended-ci"]),
+                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr,
+            ):
                 self.assertEqual(ci.main(), 1)
                 self.assertTrue(stderr.getvalue().strip().removeprefix("extended-ci:").strip())
 

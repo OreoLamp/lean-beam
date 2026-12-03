@@ -3,22 +3,21 @@
 
 """Exercise MCP completion and disposal with owned fake children."""
 
-from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
 from beam_test import mcp_client
 from beam_test.cleanup import cleanup_on_exit
 
-
 pytestmark = pytest.mark.unit
+
 
 def wait_for_marker(path):
     deadline = time.monotonic() + 3
@@ -28,11 +27,14 @@ def wait_for_marker(path):
         time.sleep(0.005)
 
 
-@pytest.mark.parametrize(("tail", "failure"), [
-    (b'{"jsonrpc":"2.0","id":1,"result":"duplicate"}\n', "duplicate response id 1"),
-    (b'not JSON\n', "stdout line is not valid JSON"),
-    (b'{"jsonrpc":"2.0","id":"server","method":"forbidden"}\n', "forbidden server request"),
-])
+@pytest.mark.parametrize(
+    ("tail", "failure"),
+    [
+        (b'{"jsonrpc":"2.0","id":1,"result":"duplicate"}\n', "duplicate response id 1"),
+        (b"not JSON\n", "stdout line is not valid JSON"),
+        (b'{"jsonrpc":"2.0","id":"server","method":"forbidden"}\n', "forbidden server request"),
+    ],
+)
 def test_finish_checks_stdout_after_the_last_reply(mcp_child, tail, failure):
     with mcp_child(f"reply(); sys.stdin.read(); os.write(1, {tail!r})") as client:
         assert client.request("fixture")["result"] == "reply"
@@ -41,7 +43,9 @@ def test_finish_checks_stdout_after_the_last_reply(mcp_child, tail, failure):
 
 
 def test_finish_checks_exit_status_after_a_valid_reply(mcp_child):
-    action = "reply(); sys.stdin.read(); os.write(2, b'lean-beam-mcp trace 42: fixture shutdown failure\\n'); sys.exit(7)"
+    action = (
+        "reply(); sys.stdin.read(); os.write(2, b'lean-beam-mcp trace 42: fixture shutdown failure\\n'); sys.exit(7)"
+    )
     with mcp_child(action, server_trace=True) as client:
         assert client.request("fixture")["result"] == "reply"
         with pytest.raises(RuntimeError, match="exited with code 7, expected 0") as failure:
@@ -120,11 +124,14 @@ def test_known_reader_error_takes_precedence_over_a_deadline_or_reply(mcp_child,
             client.read_response(request, timeout=0)
 
 
-@pytest.mark.parametrize(("data", "trace", "failure"), [
-    (b"\xff\n", True, "failed reading lean-beam-mcp stderr"),
-    (b" \n", False, "wrote unexpected stderr"),
-    (b"\n", False, "wrote unexpected stderr"),
-])
+@pytest.mark.parametrize(
+    ("data", "trace", "failure"),
+    [
+        (b"\xff\n", True, "failed reading lean-beam-mcp stderr"),
+        (b" \n", False, "wrote unexpected stderr"),
+        (b"\n", False, "wrote unexpected stderr"),
+    ],
+)
 def test_finish_checks_stderr_health_and_quietness_separately(mcp_child, data, trace, failure):
     with mcp_child(f"sys.stdin.read(); os.write(2, {data!r})", server_trace=trace) as client:
         with pytest.raises(RuntimeError, match=failure):
@@ -152,9 +159,7 @@ def test_finish_requires_declared_unanswered_requests(mcp_child):
             client.read_response(request)
 
 
-def test_finish_reports_an_inherited_pipe_and_disposal_preserves_environment(
-    mcp_child, tmp_path, monkeypatch,
-):
+def test_finish_reports_an_inherited_pipe_and_disposal_preserves_environment(mcp_child, tmp_path, monkeypatch):
     descendant = """
 import os
 from pathlib import Path
@@ -285,7 +290,7 @@ def test_reader_start_failure_disposes_the_child_before_the_environment(mcp_chil
         start(thread)
 
     def cleanup():
-        child, = children
+        (child,) = children
         assert child.returncode is not None
         assert child.stdin.closed and child.stdout.closed and child.stderr.closed
 

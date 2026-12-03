@@ -4,14 +4,14 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 # Author: Emilio J. Gallego Arias
 
-from contextlib import contextmanager
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -34,8 +34,7 @@ class ToolchainCiMatrixTest(unittest.TestCase):
         self.stable = "leanprover/lean4:v99.1.2"
         self.points = [self.pinned, self.stable]
         (self.root / "validated-lean-toolchains").write_text("\n".join(self.points) + "\n")
-        (self.root / "compatible-lean-release-lines").write_text(
-            "leanprover/lean4:v99.2\nleanprover/lean4:v99.1\n")
+        (self.root / "compatible-lean-release-lines").write_text("leanprover/lean4:v99.2\nleanprover/lean4:v99.1\n")
         (self.root / "lean-toolchain").write_text(self.pinned + "\n")
 
     def replace(self, relative, old, new):
@@ -58,7 +57,10 @@ class ToolchainCiMatrixTest(unittest.TestCase):
         root = root or self.root
         result = subprocess.run(
             [sys.executable, str(root / "scripts/ci-toolchains.py")],
-            cwd=cwd or self.root, capture_output=True, text=True, check=False,
+            cwd=cwd or self.root,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         if expected_error is None:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -75,8 +77,11 @@ class ToolchainCiMatrixTest(unittest.TestCase):
         self.assertEqual(self.run_generator(), self.points)
 
     def test_checked_in_registries(self):
-        points = [line.strip() for line in (REPO / "validated-lean-toolchains").read_text().splitlines()
-                  if line.strip() and not line.lstrip().startswith("#")]
+        points = [
+            line.strip()
+            for line in (REPO / "validated-lean-toolchains").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
         self.assertEqual(self.run_generator(root=REPO), points)
 
     def test_registry_update_changes_matrix_without_workflow_copy(self):
@@ -89,7 +94,8 @@ class ToolchainCiMatrixTest(unittest.TestCase):
     def test_comments_whitespace_and_registry_order(self):
         points = list(reversed(self.points))
         (self.root / "validated-lean-toolchains").write_text(
-            " # supported points\n\n" + "\n".join(f"  {point}  " for point in points) + "\n")
+            " # supported points\n\n" + "\n".join(f"  {point}  " for point in points) + "\n"
+        )
         self.assertEqual(self.run_generator(), points)
 
     def test_paths_are_relative_to_script_not_caller(self):
@@ -154,8 +160,12 @@ class ToolchainCiMatrixTest(unittest.TestCase):
     def test_noncanonical_toolchains_are_rejected(self):
         original = (self.root / "validated-lean-toolchains").read_text()
         point = self.stable
-        for candidate in ["leanprover/lean4:v99.01.2", "leanprover/lean4:nightly-2026-10-13",
-                          point + '"', point + " extra"]:
+        for candidate in [
+            "leanprover/lean4:v99.01.2",
+            "leanprover/lean4:nightly-2026-10-13",
+            point + '"',
+            point + " extra",
+        ]:
             with self.subTest(toolchain=candidate):
                 with self.registry_contents("validated-lean-toolchains", original.replace(point, candidate)):
                     self.run_generator("expected a canonical Lean toolchain")
@@ -170,9 +180,8 @@ class ToolchainCiMatrixTest(unittest.TestCase):
             ("validated-lean-toolchains", "no validated Lean toolchains listed"),
             ("compatible-lean-release-lines", "no compatible Lean release lines listed"),
         ]:
-            with self.subTest(registry=relative):
-                with self.registry_contents(relative, "# empty\n\n"):
-                    self.run_generator(expected)
+            with self.subTest(registry=relative), self.registry_contents(relative, "# empty\n\n"):
+                self.run_generator(expected)
 
     def test_missing_registry_is_reported_without_matrix(self):
         (self.root / "validated-lean-toolchains").unlink()

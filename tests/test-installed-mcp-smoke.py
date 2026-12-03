@@ -5,18 +5,17 @@
 
 """Exercise the installed MCP smoke reader with a real notification-producing pipe."""
 
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
 
-from lib.process_watchdog import run_with_watchdog
 from beam_test.test_env import prepare_legacy_python
-
+from lib.process_watchdog import run_with_watchdog
 
 REPO = Path(__file__).resolve().parents[1]
 SETUP_TIMEOUT = 5
@@ -24,7 +23,9 @@ SMOKE_WATCHDOG_TIMEOUT = 30
 FIXTURE_LIFETIME = SMOKE_WATCHDOG_TIMEOUT + 5
 
 
-SERVER = f"#!/usr/bin/env python3\nFIXTURE_LIFETIME = {FIXTURE_LIFETIME}\n" + '''
+SERVER = (
+    f"#!/usr/bin/env python3\nFIXTURE_LIFETIME = {FIXTURE_LIFETIME}\n"
+    + """
 import json
 import os
 from pathlib import Path
@@ -114,7 +115,8 @@ for line in sys.stdin:
             response["result"]["resultType"] = "incomplete"
         sys.stdout.write(json.dumps(notice) + "\\n" + json.dumps(response) + "\\n")
         sys.stdout.flush()
-'''
+"""
+)
 
 
 class InstalledMcpSmokeReaderTest(unittest.TestCase):
@@ -126,21 +128,20 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
             server.write_text(SERVER)
             server.chmod(0o755)
             # Only the fixture's own settings: the MCP client applies them over the shared policy.
-            overrides = {"BEAM_MCP_READER_TEST_MODE": mode,
-                         "BEAM_MCP_READER_TEST_PID": str(root / "server.pid"),
-                         "BEAM_MCP_SMOKE_TIMEOUT": str(SETUP_TIMEOUT)}
+            overrides = {
+                "BEAM_MCP_READER_TEST_MODE": mode,
+                "BEAM_MCP_READER_TEST_PID": str(root / "server.pid"),
+                "BEAM_MCP_SMOKE_TIMEOUT": str(SETUP_TIMEOUT),
+            }
             yield server, root, overrides
 
     def run_smoke(self, mode, *options):
         with self.fake_server(mode) as (server, root, env):
-            command = [sys.executable, str(REPO / "tests/lib/installed-mcp-smoke.py"), str(server), str(root),
-                       *options]
+            command = [sys.executable, str(REPO / "tests/lib/installed-mcp-smoke.py"), str(server), str(root), *options]
             try:
-                result = run_with_watchdog(command, env=dict(os.environ, **env),
-                                           timeout=SMOKE_WATCHDOG_TIMEOUT)
+                result = run_with_watchdog(command, env=dict(os.environ, **env), timeout=SMOKE_WATCHDOG_TIMEOUT)
             except subprocess.TimeoutExpired as error:
-                self.fail(f"whole smoke fixture watchdog expired\n"
-                          f"{error.output or ''}\n{error.stderr or ''}")
+                self.fail(f"whole smoke fixture watchdog expired\n{error.output or ''}\n{error.stderr or ''}")
             pid_path = root / "server.pid"
             self.assertTrue(pid_path.exists(), result.stderr)
             pids = [int(line) for line in pid_path.read_text().splitlines()]
@@ -156,10 +157,13 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
     def assert_smoke_passes(self, mode):
         result = self.run_smoke(mode)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {
-            "ok": True, "progress": {
-                family: {"updates": 0, "done": mode != "in-progress"}
-                for family in ["modern", "legacy"]}})
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "ok": True,
+                "progress": {family: {"updates": 0, "done": mode != "in-progress"} for family in ["modern", "legacy"]},
+            },
+        )
         self.assertFalse(result.child_alive)
 
     def test_successful_sync_and_source_errors_complete_in_both_protocols(self):
@@ -169,12 +173,14 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
         self.assert_smoke_passes("in-progress")
 
     def test_malformed_responses(self):
-        for mode, message in [("string-is-error", "lean_sync expected isError=False"),
-                              ("boolean-version", "lean_sync missing version payload"),
-                              ("null-progress", "invalid progress header"),
-                              ("invalid-progress", "invalid progress header"),
-                              ("trailing-progress-junk", "invalid progress header"),
-                              ("invalid-result-type", "missing resultType")]:
+        for mode, message in [
+            ("string-is-error", "lean_sync expected isError=False"),
+            ("boolean-version", "lean_sync missing version payload"),
+            ("null-progress", "invalid progress header"),
+            ("invalid-progress", "invalid progress header"),
+            ("trailing-progress-junk", "invalid progress header"),
+            ("invalid-result-type", "missing resultType"),
+        ]:
             with self.subTest(mode=mode):
                 result = self.run_smoke(mode)
                 self.assertNotEqual(result.returncode, 0)
@@ -188,8 +194,10 @@ class InstalledMcpSmokeReaderTest(unittest.TestCase):
         self.assertFalse(result.child_alive)
 
     def test_missing_file_error_contract(self):
-        for mode, message in [("missing-wrong-code", "unexpected missing-file error code"),
-                              ("missing-invalid-result-type", "missing resultType")]:
+        for mode, message in [
+            ("missing-wrong-code", "unexpected missing-file error code"),
+            ("missing-invalid-result-type", "missing resultType"),
+        ]:
             with self.subTest(mode=mode):
                 result = self.run_smoke(mode)
                 self.assertNotEqual(result.returncode, 0)

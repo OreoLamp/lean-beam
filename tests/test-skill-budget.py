@@ -5,8 +5,8 @@
 """Keep the always-loaded skill body small; detail belongs in its on-demand references."""
 
 import re
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 

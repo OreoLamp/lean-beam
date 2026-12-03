@@ -6,18 +6,17 @@
 import json
 import os
 import shlex
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-
-from installation_fixture import EXE, stage
+from pathlib import Path
 
 from beam_test.host_skips import host_skip
 from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
+from installation_fixture import EXE, stage
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -28,8 +27,13 @@ ROOT = Path(__file__).resolve().parent.parent
 # The only search path Beam links into its executables (lakefile.lean beamSharedRuntimeLinkArgs).
 BEAM_ELF_RUNPATH = "$ORIGIN/../lib/lean"
 # Loader overrides precede an executable's own search path; they are caller policy, not closure.
-LOADER_OVERRIDES = ["LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
-                    "DYLD_INSERT_LIBRARIES"]
+LOADER_OVERRIDES = [
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+]
 
 
 def elf_search_path(readelf, executable):
@@ -54,16 +58,15 @@ def host_search_path_shadowing(readelf, executable, library):
     entries = elf_search_path(readelf, executable)
     if entries == [BEAM_ELF_RUNPATH]:
         return []
-    assert entries and entries[0] == BEAM_ELF_RUNPATH, \
-        f"{executable} does not search its own runtime first: {entries}"
+    assert entries and entries[0] == BEAM_ELF_RUNPATH, f"{executable} does not search its own runtime first: {entries}"
     origin = str(executable.resolve().parent)
-    return [entry for entry in entries[1:]
-            if (Path(entry.replace("$ORIGIN", origin)) / library.name).exists()]
+    return [entry for entry in entries[1:] if (Path(entry.replace("$ORIGIN", origin)) / library.name).exists()]
 
 
 def run(command, *arguments, env, cwd, ok=True, input=None):
-    result = subprocess.run([command, *arguments], env=env, cwd=cwd, input=input,
-                            text=True, capture_output=True, timeout=30)
+    result = subprocess.run(
+        [command, *arguments], env=env, cwd=cwd, input=input, text=True, capture_output=True, timeout=30
+    )
     if ok:
         assert result.returncode == 0, (arguments, result.stdout, result.stderr)
     else:
@@ -87,9 +90,11 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
     unrelated_lean.write_bytes(fake_elan.read_bytes())
     unrelated_lean.chmod(0o755)
     # The fixture captures its compiler first; constructing with it must not reselect via elan.
-    compiler = stage(g, extra_target=unrelated_lean, constructor_overrides={
-        "PATH": str(construction_shim) + os.pathsep + os.environ["PATH"],
-    })
+    compiler = stage(
+        g,
+        extra_target=unrelated_lean,
+        constructor_overrides={"PATH": str(construction_shim) + os.pathsep + os.environ["PATH"]},
+    )
     assert not marker.exists(), "construction reselected the captured frontend SDK"
     shutil.copytree(g, h)
     record = json.loads((g / "manifest.json").read_text())
@@ -130,8 +135,12 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
         else:
             unrelated_sdk.rename(parked_sdk)
             if os.name == "nt":
-                subprocess.run(["cmd", "/d", "/c", "mklink", "/J", unrelated_sdk,
-                                directory / "absent-sdk"], check=True, capture_output=True, timeout=15)
+                subprocess.run(
+                    ["cmd", "/d", "/c", "mklink", "/J", unrelated_sdk, directory / "absent-sdk"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
             else:
                 unrelated_sdk.symlink_to(directory / "absent-sdk", target_is_directory=True)
         try:
@@ -141,8 +150,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                     assert str(g) in version.stdout, version.stdout
             healthy = run(cli_g, "doctor", "--json", env=env, cwd=project)
             assert "error" not in json.loads(healthy.stdout), healthy.stdout
-            rejected_target = run(cli_g, "doctor", "--json", env=env,
-                                  cwd=unavailable_project, ok=False)
+            rejected_target = run(cli_g, "doctor", "--json", env=env, cwd=unavailable_project, ok=False)
             failure = json.loads(rejected_target.stdout)["error"]
             assert failure["code"] == "setupError", failure
             assert "unavailable locally" in failure["message"], failure
@@ -150,21 +158,27 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             assert "reinstall" not in failure["message"], failure
             assert not rejected_target.stderr, rejected_target.stderr
             client = launch_mcp_client(
-                [mcp], cwd=directory, timeout=30, label=f"external-{phase}", extra_env=runtime_overrides,
+                [mcp], cwd=directory, timeout=30, label=f"external-{phase}", extra_env=runtime_overrides
             )
             with client:
                 initialize(client)
                 identity = call_tool(client, "beam_version")
                 assert identity.field("beam_home") == str(g), identity
                 assert identity.flag("runtime_active") is False, identity
-                denied = expect_error_code(client.request("tools/call", {
-                    "name": "lean_sync", "arguments": {
-                        "workspace": {"root": str(unavailable_project)}, "path": "Smoke.lean"}}), -32600)
+                denied = expect_error_code(
+                    client.request(
+                        "tools/call",
+                        {
+                            "name": "lean_sync",
+                            "arguments": {"workspace": {"root": str(unavailable_project)}, "path": "Smoke.lean"},
+                        },
+                    ),
+                    -32600,
+                )
                 assert "unavailable locally" in denied["message"], denied
                 assert "restore or link its exact Lean installation, then retry" in denied["message"], denied
                 assert "reinstall" not in denied["message"], denied
-                synced = call_tool(client, "lean_sync", {
-                    "workspace": {"root": str(project)}, "path": "Smoke.lean"})
+                synced = call_tool(client, "lean_sync", {"workspace": {"root": str(project)}, "path": "Smoke.lean"})
                 assert synced.version is not None and "save_ready" in synced.fields, synced
                 client.finish()
             assert (g / "manifest.json").read_bytes() == manifest_bytes
@@ -183,8 +197,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                 parked_sdk.rename(unrelated_sdk)
     # Reject a target outside the installation before creating any session state. Existing
     # private state belongs to its owner and must remain untouched when admission fails.
-    admission_env = dict(env, HOME=str(directory / "admission-home"),
-                         ELAN_HOME=str(directory / "admission-elan"))
+    admission_env = dict(env, HOME=str(directory / "admission-home"), ELAN_HOME=str(directory / "admission-elan"))
     admission_env.pop("BEAM_SESSION_ROOT", None)
     for explicit in [False, True]:
         for existing in [False, True]:
@@ -192,8 +205,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             rejected_project.mkdir()
             (rejected_project / "lean-toolchain").write_text(str(foreign) + "\n")
             (rejected_project / "lakefile.toml").write_text('name = "rejected_target"\n')
-            control = (directory / f"rejected-session-{existing}" if explicit
-                       else rejected_project / ".beam")
+            control = directory / f"rejected-session-{existing}" if explicit else rejected_project / ".beam"
             if existing:
                 control.mkdir(mode=0o700)
                 (control / "retained-owner-state").write_bytes(b"must not change\n")
@@ -201,8 +213,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             arguments = ["--root", str(rejected_project)]
             if explicit:
                 arguments += ["--session-dir", str(control)]
-            refused = run(cli_g, *arguments, "serve", env=admission_env,
-                          cwd=rejected_project, ok=False)
+            refused = run(cli_g, *arguments, "serve", env=admission_env, cwd=rejected_project, ok=False)
             assert "has no runtime for" in refused.stderr, refused.stderr
             error = json.loads(refused.stdout)["error"]
             assert error["code"] == "setupError", error
@@ -268,10 +279,12 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
             continue
         shadowing = host_search_path_shadowing(readelf, executable, library)
         if shadowing:
-            host_skip(f"shared-library-closure:{executable.name}",
-                      f"the host linker added RUNPATH entries that also provide {core}: "
-                      f"{', '.join(shadowing)}; Beam's own entry is first, so an intact installation "
-                      "still loads its own copy, but removing that copy cannot fail here")
+            host_skip(
+                f"shared-library-closure:{executable.name}",
+                f"the host linker added RUNPATH entries that also provide {core}: "
+                f"{', '.join(shadowing)}; Beam's own entry is first, so an intact installation "
+                "still loads its own copy, but removing that copy cannot fail here",
+            )
             continue
         parked = library.with_name(library.name + ".parked")
         library.rename(parked)
@@ -283,14 +296,44 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
     assert target["lean"] in doctor.stdout and str(g / target["plugin"]) in doctor.stdout
     for flag in ["--beam-cli", "--lean-cmd", "--lean-plugin"]:
         run(mcp, flag, str(cli_h), env=env, cwd=project, ok=False)
-    run(daemon, "--root", str(project), "--workspace-id", "fixture", "--lean-cmd",
-        str(foreign / "bin/lean"), env=env, cwd=project, ok=False)
-    forged = run(daemon, "--root", str(project), "--workspace-id", "fixture", "--daemon-id",
-                 "forged", "--config-hash", "foreign", env=env, cwd=project, ok=False)
+    run(
+        daemon,
+        "--root",
+        str(project),
+        "--workspace-id",
+        "fixture",
+        "--lean-cmd",
+        str(foreign / "bin/lean"),
+        env=env,
+        cwd=project,
+        ok=False,
+    )
+    forged = run(
+        daemon,
+        "--root",
+        str(project),
+        "--workspace-id",
+        "fixture",
+        "--daemon-id",
+        "forged",
+        "--config-hash",
+        "foreign",
+        env=env,
+        cwd=project,
+        ok=False,
+    )
     assert "does not belong" in forged.stderr
-    helper_client = Path(__file__).resolve().parent.parent / ".lake/build/bin" / ("beam-lake-helper-client-fixture" + EXE)
-    helper = run(helper_client, str(daemon), "server-env", env=env, cwd=project,
-                 input=json.dumps({"root": str(project), "leanCmd": str(foreign / "bin/lean")}))
+    helper_client = (
+        Path(__file__).resolve().parent.parent / ".lake/build/bin" / ("beam-lake-helper-client-fixture" + EXE)
+    )
+    helper = run(
+        helper_client,
+        str(daemon),
+        "server-env",
+        env=env,
+        cwd=project,
+        input=json.dumps({"root": str(project), "leanCmd": str(foreign / "bin/lean")}),
+    )
     assert "error" in json.loads(helper.stdout), helper.stdout
 
     # An independent installation remains foreign when relocated beneath G's root.
@@ -299,16 +342,25 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
     h = nested_h
     cli_h = h / record["components"]["frontends"]["cli"]
 
-    original_components = [(root / relative, (root / relative).read_bytes())
-                           for root in [g, h] for relative in [target["plugin"], "manifest.json"]]
+    original_components = [
+        (root / relative, (root / relative).read_bytes())
+        for root in [g, h]
+        for relative in [target["plugin"], "manifest.json"]
+    ]
     for missing_record in [False, True]:
         for path, contents in original_components:
             path.write_bytes(contents)
         (project / "lean-toolchain").write_text(str(compiler) + "\n")
         owner_log = directory / f"owner-missing-record-{missing_record}.log"
         with owner_log.open("w") as log:
-            owner = subprocess.Popen([cli_h, "--root", project, "serve"], cwd=project, env=env,
-                                     stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+            owner = subprocess.Popen(
+                [cli_h, "--root", project, "serve"],
+                cwd=project,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                start_new_session=True,
+            )
             try:
                 deadline = time.monotonic() + 30
                 while "serving Beam session" not in owner_log.read_text():
@@ -317,8 +369,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                     time.sleep(0.05)
                 update = run(cli_h, "--root", str(project), "update", "Smoke.lean", env=env, cwd=project)
                 assert "version" in update.stdout
-                denied = run(cli_g, "--root", str(project), "update", "Smoke.lean", env=env,
-                             cwd=project, ok=False)
+                denied = run(cli_g, "--root", str(project), "update", "Smoke.lean", env=env, cwd=project, ok=False)
                 assert "config" in denied.stderr.lower(), denied.stderr
                 (project / "lean-toolchain").write_text(str(foreign) + "\n")
                 run(cli_g, "--root", str(project), "doctor", env=env, cwd=project, ok=False)
@@ -332,8 +383,7 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                 descriptor_bytes = registry.read_bytes()
                 descriptor = json.loads(descriptor_bytes)
                 for arguments in [("stop",), ("recover", "--generation", descriptor["daemonId"])]:
-                    foreign_control = run(cli_g, "--root", str(project), *arguments,
-                                          env=env, cwd=project, ok=False)
+                    foreign_control = run(cli_g, "--root", str(project), *arguments, env=env, cwd=project, ok=False)
                     error = json.loads(foreign_control.stdout)["error"]
                     assert error["code"] == "sessionInstallationMismatch", error
                     assert error["data"]["installation_root"] == str(h.resolve()), error
@@ -341,7 +391,8 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                     assert error["data"]["generation"] == descriptor["daemonId"], error
                     assert shlex.split(foreign_control.stderr.splitlines()[-1]) == [
                         error["data"]["remedy_command"]["executable"],
-                        *error["data"]["remedy_command"]["arguments"]]
+                        *error["data"]["remedy_command"]["arguments"],
+                    ]
                     assert owner.poll() is None, owner_log.read_text()
                     assert registry.read_bytes() == descriptor_bytes
                 run(cli_h, "--root", str(project), "recover", "--force", env=env, cwd=project, ok=False)
@@ -359,4 +410,6 @@ with tempfile.TemporaryDirectory(prefix="beam-entrypoints-") as temporary:
                     run(cli_h, "--root", str(project), "stop", env=env, cwd=project)
                     owner.wait(timeout=30)
     assert not marker.exists(), "a foreign component was invoked before rejection"
-    print("shipped component restrictions, independently validated daemon identity, cross-installation rejection, and recovery passed")
+    print(
+        "shipped component restrictions, independently validated daemon identity, cross-installation rejection, and recovery passed"
+    )

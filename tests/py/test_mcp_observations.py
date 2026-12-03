@@ -7,10 +7,8 @@ import os
 from unittest.mock import Mock
 
 import pytest
-
 from beam_test import mcp_client
 from beam_test.mcp_scenarios import trace_phase, wait_for_status_log, wait_for_trace
-
 
 pytestmark = pytest.mark.unit
 
@@ -32,8 +30,9 @@ def test_missing_status_fails_at_stdout_eof(mcp_child, manual):
 def test_phase_receipt_survives_stderr_tail_eviction(mcp_child):
     receipt = b"lean-beam-mcp trace 42: terminal response ready id=request-a\n"
     output = receipt + b"later trace\n" * 100
-    with mcp_child(f"sys.stdin.read(); os.write(2, {output!r})",
-                   server_trace=True, stderr_receipt=trace_phase) as client:
+    with mcp_child(
+        f"sys.stdin.read(); os.write(2, {output!r})", server_trace=True, stderr_receipt=trace_phase
+    ) as client:
         client.finish()
         assert receipt.decode().strip() not in client.stderr_lines
         wait_for_trace(client, "terminal response ready", "saved receipt", request_id="request-a")
@@ -42,29 +41,40 @@ def test_phase_receipt_survives_stderr_tail_eviction(mcp_child):
 # Beam/Mcp/Server.lean supplies the trace header. Beam/Mcp/StdioServer.lean
 # supplies these phase bodies. The live blocked-stdout and workspace scenarios
 # in test-mcp-stdio.py exercise the producer and parser together.
-@pytest.mark.parametrize(("line", "receipt"), [
-    ("lean-beam-mcp trace 42: stdout write start kind=response id=request-a-b method=<none> chars=512",
-     ("stdout write start", "request-a-b")),
-    ("lean-beam-mcp trace 42: stdout write putStr done kind=response id=request-a-b method=<none>",
-     ("stdout write putStr done", "request-a-b")),
-    ("lean-beam-mcp trace 42: request execution started id=request-a-b",
-     ("request execution started", "request-a-b")),
-    ("lean-beam-mcp trace 42: terminal response ready id=request-a-b",
-     ("terminal response ready", "request-a-b")),
-    ("lean-beam-mcp trace 42: runtime close finished", ("runtime close finished", None)),
-])
+@pytest.mark.parametrize(
+    ("line", "receipt"),
+    [
+        (
+            "lean-beam-mcp trace 42: stdout write start kind=response id=request-a-b method=<none> chars=512",
+            ("stdout write start", "request-a-b"),
+        ),
+        (
+            "lean-beam-mcp trace 42: stdout write putStr done kind=response id=request-a-b method=<none>",
+            ("stdout write putStr done", "request-a-b"),
+        ),
+        (
+            "lean-beam-mcp trace 42: request execution started id=request-a-b",
+            ("request execution started", "request-a-b"),
+        ),
+        ("lean-beam-mcp trace 42: terminal response ready id=request-a-b", ("terminal response ready", "request-a-b")),
+        ("lean-beam-mcp trace 42: runtime close finished", ("runtime close finished", None)),
+    ],
+)
 def test_trace_phase_matches_product_literals(line, receipt):
     assert trace_phase(line) == receipt
 
 
-@pytest.mark.parametrize(("phase", "request_id"), [
-    ("terminal response ready", None),
-    ("terminal response ready", 5),
-    ("terminal response ready", "5"),
-    ("terminal response ready", "a" * 128),
-    ("runtime close finished", "request-a"),
-    ("unknown phase", None),
-])
+@pytest.mark.parametrize(
+    ("phase", "request_id"),
+    [
+        ("terminal response ready", None),
+        ("terminal response ready", 5),
+        ("terminal response ready", "5"),
+        ("terminal response ready", "a" * 128),
+        ("runtime close finished", "request-a"),
+        ("unknown phase", None),
+    ],
+)
 def test_unobservable_trace_target_is_rejected_before_waiting(phase, request_id):
     client = Mock(server_trace=True, timeout=1)
     with pytest.raises(ValueError, match="trace"):
@@ -72,13 +82,16 @@ def test_unobservable_trace_target_is_rejected_before_waiting(phase, request_id)
     client.wait_for.assert_not_called()
 
 
-@pytest.mark.parametrize("line", [
-    "lean-beam-mcp trace 42: terminal response ready request-a",
-    "lean-beam-mcp trace 42: request execution started id",
-    "lean-beam-mcp trace 42: stdout write start kind=response id=request-a method=<none>",
-    "lean-beam-mcp trace 42: stdout write putStr done kind=response id=request-a",
-    "lean-beam-mcp trace 42: runtime close finished extra",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "lean-beam-mcp trace 42: terminal response ready request-a",
+        "lean-beam-mcp trace 42: request execution started id",
+        "lean-beam-mcp trace 42: stdout write start kind=response id=request-a method=<none>",
+        "lean-beam-mcp trace 42: stdout write putStr done kind=response id=request-a",
+        "lean-beam-mcp trace 42: runtime close finished extra",
+    ],
+)
 def test_malformed_known_phase_names_the_line(line):
     with pytest.raises(ValueError, match="malformed MCP trace") as error:
         trace_phase(line)
@@ -87,8 +100,12 @@ def test_malformed_known_phase_names_the_line(line):
 
 def test_trace_parser_leaves_valid_uncorrelatable_lines_alone():
     assert trace_phase("lean-beam-mcp trace 42: terminal response ready id=5") is None
-    assert trace_phase("lean-beam-mcp trace 42: stdout write start kind=method id=<none> "
-                       "method=notifications/message chars=512") is None
+    assert (
+        trace_phase(
+            "lean-beam-mcp trace 42: stdout write start kind=method id=<none> method=notifications/message chars=512"
+        )
+        is None
+    )
 
 
 def test_report_keeps_the_oldest_request_after_many_completed_pings(mcp_child):
@@ -115,10 +132,7 @@ def test_report_counts_omitted_outstanding_requests(mcp_child, monkeypatch):
 
 def test_diagnostics_count_each_bounded_tail_after_eviction(mcp_child):
     stderr = b"first stderr record\n" + b"later trace record\n" * 80
-    action = (
-        "for _ in range(21): reply()\n"
-        f"sys.stdin.read(); os.write(2, {stderr!r})"
-    )
+    action = f"for _ in range(21): reply()\nsys.stdin.read(); os.write(2, {stderr!r})"
     with mcp_child(action, server_trace=True) as client:
         for index in range(21):
             client.request(f"ping-{index}")
@@ -134,19 +148,26 @@ def test_diagnostics_count_each_bounded_tail_after_eviction(mcp_child):
 
 def test_trace_only_stderr_rejects_an_evicted_violation(mcp_child):
     stderr = b"first non-trace record\nsecond non-trace record\n" + b"lean-beam-mcp trace 42: event\n" * 100
-    with mcp_child(f"sys.stdin.read(); os.write(2, {stderr!r})",
-                   server_trace=True, trace_only_stderr=True, drain_stdout=False) as client:
+    with mcp_child(
+        f"sys.stdin.read(); os.write(2, {stderr!r})", server_trace=True, trace_only_stderr=True, drain_stdout=False
+    ) as client:
         client.proc.stdout.close()
         with pytest.raises(RuntimeError, match="unexpected non-trace stderr.*first non-trace record"):
             client.finish(stdout_closed=True)
         assert "first non-trace record" not in client.stderr_lines
 
 
-@pytest.mark.parametrize(("evidence", "reason"), [
-    (b"lean-beam-mcp trace 42: terminal response ready request-a\n", "malformed MCP trace"),
-    (b"lean-beam-mcp trace 42: terminal response ready id=request-a\n"
-     b"lean-beam-mcp trace 43: terminal response ready id=request-b\n", "phase receipt limit exceeded"),
-])
+@pytest.mark.parametrize(
+    ("evidence", "reason"),
+    [
+        (b"lean-beam-mcp trace 42: terminal response ready request-a\n", "malformed MCP trace"),
+        (
+            b"lean-beam-mcp trace 42: terminal response ready id=request-a\n"
+            b"lean-beam-mcp trace 43: terminal response ready id=request-b\n",
+            "phase receipt limit exceeded",
+        ),
+    ],
+)
 def test_stderr_receipt_failure_leaves_the_pipe_draining(mcp_child, tmp_path, monkeypatch, evidence, reason):
     monkeypatch.setattr(mcp_client, "_STDERR_RECEIPT_COUNT", 1)
     action = (
@@ -159,10 +180,9 @@ def test_stderr_receipt_failure_leaves_the_pipe_draining(mcp_child, tmp_path, mo
         assert (tmp_path / "drained").is_file()
 
 
-@pytest.mark.parametrize(("fd", "limit", "stream"), [
-    (1, "_STDOUT_FRAME_BYTES", "stdout"),
-    (2, "_STDERR_LINE_BYTES", "stderr"),
-])
+@pytest.mark.parametrize(
+    ("fd", "limit", "stream"), [(1, "_STDOUT_FRAME_BYTES", "stdout"), (2, "_STDERR_LINE_BYTES", "stderr")]
+)
 def test_oversized_unterminated_record_fails_before_eof(mcp_child, monkeypatch, fd, limit, stream):
     monkeypatch.setattr(mcp_client, limit, 64)
     with mcp_child(f"sys.stdin.readline(); os.write({fd}, b'x' * 65); sys.stdin.read()") as client:

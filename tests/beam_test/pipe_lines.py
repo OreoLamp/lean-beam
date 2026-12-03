@@ -28,8 +28,8 @@ class PipeLineReader:
         while True:
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
-                raise TimeoutError('pipe line deadline expired')
-            newline = self._pending.find(b'\n', self._scanned)
+                raise TimeoutError("pipe line deadline expired")
+            newline = self._pending.find(b"\n", self._scanned)
             size = len(self._pending) if newline == -1 else newline + 1
             if self.max_bytes is not None and size > self.max_bytes:
                 raise ValueError(f"pipe line exceeds {self.max_bytes} bytes")

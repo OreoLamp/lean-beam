@@ -6,12 +6,12 @@
 
 """Check toolchain registry handling and installer policy without building Lean."""
 
-from pathlib import Path
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -33,9 +33,17 @@ class ToolchainRegistryTests(unittest.TestCase):
             if contents is not None:
                 registry.write_bytes(contents.encode("utf-8"))
             return subprocess.run(
-                ["bash", "-c", 'set -euo pipefail; . "$1"; beam_test_read_registry_entries "$2"',
-                 "registry-test", str(ROOT / "tests/lib/toolchain-registry.sh"), str(registry)],
-                cwd=tmp, capture_output=True, check=False,
+                [
+                    "bash",
+                    "-c",
+                    'set -euo pipefail; . "$1"; beam_test_read_registry_entries "$2"',
+                    "registry-test",
+                    str(ROOT / "tests/lib/toolchain-registry.sh"),
+                    str(registry),
+                ],
+                cwd=tmp,
+                capture_output=True,
+                check=False,
             )
 
     def run_consumer(self, script, contents=None, partial_read_failure=False):
@@ -55,15 +63,12 @@ class ToolchainRegistryTests(unittest.TestCase):
             # Stop at setup even for valid inputs; these tests must never build Lean or install Beam.
             for command in ["mktemp", "lake"]:
                 stub = stub_bin / command
-                stub.write_text(
-                    '#!/usr/bin/env bash\n'
-                    'printf "%s\\n" "$0" >> "$BEAM_REGISTRY_SETUP_MARKER"\nexit 77\n'
-                )
+                stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$0" >> "$BEAM_REGISTRY_SETUP_MARKER"\nexit 77\n')
                 stub.chmod(0o755)
             if partial_read_failure:
                 stub = stub_bin / "awk"
                 stub.write_text(
-                    '#!/usr/bin/env bash\n'
+                    "#!/usr/bin/env bash\n"
                     f'printf "%s\\n" "{PINNED}"\n'
                     'echo "injected registry read failure" >&2\nexit 23\n'
                 )
@@ -72,8 +77,12 @@ class ToolchainRegistryTests(unittest.TestCase):
             env["PATH"] = str(stub_bin) + os.pathsep + env["PATH"]
             env["BEAM_REGISTRY_SETUP_MARKER"] = str(setup_marker)
             result = subprocess.run(
-                ["bash", str(root / "tests" / script), STABLE], cwd=root, env=env,
-                capture_output=True, timeout=10, check=False,
+                ["bash", str(root / "tests" / script), STABLE],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                timeout=10,
+                check=False,
             )
             return result, setup_marker.exists()
 
@@ -87,8 +96,9 @@ class ToolchainRegistryTests(unittest.TestCase):
         for newline in ["\n", "\r\n"]:
             with self.subTest(newline=repr(newline)):
                 self.assert_entries(
-                    newline.join(["  # selected releases", "", f" \t{PINNED} \t",
-                                  "\t# stable line", f"  {STABLE}  ", " \t", ""]),
+                    newline.join(
+                        ["  # selected releases", "", f" \t{PINNED} \t", "\t# stable line", f"  {STABLE}  ", " \t", ""]
+                    ),
                     [PINNED, STABLE],
                 )
 
@@ -125,9 +135,7 @@ class ToolchainRegistryTests(unittest.TestCase):
     def test_partial_reader_failure_stops_consumers_before_setup(self):
         for script in ["test-beam-install.sh", "test-beam-toolchain-compat.sh"]:
             with self.subTest(script=script):
-                result, setup_called = self.run_consumer(
-                    script, PINNED + "\n", partial_read_failure=True,
-                )
+                result, setup_called = self.run_consumer(script, PINNED + "\n", partial_read_failure=True)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(b"injected registry read failure", result.stderr)
                 self.assertEqual(result.stdout, b"")
@@ -144,13 +152,19 @@ class ToolchainRegistryTests(unittest.TestCase):
 
 
 class InstallerRegistryTests(unittest.TestCase):
-    def run_installer(self, *, registries=None, missing=None, partial_failure=None,
-                      args=("--all-validated",), pinned=PINNED):
+    def run_installer(
+        self, *, registries=None, missing=None, partial_failure=None, args=("--all-validated",), pinned=PINNED
+    ):
         with tempfile.TemporaryDirectory(prefix="beam-installer-registry-") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            for name in ["install-beam.sh", "install-lib.sh", "install-locations.sh",
-                         "install-mcp.sh", "shared-lib.sh"]:
+            for name in [
+                "install-beam.sh",
+                "install-lib.sh",
+                "install-locations.sh",
+                "install-mcp.sh",
+                "shared-lib.sh",
+            ]:
                 shutil.copyfile(ROOT / "scripts" / name, root / "scripts" / name)
             (root / "lean-toolchain").write_text(pinned + "\n")
             entries = {
@@ -168,19 +182,18 @@ class InstallerRegistryTests(unittest.TestCase):
             # No write approval is given. Guard setup/build commands against accidental execution.
             for command in ["elan", "lake", "mkdir", "mktemp"]:
                 stub = stub_bin / command
-                stub.write_text(
-                    '#!/usr/bin/env bash\n'
-                    'printf "%s\\n" "$0" >> "$BEAM_REGISTRY_SETUP_MARKER"\nexit 77\n'
-                )
+                stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$0" >> "$BEAM_REGISTRY_SETUP_MARKER"\nexit 77\n')
                 stub.chmod(0o755)
             env = os.environ.copy()
-            env.update({
-                "PATH": str(stub_bin) + os.pathsep + env["PATH"],
-                "HOME": str(root / "home"),
-                "BEAM_BIN_HOME": str(root / "commands"),
-                "BEAM_INSTALL_ROOT": str(root / "install"),
-                "BEAM_REGISTRY_SETUP_MARKER": str(marker),
-            })
+            env.update(
+                {
+                    "PATH": str(stub_bin) + os.pathsep + env["PATH"],
+                    "HOME": str(root / "home"),
+                    "BEAM_BIN_HOME": str(root / "commands"),
+                    "BEAM_INSTALL_ROOT": str(root / "install"),
+                    "BEAM_REGISTRY_SETUP_MARKER": str(marker),
+                }
+            )
             if partial_failure:
                 env["BEAM_REGISTRY_FAIL_PATH"] = str(root / partial_failure)
                 env["BEAM_REGISTRY_REAL_AWK"] = shutil.which("awk")
@@ -189,7 +202,7 @@ class InstallerRegistryTests(unittest.TestCase):
                 )
                 stub = stub_bin / "awk"
                 stub.write_text(
-                    '#!/usr/bin/env bash\n'
+                    "#!/usr/bin/env bash\n"
                     'if [ "${!#}" = "$BEAM_REGISTRY_FAIL_PATH" ]; then\n'
                     '  printf "%s\\n" "$BEAM_REGISTRY_PARTIAL_ENTRY"\n'
                     '  echo "injected registry read failure" >&2\n  exit 23\nfi\n'
@@ -198,7 +211,12 @@ class InstallerRegistryTests(unittest.TestCase):
                 stub.chmod(0o755)
             result = subprocess.run(
                 ["bash", str(root / "scripts/install-beam.sh"), *args],
-                cwd=root, env=env, input=b"", capture_output=True, timeout=10, check=False,
+                cwd=root,
+                env=env,
+                input=b"",
+                capture_output=True,
+                timeout=10,
+                check=False,
             )
             self.assertEqual(result.stdout, b"")
             self.assertFalse(marker.exists(), result.stderr)
@@ -207,41 +225,47 @@ class InstallerRegistryTests(unittest.TestCase):
             return result
 
     def test_missing_registries_stop_install_planning(self):
-        for name, label in [("validated-lean-toolchains", "validated Lean toolchain"),
-                            ("compatible-lean-release-lines", "compatible Lean release-line")]:
+        for name, label in [
+            ("validated-lean-toolchains", "validated Lean toolchain"),
+            ("compatible-lean-release-lines", "compatible Lean release-line"),
+        ]:
             with self.subTest(registry=name):
                 result = self.run_installer(missing=name)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(f"failed to read {label} registry".encode(), result.stderr)
                 self.assertIn(
-                    f"restore {name} from the same Beam revision or fix its read permissions".encode(),
-                    result.stderr,
+                    f"restore {name} from the same Beam revision or fix its read permissions".encode(), result.stderr
                 )
                 self.assertNotIn(b"Install Plan", result.stderr)
 
     def test_partial_reads_stop_install_planning(self):
-        for name, label in [("validated-lean-toolchains", "validated Lean toolchain"),
-                            ("compatible-lean-release-lines", "compatible Lean release-line")]:
+        for name, label in [
+            ("validated-lean-toolchains", "validated Lean toolchain"),
+            ("compatible-lean-release-lines", "compatible Lean release-line"),
+        ]:
             with self.subTest(registry=name):
                 result = self.run_installer(partial_failure=name)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(b"injected registry read failure", result.stderr)
                 self.assertIn(f"failed to read {label} registry".encode(), result.stderr)
                 self.assertIn(
-                    f"restore {name} from the same Beam revision or fix its read permissions".encode(),
-                    result.stderr,
+                    f"restore {name} from the same Beam revision or fix its read permissions".encode(), result.stderr
                 )
                 self.assertNotIn(b"Install Plan", result.stderr)
 
     def test_formatted_registries_reach_confirmation_without_writing(self):
         for newline in ["\n", "\r\n"]:
             with self.subTest(newline=repr(newline)):
-                result = self.run_installer(registries={
-                    "validated-lean-toolchains": newline.join(
-                        ["  # exact releases", "", f" \t{PINNED}\t ", f"  {STABLE}  "]),
-                    "compatible-lean-release-lines": newline.join(
-                        ["\t# release lines", f"  {PINNED_LINE}  ", f" \t{STABLE_LINE}\t "]),
-                })
+                result = self.run_installer(
+                    registries={
+                        "validated-lean-toolchains": newline.join(
+                            ["  # exact releases", "", f" \t{PINNED}\t ", f"  {STABLE}  "]
+                        ),
+                        "compatible-lean-release-lines": newline.join(
+                            ["\t# release lines", f"  {PINNED_LINE}  ", f" \t{STABLE_LINE}\t "]
+                        ),
+                    }
+                )
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(b"Install Plan", result.stderr)
                 self.assertLess(result.stderr.index(PINNED.encode()), result.stderr.index(STABLE.encode()))
@@ -251,12 +275,18 @@ class InstallerRegistryTests(unittest.TestCase):
     def test_invalid_and_duplicate_entries_still_fail_policy_checks(self):
         for name, contents, expected in [
             ("validated-lean-toolchains", "invalid toolchain\n", "invalid validated Lean toolchain"),
-            ("validated-lean-toolchains", "leanprover/lean4:v4.34.0-rc01\n",
-             "invalid validated Lean toolchain: leanprover/lean4:v4.34.0-rc01"),
+            (
+                "validated-lean-toolchains",
+                "leanprover/lean4:v4.34.0-rc01\n",
+                "invalid validated Lean toolchain: leanprover/lean4:v4.34.0-rc01",
+            ),
             ("validated-lean-toolchains", f"{PINNED}\n{PINNED}\n", "duplicate validated Lean toolchain"),
             ("compatible-lean-release-lines", "invalid line\n", "invalid compatible Lean release line"),
-            ("compatible-lean-release-lines", f"{PINNED_LINE}\n{PINNED_LINE}\n",
-             "duplicate compatible Lean release line"),
+            (
+                "compatible-lean-release-lines",
+                f"{PINNED_LINE}\n{PINNED_LINE}\n",
+                "duplicate compatible Lean release line",
+            ),
         ]:
             with self.subTest(registry=name, expected=expected):
                 result = self.run_installer(registries={name: contents})
@@ -267,31 +297,37 @@ class InstallerRegistryTests(unittest.TestCase):
 
     def test_retired_toolchains_are_rejected_by_checked_in_policy(self):
         registries = {
-            name: (ROOT / name).read_text()
-            for name in ["validated-lean-toolchains", "compatible-lean-release-lines"]
+            name: (ROOT / name).read_text() for name in ["validated-lean-toolchains", "compatible-lean-release-lines"]
         }
         pinned = (ROOT / "lean-toolchain").read_text().strip()
         retired_toolchains = [
             "leanprover/lean4:v4.26.0",
-            "leanprover/lean4:v4.28.0", "leanprover/lean4:v4.28.1", "leanprover/lean4:v4.28.0-rc1",
-            "leanprover/lean4:v4.29.0", "leanprover/lean4:v4.29.1", "leanprover/lean4:v4.29.0-rc1",
-            "leanprover/lean4:v4.30.0", "leanprover/lean4:v4.30.1", "leanprover/lean4:v4.30.0-rc2",
-            "leanprover/lean4:v4.31.0", "leanprover/lean4:v4.31.1", "leanprover/lean4:v4.31.0-rc1",
-            "leanprover/lean4:v4.32.0", "leanprover/lean4:v4.32.1", "leanprover/lean4:v4.32.2",
+            "leanprover/lean4:v4.28.0",
+            "leanprover/lean4:v4.28.1",
+            "leanprover/lean4:v4.28.0-rc1",
+            "leanprover/lean4:v4.29.0",
+            "leanprover/lean4:v4.29.1",
+            "leanprover/lean4:v4.29.0-rc1",
+            "leanprover/lean4:v4.30.0",
+            "leanprover/lean4:v4.30.1",
+            "leanprover/lean4:v4.30.0-rc2",
+            "leanprover/lean4:v4.31.0",
+            "leanprover/lean4:v4.31.1",
+            "leanprover/lean4:v4.31.0-rc1",
+            "leanprover/lean4:v4.32.0",
+            "leanprover/lean4:v4.32.1",
+            "leanprover/lean4:v4.32.2",
             "leanprover/lean4:v4.32.0-rc1",
-            "leanprover/lean4:v4.33.0", "leanprover/lean4:v4.33.1", "leanprover/lean4:v4.33.2",
+            "leanprover/lean4:v4.33.0",
+            "leanprover/lean4:v4.33.1",
+            "leanprover/lean4:v4.33.2",
             "leanprover/lean4:v4.33.0-rc1",
         ]
         for toolchain in retired_toolchains:
             with self.subTest(toolchain=toolchain):
-                result = self.run_installer(
-                    registries=registries, pinned=pinned, args=("--toolchain", toolchain),
-                )
+                result = self.run_installer(registries=registries, pinned=pinned, args=("--toolchain", toolchain))
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(
-                    f"unsupported Lean toolchain requested for install: {toolchain}".encode(),
-                    result.stderr,
-                )
+                self.assertIn(f"unsupported Lean toolchain requested for install: {toolchain}".encode(), result.stderr)
                 self.assertNotIn(b"Install Plan", result.stderr)
 
     def test_release_line_variant_reaches_confirmation_without_writing(self):
@@ -305,16 +341,17 @@ class InstallerRegistryTests(unittest.TestCase):
 
     def test_minimum_release_variants_reach_confirmation_without_writing(self):
         registries = {
-            name: (ROOT / name).read_text()
-            for name in ["validated-lean-toolchains", "compatible-lean-release-lines"]
+            name: (ROOT / name).read_text() for name in ["validated-lean-toolchains", "compatible-lean-release-lines"]
         }
         pinned = (ROOT / "lean-toolchain").read_text().strip()
-        for toolchain in ["leanprover/lean4:v4.34.0", "leanprover/lean4:v4.34.1",
-                          "leanprover/lean4:v4.34.2", "leanprover/lean4:v4.34.0-rc1"]:
+        for toolchain in [
+            "leanprover/lean4:v4.34.0",
+            "leanprover/lean4:v4.34.1",
+            "leanprover/lean4:v4.34.2",
+            "leanprover/lean4:v4.34.0-rc1",
+        ]:
             with self.subTest(toolchain=toolchain):
-                result = self.run_installer(
-                    registries=registries, pinned=pinned, args=("--toolchain", toolchain),
-                )
+                result = self.run_installer(registries=registries, pinned=pinned, args=("--toolchain", toolchain))
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(b"Install Plan", result.stderr)
                 self.assertIn(toolchain.encode(), result.stderr)

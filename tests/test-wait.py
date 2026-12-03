@@ -4,10 +4,10 @@
 
 """Check exit polling boundaries without real PIDs or elapsed-time races."""
 
-from pathlib import Path
 import shlex
 import subprocess
 import unittest
+from pathlib import Path
 
 from beam_test.test_env import prepare_legacy_python
 
@@ -19,8 +19,9 @@ WAIT = Path(__file__).resolve().parent / "lib/wait.sh"
 
 class WaitForExitTest(unittest.TestCase):
     def run_shell(self, body):
-        return subprocess.run(["bash", "-eu", "-c", f". {shlex.quote(str(WAIT))}\n{body}"],
-                              capture_output=True, text=True, timeout=10)
+        return subprocess.run(
+            ["bash", "-eu", "-c", f". {shlex.quote(str(WAIT))}\n{body}"], capture_output=True, text=True, timeout=10
+        )
 
     def test_already_exited_does_not_sleep(self):
         result = self.run_shell("""

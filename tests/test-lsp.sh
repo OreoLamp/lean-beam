@@ -14,11 +14,14 @@ cd "$(dirname "$0")/.."
 . tests/lib/tmp-guards.sh
 beam_test_configure_env construction
 
+test_env_root=""
+beam_test_mktemp_dir test_env_root beam-lsp
+trap 'beam_test_remove_owned_tmp_tree "$test_env_root" beam-lsp' EXIT
+beam_test_configure_env construction "$test_env_root"
+
 lake build Beam.LSP:shared > /dev/null
 lake build BeamTest > /dev/null
 lake build BeamTest.Fixtures.Deps.DepA > /dev/null
-beam_test_mktemp_dir test_env_root beam-lsp
-trap 'beam_test_remove_owned_tmp_tree "$test_env_root" beam-lsp' EXIT
 beam_test_configure_env execution "$test_env_root"
 python3 tests/lsp-coverage/check.py
 
@@ -94,21 +97,7 @@ run_parallel_grind_batch_case() {
   report="$(mktemp)"
   trap 'rm -f "$report"' RETURN
   lake env lean --run tests/lean/BeamTest/LSP/Scenario/ParallelGrindBatchTest.lean > "$report"
-  python3 - "$report" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-
-assert data["kind"] == "parallelGrindBatchReport", data
-assert data["fixture"] == "tests/scenario/docs/ParallelGrind10.lean", data
-assert data["todoSorryCount"] == 100, data
-assert data["declarationSorryDiagnosticCount"] == 10, data
-assert data["remainingSorryDiagnosticCount"] == 0, data
-assert data["runAtBatchWallTimeUs"] > 0, data
-assert data["changeBatchILeansWallTimeUs"] > 0, data
-assert data["saveReady"] is True, data
-assert data["saveReadyReason"] == "ok", data
-PY
+  python3 tests/beam_test/lsp_reports.py parallel-grind-batch "$report"
   rm -f "$report"
   trap - RETURN
 }
@@ -119,29 +108,7 @@ run_search_workload_case() {
   report="$(mktemp)"
   trap 'rm -f "$report"' RETURN
   lake env lean --run tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean 48 20260321 > "$report"
-  python3 - "$report" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-
-assert data["kind"] == "searchWorkloadReport", data
-assert data["fixture"] == "tests/scenario/docs/MctsProof.lean", data
-assert data["playoutsRequested"] == 48, data
-assert data["playoutsCompleted"] == 48, data
-assert data["solvedPlayouts"] == 48, data
-assert data["rootGoalCount"] >= 1, data
-assert data["avgStepsPerPlayout"] >= 2, data
-assert data["maxStepsPerPlayout"] >= 3, data
-ops = data["ops"]
-assert ops["mint"]["count"] == 1, ops
-assert ops["branchSuccess"]["count"] >= 48, ops
-assert ops["linearSuccess"]["count"] >= 48, ops
-assert ops["failureProbe"]["count"] >= 10, ops
-assert ops["release"]["count"] >= 49, ops
-hist = {entry["goals"]: entry["count"] for entry in data["goalHistogram"]}
-assert 0 in hist, hist
-assert data["totalWallTimeUs"] > 0, data
-PY
+  python3 tests/beam_test/lsp_reports.py search-workload "$report"
   rm -f "$report"
   trap - RETURN
 }

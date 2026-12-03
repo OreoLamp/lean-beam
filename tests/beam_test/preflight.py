@@ -83,13 +83,27 @@ def require_alternate_target(installation, selector):
 def require_pinned_sdk(toolchain_file):
     """Resolve the already-installed pinned SDK without invoking an Elan shim."""
     selector = toolchain_file.read_text(encoding="utf-8").strip()
-    recovery = f"Run elan toolchain install {selector} before running this fixture."
+    return admit_pinned_sdk(selector)
+
+
+def admit_pinned_sdk(selector):
+    """Validate one trimmed Elan selector and return its installed SDK directory."""
+    if not selector:
+        raise SystemExit("Missing pinned SDK selector. Set the fixture's lean-toolchain file to its exact selector.")
+    recovery = f"Run `elan toolchain install {selector}` before running this fixture."
     store = selected_elan_home()
     if store is not None:
         normalized = selector.replace("/", "--").replace(":", "---")
         for path in (store / "toolchains" / selector, store / "toolchains" / normalized):
             if path.is_dir():
-                return path.resolve()
+                sdk = path.resolve()
+                suffix = ".exe" if os.name == "nt" else ""
+                binaries = [sdk / "bin" / f"{name}{suffix}" for name in ("lean", "lake")]
+                invalid = [binary for binary in binaries if not binary.is_file() or not os.access(binary, os.X_OK)]
+                if not invalid:
+                    return sdk
+                names = ", ".join(str(binary) for binary in invalid)
+                raise SystemExit(f"Pinned SDK {selector} is incomplete; missing executable(s): {names}. {recovery}")
     raise SystemExit(f"Missing pinned SDK {selector} in the host Elan store. {recovery}")
 
 

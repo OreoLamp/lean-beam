@@ -421,10 +421,15 @@ string(JSON record SET "${{record}}" components targets 0 daemon "\\\"{path}\\\"
                 self.assertFalse(destination.exists())
 
     def test_shared_manifest_contract(self):
-        cases = json.loads((REPO / "tests/fixtures/installation-manifest-contract.json").read_text(encoding="utf-8"))
+        fixture_path = REPO / "tests/fixtures/installation-manifest-contract.json"
+        cases = json.loads(fixture_path.read_text(encoding="utf-8"))
+        declared_pairs = [(case["name"], case["valid"]) for case in cases]
+        self.assertEqual(len({name for name, _ in declared_pairs}), len(declared_pairs), "duplicate manifest case IDs")
+        self.assertEqual({valid for _, valid in declared_pairs if type(valid) is bool}, {True, False})
         materialized = []
         for case in cases:
             with self.subTest(name=case["name"]):
+                self.assertIsInstance(case["valid"], bool)
                 self.build_record()
                 path = self.source / ".lake/toolchain-build.json"
                 record = json.loads(path.read_text(encoding="utf-8"))

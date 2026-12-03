@@ -144,6 +144,9 @@ Current LSP coverage includes:
 - parallel multi-sorry workflow coverage in [tests/lean/BeamTest/LSP/Scenario/ParallelGrindBatchTest.lean](../tests/lean/BeamTest/LSP/Scenario/ParallelGrindBatchTest.lean), which queries actionable todos with `$/lean/todo`, validates one `$/lean/runAt` request per returned item, and then mirrors those exact replacements in one atomic batched `didChange`
 - lightweight search-workload latency reporting in [tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean](../tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean) and [scripts/search-workload-report.sh](../scripts/search-workload-report.sh)
 
+[lsp_reports.py](../tests/beam_test/lsp_reports.py) checks the workload results and verifies that the
+checked timing fields are nonnegative integers. Zero is valid at the clock's resolution.
+
 Run the LSP surface when the change touches request semantics, proof-vs-command basis selection, positions, cancellation, handles, stale snapshots, per-request isolation, or any method in [Beam/LSP/Plugin.lean](../Beam/LSP/Plugin.lean).
 
 For proof-execution regressions, compare speculative execution with ordinary Lean elaboration of
@@ -194,6 +197,11 @@ Default Beam entrypoints:
   multi-toolchain workspace coverage, sandbox-wrapper, and save-replay coverage
 - [tests/test-beam-install.sh](../tests/test-beam-install.sh): installer and installed-runtime layout
 - [tests/test-beam.sh](../tests/test-beam.sh): aggregate default Beam surface
+
+Fast's [installed contracts](../tests/beam_test/installed_contracts.py) exercise implicit discovery
+at the filesystem root, launcher identity and feedback, and a real MCP sync, todo, and search
+sequence. The [version oracle](../tests/beam_test/project_version.py) reads the checkout's
+`Beam.Version.projectVersion` for the installed version checks.
 
 Fast builds the Lake target `beam-fast-test` and runs `--suite pure` and `--suite runtime`
 under the process watchdog before installation staging. The binary also accepts `--list` to

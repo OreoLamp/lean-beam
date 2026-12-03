@@ -81,6 +81,7 @@ _RUNTIME_OVERRIDES = frozenset(
     }
 )
 _COMPILER_OVERRIDES = frozenset({"AR", "AS", "CC", "CXX", "CPPFLAGS", "CFLAGS", "CXXFLAGS", "LDFLAGS", "RANLIB"})
+_EXECUTION_LOADER_OVERRIDES = frozenset({"LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"})
 _CONSTRUCTION_OVERRIDES = _SELECTORS | _CLIENT_LOCATIONS | _RUNTIME_OVERRIDES
 
 _GIT_FIXTURE_CONFIG = {
@@ -234,6 +235,11 @@ def _prepare_owned_environment(root, source, *, execution, overrides):
     if execution:
         for key in _COMPILER_OVERRIDES:
             env.pop(key, None)
+        for key in _EXECUTION_LOADER_OVERRIDES:
+            env.pop(key, None)
+        for key in tuple(env):
+            if key.startswith("DYLD_"):
+                env.pop(key)
     if elan_home := selected_elan_home(source):
         env["ELAN_HOME"] = str(elan_home)
     env.update(_owned_paths(root))

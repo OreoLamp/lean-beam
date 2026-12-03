@@ -903,8 +903,7 @@ def main(argv=None):
         raise
     else:
         write_report(
-            report_path,
-            {**report, "result": "passed", "finished_at": datetime.datetime.now(datetime.UTC).isoformat()},
+            report_path, {**report, "result": "passed", "finished_at": datetime.datetime.now(datetime.UTC).isoformat()}
         )
         if args.scratch is None:
             shutil.rmtree(scratch)

@@ -115,11 +115,17 @@ def test_explicit_case_overrides_are_applied_after_execution_defaults(tmp_path):
         prepare_execution_environment(
             tmp_path,
             {**os.environ, "BEAM_SESSION_ROOT": "/ambient", "LEAN_BEAM_MCP_TRACE": "0"},
-            overrides={"BEAM_SESSION_ROOT": tmp_path / "sessions", "LEAN_BEAM_MCP_TRACE": "1", "LAKE_CACHE_DIR": None},
+            overrides={
+                "BEAM_SESSION_ROOT": tmp_path / "sessions",
+                "LEAN_BEAM_MCP_TRACE": "1",
+                "LAKE_CACHE_DIR": None,
+                "LD_LIBRARY_PATH": tmp_path / "qualification-libraries",
+            },
         )
     )
     assert Path(actual["BEAM_SESSION_ROOT"]) == tmp_path / "sessions"
     assert actual["LEAN_BEAM_MCP_TRACE"] == "1"
+    assert Path(actual["LD_LIBRARY_PATH"]) == tmp_path / "qualification-libraries"
     assert "LAKE_CACHE_DIR" not in actual
 
 
@@ -138,6 +144,22 @@ def test_ordinary_execution_ignores_ambient_trace_and_selectors(tmp_path):
     }
     actual = observe(prepare_execution_environment(tmp_path, {**os.environ, **dict.fromkeys(keys, "polluted")}))
     assert actual.keys().isdisjoint(keys)
+
+
+def test_execution_strips_loader_overrides_from_the_actual_child(tmp_path):
+    loader_keys = {
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_FRAMEWORK_PATH",
+    }
+    source = {**os.environ, **dict.fromkeys(loader_keys, "/poisoned/loader")}
+    actual = observe(prepare_execution_environment(tmp_path, source))
+    assert actual.keys().isdisjoint(loader_keys)
+    assert actual["PATH"] == source["PATH"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="legacy Bash adapter")

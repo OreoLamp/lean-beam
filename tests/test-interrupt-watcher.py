@@ -110,17 +110,18 @@ class InterruptWatcherTest(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "requires POSIX signal delivery")
     def test_repeated_signals_leave_owner_scope_alive(self):
         for termination in [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]:
-            with self.subTest(signal=termination), subprocess.Popen(
-                [str(self.binary.resolve()), "--interrupt-watcher", "owner-held"],
-                cwd=REPO_ROOT,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            ) as child:
+            with (
+                self.subTest(signal=termination),
+                subprocess.Popen(
+                    [str(self.binary.resolve()), "--interrupt-watcher", "owner-held"],
+                    cwd=REPO_ROOT,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                ) as child,
+            ):
                 try:
-                    self.assertTrue(
-                        select.select([child.stdout], [], [], 5)[0], "owner watcher did not become ready"
-                    )
+                    self.assertTrue(select.select([child.stdout], [], [], 5)[0], "owner watcher did not become ready")
                     self.assertEqual(child.stdout.readline(), b"owner watcher ready\n")
                     child.send_signal(termination)
                     self.assertTrue(

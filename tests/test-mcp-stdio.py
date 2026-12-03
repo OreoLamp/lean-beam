@@ -48,6 +48,7 @@ from beam_test.mcp_scenarios import (
 )
 from beam_test.mcp_text import extract_tool_text
 from beam_test.preflight import require_installation
+from beam_test.project_version import read_project_version
 from beam_test.test_env import prepare_legacy_python
 from lib.process_watchdog import process_is_running
 
@@ -562,7 +563,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
             client.finish(timeout=timeout)
 
 
-def run_cycle(repo_root, fixture_root, cycle, iterations, timeout):
+def run_cycle(repo_root, fixture_root, cycle, iterations, timeout, expected_version):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
@@ -611,7 +612,10 @@ def run_cycle(repo_root, fixture_root, cycle, iterations, timeout):
 
             version = call_tool(client, "beam_version")
             require(version.field("name") == "lean-beam-mcp", f"beam_version returned wrong name: {version}")
-            require(version.field("version") == "0.2.0", f"beam_version returned wrong version: {version}")
+            require(
+                version.field("version") == expected_version,
+                f"beam_version expected {expected_version!r}, got: {version.text}",
+            )
             require(
                 version.field("mcp_protocol") == MCP_MODERN_PROTOCOL_VERSION,
                 f"beam_version returned wrong protocol: {version}",
@@ -2874,10 +2878,11 @@ def main():
         run_stateless_workspace_matrix(repo_root, fixture_root, args.timeout)
         run_workspace_pipe_cleanup(repo_root, fixture_root, args.timeout)
         return
+    expected_version = read_project_version(repo_root)
     run_modern_protocol_smoke(repo_root, fixture_root, args.timeout)
     run_process_identity_snapshot(repo_root, args.timeout)
     for cycle in range(args.restart_cycles):
-        run_cycle(repo_root, fixture_root, cycle, args.iterations, args.timeout)
+        run_cycle(repo_root, fixture_root, cycle, args.iterations, args.timeout, expected_version)
     run_diagnostic_logging(repo_root, fixture_root, args.timeout)
     run_progress_notification_smoke(repo_root, fixture_root, args.timeout)
     run_concurrent_dispatch(repo_root, fixture_root, args.timeout, server_trace=args.server_trace)

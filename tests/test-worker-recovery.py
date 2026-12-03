@@ -44,6 +44,7 @@ def main():
             env=prepare_execution_environment(root / "test-env"),
         )
         assert result.returncode == 0, (result.stdout, result.stderr)
+        assert "worker recovery: actual worker exit passed" in result.stdout.splitlines(), result.stdout
         print(result.stdout, end="")
 
 

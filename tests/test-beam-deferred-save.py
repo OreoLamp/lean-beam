@@ -19,18 +19,14 @@ if __name__ == "__main__":
     prepare_legacy_python()
 
 REPO = Path(__file__).resolve().parent.parent
-try:
-    WRAPPER = Path(os.environ["BEAM_TEST_INSTALLATION"]) / "bin/lean-beam"
-except KeyError:
-    raise SystemExit("run tests/test-beam-slow.sh to construct the test installation") from None
 
 
 def run(root, env, *args, check=True):
     return subprocess.run(args, cwd=root, text=True, capture_output=True, check=check, env=env, timeout=120)
 
 
-def beam(root, env, *args, check=True):
-    return run(root, env, str(WRAPPER), "--root", str(root), *args, check=check)
+def beam(wrapper, root, env, *args, check=True):
+    return run(root, env, str(wrapper), "--root", str(root), *args, check=check)
 
 
 def artifact_family(root):
@@ -48,7 +44,7 @@ def assert_build_after_cleanup(readiness):
             assert "rebuild only after cleanup completes" in message, readiness
 
 
-def check_deferred_save(root, scoped):
+def check_deferred_save(wrapper, root, scoped):
     env = prepare_execution_environment(root / ".beam-test-env")
     # Prepare a complete prior artifact family with ordinary compilation first.
     run(root, env, "lake", "--no-cache", "build", "SaveSmoke/ModuleB.lean")
@@ -66,14 +62,14 @@ def check_deferred_save(root, scoped):
     (root / "SaveSmoke/ModuleB.lean").write_text(text + "@[noinline] public def moduleBVal : Nat := 2\n")
     # All source/config edits precede the owner and the document's first open.
     with (root / "owner.out").open("w") as stdout, (root / "owner.err").open("w") as stderr:
-        owner = subprocess.Popen([str(WRAPPER), "--root", str(root), "serve"], stdout=stdout, stderr=stderr, env=env)
+        owner = subprocess.Popen([str(wrapper), "--root", str(root), "serve"], stdout=stdout, stderr=stderr, env=env)
         try:
             deadline = time.monotonic() + 60
             while "serving Beam session" not in (root / "owner.err").read_text():
                 if owner.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError((root / "owner.err").read_text())
                 time.sleep(0.1)
-            sync = json.loads(beam(root, env, "sync", "SaveSmoke/ModuleB.lean").stdout)["result"]
+            sync = json.loads(beam(wrapper, root, env, "sync", "SaveSmoke/ModuleB.lean").stdout)["result"]
             assert sync["readiness"]["save_ready"] is False, sync
             assert sync["readiness"]["reason"] == "deferredCompilation", sync
             # Building while this session is live would leave its sync history stale (#256), so
@@ -81,7 +77,7 @@ def check_deferred_save(root, scoped):
             assert_build_after_cleanup(sync["readiness"])
             assert sync.get("diagnostics", {}).get("counts", {}).get("error", 0) == 0, sync
             for command in ["save", "close-save"]:
-                rejected = beam(root, env, command, "SaveSmoke/ModuleB.lean", check=False)
+                rejected = beam(wrapper, root, env, command, "SaveSmoke/ModuleB.lean", check=False)
                 assert rejected.returncode != 0, rejected.stdout
                 failure = json.loads(rejected.stdout)["error"]
                 assert failure["code"] == "saveUnsupportedSetup", failure
@@ -92,7 +88,7 @@ def check_deferred_save(root, scoped):
                 assert artifact_family(root) == before, command
             print(f"deferred compilation ({'scoped' if scoped else 'Lake option'}): rejected, prior family preserved")
         finally:
-            beam(root, env, "stop", check=False)
+            beam(wrapper, root, env, "stop", check=False)
             try:
                 owner.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -101,12 +97,16 @@ def check_deferred_save(root, scoped):
 
 
 def main():
+    try:
+        wrapper = Path(os.environ["BEAM_TEST_INSTALLATION"]) / "bin/lean-beam"
+    except KeyError:
+        raise SystemExit("run tests/test-beam-slow.sh to construct the test installation") from None
     # The save fixture pins the oldest supported release; postponed compilation is required there.
     with tempfile.TemporaryDirectory(prefix="beam-save-olean-deferred-") as tmp:
         for scoped in [False, True]:
             root = Path(tmp) / ("scoped" if scoped else "global")
             shutil.copytree(REPO / "tests/save_olean_project", root, ignore=shutil.ignore_patterns(".lake", ".beam"))
-            check_deferred_save(root, scoped)
+            check_deferred_save(wrapper, root, scoped)
 
 
 if __name__ == "__main__":

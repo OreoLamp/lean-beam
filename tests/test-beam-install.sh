@@ -693,6 +693,7 @@ printf '[%s] installer admission and interactive plans finished in %ss\n' \
 
 run_step "install default runtime" run_install_from_source
 expected_source_commit="$(git -C "$source_checkout" rev-parse HEAD 2>/dev/null || true)"
+expected_project_version="$(python3 -E -S tests/beam_test/project_version.py "$source_checkout")"
 install_layout_json="$(cd "$source_checkout" && ./.lake/build/bin/beam-install-runtime layout)"
 
 installed_lean_beam="$HOME/.local/bin/lean-beam"
@@ -746,8 +747,8 @@ installed_payload_id="$(basename "$installed_version_root")"
 assert_file "$installed_runtime_root/manifest.json"
 BEAM_INSTALL_LAYOUT_JSON="$install_layout_json" assert_manifest_metadata "$installed_runtime_root/manifest.json" "$installed_payload_id" "$expected_source_commit" "$toolchain"
 installed_lean_beam_version="$("$installed_lean_beam" --version)"
-if [ "${installed_lean_beam_version%%$'\n'*}" != "lean-beam 0.2.0" ]; then
-  echo "expected installed lean-beam version 0.2.0" >&2
+if [ "${installed_lean_beam_version%%$'\n'*}" != "lean-beam $expected_project_version" ]; then
+  echo "expected installed lean-beam version $expected_project_version" >&2
   exit 1
 fi
 assert_output_contains "installed lean-beam --version" "$installed_lean_beam_version" "wrapper: $installed_version_root/bin/lean-beam"
@@ -759,8 +760,8 @@ if [ -n "$expected_source_commit" ]; then
   assert_output_contains "installed lean-beam --version" "$installed_lean_beam_version" "source commit: $expected_source_commit"
 fi
 installed_mcp_version="$("$installed_mcp" --version)"
-if [ "${installed_mcp_version%%$'\n'*}" != "lean-beam-mcp 0.2.0" ]; then
-  echo "expected installed lean-beam-mcp version 0.2.0" >&2
+if [ "${installed_mcp_version%%$'\n'*}" != "lean-beam-mcp $expected_project_version" ]; then
+  echo "expected installed lean-beam-mcp version $expected_project_version" >&2
   exit 1
 fi
 assert_output_contains "installed lean-beam-mcp --version" "$installed_mcp_version" "mcp protocol: 2026-07-28"

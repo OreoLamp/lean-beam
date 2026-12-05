@@ -4,17 +4,19 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
-import BeamTest.LSP.Scenario
+import BeamTest.LSP.Handle.Support
 
 open Lean
 open BeamTest.LSP.Scenario
 
 namespace BeamTest.LSP.Handle.Lifecycle
 
+/- Edit and close/reopen invalidate old handles while fresh continuations remain usable. -/
+
 private def contentModifiedJson : Json :=
   Json.mkObj [("code", toJson "contentModified")]
 
-private def expectHandleResultErrorTwice
+private def expectStaleHandleTwice
     (doc : DocHandle)
     (handle : Beam.LSP.RunAt.Handle)
     (text : String) : ScenarioM Unit := do
@@ -23,7 +25,7 @@ private def expectHandleResultErrorTwice
   let reqB ← runWithHandle doc handle { text }
   expectErrorContains reqB contentModifiedJson
 
-def checkEditPruning : ScenarioM Unit := do
+def checkEditInvalidation : ScenarioM Unit := do
   let cmd ← openDoc "tests/scenario/docs/CommandA.lean"
   let mintReq ← sendRunAt cmd {
     line := 0
@@ -32,8 +34,7 @@ def checkEditPruning : ScenarioM Unit := do
     storeHandle := true
   }
   let mint : Beam.LSP.RunAt.Result ← awaitResponseAs mintReq
-  let some handle := mint.handle?
-    | throw <| IO.userError "expected lifecycle edit handle"
+  let handle ← requireStoredHandle "before edit" mint
 
   changeDoc cmd { line := 0, character := 23, insert := " " }
   syncDoc cmd
@@ -41,15 +42,18 @@ def checkEditPruning : ScenarioM Unit := do
   let freshReq ← sendRunAt cmd {
     line := 0
     character := 2
-    text := "#check Nat"
+    text := "def tempLifecycleAfterEdit : Nat := 2"
     storeHandle := true
   }
-  let _fresh : Beam.LSP.RunAt.Result ← awaitResponseAs freshReq
+  let fresh : Beam.LSP.RunAt.Result ← awaitResponseAs freshReq
+  let freshHandle ← requireStoredHandle "after edit" fresh
 
-  expectHandleResultErrorTwice cmd handle "#check tempLifecycle"
+  expectStaleHandleTwice cmd handle "#check tempLifecycle"
+  let continued ← runWithHandle cmd freshHandle { text := "#check tempLifecycleAfterEdit" }
+  expectResponseContains continued <| Json.mkObj [("success", toJson true)]
   closeDoc cmd
 
-def checkClosePruning : ScenarioM Unit := do
+def checkCloseInvalidation : ScenarioM Unit := do
   let branch ← openDoc "tests/scenario/docs/BranchProof.lean"
   let mintReq ← sendRunAt branch {
     line := 0
@@ -58,8 +62,7 @@ def checkClosePruning : ScenarioM Unit := do
     storeHandle := true
   }
   let mint : Beam.LSP.RunAt.Result ← awaitResponseAs mintReq
-  let some handle := mint.handle?
-    | throw <| IO.userError "expected lifecycle close handle"
+  let handle ← requireStoredHandle "before close" mint
   closeDoc branch
 
   let branch2 ← openDoc "tests/scenario/docs/BranchProof.lean"
@@ -69,13 +72,19 @@ def checkClosePruning : ScenarioM Unit := do
     text := "constructor"
     storeHandle := true
   }
-  let _fresh : Beam.LSP.RunAt.Result ← awaitResponseAs freshReq
+  let fresh : Beam.LSP.RunAt.Result ← awaitResponseAs freshReq
+  let freshHandle ← requireStoredHandle "after reopen" fresh
 
-  expectHandleResultErrorTwice branch2 handle "exact trivial"
+  expectStaleHandleTwice branch2 handle "exact trivial"
+  let continued ← runWithHandle branch2 freshHandle { text := "all_goals exact trivial" }
+  expectResponseContains continued <| Json.mkObj [
+    ("success", toJson true),
+    ("proofState", Json.mkObj [("goals", Json.arr #[])])
+  ]
   closeDoc branch2
 
 def run : ScenarioM Unit := do
-  checkEditPruning
-  checkClosePruning
+  checkEditInvalidation
+  checkCloseInvalidation
 
 end BeamTest.LSP.Handle.Lifecycle

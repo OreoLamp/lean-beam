@@ -4,8 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.LSP.Handle.Support
 import BeamTest.LSP.Requests.Interference
-import BeamTest.LSP.Scenario
 
 open Lean
 open BeamTest.LSP.Scenario
@@ -15,14 +15,6 @@ namespace BeamTest.LSP.Handle.Api
 
 private def invalidParamsJson : Json :=
   Json.mkObj [("code", toJson "invalidParams")]
-
-private def requireStoredHandle (label : String) (result : Beam.LSP.RunAt.Result) :
-    ScenarioM Beam.LSP.RunAt.Handle := do
-  unless result.success do
-    throw <| IO.userError s!"{label}: expected handle-minting request to succeed"
-  let some handle := result.handle?
-    | throw <| IO.userError s!"{label}: expected stored handle"
-  pure handle
 
 private def mintProofHandleAt (label : String) (doc : DocHandle) (line character : Nat) :
     ScenarioM Beam.LSP.RunAt.Handle := do

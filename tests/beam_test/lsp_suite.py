@@ -44,8 +44,6 @@ SCENARIO_CASES = (
     "editOtherDocWhilePending",
     "handleCancelDsl",
     "handleDsl",
-    "handleInvalidationDsl",
-    "handleLinearDsl",
     "handleNestedBranchDsl",
     "handleNestedRightBranchDsl",
     "handleProofBranchDsl",

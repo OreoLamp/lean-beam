@@ -238,13 +238,13 @@
       "id": "runWith.document-edit-invalidation",
       "method": "$/lean/runWith",
       "coverage": ["document-edit-invalidation"],
-      "pointer": "tests/lean/BeamTest/LSP/Handle/Lifecycle.lean#checkEditPruning"
+      "pointer": "tests/lean/BeamTest/LSP/Handle/Lifecycle.lean#checkEditInvalidation"
     },
     {
       "id": "runWith.document-close-invalidation",
       "method": "$/lean/runWith",
       "coverage": ["document-close-invalidation"],
-      "pointer": "tests/lean/BeamTest/LSP/Handle/Lifecycle.lean#checkClosePruning"
+      "pointer": "tests/lean/BeamTest/LSP/Handle/Lifecycle.lean#checkCloseInvalidation"
     },
     {
       "id": "releaseHandle.release",

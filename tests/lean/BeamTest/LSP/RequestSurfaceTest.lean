@@ -4,8 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
-import BeamTest.LSP.Handle.Api
-import BeamTest.LSP.Handle.Lifecycle
 import BeamTest.LSP.Requests.DiagnosticsBarrier.BasicTest
 import BeamTest.LSP.Requests.ImportBasis.BasicTest
 import BeamTest.LSP.Requests.Goals.BasicTest
@@ -21,6 +19,7 @@ import BeamTest.LSP.Requests.Todo.BasicTest
 
 namespace BeamTest.LSP.RequestSurfaceTest
 
+/-- Run the request-family checks. Dedicated handle suites own the handle API and lifecycle. -/
 def main : IO Unit := BeamTest.LSP.Scenario.run do
   BeamTest.LSP.Requests.RunAt.BasicTest.run
   BeamTest.LSP.Requests.RunAt.AuxiliaryDeclarationTest.run
@@ -34,8 +33,6 @@ def main : IO Unit := BeamTest.LSP.Scenario.run do
   BeamTest.LSP.Requests.ImportBasis.BasicTest.run
   BeamTest.LSP.Requests.Save.BasicTest.run
   BeamTest.LSP.Requests.Search.BasicTest.run
-  BeamTest.LSP.Handle.Api.run
-  BeamTest.LSP.Handle.Lifecycle.run
 
 end BeamTest.LSP.RequestSurfaceTest
 

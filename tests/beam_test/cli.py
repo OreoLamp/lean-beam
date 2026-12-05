@@ -1,37 +1,267 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""`beam-test` entry point.
+"""Select Beam's test suites and connect their shared prerequisites."""
 
-Only `unit` runs here so far. The other suites still run through the `tests/test-*.sh` runners
-until the orchestrator cutover (TEST_SUITE_TODO T3).
-"""
-
-import subprocess
+import argparse
+import os
 import sys
-import tempfile
 from pathlib import Path
 
-from .test_env import prepare_execution_environment, require_unoptimized_python
+from .fast_suite import fast_steps
+from .host_skips import require_loopback
+from .lsp_suite import lsp_steps
+from .preflight import admit_pinned_sdk, elan_toolchain_directory, require_installation
+from .runner import Runner, Skipped, Step, SuiteContext
+from .test_env import require_unoptimized_python, startup_environment, validate_scratch_base
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ("unit", "fast", "slow", "lsp", "install", "maintainer", "lint", "all")
-USAGE = f"usage: beam-test {{{'|'.join(SUITES)}}} [pytest arguments for unit]"
+_SLOW_TARGETS = (
+    "Beam.LSP:shared",
+    "beam-cli",
+    "beam-daemon",
+    "beam-lake-helper-client-fixture",
+    "lean-beam-mcp",
+    "beam-install-runtime",
+)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(prog="beam-test", description=__doc__, allow_abbrev=False)
+    suites = parser.add_subparsers(dest="suite", required=True)
+    for suite in SUITES:
+        command = suites.add_parser(suite, allow_abbrev=False)
+        if suite == "unit":
+            command.add_argument("-k", metavar="EXPRESSION")
+            command.add_argument("-q", action="count", default=0)
+            command.add_argument("-v", action="count", default=0)
+            command.add_argument("-x", action="store_true")
+            command.add_argument("--durations", type=int, default=5)
+    result = parser.parse_args(argv)
+    if result.suite == "unit" and result.durations < 0:
+        parser.error("--durations must be nonnegative")
+    return result
+
+
+def _pytest_unit(ctx, args=None):
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-c",
+        ctx.repo / "pyproject.toml",
+        "--rootdir",
+        ctx.repo,
+        "-m",
+        "unit",
+        "--durations",
+        str(args.durations if args else 5),
+    ]
+    if args:
+        command.extend(["-q"] * args.q + ["-v"] * args.v)
+        if args.k is not None:
+            command.extend(["-k", args.k])
+        if args.x:
+            command.append("-x")
+    else:
+        command.append("-q")
+    ctx.run(*command, overrides={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+
+
+def _admit(ctx, name, marker):
+    selector = (ctx.repo / marker).read_text(encoding="utf-8").strip()
+    sdk = next((sdk for pinned, sdk in ctx.sdks.values() if pinned == selector), None)
+    if sdk is None:
+        sdk = admit_pinned_sdk(selector, ctx.source)
+    ctx.sdks[name] = (selector, sdk)
+
+
+def _codex_harness(ctx):
+    status = ctx.run("git", "status", "--short", "--untracked-files=no", quiet=True, timeout=30)
+    if status.stdout:
+        ctx.run(
+            sys.executable,
+            "tests/beam_test/host_skips.py",
+            "codex-harness",
+            "use a clean checkout to exercise task creation",
+        )
+        raise Skipped("tracked changes in checkout")
+    ctx.run("bash", "tests/test-codex-harness.sh")
+
+
+def _prepare_slow_installation(ctx):
+    # Borrow exactly the admitted SDKs. Elan's mutable state belongs to this suite.
+    elan = ctx.work / "elan"
+    toolchains = elan / "toolchains"
+    toolchains.mkdir(parents=True)
+    for selector, sdk in dict(ctx.sdks.values()).items():
+        (toolchains / elan_toolchain_directory(selector)).symlink_to(sdk, target_is_directory=True)
+    selectors = tuple(dict(ctx.sdks.values()))
+    ctx.run(
+        "bash",
+        "scripts/install-beam.sh",
+        "--dont-ask",
+        *(arg for selector in selectors for arg in ("--toolchain", selector)),
+        phase="construction",
+        overrides={
+            "ELAN_HOME": elan,
+            "BEAM_INSTALL_ROOT": ctx.work / "install-root",
+            "BEAM_BIN_HOME": ctx.work / "bin",
+        },
+    )
+    require_installation(ctx.work / "install-root/current", selectors, ["bin/lean-beam", "bin/lean-beam-mcp"])
+
+
+def _slow_steps(ctx, *, include_installer_checks=True):
+    def installed(*command, timeout=None, **overrides):
+        ctx.run(
+            *command,
+            timeout=timeout,
+            overrides={
+                "ELAN_HOME": ctx.work / "elan",
+                "BEAM_TEST_INSTALLATION": (ctx.work / "install-root/current").resolve(strict=True),
+                **overrides,
+            },
+        )
+
+    def stdio(*args, **overrides):
+        installed(
+            sys.executable,
+            "tests/test-mcp-stdio.py",
+            *args,
+            "--timeout",
+            ctx.source.get("BEAM_MCP_STDIO_TIMEOUT") or "60",
+            **overrides,
+        )
+
+    steps = []
+    if include_installer_checks:
+        steps.extend(
+            [
+                Step(
+                    "slow.install-publication",
+                    lambda: ctx.run("bash", "tests/test-install-publication.sh", phase="construction"),
+                ),
+                Step("slow.install-lock", lambda: ctx.run("bash", "tests/test-install-lock.sh", phase="construction")),
+            ]
+        )
+    steps.extend(
+        [
+            Step("slow.wait-helpers", lambda: ctx.run(sys.executable, "tests/test-wait.py")),
+            Step("slow.build", lambda: ctx.build(*_SLOW_TARGETS), ("sdk.repo", "sdk.fixture", "loopback")),
+            Step("slow.stage", lambda: _prepare_slow_installation(ctx), ("slow.build",)),
+            Step(
+                "slow.mcp-stdio",
+                lambda: stdio(
+                    "--iterations",
+                    ctx.source.get("BEAM_MCP_STDIO_ITERATIONS") or "4",
+                    "--restart-cycles",
+                    ctx.source.get("BEAM_MCP_STDIO_RESTART_CYCLES") or "3",
+                    BEAM_MCP_STDIO_SERVER_TRACE=ctx.source.get("BEAM_MCP_STDIO_SERVER_TRACE") or "1",
+                ),
+                ("slow.stage",),
+            ),
+            Step(
+                "slow.mcp-multi-toolchain", lambda: stdio("--scenario", "multi-toolchain-workspaces"), ("slow.stage",)
+            ),
+        ]
+    )
+    scripts = [("wrapper-daemon", "tests/test-beam-wrapper-daemon.sh"), ("wrapper", "tests/test-beam-wrapper.sh")]
+    if sys.platform.startswith("linux"):
+        scripts.append(("sandbox-wrapper", "tests/test-beam-wrapper-sandbox.sh"))
+    scripts.append(("save-replay", "tests/test-beam-save-olean.sh"))
+    for name, script in scripts:
+        steps.append(Step(f"slow.{name}", lambda script=script: installed("bash", script), ("slow.stage",)))
+    for name, script, timeout in [
+        ("save-import-basis", "tests/test-save-import-basis.py", 900),
+        ("recovery-plans", "tests/test-recovery-plan.py", 600),
+        ("checkpoint-hashes", "tests/test-beam-checkpoint-hashes.py", 300),
+    ]:
+        steps.append(
+            Step(
+                f"slow.{name}",
+                lambda script=script, timeout=timeout: installed(sys.executable, script, timeout=timeout),
+                ("slow.stage",),
+            )
+        )
+    return steps
+
+
+def run_suite(suite, args, repo, scratch_base, source):
+    runner = Runner()
+    sdks = {}
+    selected = set(SUITES[:-1]) if suite == "all" else {suite}
+
+    def context(name):
+        return SuiteContext(name, repo, scratch_base, source, runner, sdks)
+
+    with context("checks") as ctx:
+        steps = []
+        if selected & {"unit", "fast", "slow", "lsp"}:
+            steps.append(Step("sdk.repo", lambda: _admit(ctx, "repo", "lean-toolchain")))
+        if "slow" in selected:
+            steps.append(Step("sdk.fixture", lambda: _admit(ctx, "fixture", "tests/save_olean_project/lean-toolchain")))
+        if selected & {"fast", "slow"}:
+            steps.append(Step("loopback", require_loopback))
+        if "lint" in selected:
+            steps.append(Step("shell-lint", lambda: ctx.run("bash", "scripts/lint-shell.sh")))
+        if selected & {"fast", "lint"}:
+            steps.append(Step("markdown", lambda: ctx.run("bash", "scripts/check-markdown-links.sh")))
+        if selected & {"fast", "maintainer"}:
+            steps.extend(
+                [
+                    Step("extended-ci", lambda: ctx.run(sys.executable, "tests/test-extended-ci.py")),
+                    Step("compat-owner", lambda: ctx.run(sys.executable, "tests/test-toolchain-compat-owner.py")),
+                    Step("defensive-isolation", lambda: ctx.run("bash", "tests/test-validate-defensive.sh")),
+                ]
+            )
+        if "maintainer" in selected:
+            steps.append(Step("codex-harness", lambda: _codex_harness(ctx)))
+        if selected & {"unit", "fast"}:
+            steps.append(Step("python.unit", lambda: _pytest_unit(ctx, args if suite == "unit" else None)))
+        if suite == "unit":
+            steps.extend(
+                [
+                    Step("unit.build", lambda: ctx.build("beam-fast-test"), ("sdk.repo",)),
+                    Step("lean.pure", lambda: ctx.lean_cases("pure"), ("unit.build",)),
+                ]
+            )
+        runner.execute(steps)
+
+    for name, make_steps in (
+        ("fast", fast_steps),
+        ("slow", lambda ctx: _slow_steps(ctx, include_installer_checks="install" not in selected)),
+        ("lsp", lsp_steps),
+    ):
+        if name in selected:
+            with context(name) as ctx:
+                runner.execute(make_steps(ctx))
+    if "install" in selected:
+        # Keep the installer's cleanup and retained evidence in its own scratch lifecycle.
+        with context("installer") as ctx:
+            runner.execute(
+                [Step("install", lambda: ctx.run("bash", "tests/test-beam-install.sh", phase="construction"))]
+            )
+    return runner.summary()
+
+
+def validate_repo(repo):
+    for marker in ("lakefile.lean", "lean-toolchain", "pyproject.toml", "tests/beam_test/cli.py"):
+        if not (repo / marker).is_file():
+            raise ValueError(f"{repo} is not a lean-beam test checkout (missing {marker})")
 
 
 def main(argv=None):
     require_unoptimized_python()
-    args = sys.argv[1:] if argv is None else list(argv)
-    if not args or args[0] not in SUITES:
-        print(USAGE, file=sys.stderr)
+    args = parse_args(argv)
+    try:
+        validate_repo(ROOT)
+        base = validate_scratch_base(os.environ.get("BEAM_TEST_TMP_ROOT") or "/tmp")
+    except (OSError, ValueError) as error:
+        print(f"beam-test: {error}", file=sys.stderr)
         return 2
-    suite, rest = args[0], args[1:]
-    if suite != "unit":
-        print(f"beam-test {suite}: not implemented yet; use the tests/test-*.sh runners", file=sys.stderr)
-        return 2
-    with tempfile.TemporaryDirectory(prefix="beam-test-unit-") as root:
-        return subprocess.call(
-            [sys.executable, "-m", "pytest", "-m", "unit", *rest],
-            cwd=ROOT,
-            env=prepare_execution_environment(Path(root).resolve(), overrides={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}),
-        )
+    source = startup_environment()
+    for key in ("BEAM_TEST_INSTALLATION", "BEAM_TEST_PROJECT", "SHELLOPTS", "BASHOPTS"):
+        source.pop(key, None)
+    return run_suite(args.suite, args, ROOT, base, source)

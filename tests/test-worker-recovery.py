@@ -5,7 +5,6 @@
 
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -15,8 +14,7 @@ from mcp_test_util import shared_lib_name
 if __name__ == "__main__":
     prepare_legacy_python()
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from process_watchdog import run_with_watchdog
+from beam_test.process_watchdog import run_with_watchdog
 
 REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""

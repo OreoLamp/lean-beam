@@ -20,6 +20,29 @@ qualification command when a broader local signal is useful; CI runs the qualifi
 every PR. The individual fixtures below are a coverage map, not a checklist of additional commands
 to run after that suite.
 
+Run `./scripts/beam-test.sh <suite>` from the checkout. The launcher selects its own checkout and
+clears inherited uv project selectors and startup hooks before it invokes `uv run beam-test`.
+With ordinary project settings, `uv run beam-test <suite>` from the checkout also works.
+
+| Suite | Coverage |
+| --- | --- |
+| `unit` | Lean pure cases and Python unit cases. Use `-k`, `-q`, `-v`, `-x`, or `--durations N` to adjust the Python run. |
+| `fast` | Lean pure and runtime cases, Python unit cases, broker checks, and same-compiler installed workflows. |
+| `slow` | Multi-toolchain MCP, wrapper, and save workflows through a temporary installation. |
+| `lsp` | Coverage metadata, interactive goldens, DSL scenarios, and programmatic scenarios. |
+| `install` | Installer and runtime layout qualification. |
+| `maintainer` | Extended CI, compatibility ownership, Codex harness, and defensive isolation. |
+| `lint` | Read-only shell and Markdown checks. |
+| `all` | All seven suites with shared checks executed once. The installer owns its publication and lock checks in this selection. |
+
+Failed prerequisites block their dependent steps. The other steps continue, and the final
+summary names failures, blocked steps, and host skips. Use the shell commands below for
+comparison with the existing CI runners during the cutover.
+
+Budget about five seconds for a warm `unit` run on Linux. A warm run of both selections here took
+3.1 seconds with the pinned SDK and Python environment already available. The runner reports the
+slowest Python cases. Timing is diagnostic.
+
 | Change | While iterating | Qualification command |
 | --- | --- | --- |
 | Plugin requests, positions, cancellation, or handles | `bash tests/test-lsp.sh` | `bash tests/test-lsp.sh` |
@@ -79,7 +102,7 @@ The policy clears shell and Python startup variables before launching children. 
 legacy Bash runner from a shell that sets startup hooks, use
 `env -u BASH_ENV -u ENV bash tests/test-beam-fast.sh` (or substitute the focused runner).
 For a direct system-Python runner, `python3 -E tests/test-mcp-stdio.py …` ignores Python startup
-variables before importing the harness. Run migrated Python tests with `uv run beam-test unit`.
+variables before importing the harness. Run the combined unit suite with `./scripts/beam-test.sh unit`.
 The Python test entrypoints reject optimized execution because it removes test assertions.
 Owned environments carry `BEAM_TEST_ENV_ROOT`. A legacy Python runner applies its declared phase
 at entry. Under an aggregate it allocates its root inside the aggregate's temporary directory.
@@ -90,7 +113,7 @@ overrides in `extra_env`, not a copy of the caller's environment.
 The installer suite and its publication, lock and prune scripts create their temporary trees under
 `/tmp`. Where `/tmp` is a small tmpfs, set `BEAM_TEST_TMP_ROOT` to an existing absolute directory
 outside any Git checkout, for example
-`env -u BASH_ENV -u ENV BEAM_TEST_TMP_ROOT=/var/tmp bash tests/test-beam-install.sh`. The cleanup
+`BEAM_TEST_TMP_ROOT=/var/tmp ./scripts/beam-test.sh install`. The cleanup
 guards in [tmp-guards.sh](../tests/lib/tmp-guards.sh) accept only that root's owned
 trees registered at allocation. Missing Elan SDKs cause the install and slow fixture seeding
 steps to report the required selector. A host skip names the case and its prerequisite. Quiet

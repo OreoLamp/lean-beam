@@ -19,14 +19,14 @@ from functools import partial
 from pathlib import Path
 
 from beam_test.host_skips import host_skip, require_loopback
+from beam_test.installation_fixture import EXE, REPO, stage
 from beam_test.json_wire import same_json_scalar
 from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request, with_modern_metadata
 from beam_test.mcp_text import extract_tool_text
 from beam_test.preflight import require_executable, require_installation
+from beam_test.process_watchdog import process_is_running, run_with_watchdog
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
-from installation_fixture import EXE, REPO, stage
 from lib.pid_receipts import read_pid_receipt
-from lib.process_watchdog import process_is_running, run_with_watchdog
 
 if __name__ == "__main__":
     prepare_legacy_python()

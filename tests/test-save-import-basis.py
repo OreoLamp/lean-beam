@@ -17,8 +17,8 @@ from pathlib import Path
 
 from beam_test.host_skips import require_loopback
 from beam_test.preflight import require_installation
+from beam_test.process_watchdog import run_with_watchdog
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
-from lib.process_watchdog import run_with_watchdog
 
 if __name__ == "__main__":
     prepare_legacy_python()

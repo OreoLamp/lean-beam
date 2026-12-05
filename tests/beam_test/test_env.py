@@ -168,7 +168,8 @@ def validate_scratch_base(requested):
     return requested if requested == Path("/tmp") else root
 
 
-def _with_overrides(env, overrides):
+def apply_overrides(env, overrides):
+    """Apply case-specific settings to a freshly prepared environment."""
     for key, value in (overrides or {}).items():
         if value is None:
             env.pop(key, None)
@@ -186,7 +187,7 @@ def construction_environment(source=None, *, overrides=None):
     }
     # Lake's default can be inside the selected SDK. A cache test can opt in with an owned path.
     env["LAKE_ARTIFACT_CACHE"] = "false"
-    return _with_overrides(env, overrides)
+    return apply_overrides(env, overrides)
 
 
 def _owned_paths(root):
@@ -246,7 +247,7 @@ def _prepare_owned_environment(root, source, *, execution, overrides):
     env[OWNED_ROOT] = str(root)
     for key in ("HOME", "TMPDIR", "XDG_RUNTIME_DIR", "LAKE_CACHE_DIR"):
         Path(env[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
-    return _with_overrides(env, overrides)
+    return apply_overrides(env, overrides)
 
 
 def prepare_construction_environment(root, source=None, *, overrides=None):

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
-from installation_fixture import stage
+from beam_test.installation_fixture import stage
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

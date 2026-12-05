@@ -4,7 +4,6 @@
 import argparse
 import datetime
 import hashlib
-import importlib.util
 import json
 import os
 import platform
@@ -17,6 +16,7 @@ import time
 import traceback
 from pathlib import Path
 
+from beam_test import process_watchdog as watchdog
 from beam_test.fixture_files import link_or_copy
 from beam_test.host_skips import require_loopback
 from beam_test.test_env import (
@@ -32,11 +32,6 @@ if __name__ == "__main__":
 
 REPO = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
-watchdog_spec = importlib.util.spec_from_file_location("process_watchdog", REPO / "tests/lib/process_watchdog.py")
-watchdog = importlib.util.module_from_spec(watchdog_spec)
-watchdog_spec.loader.exec_module(watchdog)
-
-
 def run(args, *, cwd=REPO, env=None, ok=True, timeout=600):
     print("+", shlex.join(str(a) for a in args), flush=True)
     result = subprocess.run(

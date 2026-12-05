@@ -14,8 +14,8 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+from beam_test.process_watchdog import run_with_watchdog
 from beam_test.test_env import prepare_legacy_python
-from lib.process_watchdog import run_with_watchdog
 
 REPO = Path(__file__).resolve().parents[1]
 SETUP_TIMEOUT = 5

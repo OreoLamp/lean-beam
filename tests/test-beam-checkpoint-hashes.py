@@ -17,8 +17,8 @@ from pathlib import Path
 
 from beam_test.host_skips import require_loopback
 from beam_test.preflight import require_installation
+from beam_test.process_watchdog import run_with_watchdog
 from beam_test.test_env import legacy_python_environment
-from lib.process_watchdog import run_with_watchdog
 
 REPO = Path(__file__).resolve().parent.parent
 CASES = ["save", "close-save", "save-module", "close-save-module", "hash-error", "close-hash-error"]

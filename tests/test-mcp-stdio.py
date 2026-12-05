@@ -48,9 +48,9 @@ from beam_test.mcp_scenarios import (
 )
 from beam_test.mcp_text import extract_tool_text
 from beam_test.preflight import require_installation
+from beam_test.process_watchdog import process_is_running
 from beam_test.project_version import read_project_version
 from beam_test.test_env import prepare_legacy_python
-from lib.process_watchdog import process_is_running
 
 
 def env_enabled(name):

@@ -41,7 +41,8 @@ run_step "macOS platform driver" python3 tests/test-macos-platform-driver.py
 run_step "toolchain registry" python3 tests/test-toolchain-registry.py
 run_step "toolchain compatibility owner" python3 tests/test-toolchain-compat-owner.py
 run_step "installed MCP smoke harness" python3 tests/test-installed-mcp-smoke.py
-run_step "Python unit tests" uv run --frozen beam-test unit -q
+# This comparison runner already executes the Lean pure selection below.
+run_step "Python unit tests" env PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 +  uv run --frozen python -m pytest -c pyproject.toml -m unit -q
 run_step "pipe line framing" python3 tests/test-pipe-lines.py
 run_step "project SDK binding" python3 tests/test-project-sdk.py
 run_step "fixture workspace evidence" python3 tests/test-fixture-workspace.py

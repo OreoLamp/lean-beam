@@ -86,14 +86,18 @@ def require_pinned_sdk(toolchain_file):
     return admit_pinned_sdk(selector)
 
 
-def admit_pinned_sdk(selector):
+def elan_toolchain_directory(selector):
+    return selector.replace("/", "--").replace(":", "---")
+
+
+def admit_pinned_sdk(selector, source=None):
     """Validate one trimmed Elan selector and return its installed SDK directory."""
     if not selector:
         raise SystemExit("Missing pinned SDK selector. Set the fixture's lean-toolchain file to its exact selector.")
     recovery = f"Run `elan toolchain install {selector}` before running this fixture."
-    store = selected_elan_home()
+    store = selected_elan_home(source)
     if store is not None:
-        normalized = selector.replace("/", "--").replace(":", "---")
+        normalized = elan_toolchain_directory(selector)
         for path in (store / "toolchains" / selector, store / "toolchains" / normalized):
             if path.is_dir():
                 sdk = path.resolve()

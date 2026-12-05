@@ -5,7 +5,7 @@ import os
 import shlex
 from pathlib import Path
 
-import installation_fixture
+import beam_test.installation_fixture as installation_fixture
 import pytest
 
 pytestmark = pytest.mark.unit
@@ -37,11 +37,10 @@ def test_stage_rejects_compiler_prefix_mismatch_before_staging(tmp_path, monkeyp
     stage_fixture.write_text("#!/bin/sh\nexit 91\n", encoding="utf-8")
     stage_fixture.chmod(0o755)
     (repo / "lean-toolchain").write_text(selector + "\n", encoding="utf-8")
-    monkeypatch.setattr(installation_fixture, "REPO", repo)
     destination = tmp_path / "installation"
 
     with pytest.raises(SystemExit, match="Admitted SDK prefix mismatch"):
-        installation_fixture.stage(destination)
+        installation_fixture.stage(destination, repo=repo)
 
     home, temp, cache = observed_env.read_text(encoding="utf-8").splitlines()
     assert Path(home).name == "home"

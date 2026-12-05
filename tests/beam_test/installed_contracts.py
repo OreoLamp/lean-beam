@@ -12,8 +12,6 @@ import tempfile
 from functools import partial
 from pathlib import Path
 
-from lib.process_watchdog import run_with_watchdog
-
 from .mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
 from .mcp_scenarios import (
     call_tool,
@@ -23,6 +21,7 @@ from .mcp_scenarios import (
     launch_mcp_client,
     workspace_arguments,
 )
+from .process_watchdog import run_with_watchdog
 from .project_version import read_project_version
 from .test_env import prepare_execution_environment, prepare_legacy_python
 

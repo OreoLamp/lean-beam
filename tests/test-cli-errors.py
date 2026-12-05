@@ -15,7 +15,7 @@ from pathlib import Path
 
 from beam_test.host_skips import host_skip
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
-from installation_fixture import stage
+from beam_test.installation_fixture import stage
 
 if __name__ == "__main__":
     prepare_legacy_python()

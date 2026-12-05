@@ -5,8 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import Init.System.IO
 import Std.Data.HashSet.Basic
+import BeamTest.Broker.ReferencesTest
 import BeamTest.Broker.RequestHandleTest
 import BeamTest.Broker.StreamDedupTest
+import BeamTest.LSP.Requests.RunAt.ProfileWireTest
+import BeamTest.OutputEnvelopeTest
+import BeamTest.OutputTest
 import BeamTest.SystemTimeTest
 
 /-!
@@ -31,7 +35,45 @@ private structure Case (Check : Type) where
   check : Check
 
 private def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"system-time.format-utc", SystemTimeTest.formatUtc⟩
+  ⟨"system-time.format-utc", SystemTimeTest.formatUtc⟩,
+  ⟨"output.run-at", fun () => OutputTest.checkRunAtNormalization⟩,
+  ⟨"output.progress", fun () => OutputTest.checkProgress⟩,
+  ⟨"output.failure-evidence", fun () => OutputTest.checkProjectionFailureEvidence⟩,
+  ⟨"output.scope", fun () => OutputTest.checkExplicitResultScope⟩,
+  ⟨"output.sync", fun () => OutputTest.checkSyncNormalization⟩,
+  ⟨"output.save-receipt", fun () => OutputTest.checkSaveReceipt⟩,
+  ⟨"output.blocking-diagnostics", fun () => OutputTest.checkBlockingDiagnostics⟩,
+  ⟨"output.hover", fun () => OutputTest.checkHoverContents⟩,
+  ⟨"output.empty-hover", fun () => OutputTest.checkEmptyHover⟩,
+  ⟨"output.definition-location", fun () => OutputTest.checkDefinitionLocation⟩,
+  ⟨"output.definition-targets", fun () => OutputTest.checkDefinitionTargets⟩,
+  ⟨"output.references", fun () => OutputTest.checkReferenceReceipts⟩,
+  ⟨"output.multiline-goal", fun () => OutputTest.checkMultilineGoal⟩,
+  ⟨"output.todo", fun () => OutputTest.checkTodoNormalization⟩,
+  ⟨"output.code-action-resolve", fun () => OutputTest.checkCodeActionResolveNormalization⟩,
+  ⟨"output.todo-code-actions", fun () => OutputTest.checkTodoCodeActions⟩,
+  ⟨"output.broker-failure-codes", fun () => OutputTest.checkBrokerFailureCodes⟩,
+  ⟨"output.save-imports-changed", fun () => OutputTest.checkSaveImportsChangedProjection⟩,
+  ⟨"output.error-fallbacks", fun () => OutputTest.checkErrorProjectionFallbacks⟩,
+  ⟨"output.document-change-errors", fun () => OutputTest.checkTypedErrorDataProjection⟩,
+  ⟨"output.stale-sync-error", fun () => OutputTest.checkStaleSyncError⟩,
+  ⟨"output.sync-error-receipts", fun () => OutputTest.checkSyncErrorReceipts⟩,
+  ⟨"output.committed-save-error", fun () => OutputTest.checkCommittedSaveError⟩,
+  ⟨"output.worker-recovery-error", fun () => OutputTest.checkWorkerRecoveryError⟩,
+  ⟨"output.helper-error-evidence", fun () => OutputTest.checkHelperErrorEvidence⟩,
+  ⟨"output.opaque-operation-evidence", fun () => OutputTest.checkOpaqueOperationEvidence⟩,
+  ⟨"output.unconfirmed-delivery", fun () => OutputTest.checkUnconfirmedDelivery⟩,
+  ⟨"output.control-errors", fun () => OutputTest.checkControlProjectionCatalog⟩,
+  ⟨"output.control-fallbacks", fun () => OutputTest.checkControlProjectionFallbacks⟩,
+  ⟨"output.profile", fun () => OutputTest.checkProfileProjection⟩,
+  ⟨"output.profile-timing", fun () => OutputTest.checkProfileTimingBoundaries⟩,
+  ⟨"output.profile-summary", fun () => OutputTest.checkProfileSummaryReceipts⟩,
+  ⟨"output.profile-labels", fun () => OutputTest.checkProfileLabelOmission⟩,
+  ⟨"output.tenths", fun () => OutputTest.checkTenthsFormatting⟩,
+  ⟨"cli.output-envelope", fun () => OutputEnvelopeTest.cli⟩,
+  ⟨"mcp.output-envelope", fun () => OutputEnvelopeTest.mcp⟩,
+  ⟨"broker.references-ordering", fun () => Broker.ReferencesTest.ordering⟩,
+  ⟨"lsp.profile-wire-codec", fun () => LSP.Requests.RunAt.ProfileWireTest.codec⟩
 ]
 
 private def runtimeCases : Array (Case (IO Unit)) := #[

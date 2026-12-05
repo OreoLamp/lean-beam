@@ -261,8 +261,11 @@ python3 tests/lib/process_watchdog.py --timeout 60 -- env LEAN_ABORT_ON_PANIC=1 
 ```
 
 The runtime selection needs Python for the fake peer. Pure case bodies perform no subprocess or
-clock I/O. Model proofs and negative elaboration checks run at build time through their existing
-targets and dependencies.
+clock I/O. The `output.` cases in [OutputTest.lean](../tests/lean/BeamTest/OutputTest.lean)
+own the shared structured response. The CLI and MCP envelope cases check adapter placement and
+format. [RenderTest.lean](../tests/lean/BeamTest/Mcp/RenderTest.lean) checks literal MCP text from
+typed results and errors. Model proofs and negative elaboration checks run at build time through
+their existing targets and dependencies.
 
 Additional Beam lanes:
 

@@ -534,7 +534,7 @@ receipt as separate signals. One does not imply the next.
 | `goals before` or `goals after` | Reports the document snapshot at the selected position. | These queries do not observe speculative changes from `run-at`. The before/after document probe is in [`test-beam-wrapper-probe.sh`](../tests/test-beam-wrapper-probe.sh). |
 | `readiness.save_ready: true` | The current synced snapshot passes Beam's save-readiness gate. | It is eligible for checkpointing; `save` still performs the checkpoint operation. The error fixture [`SaveSmoke/B.lean`](../tests/save_olean_project/SaveSmoke/B.lean) exercises a blocked readiness verdict. |
 | Successful `save` or `close-save` | The returned save result is a receipt for a committed checkpoint. | Check the saved `version` and `source_hash` to identify that snapshot. This is not a batch-build or independent proof-confirmation result. |
-| Error with `error.data.saved` | The operation returned an error and also retained a checkpoint receipt. | Treat the receipt as evidence that the checkpoint committed; an error after commit does not roll it back. [`SaveOwnerTest.lean`](../tests/lean/BeamTest/Broker/SaveOwnerTest.lean) exercises uncertain close delivery after commit, and [`McpProjectionTest.lean`](../tests/lean/BeamTest/Broker/McpProjectionTest.lean) covers the public projection. |
+| Error with `error.data.saved` | The operation returned an error and also retained a checkpoint receipt. | Treat the receipt as evidence that the checkpoint committed; an error after commit does not roll it back. [`SaveOwnerTest.lean`](../tests/lean/BeamTest/Broker/SaveOwnerTest.lean) exercises uncertain close delivery after commit, and [`OutputTest.lean`](../tests/lean/BeamTest/OutputTest.lean) covers the public projection. |
 
 Semantic probe failure is still a returned operation result: CLI can have `ok: true` while
 `result.success` is `false`, and MCP returns `isError: false` with `success: false` in
@@ -565,12 +565,12 @@ MCP exposes the same operation fields in `content[0].text`. Continue the proof o
 probe; do not treat `success: true` as completion. To continue this speculative state, start with
 `run-at-handle` and pass its `next_handle` to `run-with`. A subsequent `goals` query still reads the
 document snapshot. The open-goal shape is also covered by
-[`McpProjectionTest.lean`](../tests/lean/BeamTest/Broker/McpProjectionTest.lean).
+[`OutputTest.lean`](../tests/lean/BeamTest/OutputTest.lean).
 
 ### A successful backend receipt followed by a presentation failure
 
 The malformed-save-receipt fixture in
-[`McpProjectionTest.lean`](../tests/lean/BeamTest/Broker/McpProjectionTest.lean) supplies a successful
+[`OutputTest.lean`](../tests/lean/BeamTest/OutputTest.lean) supplies a successful
 broker response whose receipt is incomplete. Public projection returns `invalidResult` while
 preserving the original response. Selected CLI fields are:
 

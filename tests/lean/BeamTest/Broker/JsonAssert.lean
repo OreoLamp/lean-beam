@@ -10,55 +10,93 @@ open Lean
 
 namespace BeamTest.Broker.JsonAssert
 
-def require (label : String) (cond : Bool) : IO Unit := do
-  unless cond do
-    throw <| IO.userError label
+namespace Pure
 
-def requireObjVal (label field : String) (json : Json) : IO Json := do
+def require (label : String) (cond : Bool) : Except String Unit := do
+  unless cond do
+    throw label
+
+def requireObjVal (label field : String) (json : Json) : Except String Json := do
   match json.getObjVal? field with
   | .ok value => pure value
-  | .error err => throw <| IO.userError s!"{label}: missing field {field}: {err}\n{json.compress}"
+  | .error err => throw s!"{label}: missing field {field}: {err}\n{json.compress}"
 
-def requireFieldPresent (label field : String) (json : Json) : IO Unit := do
+def requireFieldPresent (label field : String) (json : Json) : Except String Unit := do
   discard <| requireObjVal label field json
 
-def requireFieldAbsent (label field : String) (json : Json) : IO Unit := do
+def requireFieldAbsent (label field : String) (json : Json) : Except String Unit := do
   match json.getObjVal? field with
-  | .ok _ => throw <| IO.userError s!"{label}: unexpected field {field}: {json.compress}"
+  | .ok _ => throw s!"{label}: unexpected field {field}: {json.compress}"
   | .error _ => pure ()
 
-def requireJsonString (label field expected : String) (json : Json) : IO Unit := do
+def requireJsonString (label field expected : String) (json : Json) : Except String Unit := do
   match json.getObjValAs? String field with
   | .ok actual =>
       if actual != expected then
-        throw <| IO.userError s!"{label}: expected {field}={expected}, got {json.compress}"
+        throw s!"{label}: expected {field}={expected}, got {json.compress}"
   | .error err =>
-      throw <| IO.userError s!"{label}: invalid string field {field}: {err}\n{json.compress}"
+      throw s!"{label}: invalid string field {field}: {err}\n{json.compress}"
 
-def requireJsonInt (label field : String) (expected : Int) (json : Json) : IO Unit := do
+def requireJsonInt (label field : String) (expected : Int) (json : Json) : Except String Unit := do
   match json.getObjValAs? Int field with
   | .ok actual =>
       if actual != expected then
-        throw <| IO.userError s!"{label}: expected {field}={expected}, got {json.compress}"
+        throw s!"{label}: expected {field}={expected}, got {json.compress}"
   | .error err =>
-      throw <| IO.userError s!"{label}: invalid int field {field}: {err}\n{json.compress}"
+      throw s!"{label}: invalid int field {field}: {err}\n{json.compress}"
 
-def requireJsonBool (label field : String) (expected : Bool) (json : Json) : IO Unit := do
+def requireJsonBool (label field : String) (expected : Bool) (json : Json) : Except String Unit := do
   match json.getObjValAs? Bool field with
   | .ok actual =>
       if actual != expected then
-        throw <| IO.userError s!"{label}: expected {field}={expected}, got {json.compress}"
+        throw s!"{label}: expected {field}={expected}, got {json.compress}"
   | .error err =>
-      throw <| IO.userError s!"{label}: invalid bool field {field}: {err}\n{json.compress}"
+      throw s!"{label}: invalid bool field {field}: {err}\n{json.compress}"
 
-def requireJsonNull (label field : String) (json : Json) : IO Unit := do
+def requireJsonNull (label field : String) (json : Json) : Except String Unit := do
   match ← requireObjVal label field json with
   | Json.null => pure ()
-  | value => throw <| IO.userError s!"{label}: expected {field}=null, got {value.compress}"
+  | value => throw s!"{label}: expected {field}=null, got {value.compress}"
 
-def expectOk (label : String) (result : Except ε α) [ToString ε] : IO α := do
+def expectOk (label : String) (result : Except ε α) [ToString ε] : Except String α := do
   match result with
   | .ok value => pure value
-  | .error err => throw <| IO.userError s!"{label}: {err}"
+  | .error err => throw s!"{label}: {err}"
+
+/-- Compare JSON as emitted on the wire. Lean's internal number representation can distinguish
+two values that serialize to the same numeral, such as a whole millisecond represented in tenths. -/
+def requireJsonEq (label : String) (actual expected : Json) : Except String Unit :=
+  let actualWire := actual.compress
+  let expectedWire := expected.compress
+  require s!"{label}: expected {expectedWire}\ngot {actualWire}" (actualWire == expectedWire)
+
+end Pure
+
+def require (label : String) (cond : Bool) : IO Unit :=
+  IO.ofExcept (Pure.require label cond)
+
+def requireObjVal (label field : String) (json : Json) : IO Json :=
+  IO.ofExcept (Pure.requireObjVal label field json)
+
+def requireFieldPresent (label field : String) (json : Json) : IO Unit :=
+  IO.ofExcept (Pure.requireFieldPresent label field json)
+
+def requireFieldAbsent (label field : String) (json : Json) : IO Unit :=
+  IO.ofExcept (Pure.requireFieldAbsent label field json)
+
+def requireJsonString (label field expected : String) (json : Json) : IO Unit :=
+  IO.ofExcept (Pure.requireJsonString label field expected json)
+
+def requireJsonInt (label field : String) (expected : Int) (json : Json) : IO Unit :=
+  IO.ofExcept (Pure.requireJsonInt label field expected json)
+
+def requireJsonBool (label field : String) (expected : Bool) (json : Json) : IO Unit :=
+  IO.ofExcept (Pure.requireJsonBool label field expected json)
+
+def requireJsonNull (label field : String) (json : Json) : IO Unit :=
+  IO.ofExcept (Pure.requireJsonNull label field json)
+
+def expectOk (label : String) (result : Except ε α) [ToString ε] : IO α :=
+  IO.ofExcept (Pure.expectOk label result)
 
 end BeamTest.Broker.JsonAssert

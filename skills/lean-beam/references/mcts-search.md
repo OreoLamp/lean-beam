@@ -148,8 +148,9 @@ lean-beam save "Proofs.lean"
 
 ## In-repo references
 
-If you are working inside the `lean-beam` repo itself, the concrete search patterns live in:
+If you are working inside the `lean-beam` repo itself, see:
 
-- `tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean`
-- `tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean`
-- `tests/scenario/handleSearchCancelDsl.scn`
+- `tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean`: seeded branch/linear playouts
+- `tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean`: branch release, linear-failure
+  and edit invalidation checks
+- `tests/scenario/handleSearchCancelDsl.scn`: cancelled branch and linear steps

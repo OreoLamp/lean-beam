@@ -29,7 +29,8 @@ def validate_search_workload(output: str) -> None:
     try:
         report = json.loads(output)
     except json.JSONDecodeError as error:
-        raise ValueError(f"search-workload: invalid JSON on stdout: {error}") from error
+        # The runner does not echo stdout from a successful quiet command, so show it here.
+        raise ValueError(f"search-workload: invalid JSON on stdout: {error}; stdout was {output[:2000]!r}") from error
     if not isinstance(report, dict):
         raise ValueError(f"search-workload: expected a JSON object on stdout, got {type(report).__name__}")
 

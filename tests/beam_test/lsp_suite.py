@@ -58,6 +58,8 @@ BUILD_TARGETS = (
     "Beam.LSP:shared",
     "BeamTest",
     "BeamTest.Fixtures.Deps.DepA",
+    # `BeamTest` builds only its root's imports. Interpreted cases need their other imports built too.
+    "BeamTest.LSP.Handle.Support",
     "BeamTest.LSP.Scenario.MctsProofFixture",
     "beam-lsp-handle-api-test",
     "beam-lsp-handle-restart-test",

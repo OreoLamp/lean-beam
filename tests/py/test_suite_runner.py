@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from beam_test import cli
+from beam_test import cli, lsp_suite
 from beam_test.runner import CommandFailed, Runner, Step, SuiteContext
 
 pytestmark = pytest.mark.unit
@@ -157,9 +157,14 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
     } <= declared
     assert "unit.build" not in declared
     assert {"slow.install-lock", "slow.install-publication"}.isdisjoint(declared)
-    assert sum(name.startswith("lsp.interactive.") for name in declared) == 20
-    assert sum(name.startswith("lsp.scenario.") for name in declared) == 18
-    assert sum(name.startswith("lsp.programmatic.") for name in declared) == 11
+    # `lsp.inventory` ties the registered cases to the fixture files; here each one is declared once.
+    for kind, cases in (
+        ("interactive", lsp_suite.INTERACTIVE_CASES),
+        ("scenario", lsp_suite.SCENARIO_CASES),
+        ("programmatic", [case[0] for case in lsp_suite.PROGRAMMATIC_CASES]),
+    ):
+        prefix = f"lsp.{kind}."
+        assert {name for name in declared if name.startswith(prefix)} == {prefix + case for case in cases}
 
 
 def _declared(monkeypatch, tmp_path, suites):

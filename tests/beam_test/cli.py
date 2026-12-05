@@ -16,6 +16,8 @@ from .runner import Runner, Skipped, Step, SuiteContext
 from .test_env import require_unoptimized_python, startup_environment, validate_scratch_base
 
 ROOT = Path(__file__).resolve().parents[2]
+# The installer suite stages several complete installations in one step.
+_INSTALL_TIMEOUT = 3600
 SUITES = ("unit", "fast", "slow", "lsp", "install", "maintainer", "lint", "all")
 _SLOW_TARGETS = (
     "Beam.LSP:shared",
@@ -190,6 +192,17 @@ def _slow_steps(ctx, *, include_installer_checks=True):
 
 def run_suite(suite, args, repo, scratch_base, source):
     runner = Runner()
+    try:
+        _run_selected(runner, suite, args, repo, scratch_base, source)
+    except KeyboardInterrupt:
+        # Each suite context has already removed or retained its scratch while unwinding.
+        runner.summary()
+        print("[beam-test] interrupted; later steps did not run", file=sys.stderr, flush=True)
+        return 130
+    return runner.summary()
+
+
+def _run_selected(runner, suite, args, repo, scratch_base, source):
     sdks = {}
     selected = set(SUITES[:-1]) if suite == "all" else {suite}
 
@@ -241,9 +254,15 @@ def run_suite(suite, args, repo, scratch_base, source):
         # Keep the installer's cleanup and retained evidence in its own scratch lifecycle.
         with context("installer") as ctx:
             runner.execute(
-                [Step("install", lambda: ctx.run("bash", "tests/test-beam-install.sh", phase="construction"))]
+                [
+                    Step(
+                        "install",
+                        lambda: ctx.run(
+                            "bash", "tests/test-beam-install.sh", phase="construction", timeout=_INSTALL_TIMEOUT
+                        ),
+                    )
+                ]
             )
-    return runner.summary()
 
 
 def validate_repo(repo):

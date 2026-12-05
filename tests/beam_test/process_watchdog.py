@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
@@ -47,6 +48,58 @@ def process_is_running(pid):
         raise RuntimeError(f"ps failed: {result.stderr}")
     state = result.stdout.strip()
     return bool(state) and not state.startswith("Z")
+
+
+class LeakedProcesses(RuntimeError):
+    """A successful leader left same-group processes running; the watchdog killed them."""
+
+    def __init__(self, result, survivors):
+        super().__init__(
+            f"{len(survivors)} same-group process(es) outlived the successful leader and were killed: "
+            + ", ".join(survivors)
+        )
+        self.result = result
+        self.survivors = survivors
+
+
+def _live_group_members(pgid):
+    """List non-zombie processes in a POSIX process group as `PID command` strings."""
+    result = subprocess.run(
+        ["ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat=", "-o", "comm="],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"ps failed: {result.stderr.strip()}")
+    members = []
+    for line in result.stdout.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) >= 3 and int(fields[1]) == pgid and not fields[2].startswith("Z"):
+            members.append(f"{fields[0]} {fields[3] if len(fields) == 4 else '?'}")
+    return members
+
+
+def _settle_group(proc, deadline=5.0):
+    """Kill same-group processes that outlived the reaped leader and confirm they are gone.
+
+    Return the survivors found. A live member keeps the leader's PID reserved as its group ID,
+    so signalling the group cannot reach an unrelated process.
+    """
+    survivors = _live_group_members(proc.pid)
+    if not survivors:
+        return survivors
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return survivors
+    end = time.monotonic() + deadline
+    while remaining := _live_group_members(proc.pid):
+        if time.monotonic() >= end:
+            raise RuntimeError(f"same-group processes survived SIGKILL: {', '.join(remaining)}")
+        time.sleep(0.02)
+    return survivors
 
 
 def _read_at(stream, count, offset):
@@ -201,22 +254,25 @@ def run_with_watchdog(
                     _observe(observe, out, err)
                 except Exception as observation_error:  # noqa: BLE001 - retain the original timeout
                     cleanup_message += f"\nwatchdog output observation failed: {observation_error}\n"
-                failure.output = _tail(out)
-                failure.stderr = _tail(err) + cleanup_message
-            elif cleanup_message:
-                sys.stderr.write(cleanup_message)
+            # Interrupted callers report the same bounded evidence as timed-out ones.
+            failure.output = _tail(out)
+            failure.stderr = _tail(err) + cleanup_message
             raise
         cleanup_message = ""
-        if os.name == "posix" and proc.returncode != 0:
-            # A failed leader must not leave an owned same-group helper running behind.
+        survivors = []
+        if os.name == "posix":
+            # The leader owns its group: no member may outlive it, whatever its exit status.
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except OSError as cleanup:
+                survivors = _settle_group(proc)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as cleanup:
                 cleanup_message = f"\nwatchdog cleanup failed: {cleanup}\n"
         _observe(observe, out, err)
-        return subprocess.CompletedProcess(command, proc.returncode, _tail(out), _tail(err) + cleanup_message)
+        if survivors and proc.returncode != 0:
+            cleanup_message += f"\nwatchdog killed surviving same-group process(es): {', '.join(survivors)}\n"
+        result = subprocess.CompletedProcess(command, proc.returncode, _tail(out), _tail(err) + cleanup_message)
+        if survivors and proc.returncode == 0:
+            raise LeakedProcesses(result, survivors)
+        return result
 
 
 def main():
@@ -236,6 +292,11 @@ def main():
         sys.stderr.write(error.stderr or "")
         sys.stderr.write(f"\nexternal watchdog expired after {args.timeout:g} seconds\n")
         return 124
+    except LeakedProcesses as error:
+        sys.stdout.write(error.result.stdout)
+        sys.stderr.write(error.result.stderr)
+        sys.stderr.write(f"\nexternal watchdog: {error}\n")
+        return 1
     else:
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)

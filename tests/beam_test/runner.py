@@ -15,8 +15,14 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
-from .process_watchdog import run_with_watchdog
+from .process_watchdog import LeakedProcesses, run_with_watchdog
 from .test_env import apply_overrides, prepare_construction_environment, prepare_execution_environment
+
+# Every step is bounded so a hang ends as a labelled failure with its output tail. The defaults
+# sit well above the slowest observed leaves (Slow stdio ~245 s, LSP request-surface ~146 s) and
+# a cold repository build. Steps with known longer work pass an explicit timeout.
+STEP_TIMEOUT = 900
+BUILD_TIMEOUT = 3600
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,10 @@ class Runner:
             self.skips.clear()
             try:
                 step.action()
+            except KeyboardInterrupt:
+                self.outcomes[step.name] = Outcome("interrupted", "stopped before completion", tuple(self.skips))
+                print(f"[beam-test] interrupted {step.name} after {time.monotonic() - start:.2f}s", flush=True)
+                raise
             except Skipped as error:
                 status, detail = "skipped", str(error)
             except SystemExit as error:
@@ -76,7 +86,7 @@ class Runner:
     def summary(self):
         counts = {
             status: sum(outcome.status == status for outcome in self.outcomes.values())
-            for status in ("passed", "failed", "blocked", "skipped")
+            for status in ("passed", "failed", "blocked", "skipped", "interrupted")
         }
         print("[beam-test] " + ", ".join(f"{count} {status}" for status, count in counts.items()))
         for name, result in self.outcomes.items():
@@ -84,7 +94,7 @@ class Runner:
                 print(f"  {result.status} {name}: {result.detail}")
             for skip in result.skips:
                 print(f"  host skip {name} / {skip}")
-        return int(bool(counts["failed"] or counts["blocked"]))
+        return int(bool(counts["failed"] or counts["blocked"] or counts["interrupted"]))
 
 
 def _named_skips(*streams):
@@ -153,7 +163,9 @@ class SuiteContext:
         return apply_overrides(dict(base), overrides)
 
     def run(self, *command, phase="execution", overrides=None, timeout=None, quiet=False):
+        """Run one bounded command; `timeout=None` selects the default step deadline."""
         env = self.env(phase, overrides)
+        timeout = STEP_TIMEOUT if timeout is None else timeout
 
         def observe(stdout, stderr):
             self.runner.skips.extend(_named_skips(stdout, stderr))
@@ -166,6 +178,13 @@ class SuiteContext:
         except subprocess.TimeoutExpired as error:
             _output(error.stdout, error.stderr)
             raise CommandFailed(f"{command[0]} exceeded {error.timeout:g}s") from error
+        except LeakedProcesses as error:
+            _output(error.result.stdout, error.result.stderr)
+            raise CommandFailed(f"{command[0]}: {error}") from error
+        except KeyboardInterrupt as error:
+            # Show what the interrupted command had printed before its group was killed.
+            _output(getattr(error, "output", None), getattr(error, "stderr", None))
+            raise
         if result.returncode or not quiet:
             _output(result.stdout, result.stderr)
         else:
@@ -176,7 +195,7 @@ class SuiteContext:
         return result
 
     def build(self, *targets):
-        self.run(self.lake, "build", *targets, phase="construction", quiet=True)
+        self.run(self.lake, "build", *targets, phase="construction", quiet=True, timeout=BUILD_TIMEOUT)
 
     def lean_cases(self, selection):
         suffix = ".exe" if os.name == "nt" else ""

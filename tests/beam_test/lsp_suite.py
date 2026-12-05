@@ -157,9 +157,26 @@ def _build(ctx) -> None:
     ctx.build(*BUILD_TARGETS)
 
 
+def _inventory_check(ctx) -> None:
+    """Fail when a fixture file exists without a registered case, or a case lacks its file."""
+    for kind, cases, folder, suffix in (
+        ("interactive", INTERACTIVE_CASES, "tests/interactive", ".lean"),
+        ("scenario", SCENARIO_CASES, "tests/scenario", ".scn"),
+    ):
+        present = {path.name.removesuffix(suffix) for path in (ctx.repo / folder).glob(f"*{suffix}")}
+        registered = set(cases)
+        if len(registered) != len(cases) or present != registered:
+            raise AssertionError(
+                f"{kind} cases differ from {folder}/*{suffix}: "
+                f"unregistered {sorted(present - registered)}, missing {sorted(registered - present)}, "
+                f"duplicates {sorted(name for name in registered if cases.count(name) > 1)}"
+            )
+
+
 def lsp_steps(ctx) -> list[Step]:
     """Return the metadata, build, and old-shell LSP cases as runner steps."""
     steps = [
+        Step("lsp.inventory", lambda: _inventory_check(ctx)),
         Step("lsp.metadata", lambda: _metadata_check(ctx)),
         Step("lsp.build", lambda: _build(ctx), needs=("sdk.repo",)),
     ]

@@ -36,7 +36,16 @@ With ordinary project settings, `uv run beam-test <suite>` from the checkout als
 | `all` | All seven suites with shared checks executed once. The installer owns its publication and lock checks in this selection. |
 
 Failed prerequisites block their dependent steps. The other steps continue, and the final
-summary names failures, blocked steps, and host skips. Use the shell commands below for
+summary names failures, blocked steps, and host skips.
+Each step runs in its own process group under a deadline: 15 minutes by default, and one hour for
+builds and the installer suite. A step fails if any member of its group is still running when
+its leader exits; the runner kills those processes and names them. Processes that start their
+own session, as Beam daemons do with `setsid`, are outside this check. Interrupting a run prints
+the interrupted step's captured output and the summary of the finished steps, then exits 130.
+
+A warm `unit` run takes about 4 seconds: 2.7 seconds for the 287 Python cases, Lake's
+up-to-date check of `beam-fast-test`, and the Lean pure case. It prints its five slowest cases.
+Investigate a sustained rise; the suite does not fail on wall time. Use the shell commands below for
 comparison with the existing CI runners during the cutover.
 
 Budget about five seconds for a warm `unit` run on Linux. A warm run of both selections here took
@@ -113,7 +122,10 @@ overrides in `extra_env`, not a copy of the caller's environment.
 The installer suite and its publication, lock and prune scripts create their temporary trees under
 `/tmp`. Where `/tmp` is a small tmpfs, set `BEAM_TEST_TMP_ROOT` to an existing absolute directory
 outside any Git checkout, for example
-`BEAM_TEST_TMP_ROOT=/var/tmp ./scripts/beam-test.sh install`. The cleanup
+`BEAM_TEST_TMP_ROOT=/var/tmp ./scripts/beam-test.sh install`. On a host with little memory,
+Lake can fail with `ENOMEM` while it starts Lean compiler processes for Slow's second toolchain.
+The policy passes `LEAN_NUM_THREADS` through, so `LEAN_NUM_THREADS=4 ./scripts/beam-test.sh slow`
+limits that parallelism. The cleanup
 guards in [tmp-guards.sh](../tests/lib/tmp-guards.sh) accept only that root's owned
 trees registered at allocation. Missing Elan SDKs cause the install and slow fixture seeding
 steps to report the required selector. A host skip names the case and its prerequisite. Quiet

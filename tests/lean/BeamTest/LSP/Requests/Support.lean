@@ -146,9 +146,11 @@ def requireRunAtFailureMessage
     throw <| IO.userError
       s!"{label}: expected error message containing '{needle}', got {(toJson result).compress}"
 
+/-- Allocate an exclusive directory under `TMPDIR`, so the runner's owned scratch removes it.
+The stem stays visible as the leaf name in failure messages. -/
 def mkTmpDir (stem : String) : ScenarioM System.FilePath := do
-  let dir := System.FilePath.mk s!"/tmp/{stem}-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
+  let dir := (← IO.FS.createTempDir) / stem
+  IO.FS.createDir dir
   pure dir
 
 def expectContentModified (req : ReqHandle) : ScenarioM Unit :=

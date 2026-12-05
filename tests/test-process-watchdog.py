@@ -79,8 +79,10 @@ class ProcessWatchdog(unittest.TestCase):
             popen = subprocess.Popen
 
             def check_regular_capture(*args, **kwargs):
-                self.assertTrue(stat.S_ISREG(os.fstat(kwargs["stdout"].fileno()).st_mode))
-                self.assertTrue(stat.S_ISREG(os.fstat(kwargs["stderr"].fileno()).st_mode))
+                # Only the leader's output is captured; the group-settlement `ps` probe uses pipes.
+                if args[0][0] == sys.executable:
+                    self.assertTrue(stat.S_ISREG(os.fstat(kwargs["stdout"].fileno()).st_mode))
+                    self.assertTrue(stat.S_ISREG(os.fstat(kwargs["stderr"].fileno()).st_mode))
                 return popen(*args, **kwargs)
 
             with patch.object(watchdog.subprocess, "Popen", side_effect=check_regular_capture):
@@ -128,7 +130,7 @@ while time.monotonic() < deadline:
         leader_code = """
 import os,subprocess,sys,time
 child_code = CHILD_CODE
-subprocess.Popen([sys.executable,'-c',child_code,sys.argv[1]])
+subprocess.Popen([sys.executable,'-c',child_code,sys.argv[1]], start_new_session=True)
 deadline=time.monotonic()+3
 while not os.path.exists(sys.argv[1]) and time.monotonic()<deadline:
     time.sleep(.01)
@@ -233,7 +235,7 @@ else:
             code = f"""
 import subprocess, sys
 from pathlib import Path
-holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
 Path({str(pid_file)!r}).write_text(str(holder.pid))
 print('completed with inherited output')
 """

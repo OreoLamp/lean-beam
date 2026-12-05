@@ -6,12 +6,10 @@
 from __future__ import annotations
 
 import difflib
-import json
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
-from .lsp_reports import validate_parallel_grind_batch, validate_search_workload
+from .lsp_reports import validate_search_workload
 from .runner import Step
 
 INTERACTIVE_CASES = (
@@ -60,6 +58,7 @@ BUILD_TARGETS = (
     "Beam.LSP:shared",
     "BeamTest",
     "BeamTest.Fixtures.Deps.DepA",
+    "BeamTest.LSP.Scenario.MctsProofFixture",
     "beam-lsp-handle-api-test",
     "beam-lsp-handle-restart-test",
     "beam-lsp-handle-lifecycle-test",
@@ -82,36 +81,24 @@ PROGRAMMATIC_CASES = (
 )
 
 
-def _lean_run(ctx, source: Path, *arguments: str) -> tuple[str, str]:
-    """Run an interpreted Lean test using the admitted Lake environment, without building."""
+def _lean_run(ctx, source: Path, *arguments: str) -> str:
+    """Return stdout from an interpreted Lean test in the admitted Lake environment."""
     source_arg = source.relative_to(ctx.repo).as_posix()
     completed = ctx.run(str(ctx.lake), "env", "lean", "--run", source_arg, *arguments, phase="execution", quiet=True)
-    return completed.stdout, completed.stderr
+    return completed.stdout
 
 
 def _programmatic_case(ctx, name: str, source: str | None, executable: str | None, arguments: tuple[str, ...]) -> None:
     if source is not None:
-        stdout, _ = _lean_run(ctx, ctx.repo / source, *arguments)
+        stdout = _lean_run(ctx, ctx.repo / source, *arguments)
     else:
         assert executable is not None
         binary = ctx.repo / ".lake" / "build" / "bin" / executable
         completed = ctx.run(str(ctx.lake), "env", str(binary), phase="execution", quiet=True)
         stdout = completed.stdout
 
-    if name == "parallel-grind-batch":
-        _validate_report("parallel-grind-batch", stdout, validate_parallel_grind_batch)
-    elif name == "search-workload":
-        _validate_report("search-workload", stdout, validate_search_workload)
-
-
-def _validate_report(name: str, output: str, validator: Callable[[dict], None]) -> None:
-    try:
-        report = json.loads(output)
-    except json.JSONDecodeError as error:
-        raise ValueError(f"{name}: expected a JSON report on stdout; got {output!r}: {error}") from error
-    if not isinstance(report, dict):
-        raise TypeError(f"{name}: expected a JSON object, got {type(report).__name__}")
-    validator(report)
+    if name == "search-workload":
+        validate_search_workload(stdout)
 
 
 def _interactive_case(ctx, name: str) -> None:

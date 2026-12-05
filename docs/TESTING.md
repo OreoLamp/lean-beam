@@ -177,12 +177,13 @@ Current LSP coverage includes:
 - proof-context combinations in the same fixture: universe-polymorphic kernel `decide` and `grind`, rollback within `first`, local instances and dependent induction across handle branches, native computation, `conv` under binders, and bitvector solver success and counterexamples
 - available-goal execution in [AvailabilityTest.lean](../tests/lean/BeamTest/LSP/Requests/RunAt/AvailabilityTest.lean): a later tactic signals entry and waits on a gate; goal inspection and `runAt` must finish before that gate is released, with both synchronous and asynchronous elaboration
 - declaration-header universes in [HeaderUniverseTest.lean](../tests/lean/BeamTest/LSP/Requests/RunAt/HeaderUniverseTest.lean): synchronous proofs use universes absent from their goals and local types, including private, nested, mutual, and handle continuations; paired document edits also preserve Lean's asynchronous unused-universe rejection
-- search-style handle workflows in [tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean](../tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean)
+- directed proof-search branch lifetime checks in [tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean](../tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean)
 - parallel multi-sorry workflow coverage in [tests/lean/BeamTest/LSP/Scenario/ParallelGrindBatchTest.lean](../tests/lean/BeamTest/LSP/Scenario/ParallelGrindBatchTest.lean), which queries actionable todos with `$/lean/todo`, validates one `$/lean/runAt` request per returned item, and then mirrors those exact replacements in one atomic batched `didChange`
 - lightweight search-workload latency reporting in [tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean](../tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean) and [scripts/search-workload-report.sh](../scripts/search-workload-report.sh)
 
-[lsp_reports.py](../tests/beam_test/lsp_reports.py) checks the workload results and verifies that the
-checked timing fields are nonnegative integers. Zero is valid at the clock's resolution.
+[lsp_reports.py](../tests/beam_test/lsp_reports.py) validates stdout from the suite's seeded
+search workload, including its operation counts and nonnegative integer wall time. Zero is valid
+at the clock's resolution. The parallel-grind workflow checks its results directly in Lean.
 
 Run the LSP surface when the change touches request semantics, proof-vs-command basis selection, positions, cancellation, handles, stale snapshots, per-request isolation, or any method in [Beam/LSP/Plugin.lean](../Beam/LSP/Plugin.lean).
 

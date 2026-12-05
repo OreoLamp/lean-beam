@@ -22,23 +22,6 @@ private def sorryWarning : String :=
 private def insertedText : String :=
   "slow_grind"
 
-private def reportJson
-    (runAtBatchWallTimeUs changeBatchILeansWallTimeUs : Nat)
-    (todoSorryCount declarationSorryDiagnosticCount finalDiagnosticCount remainingSorryCount : Nat)
-    (saveReady : Beam.LSP.Save.SaveReadinessResult) : Json :=
-  Json.mkObj [
-    ("kind", toJson ("parallelGrindBatchReport" : String)),
-    ("fixture", toJson fixturePath.toString),
-    ("runAtBatchWallTimeUs", toJson runAtBatchWallTimeUs),
-    ("changeBatchILeansWallTimeUs", toJson changeBatchILeansWallTimeUs),
-    ("todoSorryCount", toJson todoSorryCount),
-    ("declarationSorryDiagnosticCount", toJson declarationSorryDiagnosticCount),
-    ("finalDiagnosticCount", toJson finalDiagnosticCount),
-    ("remainingSorryDiagnosticCount", toJson remainingSorryCount),
-    ("saveReady", toJson saveReady.saveReady),
-    ("saveReadyReason", toJson saveReady.saveReadyReason)
-  ]
-
 private structure TodoPlan where
   item : Beam.LSP.Todo.TodoItem
   change : ChangeSpec
@@ -105,64 +88,47 @@ private def expectSolvedGrind (index : Nat) (result : Beam.LSP.RunAt.Result) : S
   if result.messages.size != 0 then
     throw <| IO.userError s!"parallel grind {index} emitted messages: {(toJson result).compress}"
 
-def main : IO Unit := do
-  let report ← BeamTest.LSP.Scenario.run do
-    let endLine ← fixtureEndLine
-    let doc ← openDoc fixturePath
+def main : IO Unit := BeamTest.LSP.Scenario.run do
+  let endLine ← fixtureEndLine
+  let doc ← openDoc fixturePath
 
-    let initialDiagnostics ← waitForILeansDiagnostics doc
-    let todoResult ← requestSorryTodos doc endLine
-    let plans ← extractTodoPlans todoResult initialDiagnostics
-    let todoSorryCount := plans.size
-    let diagnosticSorryCount :=
-      initialDiagnostics.diagnostics.filter (fun diag => diag.message.contains sorryWarning) |>.size
+  let initialDiagnostics ← waitForILeansDiagnostics doc
+  let todoResult ← requestSorryTodos doc endLine
+  let plans ← extractTodoPlans todoResult initialDiagnostics
 
-    let runAtStartedAt ← IO.monoNanosNow
-    let requests ← plans.mapM fun plan => do
-      let some position := plan.item.runAtPosition?
-        | throw <| IO.userError s!"todo sorry without a runAt position: {(toJson plan.item).compress}"
-      sendRunAt doc {
-        line := position.line
-        character := position.character
-        text := insertedText
-      }
+  let requests ← plans.mapM fun plan => do
+    let some position := plan.item.runAtPosition?
+      | throw <| IO.userError s!"todo sorry without a runAt position: {(toJson plan.item).compress}"
+    sendRunAt doc {
+      line := position.line
+      character := position.character
+      text := insertedText
+    }
 
-    for h : i in [:requests.size] do
-      let result : Beam.LSP.RunAt.Result ← awaitResponseAs requests[i]
-      expectSolvedGrind i result
-    let runAtFinishedAt ← IO.monoNanosNow
+  for h : i in [:requests.size] do
+    let result : Beam.LSP.RunAt.Result ← awaitResponseAs requests[i]
+    expectSolvedGrind i result
 
-    let changeStartedAt ← IO.monoNanosNow
-    let edits := plans.map (fun plan => plan.change)
-    changeDocBatch doc edits
-    let finalDiagnostics ← waitForILeansDiagnostics doc
-    let changeILeansFinishedAt ← IO.monoNanosNow
+  let edits := plans.map (fun plan => plan.change)
+  changeDocBatch doc edits
+  let finalDiagnostics ← waitForILeansDiagnostics doc
 
-    let remainingSorryDiags :=
-      finalDiagnostics.diagnostics.filter (fun diag => diag.message.contains sorryWarning)
-    if remainingSorryDiags.size != 0 then
-      throw <| IO.userError
-        s!"expected no remaining sorry diagnostics after the atomic grind edit batch, got {(toJson finalDiagnostics).compress}"
+  let remainingSorryDiags :=
+    finalDiagnostics.diagnostics.filter (fun diag => diag.message.contains sorryWarning)
+  if remainingSorryDiags.size != 0 then
+    throw <| IO.userError
+      s!"expected no remaining sorry diagnostics after the atomic grind edit batch, got {(toJson finalDiagnostics).compress}"
 
-    let readinessReq ← sendSaveReadiness doc
-    let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs readinessReq
-    if !readiness.saveReady then
-      throw <| IO.userError s!"expected saveReadiness = true after the grind batch, got {(toJson readiness).compress}"
-    if readiness.saveReadyReason != "ok" then
-      throw <| IO.userError s!"expected saveReadiness reason = ok, got {(toJson readiness).compress}"
-    unless readiness.blockingDiagnostics.isEmpty && readiness.blockingCommandMessages.isEmpty do
-      throw <| IO.userError s!"expected no save-blocking evidence, got {(toJson readiness).compress}"
+  let readinessReq ← sendSaveReadiness doc
+  let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs readinessReq
+  if !readiness.saveReady then
+    throw <| IO.userError s!"expected saveReadiness = true after the grind batch, got {(toJson readiness).compress}"
+  if readiness.saveReadyReason != "ok" then
+    throw <| IO.userError s!"expected saveReadiness reason = ok, got {(toJson readiness).compress}"
+  unless readiness.blockingDiagnostics.isEmpty && readiness.blockingCommandMessages.isEmpty do
+    throw <| IO.userError s!"expected no save-blocking evidence, got {(toJson readiness).compress}"
 
-    closeDoc doc
-    pure <| reportJson
-      ((runAtFinishedAt - runAtStartedAt) / 1000)
-      ((changeILeansFinishedAt - changeStartedAt) / 1000)
-      todoSorryCount
-      diagnosticSorryCount
-      finalDiagnostics.diagnostics.size
-      remainingSorryDiags.size
-      readiness
-  IO.println report.pretty
+  closeDoc doc
 
 end BeamTest.LSP.Scenario.ParallelGrindBatchTest
 

@@ -4,19 +4,19 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
-import BeamTest.LSP.Scenario
+import BeamTest.LSP.Handle.Support
+import BeamTest.LSP.Scenario.MctsProofFixture
 
 open Lean
+open BeamTest.LSP.Handle
 open BeamTest.LSP.Scenario
 
 namespace BeamTest.LSP.Scenario.SearchWorkloadReport
 
-private structure SearchHandle where
-  handle : Beam.LSP.RunAt.Handle
-  goalCount : Nat
+/- Run seeded proof-search playouts and report their observed operation counts and latencies. -/
 
 private inductive StepOutcome where
-  | ongoing (next : SearchHandle)
+  | ongoing (next : Beam.LSP.RunAt.Handle)
   | solved (extraHandle? : Option Beam.LSP.RunAt.Handle)
 
 private inductive OpKind where
@@ -34,8 +34,6 @@ private structure OpStats where
   minLatencyUs? : Option Nat := none
 
 private structure ReportState where
-  playouts : Nat := 0
-  solvedPlayouts : Nat := 0
   totalSteps : Nat := 0
   maxSteps : Nat := 0
   rootGoalCount : Nat := 0
@@ -50,9 +48,6 @@ private abbrev ReportM := StateT ReportState ScenarioM
 
 private def liftScenario (act : ScenarioM α) : ReportM α :=
   StateT.lift act
-
-private def searchPath : System.FilePath :=
-  System.FilePath.mk "tests/scenario/docs/MctsProof.lean"
 
 private def successTactic : String :=
   "first | constructor | exact trivial"
@@ -103,11 +98,9 @@ private def recordGoalCount (goalCount : Nat) : ReportM Unit := do
     let seen := (state.goalHistogram.get? goalCount).getD 0
     { state with goalHistogram := state.goalHistogram.insert goalCount (seen + 1) }
 
-private def recordPlayoutSolved (steps : Nat) : ReportM Unit := do
+private def recordPlayoutSteps (steps : Nat) : ReportM Unit := do
   modify fun state => {
     state with
-    playouts := state.playouts + 1
-    solvedPlayouts := state.solvedPlayouts + 1
     totalSteps := state.totalSteps + steps
     maxSteps := max state.maxSteps steps
   }
@@ -119,12 +112,6 @@ private def timed (kind : OpKind) (act : ReportM α) : ReportM α := do
   recordOp kind ((finishedAt - startedAt) / 1000)
   pure result
 
-private def startPos : IO Lean.Lsp.Position := do
-  let text ← IO.FS.readFile searchPath
-  let some line := text.splitOn "\n" |>.head?
-    | throw <| IO.userError s!"could not read first line of {searchPath}"
-  pure { line := 0, character := line.length }
-
 private def goalCountOf (label : String) (result : Beam.LSP.RunAt.Result) : ReportM Nat := do
   let some proofState := result.proofState?
     | throw <| IO.userError s!"{label}: expected proofState payload"
@@ -132,72 +119,30 @@ private def goalCountOf (label : String) (result : Beam.LSP.RunAt.Result) : Repo
   recordGoalCount goalCount
   pure goalCount
 
-private def awaitResult (label : String) (req : ReqHandle) : ReportM Beam.LSP.RunAt.Result := do
-  let outcome : BeamTest.TestHarness.RequestOutcome ← liftScenario <| awaitReq req
-  let some actual := outcome.result?
-    | throw <| IO.userError
-        s!"{label}: unexpected transport error {outcome.errorCode?.getD "unknown"}"
-  match fromJson? actual with
-  | .ok result => pure result
-  | .error err =>
-      throw <| IO.userError s!"{label}: failed to decode RunAt result: {err}"
-
 private def releaseHandleTimed (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle) : ReportM Unit :=
   timed .release <| liftScenario <| releaseHandle doc handle
 
-private def runAtTimed (doc : DocHandle) (spec : SendRunAtSpec) : ReportM Beam.LSP.RunAt.Result :=
-  timed .mint do
-    let req ← liftScenario <| sendRunAt doc spec
-    awaitResult "root mint" req
-
-private def runWithTimed (kind : OpKind) (label : String) (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle)
+private def runWithTimed (kind : OpKind) (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle)
     (spec : RunWithSpec) : ReportM Beam.LSP.RunAt.Result :=
-  timed kind do
-    let req ← liftScenario <| runWithHandle doc handle spec
-    awaitResult label req
+  timed kind <| liftScenario do
+    let req ← runWithHandle doc handle spec
+    awaitResponseAs req
 
-private def awaitBranchSuccess (doc : DocHandle) (current : SearchHandle) : ReportM StepOutcome := do
-  let result ← runWithTimed .branchSuccess
-    s!"branch success from {current.goalCount} goals"
-    doc current.handle { text := successTactic, storeHandle := true, linear := false }
-  if !result.success then
-    throw <| IO.userError "expected successful non-linear search step"
-  let goalCount ← goalCountOf "branch success" result
-  match result.handle? with
-  | some handle =>
-      if goalCount == 0 then
-        pure (.solved (some handle))
-      else
-        pure (.ongoing { handle, goalCount })
-  | none =>
-      if goalCount == 0 then
-        pure (.solved none)
-      else
-        throw <| IO.userError "unfinished branch success did not return a successor handle"
+private def runSuccessStep (doc : DocHandle) (current : Beam.LSP.RunAt.Handle) (linear : Bool) :
+    ReportM StepOutcome := do
+  let (kind, label) := if linear then (OpKind.linearSuccess, "linear step")
+    else (OpKind.branchSuccess, "branch step")
+  let result ← runWithTimed kind doc current { text := successTactic, storeHandle := true, linear }
+  unless result.success do
+    throw <| IO.userError s!"{label}: expected success, got {(toJson result).compress}"
+  if (← goalCountOf label result) == 0 then
+    return .solved result.handle?
+  let some next := result.handle?
+    | throw <| IO.userError s!"{label}: unfinished proof did not return a successor handle"
+  pure (.ongoing next)
 
-private def awaitLinearSuccess (doc : DocHandle) (current : SearchHandle) : ReportM StepOutcome := do
-  let result ← runWithTimed .linearSuccess
-    s!"linear success from {current.goalCount} goals"
-    doc current.handle { text := successTactic, storeHandle := true, linear := true }
-  if !result.success then
-    throw <| IO.userError "expected successful linear playout step"
-  let goalCount ← goalCountOf "linear success" result
-  match result.handle? with
-  | some handle =>
-      if goalCount == 0 then
-        pure (.solved (some handle))
-      else
-        pure (.ongoing { handle, goalCount })
-  | none =>
-      if goalCount == 0 then
-        pure (.solved none)
-      else
-        throw <| IO.userError "unfinished linear step did not return a successor handle"
-
-private def awaitFailureStep (doc : DocHandle) (current : SearchHandle) : ReportM Unit := do
-  let result ← runWithTimed .failureProbe
-    s!"failure probe from {current.goalCount} goals"
-    doc current.handle { text := badTactic, storeHandle := true, linear := false }
+private def awaitFailureStep (doc : DocHandle) (current : Beam.LSP.RunAt.Handle) : ReportM Unit := do
+  let result ← runWithTimed .failureProbe doc current { text := badTactic, storeHandle := true }
   if result.success then
     throw <| IO.userError "expected semantic failure from bad search probe"
   let _ ← goalCountOf "failure probe" result
@@ -210,27 +155,20 @@ private def disposeSolvedHandle? (doc : DocHandle) : Option Beam.LSP.RunAt.Handl
   | none =>
       pure ()
 
-private def mintRootHandle (doc : DocHandle) : ReportM SearchHandle := do
-  let pos ← startPos
-  let result ← runAtTimed doc {
-    line := pos.line
-    character := pos.character
-    text := "constructor"
-    storeHandle := true
-  }
-  if !result.success then
-    throw <| IO.userError "expected successful root search handle mint"
+private def mintRootHandle (doc : DocHandle) : ReportM Beam.LSP.RunAt.Handle := do
+  let result : Beam.LSP.RunAt.Result ← timed .mint <| liftScenario do
+    let req ← sendRunAt doc MctsProofFixture.rootProbe
+    awaitResponseAs req
+  let handle ← liftScenario <| requireStoredHandle "root mint" result
   let goalCount ← goalCountOf "root mint" result
   if goalCount == 0 then
     throw <| IO.userError "root mint unexpectedly solved the search proof"
-  let some handle := result.handle?
-    | throw <| IO.userError "expected root search handle"
   modify fun state => { state with rootGoalCount := goalCount }
-  pure { handle, goalCount }
+  pure handle
 
-private def runPlayout (doc : DocHandle) (root : SearchHandle) (seed : Nat) : ReportM Unit := do
+private def runPlayout (doc : DocHandle) (root : Beam.LSP.RunAt.Handle) (seed : Nat) : ReportM Unit := do
   let mut gen := mkStdGen seed
-  let branch ← awaitBranchSuccess doc root
+  let branch ← runSuccessStep doc root (linear := false)
   let current ←
     match branch with
     | .ongoing next => pure next
@@ -239,7 +177,7 @@ private def runPlayout (doc : DocHandle) (root : SearchHandle) (seed : Nat) : Re
         throw <| IO.userError "playout branch unexpectedly solved on its first move"
   let mut current := current
   let mut steps := 1
-  for _ in List.range 16 do
+  for _ in [:16] do
     let (probeRoll, gen') := randNat gen 0 3
     gen := gen'
     if probeRoll == 0 then
@@ -247,22 +185,20 @@ private def runPlayout (doc : DocHandle) (root : SearchHandle) (seed : Nat) : Re
     let (sideRoll, gen') := randNat gen 0 4
     gen := gen'
     if sideRoll == 0 then
-      match ← awaitBranchSuccess doc current with
+      steps := steps + 1
+      match ← runSuccessStep doc current (linear := false) with
       | .ongoing side =>
-          steps := steps + 1
           awaitFailureStep doc side
-          releaseHandleTimed doc side.handle
+          releaseHandleTimed doc side
       | .solved handle? =>
-          steps := steps + 1
           disposeSolvedHandle? doc handle?
-    match ← awaitLinearSuccess doc current with
+    steps := steps + 1
+    match ← runSuccessStep doc current (linear := true) with
     | .ongoing next =>
-        steps := steps + 1
         current := next
     | .solved handle? =>
-        steps := steps + 1
         disposeSolvedHandle? doc handle?
-        recordPlayoutSolved steps
+        recordPlayoutSteps steps
         return
   throw <| IO.userError "search workload exceeded the step budget without solving the proof"
 
@@ -274,18 +210,16 @@ private def goalHistogramJson (hist : Std.TreeMap Nat Nat) : Json :=
 private def reportJson (playouts : Nat) (baseSeed totalWallTimeUs : Nat) (state : ReportState) : Json :=
   Json.mkObj [
     ("kind", toJson ("searchWorkloadReport" : String)),
-    ("fixture", toJson searchPath.toString),
+    ("fixture", toJson MctsProofFixture.path.toString),
     ("notes", toJson #[
       "Lightweight seeded workload report; useful for regression visibility, not a benchmark.",
       "Latencies are end-to-end request timings inside the local scenario harness."
     ]),
     ("playoutsRequested", toJson playouts),
     ("baseSeed", toJson baseSeed),
-    ("playoutsCompleted", toJson state.playouts),
-    ("solvedPlayouts", toJson state.solvedPlayouts),
     ("totalWallTimeUs", toJson totalWallTimeUs),
     ("rootGoalCount", toJson state.rootGoalCount),
-    ("avgStepsPerPlayout", toJson (if state.playouts == 0 then 0 else state.totalSteps / state.playouts)),
+    ("avgStepsPerPlayout", toJson (if playouts == 0 then 0 else state.totalSteps / playouts)),
     ("maxStepsPerPlayout", toJson state.maxSteps),
     ("goalHistogram", goalHistogramJson state.goalHistogram),
     ("ops", Json.mkObj [
@@ -311,16 +245,13 @@ def main (args : List String) : IO Unit := do
   let baseSeed ← parseNatArg "base seed" args[1]? defaultBaseSeed
   let startedAt ← IO.monoNanosNow
   let report ← BeamTest.LSP.Scenario.run do
-    let doc ← openDoc searchPath
-    let (root, state) ← StateT.run (m := ScenarioM) (do
+    let doc ← openDoc MctsProofFixture.path
+    let (_, state) ← StateT.run (m := ScenarioM) (do
       let root ← mintRootHandle doc
-      for i in List.range playouts do
+      for i in [:playouts] do
         runPlayout doc root (baseSeed + i)
-      releaseHandleTimed doc root.handle
-      let state ← get
-      pure (root, state)
+      releaseHandleTimed doc root
     ) {}
-    let _ := root
     closeDoc doc
     let finishedAt ← IO.monoNanosNow
     pure <| reportJson playouts baseSeed ((finishedAt - startedAt) / 1000) state

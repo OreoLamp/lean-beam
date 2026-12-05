@@ -39,6 +39,16 @@ def test_installation_resolves_relative_to_the_invoking_directory(installation):
     assert root == installation.resolve()
 
 
+def test_missing_installation_names_persistent_and_temporary_recovery():
+    with pytest.raises(SystemExit) as error:
+        require_installation(None, ["fixture-sdk"], ["wrapper"])
+    assert str(error.value) == (
+        "Set BEAM_TEST_INSTALLATION to a complete installation built for fixture-sdk. "
+        "See docs/TESTING.md#beam-surface for persistent test installations. "
+        "To run the Slow workflows with a temporary installation, use `./scripts/beam-test.sh slow`."
+    )
+
+
 def test_missing_installation_target_names_the_required_sdk(installation):
     with pytest.raises(SystemExit, match=r"must declare exactly one runtime for missing-sdk"):
         require_installation(installation, ["missing-sdk"], ["wrapper"])

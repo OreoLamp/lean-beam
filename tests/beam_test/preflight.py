@@ -51,7 +51,8 @@ def require_installation(configured, selectors, executables, *, cwd=None):
     selectors = tuple(dict.fromkeys(selectors))
     recovery = (
         "Set BEAM_TEST_INSTALLATION to a complete installation built for "
-        f"{', '.join(selectors)}. Run bash tests/test-beam-slow.sh to build one."
+        f"{', '.join(selectors)}. See docs/TESTING.md#beam-surface for persistent test installations. "
+        "To run the Slow workflows with a temporary installation, use `./scripts/beam-test.sh slow`."
     )
     if not configured:
         raise SystemExit(recovery)

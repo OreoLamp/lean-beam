@@ -122,14 +122,12 @@ class MacOSCoverageTest(unittest.TestCase):
 
     def test_ci_and_driver_changes_use_full_profile(self):
         for path in [
-            "tests/test-probe.py",
+            "tests/beam_test/cli.py",
             "tests/fixtures/data.json",
             ".github/workflows/ci.yml",
-            "tests/test-beam-fast.sh",
-            "tests/test-beam-slow.sh",
             "tests/test-beam-install.sh",
             "tests/test-beam-wrapper.sh",
-            "tests/test-lsp.sh",
+            "scripts/beam-test.sh",
             "tests/test-macos-platform.sh",
             "tests/test-native-toolchain.py",
             "tests/test-lake-helper-lifetime.py",

@@ -141,7 +141,7 @@ accounting, reserved errors, rejection backpressure and resumption, execution/de
 exact-generation cancellation, and first-failure settlement. Reply-ID boundary models check
 ordinary, invalid, and control envelopes before admission, and exercise an exactly representable
 fallback after oversized output and diagnostic omissions. They run through the existing MCP
-protocol test executable in `bash tests/test-beam-fast.sh`.
+protocol test executable in `./scripts/beam-test.sh fast`.
 
 `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60` checks oversized
 results alongside another workspace, 40 gated concurrent calls, 150 diagnostics followed by a

@@ -10,13 +10,14 @@ unset CDPATH
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=tests/lib/test-env.sh
 . "$repo_root/tests/lib/test-env.sh"
+. "$repo_root/tests/lib/tmp-guards.sh"
 beam_test_configure_env startup
 system_git="$(command -v git)"
-system_mktemp="$(command -v mktemp)"
 system_rm="$(command -v rm)"
 system_rsync="$(command -v rsync)"
 # Fixture commands may shadow python3 later; guard resolution must keep the real interpreter.
 system_python="$(python3 -c 'import sys; print(sys.executable)')"
+pre_guard_path="$PATH"
 
 keep_root=0
 print_root=0
@@ -32,9 +33,10 @@ Default validation command sequence:
   1. bash scripts/lint-shell.sh
   2. lake build beam-cli
   3. bash tests/test-beam-install.sh
-  4. bash tests/test-beam-slow.sh
+  4. ./scripts/beam-test.sh slow
 
-This script is a maintainer safety wrapper. It clones the current checkout into /tmp,
+This script is a maintainer safety wrapper. It clones the current checkout into an owned scratch
+root selected by BEAM_TEST_TMP_ROOT (or /tmp),
 overlays the working tree state, sets fake HOME/CODEX_HOME/CLAUDE_HOME/TMPDIR, and
 prepends guarded filesystem wrappers for the validation run.
 EOF
@@ -73,16 +75,6 @@ parse_args() {
     esac
     shift
   done
-}
-
-expect_owned_validation_root() {
-  case "$1" in
-    /tmp/beam-validate-*)
-      ;;
-    *)
-      die "refusing to touch unexpected validation root: $1"
-      ;;
-  esac
 }
 
 write_guard_wrapper() {
@@ -336,8 +328,9 @@ run_step() {
   )
 }
 
-validation_root="$("$system_mktemp" -d /tmp/beam-validate-XXXXXX)"
-expect_owned_validation_root "$validation_root"
+allocated_validation_root=""
+beam_test_mktemp_dir allocated_validation_root beam-validate || die "could not allocate validation root"
+validation_root="$(beam_test_realpath "$allocated_validation_root")" || die "could not resolve validation root"
 clone_root="$validation_root/clone"
 guard_bin="$validation_root/bin"
 fake_codex_home="$validation_root/codex"
@@ -348,8 +341,8 @@ cleanup() {
     log "kept validation root: $validation_root"
     return 0
   fi
-  expect_owned_validation_root "$validation_root"
-  "$system_rm" -rf -- "$validation_root"
+  PATH="$pre_guard_path" beam_test_expect_owned_tmp_dir "$allocated_validation_root"
+  "$system_rm" -rf -- "$allocated_validation_root"
 }
 trap cleanup EXIT
 
@@ -370,6 +363,12 @@ export CLAUDE_HOME="$fake_claude_home"
 export UV_CACHE_DIR="$validation_root/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$validation_root/uv-python"
 export UV_PROJECT_ENVIRONMENT="$clone_root/.venv"
+export BEAM_TEST_TMP_ROOT="$TMPDIR"
+if [ -n "${BEAM_TEST_EVIDENCE_ROOT:-}" ]; then
+  BEAM_TEST_EVIDENCE_ROOT="$validation_root/evidence"
+  mkdir -p "$BEAM_TEST_EVIDENCE_ROOT"
+  export BEAM_TEST_EVIDENCE_ROOT
+fi
 export BEAM_VALIDATION_ROOT="$validation_root"
 export PATH="$guard_bin:$PATH"
 
@@ -396,7 +395,7 @@ else
   run_step "bash scripts/lint-shell.sh" bash scripts/lint-shell.sh
   run_step "lake build beam-cli" lake build beam-cli
   run_step "bash tests/test-beam-install.sh" bash tests/test-beam-install.sh
-  run_step "bash tests/test-beam-slow.sh" bash tests/test-beam-slow.sh
+  run_step "./scripts/beam-test.sh slow" ./scripts/beam-test.sh slow
 fi
 
 log "validation completed"

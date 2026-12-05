@@ -94,7 +94,7 @@ def platform_test_path(path):
 def exhaustive_path(path):
     return (
         path in ROOT_SOURCES
-        or path == "lakefile.lean"
+        or path in {"lakefile.lean", "scripts/beam-test.sh"}
         or (path.startswith("scripts/") and path.endswith(".cmake"))
         or (path.startswith("tests/") and not platform_test_path(path))
         or path.startswith(

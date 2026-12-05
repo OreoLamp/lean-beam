@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from beam_test.preflight import require_installation
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -97,15 +98,14 @@ def check_deferred_save(wrapper, root, scoped):
 
 
 def main():
-    try:
-        wrapper = Path(os.environ["BEAM_TEST_INSTALLATION"]) / "bin/lean-beam"
-    except KeyError:
-        raise SystemExit("run tests/test-beam-slow.sh to construct the test installation") from None
-    # The save fixture pins the oldest supported release; postponed compilation is required there.
+    fixture = REPO / "tests/save_olean_project"
+    selector = (fixture / "lean-toolchain").read_text(encoding="utf-8").strip()
+    installation = require_installation(os.environ.get("BEAM_TEST_INSTALLATION"), [selector], ["bin/lean-beam"])
+    wrapper = installation / "bin/lean-beam"
     with tempfile.TemporaryDirectory(prefix="beam-save-olean-deferred-") as tmp:
         for scoped in [False, True]:
             root = Path(tmp) / ("scoped" if scoped else "global")
-            shutil.copytree(REPO / "tests/save_olean_project", root, ignore=shutil.ignore_patterns(".lake", ".beam"))
+            shutil.copytree(fixture, root, ignore=shutil.ignore_patterns(".lake", ".beam"))
             check_deferred_save(wrapper, root, scoped)
 
 

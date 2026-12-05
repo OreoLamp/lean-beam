@@ -1719,11 +1719,8 @@ private def checkEvictionOptionsAndPolicy : IO Unit := do
         pure ()
 
 def main (args : List String) : IO Unit := do
-  match args with
-  | ["--drop-failure-tests"] => return ← BeamTest.Broker.McpDropFailureTest.run
-  | ["--runtime-admission-tests"] => return ← checkRuntimeAdmissionPolicy
-  | ["--eviction-tests"] => return ← checkEvictionOptionsAndPolicy
-  | _ => pure ()
+  unless args.isEmpty do
+    throw <| IO.userError s!"beam-mcp-protocol-test takes no arguments, got {repr args}"
   BeamTest.Broker.McpAdmissionTest.run
   BeamTest.Broker.McpOutputTest.run
   BeamTest.Broker.McpRuntimeLifetimeTest.run

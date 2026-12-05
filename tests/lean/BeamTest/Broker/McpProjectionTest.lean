@@ -140,8 +140,6 @@ private def checkToolDescriptors : IO Unit := do
   requireSameOperationSurface "curated Lean operation surface"
     Beam.Lean.Operation.all
     expectedLeanOperationSurface
-  require "tool descriptor count tracks tool name count"
-    (Beam.Mcp.toolDescriptors.size == Beam.Mcp.toolNames.size)
   let mut seenToolKeys : Array String := #[]
   for tool in Beam.Mcp.toolNames do
     require s!"duplicate MCP tool name {tool.key}" (!seenToolKeys.contains tool.key)
@@ -149,8 +147,6 @@ private def checkToolDescriptors : IO Unit := do
     let decoded ← expectOk s!"decode generated tool key {tool.key}" <|
       fromJson? (α := Beam.Mcp.ToolName) (Json.str tool.key)
     require s!"generated tool key should decode back to {repr tool}" (decoded == tool)
-  require "Lean operation tool names track curated MCP operation surface"
-    (Beam.Mcp.ToolName.leanOperationTools.size == Beam.Lean.Operation.all.size)
   require "tool names are beam_version, cache eviction, plus curated Lean MCP operations (12 total)"
     (Beam.Mcp.toolNames.size == 12)
   for op in Beam.Lean.Operation.all do

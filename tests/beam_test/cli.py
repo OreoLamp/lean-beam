@@ -31,17 +31,27 @@ _SLOW_TARGETS = (
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog="beam-test", description=__doc__, allow_abbrev=False)
-    suites = parser.add_subparsers(dest="suite", required=True)
-    for suite in SUITES:
-        command = suites.add_parser(suite, allow_abbrev=False)
-        if suite == "unit":
-            command.add_argument("-k", metavar="EXPRESSION")
-            command.add_argument("-q", action="count", default=0)
-            command.add_argument("-v", action="count", default=0)
-            command.add_argument("-x", action="store_true")
-            command.add_argument("--durations", type=int, default=5)
+    parser.add_argument(
+        "suites", nargs="+", choices=SUITES, metavar="SUITE", help=f"one or more of {', '.join(SUITES)}"
+    )
+    unit = parser.add_argument_group("unit options", "Adjust the Python run when `unit` is the only suite.")
+    unit.add_argument("-k", metavar="EXPRESSION")
+    unit.add_argument("-q", action="count", default=0)
+    unit.add_argument("-v", action="count", default=0)
+    unit.add_argument("-x", action="store_true")
+    unit.add_argument("--durations", type=int)
     result = parser.parse_args(argv)
-    if result.suite == "unit" and result.durations < 0:
+    if len(set(result.suites)) != len(result.suites):
+        parser.error("name each suite once")
+    if "all" in result.suites and len(result.suites) > 1:
+        parser.error("`all` already selects every suite")
+    if result.suites != ["unit"] and (
+        result.k is not None or result.q or result.v or result.x or result.durations is not None
+    ):
+        parser.error("-k, -q, -v, -x and --durations apply only when `unit` is the only suite")
+    if result.durations is None:
+        result.durations = 5
+    elif result.durations < 0:
         parser.error("--durations must be nonnegative")
     return result
 
@@ -190,10 +200,10 @@ def _slow_steps(ctx, *, include_installer_checks=True):
     return steps
 
 
-def run_suite(suite, args, repo, scratch_base, source):
+def run_suite(suites, args, repo, scratch_base, source):
     runner = Runner()
     try:
-        _run_selected(runner, suite, args, repo, scratch_base, source)
+        _run_selected(runner, suites, args, repo, scratch_base, source)
     except KeyboardInterrupt:
         # Each suite context has already removed or retained its scratch while unwinding.
         runner.summary()
@@ -202,9 +212,9 @@ def run_suite(suite, args, repo, scratch_base, source):
     return runner.summary()
 
 
-def _run_selected(runner, suite, args, repo, scratch_base, source):
+def _run_selected(runner, suites, args, repo, scratch_base, source):
     sdks = {}
-    selected = set(SUITES[:-1]) if suite == "all" else {suite}
+    selected = set(SUITES[:-1]) if "all" in suites else set(suites)
 
     def context(name):
         return SuiteContext(name, repo, scratch_base, source, runner, sdks)
@@ -232,8 +242,9 @@ def _run_selected(runner, suite, args, repo, scratch_base, source):
         if "maintainer" in selected:
             steps.append(Step("codex-harness", lambda: _codex_harness(ctx)))
         if selected & {"unit", "fast"}:
-            steps.append(Step("python.unit", lambda: _pytest_unit(ctx, args if suite == "unit" else None)))
-        if suite == "unit":
+            steps.append(Step("python.unit", lambda: _pytest_unit(ctx, args if selected == {"unit"} else None)))
+        # Fast runs the pure cases with its runtime cases, from its own build.
+        if "unit" in selected and "fast" not in selected:
             steps.extend(
                 [
                     Step("unit.build", lambda: ctx.build("beam-fast-test"), ("sdk.repo",)),
@@ -283,4 +294,4 @@ def main(argv=None):
     source = startup_environment()
     for key in ("BEAM_TEST_INSTALLATION", "BEAM_TEST_PROJECT", "SHELLOPTS", "BASHOPTS"):
         source.pop(key, None)
-    return run_suite(args.suite, args, ROOT, base, source)
+    return run_suite(args.suites, args, ROOT, base, source)

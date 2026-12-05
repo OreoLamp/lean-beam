@@ -5,8 +5,8 @@ import os
 import shlex
 from pathlib import Path
 
-import beam_test.installation_fixture as installation_fixture
 import pytest
+from beam_test import installation_fixture
 
 pytestmark = pytest.mark.unit
 

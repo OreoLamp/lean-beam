@@ -226,18 +226,44 @@ done
 
 # A selected scratch base is honored for the validation root, while the child's scratch and
 # evidence roots stay beneath that root. The wrapper must preserve the command's exact failure.
+# Evidence the failed command recorded is copied to a new child of the requested root, resolved
+# from the invoking directory; entries already in that root are left exactly as they were.
+requested_evidence="$outside_root/requested evidence"
+mkdir -p "$requested_evidence/beam-validate-evidence-existing"
+printf '%s\n' 'caller file' > "$requested_evidence/keep.txt"
+printf '%s\n' 'earlier packet' > "$requested_evidence/beam-validate-evidence-existing/trace.txt"
+repo_dir="$PWD"
 set +e
-BEAM_TEST_TMP_ROOT="$outside_root" \
-  bash scripts/validate-defensive.sh -- bash -eu -c '
+evidence_log="$(cd "$outside_root" && BEAM_TEST_TMP_ROOT="$outside_root" BEAM_TEST_EVIDENCE_ROOT="requested evidence" \
+  bash "$repo_dir/scripts/validate-defensive.sh" -- bash -eu -c '
     [ "$BEAM_TEST_TMP_ROOT" = "$TMPDIR" ]
+    [ "$BEAM_TEST_EVIDENCE_ROOT" = "$BEAM_VALIDATION_ROOT/evidence" ]
+    mkdir -p "$BEAM_TEST_EVIDENCE_ROOT/packet"
+    printf "%s\n" "failed run" > "$BEAM_TEST_EVIDENCE_ROOT/packet/trace.txt"
     exit 23
-  '
+  ' 2>&1)"
 failure_status=$?
 set -e
 if [ "$failure_status" -ne 23 ]; then
-  echo "expected defensive validation to propagate exit 23, got $failure_status" >&2
+  echo "expected defensive validation to propagate exit 23, got $failure_status: $evidence_log" >&2
   exit 1
 fi
+"$system_python" - "$requested_evidence" "$outside_root" "$evidence_log" <<'PYTHON'
+import sys
+from pathlib import Path
+
+requested, outside, log = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+assert (requested / "keep.txt").read_text() == "caller file\n"
+existing = requested / "beam-validate-evidence-existing"
+assert [p.name for p in existing.iterdir()] == ["trace.txt"]
+assert (existing / "trace.txt").read_text() == "earlier packet\n"
+(copied,) = [p for p in requested.iterdir() if p.name not in {"keep.txt", existing.name}]
+assert copied.name.startswith("beam-validate-evidence-"), copied
+assert (copied / "packet/trace.txt").read_text() == "failed run\n"
+assert f"copied test evidence to {copied}" in log, log
+leftover = sorted(p.name for p in outside.glob("beam-validate-*"))
+assert not leftover, f"validation root was not removed: {leftover}"
+PYTHON
 
 # Both source shapes are explicit fixtures; CI's checkout shape must not choose coverage.
 fixture_checkout="$fixture_root/ordinary"
@@ -322,8 +348,9 @@ if [ "$overlay_status" -eq 0 ]; then
   exit 1
 fi
 
-# The default sequence must call the new controlled launcher in the disposable clone. Stubs
-# keep this a dispatch check and do not enter any Lean or installed workflow.
+# The default is one controlled launcher run of the installer and Slow in the disposable clone.
+# The lint, Lake and installer stubs record any direct call the default must no longer make.
+# Stubs keep this a dispatch check and do not enter any Lean or installed workflow.
 default_receipt="$fixture_root/default-dispatch.txt"
 fake_bin="$fixture_root/default-bin"
 mkdir -p "$fake_bin" "$fixture_checkout/scripts" "$fixture_checkout/tests"
@@ -347,7 +374,7 @@ cat > "$fixture_checkout/scripts/beam-test.sh" <<'SH'
 #!/usr/bin/env bash
 set -eu
 [ "$PWD" = "$BEAM_VALIDATION_ROOT/clone" ]
-[ "$#" -eq 1 ] && [ "$1" = slow ]
+[ "$#" -eq 2 ] && [ "$1" = install ] && [ "$2" = slow ]
 printf 'beam-test %s %s\n' "${PWD##*/}" "$*" >> "$BEAM_DEFENSIVE_RECEIPT"
 exit "${BEAM_TEST_DEFAULT_STATUS:-0}"
 SH
@@ -358,10 +385,7 @@ chmod +x "$fixture_checkout/scripts/lint-shell.sh" \
 PATH="$fake_bin:$PATH" BEAM_DEFENSIVE_RECEIPT="$default_receipt" \
   bash "$fixture_checkout/scripts/validate-defensive.sh"
 cat > "$fixture_root/default-expected.txt" <<'EOF'
-lint
-lake
-install
-beam-test clone slow
+beam-test clone install slow
 EOF
 diff -u "$fixture_root/default-expected.txt" "$default_receipt"
 

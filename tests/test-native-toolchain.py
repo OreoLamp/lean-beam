@@ -32,6 +32,8 @@ if __name__ == "__main__":
 
 REPO = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
+
+
 def run(args, *, cwd=REPO, env=None, ok=True, timeout=600):
     print("+", shlex.join(str(a) for a in args), flush=True)
     result = subprocess.run(

@@ -102,18 +102,10 @@ class ProcessWatchdog(unittest.TestCase):
             ambient_tmp.mkdir()
             with patch.dict(
                 os.environ,
-                {
-                    "BEAM_TEST_ENV_ROOT": str(root),
-                    "BEAM_TEST_TMP_ROOT": str(ambient_tmp),
-                    "TMPDIR": str(ambient_tmp),
-                },
+                {"BEAM_TEST_ENV_ROOT": str(root), "BEAM_TEST_TMP_ROOT": str(ambient_tmp), "TMPDIR": str(ambient_tmp)},
             ):
                 self.assertEqual(watchdog._scratch_directory(None), owned_tmp)
-            with patch.dict(
-                os.environ,
-                {"TMPDIR": str(ambient_tmp), "BEAM_TEST_TMP_ROOT": ""},
-                clear=True,
-            ):
+            with patch.dict(os.environ, {"TMPDIR": str(ambient_tmp), "BEAM_TEST_TMP_ROOT": ""}, clear=True):
                 self.assertEqual(watchdog._scratch_directory(None), Path("/tmp"))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux subreaper check")

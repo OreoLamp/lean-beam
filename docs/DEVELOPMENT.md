@@ -118,6 +118,7 @@ support:
 ## Optional Local Scripts
 
 - `scripts/codex-harness.sh` / `scripts/codex-session-start.sh`: optional worktree helper
-- `scripts/validate-defensive.sh`: slower guarded validation in a cloned `/tmp` sandbox
+- `scripts/validate-defensive.sh`: slower guarded validation in a cloned sandbox under
+  `BEAM_TEST_TMP_ROOT` (default `/tmp`)
 - `scripts/check-markdown-links.sh`: validates internal links, repo-internal GitHub URLs, and
   `docs/INDEX.md` documentation-map completeness

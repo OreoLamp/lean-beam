@@ -22,17 +22,19 @@ coverage. The [CI map](#ci-map) lists the suites run by each job.
 Run `./scripts/beam-test.sh <suite>` from the checkout. The launcher selects its own checkout and
 clears inherited uv project selectors and startup hooks before it invokes `uv run beam-test`.
 With ordinary project settings, `uv run beam-test <suite>` from the checkout also works.
+Name several suites to run them in one invocation, such as `./scripts/beam-test.sh install slow`.
+Checks shared by the selected suites run once, and the final summary covers all of them.
 
 | Suite | Coverage |
 | --- | --- |
-| `unit` | Lean pure cases and Python unit cases. Use `-k`, `-q`, `-v`, `-x`, or `--durations N` to adjust the Python run. |
+| `unit` | Lean pure cases and Python unit cases. When `unit` is the only suite, use `-k`, `-q`, `-v`, `-x`, or `--durations N` to adjust the Python run. |
 | `fast` | Lean pure and runtime cases, Python unit cases, broker checks, and same-compiler installed workflows. |
 | `slow` | Multi-toolchain MCP, wrapper, and save workflows through a temporary installation. |
 | `lsp` | Coverage metadata, interactive goldens, DSL scenarios, and programmatic scenarios. |
 | `install` | Installer and runtime layout qualification. |
 | `maintainer` | Extended CI, compatibility ownership, Codex harness, and defensive isolation. |
 | `lint` | Read-only shell and Markdown checks. |
-| `all` | All seven suites with shared checks executed once. The installer owns its publication and lock checks in this selection. |
+| `all` | All seven suites with shared checks executed once. Whenever `install` is selected, the installer owns its publication and lock checks. |
 
 Failed prerequisites block their dependent steps. The other steps continue, and the final
 summary names failures, blocked steps, and host skips.
@@ -63,11 +65,13 @@ The focused stdio, wrapper, and save scripts need `BEAM_TEST_INSTALLATION`; see
 [Beam Surface](#beam-surface). A relative installation path is resolved from the directory
 where you invoke the script. These workflows require IPv4 loopback and an installation that
 contains the runtimes named by their fixtures. For risky installation or wrapper validation, the
-defensive wrapper runs in a cloned checkout with fake homes. The clone and its nested scratch use
-`/tmp` by default. Select a disk-backed root for a cold build on hosts with a small `/tmp`.
+defensive wrapper runs in a cloned checkout with fake homes. By default it runs
+`./scripts/beam-test.sh install slow` there; pass `-- <command...>` to run something else. The clone
+and its nested scratch use `/tmp` by default. Select a disk-backed root for a cold build on hosts
+with a small `/tmp`.
 
 ```bash
-BEAM_TEST_TMP_ROOT=/var/tmp bash scripts/validate-defensive.sh -- ./scripts/beam-test.sh slow
+BEAM_TEST_TMP_ROOT=/var/tmp bash scripts/validate-defensive.sh
 ```
 
 A new compiler version should be an input to an existing qualification command, not another runner
@@ -565,9 +569,13 @@ Evidence-copy failure reports the retained workspace and preserves the original 
 
 Fast, Slow, and the combined macOS job upload `.beam/test-failures/` through the shared
 [test-evidence action](../.github/actions/test-evidence/action.yml). Packets contain diagnostic data,
-not SDK or compiled-artifact copies, and are retained for 14 days. For local defensive validation,
-use `--keep-root` to keep the enclosing clone as well as the inner failed workspace. Remove only
-the printed owned scratch directory after the evidence is no longer needed.
+not SDK or compiled-artifact copies, and are retained for 14 days. Under local defensive
+validation, the run writes evidence inside the clone's validation root. When
+`BEAM_TEST_EVIDENCE_ROOT` is set, the wrapper copies that evidence at exit to a new
+`beam-validate-evidence-*` directory under it and prints the path. Nothing already in that
+directory is changed. If the copy fails, the wrapper keeps the validation root and says so. Use
+`--keep-root` to keep the enclosing clone as well as the inner failed workspace. Remove only the
+printed owned scratch directory after the evidence is no longer needed.
 
 The native system-contract fixture checks non-following entry classification for ordinary files,
 directories, file links, Windows junctions, dangling links, missing paths, invalid paths and
@@ -988,8 +996,8 @@ retains their overlapping checks.
 Each layout runs shell lint once per operating system, separately from the slow suite. The slow
 suite owns the MCP stdio harness, defaulting to four iterations and three restart cycles; the fast
 suite retains protocol, projection, and installed stdio smoke coverage. The LSP suite builds its
-own prerequisites, so the workflow does not run a separate build before it. The `all` suite and the
-default defensive validation sequence also run shell lint once before their product suites.
+own prerequisites, so the workflow does not run a separate build before it. The `all` suite also
+runs shell lint once alongside its product suites.
 `BEAM_MCP_STDIO_ITERATIONS` and `BEAM_MCP_STDIO_RESTART_CYCLES` select repetitions; the workflow
 sets both to one only for the verified macOS PR platform profile. Both counts must be positive;
 zero or negative values fail before any scenario starts. Timeouts and scenario assertions are unchanged.

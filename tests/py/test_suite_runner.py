@@ -138,7 +138,7 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
             declared.add(step.name)
 
     monkeypatch.setattr(Runner, "execute", record)
-    assert cli.run_suite("all", None, REPO, tmp_path, {}) == 0
+    assert cli.run_suite(["all"], None, REPO, tmp_path, {}) == 0
     assert {
         "python.unit",
         "lean.pure",
@@ -160,6 +160,44 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
     assert sum(name.startswith("lsp.interactive.") for name in declared) == 20
     assert sum(name.startswith("lsp.scenario.") for name in declared) == 18
     assert sum(name.startswith("lsp.programmatic.") for name in declared) == 11
+
+
+def _declared(monkeypatch, tmp_path, suites):
+    declared = []
+    monkeypatch.setattr(Runner, "execute", lambda self, steps: declared.extend(step.name for step in steps))
+    assert cli.run_suite(suites, None, REPO, tmp_path, {}) == 0
+    return declared
+
+
+def test_installer_and_slow_in_one_run_share_the_installer_checks(monkeypatch, tmp_path):
+    # The defensive default: the installer leaf already runs publication and lock.
+    declared = _declared(monkeypatch, tmp_path, cli.parse_args(["install", "slow"]).suites)
+    assert "install" in declared and "slow.stage" in declared
+    assert {"slow.install-lock", "slow.install-publication", "shell-lint"}.isdisjoint(declared)
+    assert len(declared) == len(set(declared))
+    alone = _declared(monkeypatch, tmp_path, ["slow"])
+    assert {"slow.install-lock", "slow.install-publication"} <= set(alone)
+
+
+def test_unit_with_another_suite_keeps_its_pure_cases_unless_fast_runs_them(monkeypatch, tmp_path):
+    assert {"unit.build", "lean.pure", "python.unit"} <= set(_declared(monkeypatch, tmp_path, ["unit", "lint"]))
+    with_fast = _declared(monkeypatch, tmp_path, ["unit", "fast"])
+    assert "unit.build" not in with_fast and with_fast.count("lean.pure") == with_fast.count("python.unit") == 1
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [("slow", "slow"), ("all", "lint"), ("lint", "-q"), ("unit", "slow", "-k", "x"), ("fast", "--durations", "3")],
+)
+def test_suite_selection_rejects_ambiguous_requests(arguments):
+    with pytest.raises(SystemExit) as error:
+        cli.parse_args(list(arguments))
+    assert error.value.code == 2
+
+
+def test_unit_options_keep_their_defaults_when_omitted():
+    args = cli.parse_args(["install", "slow"])
+    assert args.suites == ["install", "slow"] and args.durations == 5
 
 
 @pytest.mark.parametrize(
@@ -189,7 +227,7 @@ def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsy
     monkeypatch.setattr("beam_test.fast_suite.stage", stage)
     monkeypatch.setattr("beam_test.fast_suite.prepare_project", lambda *args, **kwargs: None)
     monkeypatch.setattr(SuiteContext, "run", lambda *args, **kwargs: None)
-    assert cli.run_suite("fast", None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     output = capsys.readouterr().out
     assert f"[beam-test] blocked {blocked} (" in output
     assert f"[beam-test] passed {independent} in " in output
@@ -211,7 +249,7 @@ def test_slow_requires_both_sdks_before_it_builds(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(cli, "_admit", admit)
     monkeypatch.setattr(cli, "require_loopback", lambda: None)
     monkeypatch.setattr(SuiteContext, "run", lambda self, *command, **kwargs: commands.append(command))
-    assert cli.run_suite("slow", None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["slow"], None, REPO, tmp_path, {}) == 1
     assert attempted_markers == ["lean-toolchain", "tests/save_olean_project/lean-toolchain"]
     assert commands == [
         ("bash", "tests/test-install-publication.sh"),
@@ -305,7 +343,7 @@ def test_fast_retains_save_failure_and_runs_later_native_cases(tmp_path, monkeyp
     monkeypatch.setattr("beam_test.fast_suite.stage", lambda *args, **kwargs: None)
     monkeypatch.setattr("beam_test.fast_suite.prepare_project", lambda *args, **kwargs: None)
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite("fast", None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     (receipt,) = tmp_path.glob("beam-fast-*/save-receipt")
     assert receipt.read_text(encoding="utf-8") == "failing owner settled"
     assert "[beam-test] passed fast.sync-result in " in capsys.readouterr().out
@@ -323,7 +361,7 @@ def test_installer_failure_retains_the_installers_owned_evidence(tmp_path, monke
         raise CommandFailed("installer exited 23")
 
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite("install", None, REPO, tmp_path, {"BEAM_TEST_TMP_ROOT": str(tmp_path)}) == 1
+    assert cli.run_suite(["install"], None, REPO, tmp_path, {"BEAM_TEST_TMP_ROOT": str(tmp_path)}) == 1
     assert evidence.read_bytes() == b"installer retained unconfirmed cleanup"
     assert not list(tmp_path.glob("beam-installer-*"))
     assert "installer exited 23" in capsys.readouterr().out
@@ -338,6 +376,6 @@ def test_lint_runs_markdown_after_shell_lint_fails(tmp_path, monkeypatch, capsys
             raise CommandFailed("shell lint exited 1")
 
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite("lint", None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["lint"], None, REPO, tmp_path, {}) == 1
     assert invoked == [("bash", "scripts/lint-shell.sh"), ("bash", "scripts/check-markdown-links.sh")]
     assert "[beam-test] passed markdown in " in capsys.readouterr().out

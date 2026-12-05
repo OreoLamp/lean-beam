@@ -21,6 +21,7 @@ pre_guard_path="$PATH"
 
 keep_root=0
 print_root=0
+requested_evidence_root=""
 custom_command=()
 
 usage() {
@@ -29,16 +30,16 @@ Usage:
   bash scripts/validate-defensive.sh [--keep-root] [--print-root]
   bash scripts/validate-defensive.sh [--keep-root] [--print-root] -- <command...>
 
-Default validation command sequence:
-  1. bash scripts/lint-shell.sh
-  2. lake build beam-cli
-  3. bash tests/test-beam-install.sh
-  4. ./scripts/beam-test.sh slow
+Default validation command:
+  ./scripts/beam-test.sh install slow
 
 This script is a maintainer safety wrapper. It clones the current checkout into an owned scratch
 root selected by BEAM_TEST_TMP_ROOT (or /tmp),
 overlays the working tree state, sets fake HOME/CODEX_HOME/CLAUDE_HOME/TMPDIR, and
-prepends guarded filesystem wrappers for the validation run.
+prepends guarded filesystem wrappers for the validation run. When BEAM_TEST_EVIDENCE_ROOT is set,
+the run writes evidence inside the validation root; at exit, any evidence is copied to a new
+beam-validate-evidence-* directory under the requested root. Existing entries there are never
+modified.
 EOF
 }
 
@@ -336,7 +337,26 @@ guard_bin="$validation_root/bin"
 fake_codex_home="$validation_root/codex"
 fake_claude_home="$validation_root/claude"
 
+# Copy what the run recorded into a fresh child of the caller's evidence root. Nothing there is
+# replaced or removed; if the copy cannot finish, keep the validation root so nothing is lost.
+export_evidence() {
+  local destination
+  [ -n "$requested_evidence_root" ] || return 0
+  if [ -z "$(PATH="$pre_guard_path" ls -A -- "$validation_root/evidence" 2>/dev/null)" ]; then
+    return 0
+  fi
+  if PATH="$pre_guard_path" mkdir -p -- "$requested_evidence_root" &&
+      destination="$(PATH="$pre_guard_path" mktemp -d "$requested_evidence_root/beam-validate-evidence-XXXXXX")" &&
+      PATH="$pre_guard_path" cp -R -- "$validation_root/evidence/." "$destination/"; then
+    log "copied test evidence to $destination"
+  else
+    log "could not copy test evidence to $requested_evidence_root; keeping the validation root"
+    keep_root=1
+  fi
+}
+
 cleanup() {
+  export_evidence
   if [ "$keep_root" -eq 1 ]; then
     log "kept validation root: $validation_root"
     return 0
@@ -365,6 +385,10 @@ export UV_PYTHON_INSTALL_DIR="$validation_root/uv-python"
 export UV_PROJECT_ENVIRONMENT="$clone_root/.venv"
 export BEAM_TEST_TMP_ROOT="$TMPDIR"
 if [ -n "${BEAM_TEST_EVIDENCE_ROOT:-}" ]; then
+  case "$BEAM_TEST_EVIDENCE_ROOT" in
+    /*) requested_evidence_root="$BEAM_TEST_EVIDENCE_ROOT" ;;
+    *) requested_evidence_root="$PWD/$BEAM_TEST_EVIDENCE_ROOT" ;;
+  esac
   BEAM_TEST_EVIDENCE_ROOT="$validation_root/evidence"
   mkdir -p "$BEAM_TEST_EVIDENCE_ROOT"
   export BEAM_TEST_EVIDENCE_ROOT
@@ -392,10 +416,7 @@ fi
 if [ "${#custom_command[@]}" -gt 0 ]; then
   run_step "running custom command" ${custom_command[@]+"${custom_command[@]}"}
 else
-  run_step "bash scripts/lint-shell.sh" bash scripts/lint-shell.sh
-  run_step "lake build beam-cli" lake build beam-cli
-  run_step "bash tests/test-beam-install.sh" bash tests/test-beam-install.sh
-  run_step "./scripts/beam-test.sh slow" ./scripts/beam-test.sh slow
+  run_step "./scripts/beam-test.sh install slow" ./scripts/beam-test.sh install slow
 fi
 
 log "validation completed"

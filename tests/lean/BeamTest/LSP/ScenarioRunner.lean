@@ -252,7 +252,7 @@ private def executeStep (scriptStep : ScriptStep) : FrontM Unit := do
 partial def main (args : List String) : IO Unit := do
   let args := args.toArray
   let some (path : String) := args[0]?
-    | throw <| IO.userError "usage: lake exe beam-lsp-scenario-test <file>"
+    | throw <| IO.userError "usage: lake exe beam-lsp-scenario-test <scenario-file.scn>"
   let scriptPath := System.FilePath.mk path
   let scenarioDir := scriptPath.parent.getD (System.FilePath.mk ".")
   let steps ← parseScript scriptPath

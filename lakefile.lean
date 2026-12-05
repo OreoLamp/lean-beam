@@ -187,14 +187,6 @@ lean_exe "beam-lsp-scenario-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.ScenarioRunner
 
-lean_exe "beam-lsp-scenario-api-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.LSP.Scenario.ApiTest
-
-lean_exe "beam-lsp-scenario-stress-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.LSP.Scenario.StressTest
-
 lean_exe "beam-lsp-handle-api-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Handle.ApiTest
@@ -206,14 +198,6 @@ lean_exe "beam-lsp-handle-restart-test" where
 lean_exe "beam-lsp-handle-lifecycle-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Handle.LifecycleTest
-
-lean_exe "beam-lsp-mcts-proof-search-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.LSP.Scenario.MctsProofSearchTest
-
-lean_exe "beam-lsp-parallel-grind-batch-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.LSP.Scenario.ParallelGrindBatchTest
 
 lean_exe "beam-lsp-nested-handle-failure-test" where
   srcDir := "tests/lean"

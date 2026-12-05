@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import difflib
 import sys
-from pathlib import Path
+from subprocess import CompletedProcess
 
 from .lsp_reports import validate_search_workload
 from .runner import Step
+
+INTERACTIVE_RUNNER = "beam-lsp-test"
+SCENARIO_RUNNER = "beam-lsp-scenario-test"
 
 INTERACTIVE_CASES = (
     "asyncEditAwait",
@@ -61,6 +64,8 @@ BUILD_TARGETS = (
     # `BeamTest` builds only its root's imports. Interpreted cases need their other imports built too.
     "BeamTest.LSP.Handle.Support",
     "BeamTest.LSP.Scenario.MctsProofFixture",
+    INTERACTIVE_RUNNER,
+    SCENARIO_RUNNER,
     "beam-lsp-handle-api-test",
     "beam-lsp-handle-restart-test",
     "beam-lsp-handle-lifecycle-test",
@@ -83,38 +88,25 @@ PROGRAMMATIC_CASES = (
 )
 
 
-def _lean_run(ctx, source: Path, *arguments: str) -> str:
-    """Return stdout from an interpreted Lean test in the admitted Lake environment."""
-    source_arg = source.relative_to(ctx.repo).as_posix()
-    completed = ctx.run(str(ctx.lake), "env", "lean", "--run", source_arg, *arguments, phase="execution", quiet=True)
-    return completed.stdout
+def _run_executable(ctx, executable: str, *arguments: str) -> CompletedProcess[str]:
+    binary = ctx.repo / ".lake/build/bin" / executable
+    return ctx.run(ctx.lake, "env", binary, *arguments, phase="execution", quiet=True)
 
 
 def _programmatic_case(ctx, name: str, source: str | None, executable: str | None, arguments: tuple[str, ...]) -> None:
     if source is not None:
-        stdout = _lean_run(ctx, ctx.repo / source, *arguments)
+        completed = ctx.run(ctx.lake, "env", "lean", "--run", source, *arguments, phase="execution", quiet=True)
     else:
         assert executable is not None
-        binary = ctx.repo / ".lake" / "build" / "bin" / executable
-        completed = ctx.run(str(ctx.lake), "env", str(binary), phase="execution", quiet=True)
-        stdout = completed.stdout
+        completed = _run_executable(ctx, executable, *arguments)
 
     if name == "search-workload":
-        validate_search_workload(stdout)
+        validate_search_workload(completed.stdout)
 
 
 def _interactive_case(ctx, name: str) -> None:
-    source = ctx.repo / "tests" / "interactive" / f"{name}.lean"
-    completed = ctx.run(
-        str(ctx.lake),
-        "env",
-        "lean",
-        "--run",
-        "tests/lean/BeamTest/LSP/TestRunner.lean",
-        source.relative_to(ctx.repo).as_posix(),
-        phase="execution",
-        quiet=True,
-    )
+    source = f"tests/interactive/{name}.lean"
+    completed = _run_executable(ctx, INTERACTIVE_RUNNER, source)
     expected_path = ctx.repo / "tests" / "interactive" / "expected" / f"{name}.out"
     expected = expected_path.read_text(encoding="utf-8")
     actual = completed.stderr
@@ -128,12 +120,12 @@ def _interactive_case(ctx, name: str) -> None:
             )
         )
         raise AssertionError(
-            f"interactive golden mismatch for {source}\n{diff or '(content differs without line diff)'}"
+            f"interactive golden mismatch for {ctx.repo / source}\n{diff or '(content differs without line diff)'}"
         )
 
 
-def _scenario_case(ctx, source: Path) -> None:
-    _lean_run(ctx, ctx.repo / "tests/lean/BeamTest/LSP/ScenarioRunner.lean", source.relative_to(ctx.repo).as_posix())
+def _scenario_case(ctx, name: str) -> None:
+    _run_executable(ctx, SCENARIO_RUNNER, f"tests/scenario/{name}.scn")
 
 
 def _metadata_check(ctx) -> None:
@@ -161,7 +153,7 @@ def _inventory_check(ctx) -> None:
 
 
 def lsp_steps(ctx) -> list[Step]:
-    """Return the metadata, build, and old-shell LSP cases as runner steps."""
+    """Return the prerequisites and cases of the LSP suite."""
     steps = [
         Step("lsp.inventory", lambda: _inventory_check(ctx)),
         Step("lsp.metadata", lambda: _metadata_check(ctx)),
@@ -174,10 +166,7 @@ def lsp_steps(ctx) -> list[Step]:
         )
 
     for name in SCENARIO_CASES:
-        source = ctx.repo / "tests/scenario" / f"{name}.scn"
-        steps.append(
-            Step(f"lsp.scenario.{name}", lambda source=source: _scenario_case(ctx, source), needs=("lsp.build",))
-        )
+        steps.append(Step(f"lsp.scenario.{name}", lambda name=name: _scenario_case(ctx, name), needs=("lsp.build",)))
 
     for name, source, executable, arguments in PROGRAMMATIC_CASES:
         steps.append(

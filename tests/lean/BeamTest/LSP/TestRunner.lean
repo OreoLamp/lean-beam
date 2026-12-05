@@ -306,7 +306,7 @@ private def processLine (line : String) : M Unit := do
 partial def main (args : List String) : IO Unit := do
   let args := args.toArray
   let some (path : String) := args[0]?
-    | throw <| IO.userError "usage: lake exe beam-lsp-test <file>"
+    | throw <| IO.userError "usage: lake exe beam-lsp-test <test-file.lean>"
   let uri := s!"file:///{path}"
   let pluginArg := s!"--plugin={← BeamTest.TestHarness.pluginPath}"
   Ipc.runWith "lean" #["--server", pluginArg, "-DstderrAsMessages=false", "-Dexperimental.module=true"] do

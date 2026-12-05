@@ -160,6 +160,11 @@ Primary entrypoint:
 - [tests/lsp-coverage/check.py](../tests/lsp-coverage/check.py) validates LSP coverage metadata
   before the executable LSP tests run.
 
+The suite builds `beam-lsp-test` and `beam-lsp-scenario-test` once for the interactive and
+scenario fixtures. The scenario API, stress, MCTS, parallel-grind and search-report cases run
+directly through `lake env lean --run`. The manual search-report script builds its executable
+on demand.
+
 Current LSP coverage includes:
 
 - interactive file-anchored regressions through [tests/interactive](../tests/interactive) and [tests/lean/BeamTest/LSP/TestRunner.lean](../tests/lean/BeamTest/LSP/TestRunner.lean)

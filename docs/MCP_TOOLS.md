@@ -266,7 +266,7 @@ one line per change:
 - `edit L:C-L:C -> "<text>"` replaces a range; the replacement is always JSON-quoted so indentation
   and newlines stay exact. `delete L:C-L:C` removes a range.
 - An edit to a file other than the queried one starts with its workspace-relative path:
-  `edit Other.lean 0:0-0:0 -> "import Foo\n"`.
+  `edit Other.lean 1:0-1:0 -> "import Foo\n"`.
 - `resource_op: create <path>`, `resource_op: delete <path>`, and
   `resource_op: rename <old> -> <new>` describe file operations, followed by any non-default
   options that change what happens to existing files: `(overwrite)`, `(ignore_if_exists)`,

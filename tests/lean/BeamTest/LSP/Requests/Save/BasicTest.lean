@@ -461,20 +461,33 @@ def checkRepeatedReadinessErrors : ScenarioM Unit := do
 
 /-- Readiness names the declaration around each diagnostic: qualified by its namespace, per member
 of a `mutual` block, through `set_option ... in`, and by keyword when anonymous. Declarations
-without diagnostics are not sent. -/
+without diagnostics are not sent. The rows are reviewed against `DeclarationNames.lean` (0-based). -/
 def checkReadinessDeclarationNames : ScenarioM Unit := do
   let doc ← openDoc "tests/lean/BeamTest/Fixtures/Save/DeclarationNames.lean"
   let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs (← sendSaveReadiness doc)
-  let names := readiness.declarationSpans.map (·.name)
-  for expected in ["Outer.inNamespace", "Outer.oddish", "example", "rootLevel", "viaIn"] do
-    unless names.contains expected do
-      throw <| IO.userError s!"missing declaration name {expected}: {(toJson readiness.declarationSpans).compress}"
-  for unexpected in ["clean", "Outer.clean", "Outer.evenish"] do
-    if names.contains unexpected then
-      throw <| IO.userError s!"declaration {unexpected} has no diagnostic but was sent: {names}"
-  for diagnostic in readiness.blockingDiagnostics do
-    if (Beam.LSP.Save.enclosingDeclaration? readiness.declarationSpans diagnostic.range).isNone then
-      throw <| IO.userError s!"blocking diagnostic without a declaration: {(toJson diagnostic).compress}"
+  let range (startLine startCharacter endLine endCharacter : Nat) : Lean.Lsp.Range :=
+    { start := { line := startLine, character := startCharacter },
+      «end» := { line := endLine, character := endCharacter } }
+  -- `_root_.rootLevel` drops the namespace, `viaIn` excludes its `set_option ... in` prefix, and the
+  -- mutual member spans only its own definition.
+  let expectedSpans : Array Beam.LSP.Save.DeclarationSpan := #[
+    { name := "Outer.inNamespace", range := range 7 0 7 42 },
+    { name := "Outer.oddish", range := range 13 2 15 32 },
+    { name := "example", range := range 18 0 18 30 },
+    { name := "rootLevel", range := range 20 0 20 47 },
+    { name := "viaIn", range := range 25 0 25 36 }]
+  let spans := readiness.declarationSpans
+  unless spans.size == expectedSpans.size && expectedSpans.all spans.contains do
+    throw <| IO.userError s!"declaration spans differ from the reviewed rows: {(toJson spans).compress}"
+  -- Each blocking diagnostic start, attributed through the production lookup.
+  let expectedStarts : Array (Nat × Nat × String) := #[
+    (7, 0, "Outer.inNamespace"), (7, 39, "Outer.inNamespace"), (15, 15, "Outer.oddish"),
+    (18, 27, "example"), (20, 0, "rootLevel"), (20, 44, "rootLevel"), (25, 0, "viaIn"), (25, 33, "viaIn")]
+  let attributed := readiness.blockingDiagnostics.map fun diagnostic =>
+    (diagnostic.range.start.line, diagnostic.range.start.character,
+      (Beam.LSP.Save.enclosingDeclaration? spans diagnostic.range).getD "<none>")
+  unless attributed.size == expectedStarts.size && expectedStarts.all attributed.contains do
+    throw <| IO.userError s!"blocking diagnostics are attributed differently: {attributed}"
   closeDoc doc
 
 def checkReadinessWithoutFinalState : ScenarioM Unit := do

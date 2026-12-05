@@ -23,7 +23,7 @@ import BeamTest.Broker.OutputTest
 import BeamTest.PathBoundaryTest
 
 open Lean
-open BeamTest.Broker.JsonAssert (requireJsonNull requireJsonString requireFieldAbsent)
+open BeamTest.Broker.JsonAssert (require requireJsonNull requireJsonString requireFieldAbsent)
 
 namespace BeamTest.Broker.CliDaemonTest
 
@@ -46,10 +46,6 @@ elab "#check_beam_compiler_literal" : command => do
       throwError "compiler revision agreement failed for {label}; expected {expected}"
 
 #check_beam_compiler_literal
-
-private def require (label : String) (cond : Bool) : IO Unit := do
-  unless cond do
-    throw <| IO.userError label
 
 private def cliValue (action : Beam.Cli.CliM α) : IO α := do
   match ← action.run with
@@ -621,14 +617,6 @@ private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := do
   | .pipeStillOpen =>
       throw <| IO.userError "stderr capture did not drain after the descendant exited"
 
-private def requireRequestJson
-    (label : String)
-    (actual expected : Beam.Broker.Request) : IO Unit := do
-  let actualJson := toJson actual
-  let expectedJson := toJson expected
-  if actualJson != expectedJson then
-    throw <| IO.userError s!"{label}: expected {expectedJson.compress}, got {actualJson.compress}"
-
 private def sampleBrokerHandle : Beam.Broker.Handle := {
   workspaceId := Beam.Cli.projectDaemonWorkspaceId
   epoch := 3
@@ -957,109 +945,110 @@ private def checkProfileArgumentParsing : IO Unit := do
   expectUsageContains "duplicate profiling selector should fail" "duplicate --profile" <|
     Beam.Cli.parseProfileArg ["--profile", "--profile", "--stdin"]
 
+/-- The envelope fields that the project-daemon client seals in later. -/
+private def requireUnsealed (label : String) (request : Beam.Broker.Request) : IO Unit :=
+  require s!"{label} leaves routing to the daemon client"
+    (request.workspaceId?.isNone && request.clientRequestId?.isNone && request.daemonCapability?.isNone)
+
+private def requirePosition (label : String) (request : Beam.Broker.RequestPosition)
+    (version line character : Nat) : IO Unit :=
+  require s!"{label} carries the path, accepted version and position"
+    (request.path == "Demo.lean" && request.version? == some version &&
+      request.line == line && request.character == character)
+
+/-- Typed builder decisions only. Wire names belong to `ProtocolTest.checkRequestEncoderLiterals`. -/
 private def checkLeanOperationRequests : IO Unit := do
   let path := "Demo.lean"
 
   -- The CLI builds typed broker requests directly; MCP input adapters are not shared with it.
-  let runAtRequest (storeHandle? profile? : Option Bool) : Beam.Broker.Request := {
-    payload := .runAt {
-      path
-      version? := some 12
-      line := 4
-      character := 2
-      text := "exact h"
-      storeHandle?
-      profile?
-    }
-  }
-  requireRequestJson "runAt request carries an explicit version"
-    (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h")
-    (runAtRequest none none)
-  requireFieldAbsent "runAt should omit profiling by default" "profile"
-    (toJson <| Beam.Cli.leanRunAtRequest path 12 4 2 "exact h")
-  requireRequestJson "runAt profile selector should reach the broker request"
-    (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (profile := true))
-    (runAtRequest none (some true))
-  requireRequestJson "runAt handle request should store a handle"
-    (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (storeHandle := true))
-    (runAtRequest (some true) none)
-  requireRequestJson "runAt handle profile selector should reach the broker request"
-    (Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (storeHandle := true) (profile := true))
-    (runAtRequest (some true) (some true))
+  for (label, request, storeHandle?, profile?) in [
+      ("runAt", Beam.Cli.leanRunAtRequest path 12 4 2 "exact h", none, none),
+      ("runAt --profile", Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (profile := true), none, some true),
+      ("runAt handle", Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (storeHandle := true), some true, none),
+      ("runAt handle --profile",
+        Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (storeHandle := true) (profile := true),
+        some true, some true)] do
+    requireUnsealed label request
+    let .runAt runAt := request.payload | throw <| IO.userError s!"{label} built another operation"
+    requirePosition label runAt.toRequestPosition 12 4 2
+    require s!"{label} omits unselected options and sets selected ones"
+      (runAt.text == "exact h" && runAt.storeHandle? == storeHandle? && runAt.profile? == profile?)
   expectUsageContains "runAt missing text should fail at the CLI boundary"
     "usage: lean-beam" (Beam.Cli.parseTextArg "run-at Demo.lean 12 4 2" [])
 
-  let position : Beam.Broker.RequestPosition := {
-    path
-    version? := some 13
-    line := 7
-    character := 3
-  }
-  requireRequestJson "hover request carries the position"
-    (Beam.Cli.leanHoverRequest path 13 7 3)
-    { payload := .hover position }
-  require "signature-help request uses signatureHelp op"
-    ((Beam.Cli.leanSignatureHelpRequest path 13 7 3).op == .signatureHelp)
-  requireRequestJson "definition request carries the position"
-    (Beam.Cli.leanDefinitionRequest path 13 7 3)
-    { payload := .definition position }
-  requireRequestJson "references request carries includeDeclaration and no limit"
-    (Beam.Cli.leanReferencesRequest path 13 7 3 false)
-    { payload := .references { toRequestPosition := position, includeDeclaration? := some false } }
-  require "document-symbols request uses documentSymbols op"
-    ((Beam.Cli.leanDocumentSymbolsRequest path 13).op == .documentSymbols)
-  require "workspace-symbols request uses workspaceSymbols op"
-    ((Beam.Cli.leanWorkspaceSymbolsRequest "Demo").op == .workspaceSymbols)
-  requireRequestJson "goals request carries an explicit mode"
-    (Beam.Cli.leanGoalsRequest path 13 7 3 .before)
-    { payload := .goals { toRequestPosition := position, mode? := some .before } }
+  for (label, request) in [
+      ("hover", Beam.Cli.leanHoverRequest path 13 7 3),
+      ("signature help", Beam.Cli.leanSignatureHelpRequest path 13 7 3),
+      ("definition", Beam.Cli.leanDefinitionRequest path 13 7 3)] do
+    requireUnsealed label request
+    match label, request.payload with
+    | "hover", .hover position | "signature help", .signatureHelp position
+    | "definition", .definition position => requirePosition label position 13 7 3
+    | _, _ => throw <| IO.userError s!"{label} built another operation"
+  -- The CLI has no reference limit (MCP defaults to 50) and includes the declaration by default.
+  for (includeDeclaration, request) in [
+      (true, Beam.Cli.leanReferencesRequest path 13 7 3),
+      (false, Beam.Cli.leanReferencesRequest path 13 7 3 false)] do
+    let label := s!"references includeDeclaration={includeDeclaration}"
+    requireUnsealed label request
+    let .references references := request.payload | throw <| IO.userError s!"{label} built another operation"
+    requirePosition label references.toRequestPosition 13 7 3
+    require s!"{label} sends the explicit choice and no limit"
+      (references.includeDeclaration? == some includeDeclaration && references.limit?.isNone)
+  let .documentSymbols symbols := (Beam.Cli.leanDocumentSymbolsRequest path 13).payload
+    | throw <| IO.userError "document symbols built another operation"
+  require "document symbols carry the path and version" (symbols.path == path && symbols.version? == some 13)
+  let .workspaceSymbols query := (Beam.Cli.leanWorkspaceSymbolsRequest "Demo").payload
+    | throw <| IO.userError "workspace symbols built another operation"
+  require "workspace symbols carry the query" (query.query == "Demo")
+  let .goals goals := (Beam.Cli.leanGoalsRequest path 13 7 3 .before).payload
+    | throw <| IO.userError "goals built another operation"
+  requirePosition "goals" goals.toRequestPosition 13 7 3
+  require "goals request carries an explicit mode" (goals.mode? == some .before)
 
-  require "runWith request uses runWith op"
-    ((Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp").op == .runWith)
-  requireFieldAbsent "runWith should omit profiling by default" "profile"
-    (toJson <| Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp")
-  require "runWith profile selector should reach the broker request"
-    (match (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (profile := true)).payload with
-     | .runWith req => req.profile? == some true && req.linear? == some false
-     | _ => false)
-  require "runWith linear profile selector should reach the broker request"
-    (match (Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (linear := true) (profile := true)).payload with
-     | .runWith req => req.profile? == some true && req.linear? == some true
-     | _ => false)
+  -- CLI run-with always stores a follow-up handle and sends `linear` explicitly.
+  for (label, request, linear, profile?) in [
+      ("runWith", Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp", false, none),
+      ("runWith --profile", Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (profile := true),
+        false, some true),
+      ("runWith --linear --profile",
+        Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (linear := true) (profile := true),
+        true, some true)] do
+    requireUnsealed label request
+    let .runWith runWith := request.payload | throw <| IO.userError s!"{label} built another operation"
+    require s!"{label} carries path, text, handle and selectors"
+      (runWith.path == path && runWith.text == "simp" &&
+        runWith.handle.session == sampleBrokerHandle.session && runWith.handle.epoch == sampleBrokerHandle.epoch &&
+        runWith.storeHandle? == some true && runWith.linear? == some linear && runWith.profile? == profile?)
   expectUsageContains "runWith missing text should fail at the CLI boundary"
     "usage: lean-beam" (Beam.Cli.parseTextArg "run-with Demo.lean HANDLE" [])
 
-  require "release request uses release op"
-    ((Beam.Cli.leanReleaseRequest path sampleBrokerHandle).op == .release)
+  let .release release := (Beam.Cli.leanReleaseRequest path sampleBrokerHandle).payload
+    | throw <| IO.userError "release built another operation"
+  require "release carries the path and handle"
+    (release.path == path && release.handle.session == sampleBrokerHandle.session)
+  let .updateFile update := (Beam.Cli.leanUpdateRequest path).payload
+    | throw <| IO.userError "update built another operation"
+  require "update carries the path" (update.path == path)
+  let .close close := (Beam.Cli.leanCloseRequest path).payload
+    | throw <| IO.userError "close built another operation"
+  require "close closes without saving or a diagnostic scope"
+    (close.path == path && close.saveArtifacts?.isNone && close.diagnosticScope?.isNone)
 
-  require "update request uses updateFile op"
-    ((Beam.Cli.leanUpdateRequest path).op == .updateFile)
-  requireRequestJson "close request closes without saving"
-    (Beam.Cli.leanCloseRequest path)
-    { payload := .close { path } }
-
-  require "sync request carries diagnosticScope"
-    (match (Beam.Cli.leanSyncRequest path .all).payload with
-     | .syncFile req => req.path == path && req.diagnosticScope? == some .all
-     | _ => false)
-  require "refresh request carries diagnosticScope"
-    (match (Beam.Cli.leanRefreshRequest path .all).payload with
-     | .refreshFile req => req.path == path && req.diagnosticScope? == some .all
-     | _ => false)
-  requireRequestJson "save request carries diagnosticScope"
-    (Beam.Cli.leanSaveRequest path .all)
-    { payload := .saveOlean { path, diagnosticScope? := some .all } }
-  require "close-save request requests saveArtifacts"
-    (match (Beam.Cli.leanCloseSaveRequest path .all).payload with
-     | .close req => req.path == path && req.saveArtifacts? == some true && req.diagnosticScope? == some .all
-     | _ => false)
-
-  let closeSave := Beam.Cli.leanCloseSaveRequest path .all
-  require "close-save should use close broker op" (closeSave.op == .close)
-  let .close closeSave := closeSave.payload
-    | throw <| IO.userError "close-save should carry a close payload"
-  require "close-save should request artifact save" (closeSave.saveArtifacts? == some true)
-  require "close-save should preserve diagnostic scope" (closeSave.diagnosticScope? == some .all)
+  let .syncFile sync := (Beam.Cli.leanSyncRequest path .all).payload
+    | throw <| IO.userError "sync built another operation"
+  require "sync carries diagnosticScope and no replay request"
+    (sync.path == path && sync.diagnosticScope? == some .all && sync.diagnosticsInResult?.isNone)
+  let .refreshFile refresh := (Beam.Cli.leanRefreshRequest path .all).payload
+    | throw <| IO.userError "refresh built another operation"
+  require "refresh carries diagnosticScope" (refresh.path == path && refresh.diagnosticScope? == some .all)
+  let .saveOlean save := (Beam.Cli.leanSaveRequest path .all).payload
+    | throw <| IO.userError "save built another operation"
+  require "save carries diagnosticScope" (save.path == path && save.diagnosticScope? == some .all)
+  let .close closeSave := (Beam.Cli.leanCloseSaveRequest path .all).payload
+    | throw <| IO.userError "close-save should use the close operation"
+  require "close-save requests artifact save with its diagnostic scope"
+    (closeSave.path == path && closeSave.saveArtifacts? == some true && closeSave.diagnosticScope? == some .all)
 
 private def checkDiagnosticScopeArgs : IO Unit := do
   let parsers : Array (String × (List String → Beam.Cli.CliM Beam.Broker.DiagnosticScope)) := #[

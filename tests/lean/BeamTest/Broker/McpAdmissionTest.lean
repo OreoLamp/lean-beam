@@ -23,56 +23,48 @@ private def checkClassification : IO Unit := do
   require "a drop name outside tools/call is ordinary"
     (classify "tools/list" (some .leanDropWorkspace) == .ordinary)
 
-/-- Admit through the first candidate pool, as the coordinator does when output has room. -/
-private def admit (limits : Limits) (ledger : Ledger) (cls : RequestClass) : Option (Pool × Ledger) := do
-  let pool ← (ledger.candidates limits cls).head?
-  let ledger ← ledger.acquire? limits pool
-  pure (pool, ledger)
+/-- Small asymmetric capacities, so charging or reading the wrong pool changes the receipt. -/
+private def limits : Limits := { ordinary := 3, controlReserve := 1, observationReserve := 2 }
 
-private def admitAll (limits : Limits) (ledger : Ledger) (cls : RequestClass) (n : Nat) :
-    IO (Ledger × Array Pool) := do
-  let mut ledger := ledger
-  let mut pools := #[]
-  for _ in [0:n] do
-    let some (pool, next) := admit limits ledger cls
-      | throw <| IO.userError s!"admission unexpectedly busy for {repr cls} at {repr ledger}"
-    ledger := next
-    pools := pools.push pool
-  pure (ledger, pools)
-
-private def checkSaturationRecovery (ordinary : Nat) : IO Unit := do
-  let limits : Limits := { ordinary }
-  let (saturated, _) ← admitAll limits {} .ordinary ordinary
-  require s!"ordinary pool of {ordinary} is exhausted" (admit limits saturated .ordinary).isNone
-  -- Cancelled-but-unsettled ordinary work keeps its charge; recovery uses reserves.
-  let some (dropPool, afterDrop) := admit limits saturated .workspaceControl
-    | throw <| IO.userError "drop was busy under ordinary saturation"
-  require "drop spills into the control reserve" (dropPool == .controlReserve)
-  let (afterDrops, _) ← admitAll limits afterDrop .workspaceControl 1
-  require "control reserve is bounded" (admit limits afterDrops .workspaceControl).isNone
-  -- Queued drops cannot consume observation capacity.
-  let (observed, observationPools) ← admitAll limits afterDrops .observation 2
-  require "observation spills into its own reserve"
-    (observationPools.all (· == .observationReserve))
-  require "observation reserve is bounded" (admit limits observed .observation).isNone
-  require "reserves never admit ordinary work" (admit limits observed .ordinary).isNone
-  -- Releases return capacity to the charged pool exactly once.
-  let released := observed.release .observationReserve
-  require "released observation capacity is reusable"
-    ((admit limits released .observation).map (·.1) == some .observationReserve)
-  let settled := released.release .ordinary
-  require "a settled ordinary admission frees ordinary capacity"
-    ((admit limits settled .ordinary).map (·.1) == some .ordinary)
-  require "with ordinary room, drops prefer the ordinary pool"
-    ((admit limits settled .workspaceControl).map (·.1) == some .ordinary)
-
-private def checkReleaseAccounting : IO Unit := do
-  let limits : Limits := { ordinary := 2 }
-  let (ledger, pools) ← admitAll limits {} .observation 4
-  require "observation uses ordinary capacity first"
-    (pools == #[.ordinary, .ordinary, .observationReserve, .observationReserve])
-  let ledger := pools.foldl Ledger.release ledger
-  require "releasing every charge empties the ledger" (ledger == {})
+/-- Ledger primitives with literal expectations. The coordinator's choice among candidates and
+its release at settlement belong to `McpRuntimeLifetimeTest`. -/
+def checkPoolPrimitives : Except String Unit := do
+  let defaults : Limits := {}
+  -- docs/MCP.md: ordinary default 32 and a 2-slot reserve each for drops and observation.
+  Pure.require "default capacities are 32 ordinary and two per reserve"
+    ([Pool.ordinary, .controlReserve, .observationReserve].map defaults.capacity == [32, 2, 2])
+  for (cls, pools) in [
+      (RequestClass.ordinary, [Pool.ordinary]),
+      (.workspaceControl, [.ordinary, .controlReserve]),
+      (.observation, [.ordinary, .observationReserve])] do
+    Pure.require s!"{repr cls} pools in preference order" (cls.pools == pools)
+  -- Each row is one below or at capacity for each pool.
+  for (ledger, ordinary, control, observation) in [
+      (({ ordinary := 2 } : Ledger), [Pool.ordinary], [Pool.ordinary, .controlReserve],
+        [Pool.ordinary, .observationReserve]),
+      ({ ordinary := 3, observationReserve := 1 }, [], [.controlReserve], [.observationReserve]),
+      ({ ordinary := 2, controlReserve := 1, observationReserve := 2 }, [.ordinary], [.ordinary],
+        [.ordinary]),
+      ({ ordinary := 3, controlReserve := 1, observationReserve := 2 }, [], [], [])] do
+    Pure.require s!"candidates for {repr ledger}"
+      (ledger.candidates limits .ordinary == ordinary &&
+        ledger.candidates limits .workspaceControl == control &&
+        ledger.candidates limits .observation == observation)
+  let ledger : Ledger := { ordinary := 1, observationReserve := 1 }
+  for (pool, acquired?) in [
+      (Pool.ordinary, some ({ ordinary := 2, observationReserve := 1 } : Ledger)),
+      (.controlReserve, some { ordinary := 1, controlReserve := 1, observationReserve := 1 }),
+      (.observationReserve, some { ordinary := 1, observationReserve := 2 })] do
+    Pure.require s!"acquire {repr pool} charges only that pool"
+      (ledger.acquire? limits pool == acquired?)
+  let full : Ledger := { ordinary := 3, controlReserve := 1, observationReserve := 2 }
+  for pool in [Pool.ordinary, .controlReserve, .observationReserve] do
+    Pure.require s!"acquire {repr pool} at capacity is refused" (full.acquire? limits pool).isNone
+  for (pool, released) in [
+      (Pool.ordinary, ({ ordinary := 2, controlReserve := 1, observationReserve := 2 } : Ledger)),
+      (.controlReserve, { ordinary := 3, observationReserve := 2 }),
+      (.observationReserve, { ordinary := 3, controlReserve := 1, observationReserve := 1 })] do
+    Pure.require s!"release {repr pool} returns only that pool's charge" (full.release pool == released)
 
 private def checkLimitParsing : IO Unit := do
   require "default limit" ((parseOptions {} []).toOption.map (·.maxUnfinishedRequests) == some 32)
@@ -93,10 +85,6 @@ private def checkLimitParsing : IO Unit := do
 
 def run : IO Unit := do
   checkClassification
-  checkSaturationRecovery 1
-  checkSaturationRecovery 2
-  checkSaturationRecovery 32
-  checkReleaseAccounting
   checkLimitParsing
 
 end BeamTest.Broker.McpAdmissionTest

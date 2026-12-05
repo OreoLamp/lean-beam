@@ -264,7 +264,9 @@ The runtime selection needs Python for the fake peer. Pure case bodies perform n
 clock I/O. The `output.` cases in [OutputTest.lean](../tests/lean/BeamTest/OutputTest.lean)
 own the shared structured response. The CLI and MCP envelope cases check adapter placement and
 format. [RenderTest.lean](../tests/lean/BeamTest/Mcp/RenderTest.lean) checks literal MCP text from
-typed results and errors. Model proofs and negative elaboration checks run at build time through
+typed results and errors. `lsp.todo-scanner` pins the lexical `sorry` fallback and
+`mcp.admission-pools` the MCP admission ledger; the coordinator's use of that ledger stays in
+`fast.mcp-protocol`. Model proofs and negative elaboration checks run at build time through
 their existing targets and dependencies.
 
 Additional Beam lanes:
@@ -296,9 +298,10 @@ Current Beam coverage includes:
 - fast Beam daemon smoke, broker stream ordering, save-stream, wrapper-readiness codec checks,
   buffered TCP framing and receive cancellation,
   backend-startup failure with provisional backend cleanup, tracked-diagnostic dedup,
-  exact broker request-handle lifetime, identity-matched daemon-generation probes, terminal shutdown
-  response delivery, framed errors for oversized initial requests and the first-message timeout,
-  shutdown after the requesting TCP client resets its connection, protocol tests,
+  exact broker request-handle lifetime, identity-matched daemon-generation probes, a standalone
+  streamed request that ends in one response and a clean EOF, terminal shutdown response delivery,
+  framed errors for oversized initial requests and the first-message timeout, exit status 0 after
+  shutdown even when the requesting TCP client resets its connection, protocol tests,
   and validated-toolchain/release-line CI policy consistency through
   `./scripts/beam-test.sh fast`
 - wrapper coverage through [tests/test-beam-wrapper.sh](../tests/test-beam-wrapper.sh), which reports

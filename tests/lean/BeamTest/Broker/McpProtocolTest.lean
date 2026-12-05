@@ -1595,6 +1595,40 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     catch _ =>
       pure ()
 
+/-- `compact` is presentation only. Dispatch must carry each call's choice to the renderer, and the
+choice must not outlive its call. All three calls read the same accepted version. -/
+private def checkCompactDispatch : IO Unit := do
+  let root ← mkTempProjectRoot "lean-beam-mcp-compact-dispatch"
+  let state ← Beam.Mcp.Server.ServerState.create
+  try
+    copySaveProjectFixture root
+    -- One information diagnostic whose message is exactly this text, at the `#print` keyword.
+    IO.FS.writeFile (root / "CompactDiagnostic.lean") "#print \"first\\n\\nsecond\\n  third\"\n"
+    let opts ← mcpOptionsWithPlugin
+    let notifications : Beam.Mcp.Server.NotificationSink := { send := fun _ _ => pure () }
+    initMcpSession state opts notifications
+    let header := "v1\nsave_ready: true\ncounts: 1 info\n\n[diagnostics]\n1:0-1:6: information\n"
+    let full := header ++ "  first\n\n  second\n    third"
+    let elided := header ++ "  first (2 more lines)"
+    for (id, compact?, expected) in [(2, some true, elided), (3, none, full), (4, some false, full)] do
+      let label := s!"lean_sync compact={compact?}"
+      let arguments := withWorkspace root <| Json.mkObj <|
+        [("path", toJson "CompactDiagnostic.lean"), ("diagnostics", toJson "all")] ++
+        (compact?.map fun compact => [("compact", toJson compact)]).getD []
+      let response ← handleRpcRequestWithNotifications state opts notifications label id "tools/call" <|
+        some <| toolCallParams "lean_sync" arguments
+      let result ← requireObjVal s!"{label} response" "result" response
+      requireJsonBool label "isError" false result
+      let text ← IO.ofExcept <| (← requireToolPayload label result).getObjValAs? String "_raw"
+      require s!"{label}:\n--- actual ---\n{text}\n--- expected ---\n{expected}\n---" (text == expected)
+  finally
+    state.closeRuntime
+    try
+      if ← root.pathExists then
+        IO.FS.removeDirAll root
+    catch _ =>
+      pure ()
+
 private def checkEvictionOptionsAndPolicy : IO Unit := do
   let defaults ← expectOk "default MCP options" <| Beam.Mcp.parseOptions {} []
   require "default workspaceIdleTimeoutSec" (defaults.eviction.workspaceIdleTimeoutSec == 300)
@@ -1739,6 +1773,7 @@ def main (args : List String) : IO Unit := do
   checkIdempotentLifecycleTools
   BeamTest.Broker.McpDropFailureTest.run
   checkDiagnosticLogForwarding
+  checkCompactDispatch
   checkEvictionOptionsAndPolicy
 
 end BeamTest.Broker.McpProtocolTest

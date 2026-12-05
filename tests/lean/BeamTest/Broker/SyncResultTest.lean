@@ -82,19 +82,20 @@ private def checkCurrentCountsAndReadinessEvidence : IO Unit := do
       result.readiness.blockingMessages.size == 1 &&
       !result.readiness.saveReady)
 
+/-- Lean can publish the incomplete-barrier message below error severity. Both inputs share the
+raw severity, so counting raw severity, or upgrading every diagnostic, changes the counts. -/
 private def checkEffectiveSeverityCounts : IO Unit := do
-  let message := "Failed to build module dependencies."
-  let currentDiagnostic := diagnostic 0 0 1 (some .error) message
+  let barrier := diagnostic 0 0 1 (some .information) "Failed to build module dependencies."
+  let control := diagnostic 1 0 1 (some .information) "ordinary information"
   let readiness : SyncSaveReadiness := {
     saveReady := false
     saveReadyReason := "documentErrors"
-    blockingDiagnostics := #[blockingEvidence currentDiagnostic]
+    blockingDiagnostics := #[blockingEvidence barrier]
   }
-  let result := mkSyncFileResult "Demo.lean" 5 #[currentDiagnostic] readiness
+  let counts := (mkSyncFileResult "Demo.lean" 5 #[barrier, control] readiness).diagnostics.counts
 
-  require "effective severity counts incomplete-barrier diagnostic as error"
-    (result.diagnostics.counts.error == 1 &&
-      result.diagnostics.counts.unknown == 0)
+  require s!"effective severity counts the barrier as an error and keeps the control's bucket, got {repr counts}"
+    (counts == { error := 1, information := 1 } && counts.total == 2)
 
 private def checkDiagnosticErrorsDoNotOverrideReadiness : IO Unit := do
   let interactiveDiagnostic := diagnostic 0 0 1 (some .error) "interactive-only diagnostic"

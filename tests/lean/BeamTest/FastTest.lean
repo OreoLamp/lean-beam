@@ -5,10 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import Init.System.IO
 import Std.Data.HashSet.Basic
+import BeamTest.Broker.McpAdmissionTest
 import BeamTest.Broker.ReferencesTest
 import BeamTest.Broker.RequestHandleTest
 import BeamTest.Broker.StreamDedupTest
 import BeamTest.LSP.Requests.RunAt.ProfileWireTest
+import BeamTest.LSP.Requests.Todo.ScannerTest
 import BeamTest.OutputEnvelopeTest
 import BeamTest.OutputTest
 import BeamTest.SystemTimeTest
@@ -57,6 +59,7 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"output.error-fallbacks", fun () => OutputTest.checkErrorProjectionFallbacks⟩,
   ⟨"output.document-change-errors", fun () => OutputTest.checkTypedErrorDataProjection⟩,
   ⟨"output.stale-sync-error", fun () => OutputTest.checkStaleSyncError⟩,
+  ⟨"output.recovery-command-quoting", fun () => OutputTest.checkRecoveryCommandQuoting⟩,
   ⟨"output.sync-error-receipts", fun () => OutputTest.checkSyncErrorReceipts⟩,
   ⟨"output.committed-save-error", fun () => OutputTest.checkCommittedSaveError⟩,
   ⟨"output.worker-recovery-error", fun () => OutputTest.checkWorkerRecoveryError⟩,
@@ -73,7 +76,9 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"cli.output-envelope", fun () => OutputEnvelopeTest.cli⟩,
   ⟨"mcp.output-envelope", fun () => OutputEnvelopeTest.mcp⟩,
   ⟨"broker.references-ordering", fun () => Broker.ReferencesTest.ordering⟩,
-  ⟨"lsp.profile-wire-codec", fun () => LSP.Requests.RunAt.ProfileWireTest.codec⟩
+  ⟨"lsp.profile-wire-codec", fun () => LSP.Requests.RunAt.ProfileWireTest.codec⟩,
+  ⟨"lsp.todo-scanner", fun () => LSP.Requests.Todo.ScannerTest.literals⟩,
+  ⟨"mcp.admission-pools", fun () => Broker.McpAdmissionTest.checkPoolPrimitives⟩
 ]
 
 private def runtimeCases : Array (Case (IO Unit)) := #[

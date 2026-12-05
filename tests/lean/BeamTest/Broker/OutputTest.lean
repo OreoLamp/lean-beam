@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.Output
 import Beam.Broker.Errors
+import Beam.ProcessJob
 import BeamTest.Broker.ClientUtil
 
 open Lean Beam.Broker
@@ -53,7 +54,53 @@ private def checkCodec : IO Unit := do
     require "workspace output accepted an invalid payload"
       (match fromJson? (α := StreamMessage) envelope with | .error _ => true | .ok _ => false)
 
+private def sendRaw (connection : Transport.Connection) (bytes : ByteArray) : IO Unit := do
+  let .tcp socket _ := connection
+  let sent ← Std.Internal.UV.TCP.Socket.send socket #[bytes]
+  let some result ← IO.wait sent.result?
+    | throw <| IO.userError "EOF fixture lost its send result"
+  IO.ofExcept result
+
+private def requireEofFailure (label fragment : String) (check : IO Unit) : IO Unit := do
+  let message? ← try check; pure none catch error => pure (some error.toString)
+  let some message := message?
+    | throw <| IO.userError s!"EOF assertion accepted {label}"
+  require s!"EOF assertion for {label} should report '{fragment}', got: {message}"
+    (message.contains fragment)
+
+/-- A peer that accepts one connection and closes it at once with a reset (`SO_LINGER` zero).
+Its own accept timeout bounds the wait, so no stdin or signal is needed to release it. -/
+private def withResettingPeer (act : Transport.Connection → IO α) : IO α := do
+  let script := String.intercalate ";" [
+    "import socket,struct",
+    "s=socket.socket(); s.settimeout(10); s.bind(('127.0.0.1',0)); s.listen(1)",
+    "print(s.getsockname()[1],flush=True)",
+    "c,_=s.accept(); c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0)); c.close()"
+  ]
+  let child ← IO.Process.spawn {
+    cmd := "python3", args := #["-c", script], stdin := .null, stdout := .piped, setsid := true }
+  let reaped ← IO.mkRef false
+  try
+    let some port := (← child.stdout.getLine).trimAscii.toString.toNat?
+      | throw <| IO.userError "reset peer did not report its port"
+    let client ← Transport.connect (.tcp port.toUInt16)
+    try
+      let code ← child.wait
+      reaped.set true
+      require s!"reset peer exited with {code}" (code == 0)
+      act client
+    finally Transport.abandonConnection client
+  finally
+    unless ← reaped.get do
+      try Beam.ProcessJob.Internal.requestTermination child catch _ => pure ()
+      try discard child.wait catch _ => pure ()
+
+/-- `requirePeerEof` accepts only a clean close at the consumed frame boundary, and names what the
+peer did instead. -/
 private def checkEofRejectsSuffix : IO Unit := do
+  withOutputPeer fun peer client => do
+    Transport.abandonConnection peer
+    requirePeerEof client
   for buffered in [false, true] do
     withOutputPeer fun peer client => do
       let suffix := "8\n{\"ok".toUTF8
@@ -61,17 +108,20 @@ private def checkEofRejectsSuffix : IO Unit := do
         let .tcp _ pending := client
         pending.set (Transport.Framing.Buffer.ofBytes suffix)
       else
-        let .tcp socket _ := peer
-        let sent ← Std.Internal.UV.TCP.Socket.send socket #[suffix]
-        let some result ← IO.wait sent.result?
-          | throw <| IO.userError "malformed suffix fixture lost its send result"
-        IO.ofExcept result
+        sendRaw peer suffix
       Transport.abandonConnection peer
-      let rejected ← try
-        requirePeerEof client
-        pure false
-      catch _ => pure true
-      require s!"EOF assertion accepted a malformed suffix (buffered={buffered})" rejected
+      requireEofFailure s!"a partial frame (buffered={buffered})" "a partial or malformed frame"
+        (requirePeerEof client)
+  withOutputPeer fun peer client => do
+    sendRaw peer "4\nnull2\n{}".toUTF8
+    Transport.abandonConnection peer
+    requireEofFailure "two complete extra frames" "complete extra frames (10 bytes) after the last frame then closed"
+      (requirePeerEof client)
+  withOutputPeer fun _ client =>
+    requireEofFailure "an open silent peer" "neither closed nor sent bytes within 200 ms"
+      (requirePeerEof client (timeoutMs := 200))
+  withResettingPeer fun client =>
+    requireEofFailure "a reset" "connection failed instead of a clean EOF" (requirePeerEof client)
 
 private def checkCompletedTail : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create

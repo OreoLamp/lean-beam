@@ -701,18 +701,6 @@ private def checkReadinessBoundary : IO Unit := do
       .save "SaveSmoke/B.lean",
       .save "SaveSmoke/D.lean",
       .refresh "SaveSmoke/A.lean"])
-  require "CLI recovery steps keep ordinary paths double-quoted"
-    ((RecoveryStep.save "SaveSmoke/B.lean").toCliString == "lean-beam save \"SaveSmoke/B.lean\"")
-  require "CLI recovery steps single-quote shell-sensitive paths"
-    ((RecoveryStep.refresh "My Dir/$x'y.lean").toCliString ==
-      "lean-beam refresh 'My Dir/$x'\\''y.lean'")
-  require "MCP recovery steps name the tool with exact JSON arguments"
-    ((RecoveryStep.refresh "My Dir/A.lean").toMcpString ==
-      "lean_sync {\"path\":\"My Dir/A.lean\",\"refresh\":true}")
-  match fromJson? (α := RecoveryStep) (Json.mkObj [
-      ("action", toJson "save"), ("path", toJson "A.lean"), ("extra", toJson true)]) with
-  | .ok _ => throw <| IO.userError "recovery step decoding must reject undeclared fields"
-  | .error _ => pure ()
 
   for (label, extraHints) in #[("no hints", #[]), ("saved dependency", #[{
       module := "SaveSmoke.C"
@@ -786,6 +774,58 @@ private def checkReadinessBoundary : IO Unit := do
     fromJson? (α := SyncFileResult) interactiveOnlyResult
   require "readiness interactive-only payload nested saveReady"
     interactiveOnlySyncResult.readiness.saveReady
+
+/-- The broker's recovery-step wire form. Command text for each surface belongs to its output owner. -/
+private def checkRecoveryStepCodec : IO Unit := do
+  for (step, wire) in [
+      (RecoveryStep.save "Dep.lean", "{\"action\":\"save\",\"path\":\"Dep.lean\"}"),
+      (.refresh "My Dir/A.lean", "{\"action\":\"refresh\",\"path\":\"My Dir/A.lean\"}")] do
+    let literal ← IO.ofExcept <| Json.parse wire
+    IO.ofExcept <| Pure.requireJsonEq s!"recovery step {repr step} encodes" (toJson step) literal
+    let decoded ← expectOk s!"recovery step {wire} decodes" (fromJson? (α := RecoveryStep) literal)
+    require s!"recovery step {wire} decodes to {repr step}" (decoded == step)
+  for (label, wire) in [
+      ("an undeclared field", "{\"action\":\"save\",\"path\":\"A.lean\",\"extra\":true}"),
+      ("an unknown action", "{\"action\":\"build\",\"path\":\"A.lean\"}"),
+      ("a missing path", "{\"action\":\"save\"}")] do
+    expectDecodeFailure RecoveryStep s!"recovery step decoding rejects {label}" (← IO.ofExcept <| Json.parse wire)
+
+/-- Literal broker wire names for request fields that typed builders choose. A decode round trip
+alone would pass if the encoder and decoder renamed a field together. -/
+private def checkRequestEncoderLiterals : IO Unit := do
+  let position : RequestPosition := { path := "Demo.lean", version? := some 7, line := 1, character := 2 }
+  let handleWire := "{\"workspaceId\":\"handle-workspace\",\"epoch\":1,\"session\":\"session\",\"raw\":{\"value\":\"raw\"}}"
+  let rows : List (String × Request × String) := [
+    ("run_at without selectors",
+      { payload := .runAt { toRequestPosition := position, text := "exact h" } },
+      "{\"op\":\"run_at\",\"path\":\"Demo.lean\",\"version\":7,\"line\":1,\"character\":2,\"text\":\"exact h\"}"),
+    ("run_at with handle and profile selectors",
+      { payload := .runAt {
+          toRequestPosition := position, text := "exact h", storeHandle? := some true, profile? := some true } },
+      "{\"op\":\"run_at\",\"path\":\"Demo.lean\",\"version\":7,\"line\":1,\"character\":2,\"text\":\"exact h\",\"storeHandle\":true,\"profile\":true}"),
+    ("run_with selectors",
+      { payload := .runWith {
+          path := "Demo.lean", text := "simp", storeHandle? := some false, linear? := some true,
+          profile? := some false, handle := sampleHandle } },
+      "{\"op\":\"run_with\",\"path\":\"Demo.lean\",\"text\":\"simp\",\"storeHandle\":false,\"linear\":true,\"profile\":false,\"handle\":" ++ handleWire ++ "}"),
+    ("references with explicit false and a limit",
+      { payload := .references { toRequestPosition := position, includeDeclaration? := some false, limit? := some 5 } },
+      "{\"op\":\"references\",\"path\":\"Demo.lean\",\"version\":7,\"line\":1,\"character\":2,\"includeDeclaration\":false,\"limit\":5}"),
+    ("goals mode",
+      { payload := .goals { toRequestPosition := position, mode? := some .before } },
+      "{\"op\":\"goals\",\"path\":\"Demo.lean\",\"version\":7,\"line\":1,\"character\":2,\"mode\":\"before\"}"),
+    ("close-save",
+      { payload := .close { path := "Demo.lean", diagnosticScope? := some .all, saveArtifacts? := some true } },
+      "{\"op\":\"close\",\"path\":\"Demo.lean\",\"diagnosticScope\":\"all\",\"saveArtifacts\":true}"),
+    ("sync_file scope and replay",
+      { payload := .syncFile { path := "Demo.lean", diagnosticScope? := some .errors, diagnosticsInResult? := some true } },
+      "{\"op\":\"sync_file\",\"path\":\"Demo.lean\",\"diagnosticScope\":\"errors\",\"diagnosticsInResult\":true}"),
+    ("save_olean scope",
+      { payload := .saveOlean { path := "Demo.lean", diagnosticScope? := some .all } },
+      "{\"op\":\"save_olean\",\"path\":\"Demo.lean\",\"diagnosticScope\":\"all\"}")
+  ]
+  for (label, request, wire) in rows do
+    IO.ofExcept <| Pure.requireJsonEq s!"{label} encodes" (toJson request) (← IO.ofExcept <| Json.parse wire)
 
 private def checkStaleDirectDepHints : IO Unit := do
   let directImports := #["SaveSmoke.B"]
@@ -3490,6 +3530,8 @@ def main : IO Unit := do
   checkLakeHelperOutputCodec
   checkDocumentVersionMismatchErrorData
   checkReadinessBoundary
+  checkRecoveryStepCodec
+  checkRequestEncoderLiterals
   checkStaleDirectDepHints
   checkRequestBoundary
   checkRunAtProfileInput

@@ -112,8 +112,8 @@ The message distinguishes the requested version from the accepted version. It me
 change on disk only when the request observed one relative to the tracked source.
 Position queries use 1-based lines and 0-based UTF-16 character units. Positions beyond the accepted
 document's line or character bounds return `invalidParams`; valid end-of-line and end-of-file
-positions remain valid. A valid hover query with no information has the underlying LSP value `null`; both the CLI `result`
-and MCP JSON payload return `{"contents": null, "version": N}`.
+positions remain valid. A valid hover query with no information has the underlying LSP value `null`; the CLI `result`
+is `{"contents": null, "version": N}`, and MCP text shows `contents: none` under the `v<N>` header.
 
 `references` waits until Lean has finished elaborating the whole requested version, because Lean
 publishes a file's reference index only for a finished elaboration. The result then describes that
@@ -399,7 +399,7 @@ Their transport types differ by surface.
 | Progress | Request-scoped operation movement, not diagnostics and not final readiness. | MCP `notifications/progress`; internal broker `fileProgress` events; CLI progress text. |
 | Status | Best-effort notice that a no-token MCP request is doing setup or remains pending. | MCP `notifications/message` with logger `beam.status`. |
 | Streamed diagnostics | Lean-published events observed while a request is pending. | MCP `notifications/message` with logger `lean.diagnostic`; internal broker `diagnostic` events; CLI stderr diagnostics. |
-| Current result | Stable synced-state verdict for one document version. | CLI `result` and MCP `content[0].text` JSON share `diagnostics`, `readiness`, and incomplete `document_progress` (omitted when `done: true`); the internal broker response remains private. |
+| Current result | Stable synced-state verdict for one document version. | CLI `result` JSON and MCP `content[0].text` report the same diagnostics, readiness, and incomplete progress (omitted when `done: true`); the internal broker response remains private. |
 
 Wrapper stderr is the human-facing surface. Machine consumers of an owned wrapper session should
 check exit status, then parse final stdout JSON when present. Use MCP for structured live events and
@@ -599,9 +599,10 @@ result. Actual post-commit failures retain a typed receipt in `error.data.saved`
 ## Readiness
 
 Successful sync responses expose one flat result for the current document version. CLI's `result`
-and MCP's `content[0].text` JSON use the same snake_case names for Beam-owned operation fields (MCP
-omits echoing the caller's `workspace` descriptor). The CLI keeps its `ok`/`result` transport
-envelope. The internal broker protocol is separate and may keep its own field names.
+JSON and the `key: value` lines of MCP's `content[0].text` use the same snake_case names for
+Beam-owned operation fields (MCP omits echoing the caller's `workspace` descriptor). The CLI keeps
+its `ok`/`result` transport envelope. The internal broker protocol is separate and may keep its own
+field names.
 
 Empty arrays, zero diagnostic counters, `"reason": "ok"` on `save_ready: true`, and completed
 `document_progress` (`done: true`) are omitted to keep responses compact. CLI JSON is compact by

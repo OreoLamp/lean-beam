@@ -448,6 +448,15 @@ private def checkErrors : IO Unit := do
     (Beam.Mcp.renderToolError malformed root)
     "error: invalidResult\nmessage: malformed save receipt\n\n[observed_response]\n{\"ok\":true,\"result\":{\"module\":\"Main\"}}"
 
+/-- MCP recovery steps are tool calls with JSON arguments; only JSON escaping applies to the path. -/
+private def checkRecoveryCommands : IO Unit := do
+  requireEq "MCP save step"
+    (Beam.Broker.RecoveryStep.save "My Dir/$x'y.lean").toMcpString
+    "lean_save {\"path\":\"My Dir/$x'y.lean\"}"
+  requireEq "MCP refresh step requests refresh: true"
+    (Beam.Broker.RecoveryStep.refresh "My Dir/\"q\".lean").toMcpString
+    "lean_sync {\"path\":\"My Dir/\\\"q\\\".lean\",\"refresh\":true}"
+
 /-- File operations whose options differ must render differently: the options decide what happens to
 existing files, so an agent cannot apply the action correctly without them. -/
 private def checkResourceOpOptions : IO Unit := do
@@ -513,4 +522,5 @@ def main : IO Unit := do
   checkResourceOpOptions
   checkSyncErrorReason
   checkErrors
+  checkRecoveryCommands
   IO.println "PASS: beam-mcp-render-test"

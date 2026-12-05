@@ -367,6 +367,22 @@ def checkStaleSyncError : Except String Unit := do
     }
   }
 
+/-- CLI recovery commands are POSIX shell text: a path that is not plain must be single-quoted so
+the shell interprets none of its characters, with each embedded quote closed and escaped. -/
+def checkRecoveryCommandQuoting : Except String Unit := do
+  let raw := json% {
+    targetPath: "My Dir/$x'y.lean", staleDirectDeps: [], saveDeps: ["Dep-1.lean"],
+    completionBlockingDiagnostics: [],
+    recoveryPlan: [{action: "save", path: "Dep-1.lean"}, {action: "refresh", path: "My Dir/$x'y.lean"}]
+  }
+  let error ← expectToolError "quoted recovery projection" "syncBarrierIncomplete" <|
+    Beam.Output.projectResponse (.broker .syncFile) <|
+      Beam.Broker.errorResponseFor .syncBarrierIncomplete "barrier incomplete" (some raw)
+  let data ← requireObjVal "quoted recovery projection" "data" error.json
+  requireJsonEq "plain paths stay double-quoted; shell-sensitive paths are single-quoted"
+    (← requireObjVal "quoted recovery projection" "recovery_plan" data)
+    (json% ["lean-beam save \"Dep-1.lean\"", "lean-beam refresh 'My Dir/$x'\\''y.lean'"])
+
 def checkSyncErrorReceipts : Except String Unit := do
   let setup ← expectToolError "unsupported setup without sync" "saveUnsupportedSetup" <|
     Beam.Output.projectResponse (.broker .saveOlean) <|

@@ -30,12 +30,68 @@ def receiveSocketBytes (client : Beam.Broker.Transport.Connection) (size : Nat) 
     | throw <| IO.userError "output peer read did not complete"
   IO.ofExcept result
 
-def requirePeerEof (client : Beam.Broker.Transport.Connection) : IO Unit := do
-  let .tcp _ pending := client
-  unless (Beam.Broker.Transport.Framing.Buffer.unreadBytes (← pending.get)).isEmpty do
-    throw <| IO.userError "output peer retained extra bytes before EOF"
-  unless (← receiveSocketBytes client 1).isNone do
-    throw <| IO.userError "output peer received extra bytes instead of EOF"
+/-- Whether bytes left after the last consumed frame form complete frames: `<length>\n<body>`
+repeated, with every body present. Anything else is a partial or malformed frame. -/
+private partial def completeFrames (bytes : ByteArray) (offset : Nat := 0) : Bool :=
+  if offset == bytes.size then true
+  else
+    let header := (List.range (min 21 (bytes.size - offset))).find? fun i => bytes[offset + i]! == 10
+    match header with
+    | none => false
+    | some headerSize =>
+        match (String.fromUTF8? (bytes.extract offset (offset + headerSize))).bind (·.toNat?) with
+        | some length =>
+            let next := offset + headerSize + 1 + length
+            headerSize > 0 && next ≤ bytes.size && completeFrames bytes next
+        | none => false
+
+private inductive PeerEnd where
+  | eof
+  | failed (error : IO.Error)
+  | stillOpen
+
+/--
+Require the peer to close the connection exactly at the frame boundary already consumed. Buffered
+unread bytes count as sent after that boundary. Report what the peer did instead: complete extra
+frames, a partial or malformed frame, a failed connection such as a reset, or no close by the deadline.
+The caller abandons the connection after a failure.
+-/
+def requirePeerEof (client : Beam.Broker.Transport.Connection) (timeoutMs : Nat := 2000) : IO Unit := do
+  let .tcp socket pending := client
+  let deadline := (← IO.monoNanosNow) + timeoutMs * 1000000
+  let mut tail := Beam.Broker.Transport.Framing.Buffer.unreadBytes (← pending.get)
+  let mut peerEnd := PeerEnd.stillOpen
+  -- Bound the evidence; a peer that keeps sending is reported once this much has arrived.
+  while tail.size < 65536 do
+    let remainingMs := (deadline - (← IO.monoNanosNow)) / 1000000
+    if remainingMs == 0 then break
+    let received ← Std.Internal.UV.TCP.Socket.recv? socket 65536
+    match ← Beam.waitTaskWithTimeout received.result? remainingMs with
+    | none => break
+    | some none =>
+        peerEnd := .failed (IO.userError "receive promise was dropped")
+        break
+    | some (some (.error error)) =>
+        peerEnd := .failed error
+        break
+    | some (some (.ok none)) =>
+        peerEnd := .eof
+        break
+    | some (some (.ok (some bytes))) => tail := tail ++ bytes
+  let afterTail := match peerEnd with
+    | .eof => "then closed"
+    | .failed error => s!"then failed: {error}"
+    | .stillOpen => "and did not close"
+  match peerEnd, tail.isEmpty with
+  | .eof, true => pure ()
+  | .stillOpen, true =>
+      throw <| IO.userError s!"output peer neither closed nor sent bytes within {timeoutMs} ms after the last frame"
+  | .failed error, true =>
+      throw <| IO.userError s!"output peer connection failed instead of a clean EOF: {error}"
+  | _, false =>
+      let kind := if completeFrames tail then "complete extra frames" else "a partial or malformed frame"
+      throw <| IO.userError
+        s!"output peer sent {kind} ({tail.size} bytes) after the last frame {afterTail}"
 
 /--
 Address ordinary fixture requests to the workspace created by the broker test harness.
@@ -131,51 +187,25 @@ def expectNoReplayDiagnosticsField (label : String) (payload : Json) : IO Unit :
       | .error _ => pure ()
   | .error _ => pure ()
 
-def requireFinalStreamResponse
-    (label : String)
-    (messages : Array Beam.Broker.StreamMessage) : IO Beam.Broker.Response := do
-  if messages.isEmpty then
-    throw <| IO.userError s!"expected {label} stream messages"
-  let responseCount := messages.foldl (init := 0) fun acc msg =>
-    acc + match msg with
-      | .response .. => 1
-      | _ => 0
-  if responseCount != 1 then
-    throw <| IO.userError s!"expected exactly one {label} response message, got {(toJson messages).compress}"
-  let some last := messages.back?
-    | throw <| IO.userError s!"expected {label} final response"
-  match last with
-  | .response _ resp => pure resp
-  | _ =>
-      throw <| IO.userError
-        s!"expected {label} response to arrive last, got {(toJson messages).compress}"
+/--
+What the production standalone client observed: every frame up to and including the first response.
+The client stops and closes its connection at that response, so nothing the daemon sends after it is
+observed here. A raw exchange followed by `requirePeerEof` checks the connection end.
+-/
+structure StreamUntilResponse where
+  messages : Array Beam.Broker.StreamMessage
+  response : Beam.Broker.Response
 
-def runBrokerStream
+def runBrokerStreamUntilResponse
     (endpoint : Beam.Broker.Endpoint)
-    (req : Beam.Broker.Request) : IO (Array Beam.Broker.StreamMessage) := do
+    (req : Beam.Broker.Request) : IO StreamUntilResponse := do
   let messagesRef ← IO.mkRef #[]
   match ← Beam.Broker.sendRequestWithStreamTimeoutResult endpoint (inFixtureWorkspace req)
       testBrokerRequestTimeoutMs (server := .standalone) fun message =>
       messagesRef.modify (·.push message) with
-  | .ok _ => pure (← messagesRef.get)
+  | .ok response => pure { messages := ← messagesRef.get, response }
   | .error failure =>
       throw <| IO.userError s!"broker stream request failed: {failure.detail}"
-
-def requireSuccessStream
-    (label : String)
-    (messages : Array Beam.Broker.StreamMessage) : IO (Array Beam.Broker.StreamMessage) := do
-  let response ← requireFinalStreamResponse label messages
-  unless response.ok do
-    throw <| IO.userError s!"expected {label} stream success, got {(toJson response).compress}"
-  pure messages
-
-def requireFailedStream
-    (label : String)
-    (messages : Array Beam.Broker.StreamMessage) : IO (Array Beam.Broker.StreamMessage) := do
-  let response ← requireFinalStreamResponse label messages
-  if response.ok then
-    throw <| IO.userError s!"expected {label} stream failure"
-  pure messages
 
 def expectStreamClientRequestId
     (label : String)

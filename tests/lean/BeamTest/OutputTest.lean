@@ -914,6 +914,11 @@ def checkControlProjectionCatalog : Except String Unit := do
     ("brokerUnavailable", json% {operationMayHaveCompleted: true, operationResponse: $(observed)},
       json% {operation_may_have_completed: true, operation_response: $(observed)})
   ]
+  -- Membership only: a new structured control code needs its own literal row above.
+  let covered := cases.map (·.1)
+  require "control error fixtures cover every structured control code"
+    (Beam.Output.controlErrorDataCodes.all covered.contains &&
+      covered.all Beam.Output.controlErrorDataCodes.contains)
   for (code, raw, expected) in cases do
     let failure : Beam.Broker.ResponseFailure := {
       error := {code, message := "control failure", data? := some raw}

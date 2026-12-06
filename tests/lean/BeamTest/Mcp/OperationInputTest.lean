@@ -69,6 +69,12 @@ def operationWrapper : Except String Unit := do
       require "workspace wrapper converts line" (args.line == 1)
       require "workspace wrapper keeps character" (args.character == 3)
   | _ => throw "workspace wrapper: run_at dispatched as a different operation"
+  for (tool, key) in #[(Beam.Mcp.ToolName.beamVersion, "beam_version"), (.leanDropWorkspace, "lean_drop_workspace")] do
+    match tool.validateInputFields (json% {__undeclared: true}) with
+    | .error message =>
+        require s!"{key} closed input: expected exact error, got {message}"
+          (message == s!"{key} accepts no undeclared input fields: __undeclared")
+    | .ok () => throw s!"{key} accepted an undeclared input field"
   for (tool, invalid, field) in #[
       (Beam.Mcp.ToolName.leanDropWorkspace,
         json% {workspace: {root: "/repo"}, workspace_id: "old"}, "workspace_id"),
@@ -155,6 +161,9 @@ def todoRanges : Except String Unit := do
     rejectedField s!"lean_todo kinds {label}" .todo
       ((json% {path: "A.lean"}).setObjVal! "kinds" invalid) "kinds"
 
+private def positionBase : Json := json% {path: "A.lean", line: 1, character: 0}
+private def runAtBase : Json := positionBase.setObjVal! "text" (json% "#check Nat")
+
 def positions : Except String Unit := do
   let base ← parse "position base" "{\"path\":\"A.lean\",\"line\":1,\"character\":0}"
   for op in #[Beam.Lean.Operation.hover, .definition, .references, .goals] do
@@ -174,37 +183,33 @@ def positions : Except String Unit := do
     | .references args => require "references forwards version, non-first line and character" (args.version? == some 7 && args.line == 3 && args.character == 9)
     | .goals args => require "goals forwards version, non-first line and character" (args.version? == some 7 && args.line == 3 && args.character == 9)
     | _ => throw s!"position forwarding {op.key}: wrong payload"
-  for bad in #["0", "-1", "1.5", "true", "\"1\"", "null"] do
+  let lineError := "line: positive integer (1-based line) expected"
+  for bad in #[json% 0, json% -1, json% 1.5, json% true, json% "1", Json.null] do
     for operation in #[Beam.Lean.Operation.runAt, .hover, .definition, .references, .goals] do
-      let suffix := if operation == .runAt then ",\"text\":\"#check Nat\"" else ""
-      let source := "{\"path\":\"A.lean\",\"line\":" ++ bad ++ ",\"character\":0" ++ suffix ++ "}"
-      let input ← parse s!"{operation.key} bad public line {bad}" source
-      rejectedField s!"{operation.key} rejects public line {bad}" operation input "line"
-  for (label, field, value, operation) in #[
-      ("missing path", "", "", Beam.Lean.Operation.runAt),
-      ("wrong path", "path", "3", .runAt),
-      ("character bool", "character", "false", .definition),
-      ("character null", "character", "null", .hover),
-      ("character negative", "character", "-1", .goals),
-      ("character fraction", "character", "1.5", .hover),
-      ("character string", "character", "\"2\"", .definition),
-      ("run_at character string", "character", "\"2\"", .runAt),
-      ("references character fraction", "character", "1.5", .references),
-      ("version string", "version", "\"7\"", .runAt),
-      ("version negative", "version", "-1", .runAt),
-      ("version bool", "version", "true", .goals),
-      ("version fraction", "version", "1.5", .goals)] do
-    if label == "missing path" then
-      rejectedField "run_at requires path" operation
-        (← parse "run_at missing path" "{\"line\":1,\"character\":0,\"text\":\"#check Nat\"}") "path"
-    else
-      let raw ← parse s!"position malformed {label}" <|
-        if field == "path" then "{\"path\":3,\"line\":1,\"character\":0,\"text\":\"#check Nat\"}"
-        else if field == "character" && operation == .runAt then "{\"path\":\"A.lean\",\"line\":1,\"character\":" ++ value ++ ",\"text\":\"#check Nat\"}"
-        else if field == "character" then "{\"path\":\"A.lean\",\"line\":1,\"character\":" ++ value ++ "}"
-        else if operation == .runAt then "{\"path\":\"A.lean\",\"line\":1,\"character\":0,\"text\":\"#check Nat\",\"" ++ field ++ "\":" ++ value ++ "}"
-        else "{\"path\":\"A.lean\",\"line\":1,\"character\":0,\"" ++ field ++ "\":" ++ value ++ "}"
-      rejectedField s!"position rejects {label}" operation raw field
+      let input := if operation == .runAt then runAtBase else positionBase
+      rejectedExactly s!"{operation.key} rejects public line {bad.compress}" operation
+        (input.setObjVal! "line" bad) lineError
+  rejectedExactly "run_at requires path" .runAt
+    (json% {line: 1, character: 0, text: "#check Nat"}) "path: required value is missing (string expected)"
+  rejectedExactly "run_at rejects a non-string path" .runAt
+    (runAtBase.setObjVal! "path" (json% 3)) "path: string expected"
+  rejectedExactly "run_at rejects a non-string text" .runAt
+    (runAtBase.setObjVal! "text" Json.null) "text: string expected"
+  for (label, operation, field, value) in #[
+      ("character bool", Beam.Lean.Operation.definition, "character", json% false),
+      ("character null", .hover, "character", Json.null),
+      ("character negative", .goals, "character", json% -1),
+      ("character fraction", .hover, "character", json% 1.5),
+      ("character string", .definition, "character", json% "2"),
+      ("run_at character string", .runAt, "character", json% "2"),
+      ("references character fraction", .references, "character", json% 1.5),
+      ("version string", .runAt, "version", json% "7"),
+      ("version negative", .runAt, "version", json% -1),
+      ("version bool", .goals, "version", json% true),
+      ("version fraction", .goals, "version", json% 1.5)] do
+    let input := if operation == .runAt then runAtBase else positionBase
+    rejectedExactly s!"position rejects {label}" operation (input.setObjVal! field value)
+      s!"{field}: non-negative integer expected"
   let goalsBase ← parse "goals position base" "{\"path\":\"A.lean\",\"line\":1,\"character\":0}"
   for (mode, expected) in #[("before", Beam.Broker.GoalMode.before), ("after", .after)] do
     let input ← parse s!"goals mode {mode}"
@@ -213,8 +218,8 @@ def positions : Except String Unit := do
     match request.payload with
     | .goals args => require s!"goals mode {mode}" (args.mode? == some expected)
     | _ => throw s!"goals mode {mode}: wrong operation"
-  rejectedField "goals invalid mode" .goals
-    (← parse "goals invalid mode" "{\"path\":\"A.lean\",\"line\":1,\"character\":0,\"mode\":\"latest\"}") "mode"
+  rejectedExactly "goals invalid mode" .goals (positionBase.setObjVal! "mode" (json% "latest"))
+    "mode: 'before' or 'after' expected"
   let goalsDefault ← accepted "goals omitted mode defaults before" .goals goalsBase
   match goalsDefault.payload with
   | .goals args => require "goals omitted mode defaults before" (args.mode? == some .before)
@@ -241,8 +246,6 @@ def positions : Except String Unit := do
   | _ => throw "run_at forwards version: wrong operation"
   rejectedField "run_at rejects wrong profile type" .runAt
     (← parse "run_at wrong profile" "{\"path\":\"A.lean\",\"line\":2,\"character\":1,\"text\":\"exact h\",\"profile\":\"yes\"}") "profile"
-  rejectedField "run_at rejects wrong text type" .runAt
-    (← parse "run_at wrong text" "{\"path\":\"A.lean\",\"line\":2,\"character\":1,\"text\":null}") "text"
 
 def searchReferences : Except String Unit := do
   let searchBase ← parse "search base" "{\"path\":\"A.lean\",\"query\":\"Nat\"}"
@@ -265,7 +268,7 @@ def searchReferences : Except String Unit := do
     ("fraction", "1.5"), ("string", "\"2\""), ("bool", "true"), ("null", "null"), ("negative", "-2")]
   for (label, value) in searchInvalids do
     let input ← parse s!"search invalid limit {label}" ("{\"path\":\"A.lean\",\"query\":\"Nat\",\"limit\":" ++ value ++ "}")
-    rejected s!"search invalid limit {label}" .search input
+    rejectedField s!"search invalid limit {label}" .search input "limit"
   let searchCombinations : Array (String × Json × String × Option String) := #[
     ("query only", json% {path: "A.lean", query: "  Nat  "}, "Nat", none),
     ("prefix only", json% {path: "A.lean", module_prefix: "  Init  "}, "", some "Init"),
@@ -282,7 +285,8 @@ def searchReferences : Except String Unit := do
       ("neither", json% {path: "A.lean"}),
       ("blank query", json% {path: "A.lean", query: "   "}),
       ("blank prefix", json% {path: "A.lean", module_prefix: "   "})] do
-    rejected s!"search query/prefix {label}" .search input
+    rejectedExactly s!"search query/prefix {label}" .search input
+      "query: non-empty string expected unless module_prefix is provided"
   let searchKind ← parse "search kind" "{\"path\":\"A.lean\",\"query\":\"Nat\",\"kind\":\"theorem\"}"
   let (searchKindReq, _) ← (Beam.Lean.Operation.decode .search searchKind).mapError fun err => s!"search kind theorem: {err}"
   match searchKindReq.payload with
@@ -312,10 +316,14 @@ def searchReferences : Except String Unit := do
         match request.payload with
         | .references args => require s!"references limit {limit}" (args.limit? == some limit)
         | _ => throw s!"references limit {limit}: wrong operation"
-    | .error err => if valid then throw s!"references limit {limit}: rejected: {err}"
+    | .error err =>
+        if valid then throw s!"references limit {limit}: rejected: {err}"
+        require s!"references limit {limit}: expected the documented range, got {err}"
+          (err == "limit: integer between 1 and 200 expected")
   for (label, value) in #[("fraction", "1.5"), ("string", "\"2\""), ("bool", "true"), ("negative", "-1")] do
     let input ← parse s!"references invalid {label}" ("{\"path\":\"A.lean\",\"line\":1,\"character\":0,\"limit\":" ++ value ++ "}")
-    rejected s!"references invalid limit {label}" .references input
+    rejectedExactly s!"references invalid limit {label}" .references input
+      "limit: integer between 1 and 200 expected"
 
 def syncSaveClose : Except String Unit := do
   let compactCases : Array (String × Option Bool × Bool) := #[("omitted", none, false), ("true", some true, true), ("false", some false, false)]
@@ -332,7 +340,7 @@ def syncSaveClose : Except String Unit := do
     | _ => throw s!"sync compact {label}: wrong sync operation"
   for (label, source) in #[("null", "null"), ("string", "\"yes\""), ("number", "1")] do
     let input ← parse s!"sync compact {label}" ("{\"path\":\"A.lean\",\"compact\":" ++ source ++ "}")
-    rejected s!"sync compact rejects {label}" .sync input
+    rejectedField s!"sync compact rejects {label}" .sync input "compact"
   let diagnosticCases : Array (String × Option String × Option Beam.Broker.DiagnosticScope × Option Bool) := #[
       ("omitted", none, none, none), ("errors", some "errors", some Beam.Broker.DiagnosticScope.errors, none),
       ("all", some "all", some Beam.Broker.DiagnosticScope.all, some true)]
@@ -350,7 +358,7 @@ def syncSaveClose : Except String Unit := do
     | _ => throw s!"sync diagnostics {label}: wrong operation"
   for (label, value) in #[("unknown", "\"verbose\""), ("alias warning", "\"warning\""), ("wrong type", "1")] do
     let input ← parse s!"sync diagnostic {label}" ("{\"path\":\"A.lean\",\"diagnostics\":" ++ value ++ "}")
-    rejected s!"sync diagnostics rejects {label}" .sync input
+    rejectedExactly s!"sync diagnostics rejects {label}" .sync input "diagnostics: 'errors' or 'all' expected"
   for (label, refresh, op) in #[("omitted", none, Beam.Broker.Op.syncFile), ("false", some false, .syncFile), ("true", some true, .refreshFile)] do
     let input ← parse s!"sync refresh {label}" <|
       match refresh with
@@ -377,37 +385,46 @@ def syncSaveClose : Except String Unit := do
   for invalid in #[json% "warnings", Json.null, json% true] do
     rejectedField s!"save scope {invalid.compress} rejected" .save
       ((json% {path: "A.lean"}).setObjVal! "diagnostic_scope" invalid) "diagnostic_scope"
-  rejected "save refuses sync diagnostics" .save
-    (← parse "save with sync diagnostics" "{\"path\":\"A.lean\",\"diagnostic_scope\":\"all\",\"diagnostics\":\"all\"}")
-  rejected "save refuses refresh" .save
-    (← parse "save with refresh" "{\"path\":\"A.lean\",\"diagnostic_scope\":\"all\",\"refresh\":true}")
+  rejectedExactly "save refuses sync diagnostics" .save
+    (json% {path: "A.lean", diagnostic_scope: "all", diagnostics: "all"})
+    "save accepts no undeclared input fields: diagnostics"
+  rejectedExactly "save refuses refresh" .save
+    (json% {path: "A.lean", diagnostic_scope: "all", refresh: true})
+    "save accepts no undeclared input fields: refresh"
   let close ← parse "close path" "{\"path\":\"A.lean\"}"
   let closeReq ← accepted "close path" .close close
   match closeReq.payload with
   | .close args => require "close path preserved" (args.path == "A.lean")
   | _ => throw "close path: wrong operation"
-  rejected "close refuses save control" .close
-    (← parse "close with save control" "{\"path\":\"A.lean\",\"diagnostic_scope\":\"all\"}")
-  rejected "close refuses refresh control" .close
-    (← parse "close with refresh" "{\"path\":\"A.lean\",\"refresh\":true}")
+  rejectedExactly "close refuses save control" .close (json% {path: "A.lean", diagnostic_scope: "all"})
+    "close accepts no undeclared input fields: diagnostic_scope"
+  rejectedExactly "close refuses refresh control" .close (json% {path: "A.lean", refresh: true})
+    "close accepts no undeclared input fields: refresh"
 
 def workspaceDescriptor : Except String Unit := do
-  let valid ← parse "workspace descriptor valid" "{\"root\":\"/repo\"}"
-  let descriptor ← (fromJson? (α := Beam.Workspace.Descriptor) valid).mapError fun err => s!"workspace descriptor valid: {err}"
+  let descriptor ← expectOk "workspace descriptor valid" <|
+    Beam.Workspace.decodeDescriptorField (json% {workspace: {root: "/repo"}})
   require "workspace descriptor root" (descriptor.root == "/repo")
-  let absent ← parse "workspace wrapper absent" "{\"path\":\"A.lean\"}"
-  match Beam.Workspace.decodeDescriptorField absent with
-  | .error _ => pure ()
-  | .ok _ => throw "workspace wrapper absent: expected rejection"
-  for (label, source) in #[
-      ("null", "{\"workspace\":null}"), ("non-object", "{\"workspace\":\"/repo\"}"),
-      ("missing root", "{\"workspace\":{}}"), ("wrong root", "{\"workspace\":{\"root\":3}}"),
-      ("extra field", "{\"workspace\":{\"root\":\"/repo\",\"name\":\"repo\"}}"),
-      ("old alias", "{\"workspace\":{\"path\":\"/repo\"}}")]
-  do
-    let input ← parse s!"workspace descriptor {label}" source
+  require s!"workspace cache key: expected local:/repo, got {descriptor.cacheKey}"
+    (descriptor.cacheKey == "local:/repo")
+  require "workspace descriptor encodes only its root"
+    (toJson descriptor == json% {root: "/repo"})
+  for (label, input, expected) in #[
+      ("absent", json% {path: "A.lean"}, "workspace is required"),
+      ("null", json% {workspace: null},
+        "invalid 'workspace': workspace descriptor must be an object, got null"),
+      ("non-object", json% {workspace: "/repo"},
+        "invalid 'workspace': workspace descriptor must be an object, got \"/repo\""),
+      ("missing root", json% {workspace: {}},
+        "invalid 'workspace': root: required value is missing (string expected)"),
+      ("wrong root", json% {workspace: {root: 3}}, "invalid 'workspace': root: string expected"),
+      ("extra field", json% {workspace: {root: "/repo", name: "repo"}},
+        "invalid 'workspace': workspace descriptor accepts only the 'root' field"),
+      ("old alias", json% {workspace: {path: "/repo"}},
+        "invalid 'workspace': workspace descriptor accepts only the 'root' field")] do
     match Beam.Workspace.decodeDescriptorField input with
-    | .error _ => pure ()
+    | .error message =>
+        require s!"workspace descriptor {label}: expected {expected}, got {message}" (message == expected)
     | .ok _ => throw s!"workspace descriptor {label}: expected rejection"
 
 end BeamTest.Mcp.OperationInputTest

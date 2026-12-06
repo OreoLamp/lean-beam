@@ -268,10 +268,6 @@ private def optionalInputField? [FromJson α] (j : Json) (field expected : Strin
   | .error _ =>
       .ok none
 
-private def optionalJsonField [ToJson α] (field : String) : Option α → List (String × Json)
-  | some value => [(field, toJson value)]
-  | none => []
-
 /-- Input for position-based Lean execution. Coordinates use 1-based lines and 0-based UTF-16 character units. -/
 structure RunAtInput where
   path : String
@@ -280,16 +276,6 @@ structure RunAtInput where
   character : Nat
   text : String
   profile? : Option Bool := none
-
-instance : ToJson RunAtInput where
-  toJson input := Json.mkObj <|
-    [("path", toJson input.path)] ++
-    optionalJsonField "version" input.version? ++
-    [
-      ("line", toJson input.line),
-      ("character", toJson input.character),
-      ("text", toJson input.text)
-    ] ++ optionalJsonField "profile" input.profile?
 
 instance : FromJson RunAtInput where
   fromJson? j := do
@@ -309,12 +295,6 @@ structure PositionInput where
   line : Nat
   character : Nat
 
-instance : ToJson PositionInput where
-  toJson input := Json.mkObj <|
-    [("path", toJson input.path)] ++
-    optionalJsonField "version" input.version? ++
-    [("line", toJson input.line), ("character", toJson input.character)]
-
 instance : FromJson PositionInput where
   fromJson? j := do
     pure {
@@ -332,17 +312,6 @@ structure ReferencesInput where
   character : Nat
   includeDeclaration? : Option Bool := none
   limit? : Option Nat := none
-
-instance : ToJson ReferencesInput where
-  toJson input :=
-    Json.mkObj <|
-      [("path", toJson input.path)] ++
-      optionalJsonField "version" input.version? ++
-      [ ("line", toJson input.line)
-      , ("character", toJson input.character)
-      ] ++
-      optionalJsonField "include_declaration" input.includeDeclaration? ++
-      optionalJsonField "limit" input.limit?
 
 instance : FromJson ReferencesInput where
   fromJson? j := do
@@ -369,9 +338,6 @@ def GoalsMode.toBrokerMode : GoalsMode → Beam.Broker.GoalMode
   | .before => .before
   | .after => .after
 
-instance : ToJson GoalsMode where
-  toJson mode := toJson mode.key
-
 instance : FromJson GoalsMode where
   fromJson?
     | .str "before" => .ok .before
@@ -385,13 +351,6 @@ structure GoalsInput where
   line : Nat
   character : Nat
   mode? : Option GoalsMode := none
-
-instance : ToJson GoalsInput where
-  toJson input := Json.mkObj <|
-    [("path", toJson input.path)] ++
-    optionalJsonField "version" input.version? ++
-    [("line", toJson input.line), ("character", toJson input.character)] ++
-    optionalJsonField "mode" input.mode?
 
 instance : FromJson GoalsInput where
   fromJson? j := do
@@ -410,27 +369,6 @@ structure TodoInput where
   /-- The whole document when omitted. -/
   range? : Option Beam.Broker.TodoRange := none
   kinds? : Option (Array Beam.LSP.Todo.TodoKind) := none
-
-instance : ToJson TodoInput where
-  toJson input :=
-    Json.mkObj <|
-      [("path", toJson input.path)] ++
-      optionalJsonField "version" input.version? ++
-      (match input.range? with
-      | some (.lines startLine endLine) =>
-          [ ("start_line", toJson startLine)
-          , ("end_line", toJson endLine)
-          ]
-      | some (.chars range) =>
-          [ ("start_line", toJson range.start.line)
-          , ("start_character", toJson range.start.character)
-          , ("end_line", toJson range.«end».line)
-          , ("end_character", toJson range.«end».character)
-          ]
-      | none => []) ++
-      (match input.kinds? with
-      | some kinds => [("kinds", toJson kinds)]
-      | none => [])
 
 instance : FromJson TodoInput where
   fromJson? j := do
@@ -473,15 +411,6 @@ structure SearchInput where
   kind? : Option Beam.LSP.Search.DeclKind := none
   limit? : Option Nat := none
 
-instance : ToJson SearchInput where
-  toJson input := Json.mkObj <|
-    [("path", toJson input.path)] ++
-    optionalJsonField "version" input.version? ++
-    (if input.query.isEmpty then [] else [("query", toJson input.query)]) ++
-    optionalJsonField "module_prefix" input.modulePrefix? ++
-    optionalJsonField "kind" input.kind? ++
-    optionalJsonField "limit" input.limit?
-
 instance : FromJson SearchInput where
   fromJson? j := do
     let path ← inputField j "path" "string expected"
@@ -500,7 +429,6 @@ instance : FromJson SearchInput where
 /-- Input for path-scoped operations without extra flags. -/
 structure PathInput where
   path : String
-  deriving ToJson
 
 instance : FromJson PathInput where
   fromJson? j := do
@@ -515,14 +443,6 @@ structure SyncInput where
   refresh? : Option Bool := none
   compact? : Option Bool := none
 
-instance : ToJson SyncInput where
-  toJson input :=
-    Json.mkObj <|
-      [("path", toJson input.path)] ++
-      optionalJsonField "diagnostics" input.diagnostics? ++
-      optionalJsonField "refresh" input.refresh? ++
-      optionalJsonField "compact" input.compact?
-
 instance : FromJson SyncInput where
   fromJson? j := do
     let path ← inputField (α := String) j "path" "string expected"
@@ -535,12 +455,6 @@ instance : FromJson SyncInput where
 structure SaveInput where
   path : String
   diagnosticScope? : Option Beam.Broker.DiagnosticScope := none
-
-instance : ToJson SaveInput where
-  toJson input :=
-    Json.mkObj <|
-      [("path", toJson input.path)] ++
-      optionalJsonField "diagnostic_scope" input.diagnosticScope?
 
 instance : FromJson SaveInput where
   fromJson? j := do

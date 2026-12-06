@@ -237,7 +237,7 @@ private def checkWorkspaceRootValidation : IO Unit := withScratchDir fun fixture
 
   match ← Beam.Lean.Workspace.resolveRoot fixtureRoot.toString with
   | .error err =>
-      throw <| IO.userError s!"current Lean project root was rejected: {err.message}"
+      throw <| IO.userError s!"scratch Lean project root was rejected: {err.message}"
   | .ok root =>
       require "valid scratch project root should retain its independently known spelling"
         (root == fixtureRoot)
@@ -567,6 +567,12 @@ private def checkServerBasics : IO Unit := do
       require "legacy initialize awaits notifications/initialized"
         (legacy.phase == .awaitingInitialized)
   | other => throw <| IO.userError s!"initialize did not select legacy state: {repr other}"
+
+  -- Dispatch must route tools/list through operation admission, which needs the readiness phase.
+  let preReady ← handleRpcRequest state opts "tools/list before notifications/initialized" 7 "tools/list"
+  let preReadyError ← expectRpcErrorCode "tools/list before notifications/initialized" (-32600) preReady
+  requireJsonString "tools/list before notifications/initialized" "message"
+    "notifications/initialized is required before MCP operation requests" preReadyError
 
   let initialized? ← Beam.Mcp.Server.handleJson state opts <|
     rpcNotification "notifications/initialized"

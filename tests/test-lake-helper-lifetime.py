@@ -9,7 +9,6 @@ import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
+from beam_test.broker_wire import BrokerConnection
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.installation_fixture import EXE, REPO, stage
 from beam_test.json_wire import same_json_scalar
@@ -389,20 +389,19 @@ def through_cli(base, compiler, cli, dependency=None):
                         assert not any(line.startswith("trace:") for line in output.splitlines()), output
                     registry = Path(served["result"]["session_dir"]) / "beam-daemon.json"
                     port = json.loads(registry.read_text(encoding="utf-8"))["port"]
-                    with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
-                        with connection.makefile("rb") as incoming:
-
-                            def receive():
-                                header = incoming.readline()
-                                assert header, "wrapper daemon closed before returning its framed error"
-                                return json.loads(incoming.read(int(header)))
-
-                            first_frame = receive()
-                            assert first_frame["schemaVersion"] == 1
-                            connection.sendall(b"16777217\n")
-                            error = receive()["payload"]["error"]
-                            assert error["code"] == "internalError", error
-                            assert "exceeds 16777216 bytes" in error["message"], error
+                    with BrokerConnection.open(port, timeout=5) as connection:
+                        hello = connection.read()
+                        assert same_json_scalar(hello["schemaVersion"], 1), hello
+                        connection.write_bytes(b"16777217\n")
+                        reply = connection.read()
+                        assert reply["kind"] == "response", reply
+                        assert "clientRequestId" not in reply, reply
+                        response = reply["payload"]
+                        assert response["ok"] is False, response
+                        error = response["error"]
+                        assert error["code"] == "internalError", error
+                        assert "exceeds 16777216 bytes" in error["message"], error
+                        connection.require_eof()
                     synced = invoke("sync", "Main.lean")
                     assert "document_progress" not in synced["result"], synced
                     assert synced["result"]["readiness"]["save_ready"] is True, synced

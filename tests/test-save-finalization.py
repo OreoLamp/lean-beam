@@ -8,7 +8,6 @@ import concurrent.futures
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,8 @@ from pathlib import Path
 from beam_test.cleanup import cleanup_on_exit
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.preflight import require_executable, require_fixture_filesystem, require_pinned_sdk
+from beam_test.standalone_broker import request as broker_request
+from beam_test.standalone_broker import stop_standalone_broker
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 from mcp_test_util import shared_lib_name
 
@@ -92,33 +93,13 @@ def wait_until(predicate, timeout, label):
         time.sleep(0.01)
 
 
-def receive(sock, size):
-    result = bytearray()
-    while len(result) < size:
-        chunk = sock.recv(size - len(result))
-        assert chunk, "broker closed the response stream"
-        result.extend(chunk)
-    return result
-
-
 def request(port, op, *, wait_seconds=45, **fields):
-    payload = {"op": op, **fields}
-    if op != "shutdown":
-        payload["workspaceId"] = WORKSPACE
-    raw = json.dumps(payload).encode()
-    with socket.create_connection(("127.0.0.1", port), timeout=wait_seconds) as sock:
-        sock.sendall(str(len(raw)).encode() + b"\n" + raw)
-        while True:
-            header = bytearray()
-            while (byte := receive(sock, 1)) != b"\n":
-                header.extend(byte)
-            envelope = json.loads(receive(sock, int(header)))
-            if envelope["kind"] == "response":
-                return envelope["payload"]
+    # This fixture's operations address its declared standalone workspace.
+    return broker_request(port, {"op": op, "workspaceId": WORKSPACE, **fields}, timeout=wait_seconds)
 
 
 def ok(response):
-    assert response["ok"], response
+    assert response["ok"] is True, response
     return response["result"]
 
 
@@ -176,48 +157,6 @@ def tracked(port):
     return next((f for f in view.get("session", {}).get("files", []) if f["path"] == "Main.lean"), None)
 
 
-def stop_broker(proc, port, base):
-    log = base / "daemon.log"
-    problems = []
-    try:
-        (base / "release").touch()
-    except OSError as error:
-        problems.append(f"could not release the fixture gate ({error})")
-
-    # Keep daemon/backend in the external watchdog's group. Helper jobs have their own
-    # broker-owned groups and terminate on owner-pipe loss.
-    before_shutdown = proc.poll()
-    if before_shutdown is not None:
-        problems.append(f"daemon exited before shutdown with status {before_shutdown}")
-    elif port is not None:
-        try:
-            response = request(port, "shutdown", wait_seconds=3)
-            result = response.get("result") if isinstance(response, dict) else None
-            if (
-                not isinstance(result, dict)
-                or result.get("shutdown") is not True
-                or response.get("ok") is not True
-                or "error" in response
-            ):
-                problems.append(f"daemon rejected shutdown ({response})")
-        except (OSError, AssertionError, ValueError, TypeError, KeyError) as error:
-            problems.append(f"shutdown request failed ({error})")
-
-    try:
-        status = proc.wait(timeout=5)
-        if status != 0 and before_shutdown is None:
-            problems.append(f"daemon exited with status {status}")
-    except subprocess.TimeoutExpired:
-        problems.append("daemon required a forced kill after the shutdown deadline")
-        try:
-            proc.kill()
-            proc.wait(timeout=5)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            problems.append(f"could not confirm daemon exit ({error})")
-    if problems:
-        raise RuntimeError(f"Save fixture teardown failed: {', '.join(problems)}. See {log}")
-
-
 @contextmanager
 def broker(base, lean, plugin, daemon, gate_operation):
     project = base / "project"
@@ -231,7 +170,8 @@ def broker(base, lean, plugin, daemon, gate_operation):
     source.write_text(SOURCE)
     bound_port = base / "bound-port"
     port = None
-    with (base / "daemon.log").open("w") as log:
+    log_path = base / "daemon.log"
+    with log_path.open("w") as log:
         proc = subprocess.Popen(
             [
                 str(daemon),
@@ -261,15 +201,19 @@ def broker(base, lean, plugin, daemon, gate_operation):
                 },
             ),
         )
-        with cleanup_on_exit(lambda: stop_broker(proc, port, base)):
+        with (
+            cleanup_on_exit(lambda: stop_standalone_broker(proc, port, log=log_path)),
+            cleanup_on_exit((base / "release").touch),
+        ):
 
             def ready():
                 assert proc.poll() is None, (base / "daemon.log").read_text()
                 return bound_port.is_file()
 
             wait_until(ready, 15, "broker listener")
-            port = int(bound_port.read_text(encoding="utf-8"))
-            assert 0 < port < 65536, port
+            ready_port = int(bound_port.read_text(encoding="utf-8"))
+            assert 0 < ready_port < 65536, ready_port
+            port = ready_port
             yield port, source
 
 

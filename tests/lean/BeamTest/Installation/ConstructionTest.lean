@@ -5,15 +5,13 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Install.Construction
+import BeamTest.Broker.JsonAssert
 
-open Beam.Install Beam.Installation
-
-private def require (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw <| IO.userError message
+open Beam.Install Beam.Installation BeamTest.Broker.JsonAssert
 
 private def rejected (label : String) (action : IO α) : IO Unit := do
   let failed ← try action *> pure false catch _ => pure true
-  require failed s!"{label} unexpectedly succeeded"
+  require s!"{label} unexpectedly succeeded" failed
 
 private def write (root : System.FilePath) (path text : String) : IO Unit := do
   let destination := root / path
@@ -31,26 +29,26 @@ private def checkGenerationDigest : IO Unit := do
   let fixture ← IO.ofExcept <| fixture.getObjVal? "standalone"
   let manifest ← IO.ofExcept <| fixture.getObjValAs? InstallManifest "record"
   let expected ← IO.ofExcept <| fixture.getObjValAs? String "sha256"
-  require ((← Construction.generation manifest) == expected)
-    "standalone installation digest encoding changed"
-  require ((← Construction.generation { manifest with payloadHash := "ignored" }) == expected)
-    "standalone installation digest did not blank its own field"
+  require "standalone installation digest encoding changed"
+    ((← Construction.generation manifest) == expected)
+  require "standalone installation digest did not blank its own field"
+    ((← Construction.generation { manifest with payloadHash := "ignored" }) == expected)
   for changed in #[
       { manifest with schemaVersion := manifest.schemaVersion + 1 },
       { manifest with sourceCommit := some "different source" },
       { manifest with components := { manifest.components with license := "OTHER-LICENSE" } },
       { manifest with artifacts := manifest.artifacts.modify 0 (fun a => { a with hash := "changed" }) },
       { manifest with artifacts := manifest.artifacts.reverse }] do
-    require ((← Construction.generation changed) != expected)
-      "standalone installation digest omitted record data or inventory order"
+    require "standalone installation digest omitted record data or inventory order"
+      ((← Construction.generation changed) != expected)
 
 private def checkStageOutput (directory : System.FilePath) : IO Unit := do
   let output := directory / "build-output/plugin"
   write directory "build-output/plugin" "qualified fixture bytes"
   let staged := directory / "staged/runtimes/0/plugin"
   Construction.stageOutput output staged
-  require ((← IO.FS.readBinFile staged) == (← IO.FS.readBinFile output))
-    "staged output differs from its build output"
+  require "staged output differs from its build output"
+    ((← IO.FS.readBinFile staged) == (← IO.FS.readBinFile output))
   rejected "missing build output" <| Construction.stageOutput (directory / "build-output/absent") staged
   rejected "directory build output" <| Construction.stageOutput (directory / "build-output") staged
   unless System.Platform.isWindows do
@@ -58,18 +56,22 @@ private def checkStageOutput (directory : System.FilePath) : IO Unit := do
     rejected "linked build output" <| Construction.stageOutput (directory / "build-output/linked-plugin") staged
   rejected "undeclared shared libraries" <| Construction.stageSharedLibraries #[] (directory / "staged") "bin"
   for paths in [#[], #["lib/lean/../escape.so"], #["lib/lean/a.so", "lib/lean/a.so"], #["other/a.so"]] do
-    require (!validSharedRuntimePaths paths) s!"invalid shared-runtime inputs were accepted: {paths}"
+    require s!"invalid shared-runtime inputs were accepted: {paths}"
+      (!validSharedRuntimePaths paths)
 
 private def checkCanonicalVersions : IO Unit := do
   for (toolchain, version) in [("leanprover/lean4:v4.34.0", "4.34.0"),
       ("leanprover/lean4:v4.34.0-rc2", "4.34.0-rc2"), ("leanprover/lean4:v4.34.2", "4.34.2")] do
-    require (Beam.Installation.ToolchainPolicy.canonicalLeanVersion? toolchain == some version) s!"canonical selector was not parsed: {toolchain}"
+    require s!"canonical selector was not parsed: {toolchain}"
+      (Beam.Installation.ToolchainPolicy.canonicalLeanVersion? toolchain == some version)
   for invalid in ["leanprover/lean4:v4.34", "leanprover/lean4:v4.34.0-rc0",
       "leanprover/lean4:v4.34.0-rc01", "leanprover/lean4:v04.34.0", "leanprover/lean4:v4.34.0-beta1",
       "leanprover/lean4-nightly:nightly-2026-08-01", "lean4-stage0"] do
-    require (Beam.Installation.ToolchainPolicy.canonicalLeanVersion? invalid).isNone s!"noncanonical selector was accepted: {invalid}"
-  require (expectedCanonicalLeanVersionPrefix? "leanprover/lean4:v4.34.0-rc2" ==
-    some "Lean (version 4.34.0-rc2,") "canonical Lean version prefix should use the exact RC"
+    require s!"noncanonical selector was accepted: {invalid}"
+      (Beam.Installation.ToolchainPolicy.canonicalLeanVersion? invalid).isNone
+  require "canonical Lean version prefix should use the exact RC"
+    (expectedCanonicalLeanVersionPrefix? "leanprover/lean4:v4.34.0-rc2" ==
+      some "Lean (version 4.34.0-rc2,")
 
 /-- Discarding a build directory removes toolchain links without deleting what they point to.
 The harness creates `discarded-build/lake-home/.lake/build/lib/lean/Init`, a POSIX link to
@@ -78,12 +80,13 @@ private def checkBuildDirectoryDiscard (directory : System.FilePath) : IO Unit :
   if System.Platform.isWindows then return
   let toolchainFile := directory / "toolchain/lib/lean/Init/Prelude.olean"
   let buildDir := directory / "discarded-build"
-  require (← Beam.pathIsLink (buildDir / "lake-home/.lake/build/lib/lean/Init"))
-    "missing toolchain link fixture"
+  require "missing toolchain link fixture"
+    (← Beam.pathIsLink (buildDir / "lake-home/.lake/build/lib/lean/Init"))
   Construction.discardBuildDirectory buildDir
-  require (!(← buildDir.pathExists)) "discarded build directory still exists"
-  require ((← IO.FS.readFile toolchainFile) == "toolchain bytes")
-    "discarding a build directory deleted the linked toolchain library"
+  require "discarded build directory still exists"
+    (!(← buildDir.pathExists))
+  require "discarding a build directory deleted the linked toolchain library"
+    ((← IO.FS.readFile toolchainFile) == "toolchain bytes")
 
 /-- An existing `.construction` entry is refused before any build work and left untouched.
 The harness creates `existing-construction-{dir,file,link}/.construction`; the link points at
@@ -101,10 +104,12 @@ private def checkExistingConstructionRefused (directory : System.FilePath) : IO 
       pure none
     catch error => pure (some (toString error))
     let some message := refused | throw <| IO.userError s!"construction reused an existing {kind}"
-    require (message.contains "refusing to reuse an existing construction directory")
-      s!"existing {kind} was refused for the wrong reason: {message}"
-    require ((← IO.FS.readBinFile sentinel) == before) s!"construction modified an existing {kind}"
-    require (!(← (root / "manifest.json").pathExists)) s!"construction published over an existing {kind}"
+    require s!"existing {kind} was refused for the wrong reason: {message}"
+      (message.contains "refusing to reuse an existing construction directory")
+    require s!"construction modified an existing {kind}"
+      ((← IO.FS.readBinFile sentinel) == before)
+    require s!"construction published over an existing {kind}"
+      (!(← (root / "manifest.json").pathExists))
 
 def main (args : List String) : IO Unit := do
   if let ["stage-output", source, destination] := args then
@@ -112,9 +117,9 @@ def main (args : List String) : IO Unit := do
     return
   if let ["nonstandard-target", sdk, source, buildDir, staging] := args then
     let fingerprint ← fingerprintLeanInstallation sdk
-    require ((← IO.FS.realPath fingerprint.leanLibDir) !=
-      (← IO.FS.realPath (System.FilePath.mk fingerprint.leanPrefix / "lib/lean")))
-      "nonstandard fixture selected a standard library layout"
+    require "nonstandard fixture selected a standard library layout"
+      ((← IO.FS.realPath fingerprint.leanLibDir) !=
+        (← IO.FS.realPath (System.FilePath.mk fingerprint.leanPrefix / "lib/lean")))
     -- The production per-target path: build, stage the outputs, then qualify the staged plugin.
     let built ← buildTarget source "nonstandard-fixture" fingerprint buildDir
     let staging := System.FilePath.mk staging
@@ -127,12 +132,20 @@ def main (args : List String) : IO Unit := do
   if let ["discard-build", buildDir] := args then
     Construction.discardBuildDirectory buildDir
     return
+  if let ["target-sdk", selector, workspace] := args then
+    let fingerprint ← toolchainFingerprint selector
+    let paths ← buildSharedRuntimePaths (System.FilePath.mk workspace / "construction") workspace fingerprint
+    IO.println <| (Lean.Json.mkObj [
+      ("fingerprint", Lean.toJson fingerprint), ("paths", Lean.toJson paths)
+    ]).compress
+    return
   if let ["lake-environment", sdk, workspace] := args then
     let fingerprint ← fingerprintLeanInstallation sdk
     discard <| buildSharedRuntimePaths (System.FilePath.mk workspace / "construction") workspace fingerprint
     return
   for path in ["bin/CON.exe", "bin/Lpt¹.dll", "bin/helper.", "bin/helper ", "bin/plug?in"] do
-    require (!relativePath path) s!"nonportable inventory path was accepted: {path}"
+    require s!"nonportable inventory path was accepted: {path}"
+      (!relativePath path)
   let [directory] := args | throw <| IO.userError "expected owned fixture directory"
   let directory := System.FilePath.mk directory
   checkGenerationDigest
@@ -167,28 +180,29 @@ def main (args : List String) : IO Unit := do
   let oneManifest ← Construction.finalize one (some "source")
     { members with targets := targets.extract 0 1 }
   let twoManifest ← Construction.finalize two (some "source") members
-  require (oneManifest.payloadHash != twoManifest.payloadHash)
-    "target membership must participate in the generation even when every file is identical"
-  require ((← Construction.generation { oneManifest with sourceCommit := some "other-source" }) !=
-    oneManifest.payloadHash) "provenance changes must create another generation"
-  require (oneManifest.components.targets.size == 1)
-    "an unreferenced plugin file must not add support for another target"
+  require "target membership must participate in the generation even when every file is identical"
+    (oneManifest.payloadHash != twoManifest.payloadHash)
+  require "provenance changes must create another generation"
+    ((← Construction.generation { oneManifest with sourceCommit := some "other-source" }) !=
+    oneManifest.payloadHash)
+  require "an unreferenced plugin file must not add support for another target"
+    (oneManifest.components.targets.size == 1)
   discard <| Construction.verify one
   discard <| Construction.verify two
   let prior ← IO.FS.readBinFile (two / "manifest.json")
   rejected "manifest rewrite" <| Construction.finalize two (some "other-source") members
-  require ((← IO.FS.readBinFile (two / "manifest.json")) == prior)
-    "rejected construction changed a published record"
+  require "rejected construction changed a published record"
+    ((← IO.FS.readBinFile (two / "manifest.json")) == prior)
 
   let relocated := directory / "relocated installation with spaces"
   IO.FS.rename two relocated
   let relocatedManifest ← Construction.verify relocated
-  require (relocatedManifest.payloadHash == twoManifest.payloadHash)
-    "relocation changed the installation generation"
+  require "relocation changed the installation generation"
+    (relocatedManifest.payloadHash == twoManifest.payloadHash)
   write relocated "runtimes/0/plugin" "changed bytes"
   rejected "modified artifact" <| Construction.verify relocated
-  require ((← IO.FS.readBinFile (relocated / "manifest.json")) == prior)
-    "failed artifact verification rewrote metadata"
+  require "failed artifact verification rewrote metadata"
+    ((← IO.FS.readBinFile (relocated / "manifest.json")) == prior)
 
   let invalids : Array (String × Components) := #[
     ("empty", { members with targets := #[] }),
@@ -201,20 +215,24 @@ def main (args : List String) : IO Unit := do
     let root := directory / name
     stage root
     rejected name <| Construction.finalize root none components
-    require (!(← (root / "manifest.json").pathExists)) s!"{name} published an invalid set"
+    require s!"{name} published an invalid set"
+      (!(← (root / "manifest.json").pathExists))
   let missing := directory / "missing-target-artifact"
   stage missing
   IO.FS.removeFile (missing / "runtimes/1/daemon")
   rejected "incomplete second target" <| Construction.finalize missing none members
-  require (!(← (missing / "manifest.json").pathExists)) "incomplete target was published"
+  require "incomplete target was published"
+    (!(← (missing / "manifest.json").pathExists))
   let linked := directory / "linked-inventory"
   stage linked
   rejected "linked inventory" <| Construction.finalize linked none members
-  require (!(← (linked / "manifest.json").pathExists)) "linked inventory was published"
+  require "linked inventory was published"
+    (!(← (linked / "manifest.json").pathExists))
   unless System.Platform.isWindows do
     let nonportable := directory / "nonportable-inventory"
     stage nonportable
     write nonportable "literal\\backslash" "not a directory separator on POSIX"
     rejected "literal backslash filename" <| Construction.finalize nonportable none members
-    require (!(← (nonportable / "manifest.json").pathExists)) "nonportable inventory was published"
+    require "nonportable inventory was published"
+      (!(← (nonportable / "manifest.json").pathExists))
   IO.println "construction membership, generation, immutability, artifact validation, and relocation passed"

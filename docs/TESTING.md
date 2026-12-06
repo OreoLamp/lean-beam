@@ -892,11 +892,12 @@ SDK discovery, managed bundle resolution, or application startup. The fast suite
 `Construction.stageOutput`. It checks that the staged file has an independent inode and matching
 bytes, and that changing it leaves the build output and cache alias intact. The installation staging
 fixture also uses this production helper to copy its already-built outputs.
-Its environment-policy check resolves the SDK once through the compiler named by `LEAN`, or
-`lean` on `PATH` when `LEAN` is absent. Bare compiler names are resolved against the supplied
-`PATH` before execution on both Windows and POSIX. Regression cases cover ordinary `PATH`
-selection, failure for an unusable compiler on `PATH`, explicit selection despite that unusable
-compiler, and failure without fallback when the explicit compiler is missing.
+Its environment-policy check compares construction with a clean invocation of the selected
+SDK's Lake. The native driver supplies its build compiler for this baseline. POSIX stand-ins
+verify that the installer frontend resolves its pinned selector through Elan and invokes the
+selected Lake, and that target construction fingerprints the selected SDK before handing it to
+Lake. Invalid selector results and failed selected commands must stop without an ambient
+compiler or Lake fallback.
 For a focused run, use `lake build beam-installation-construction-test`, then
 `python3 tests/test-installation-construction.py`.
 `python3 tests/test-skill-budget.py` keeps `skills/lean-beam/SKILL.md` under 10,500 bytes and

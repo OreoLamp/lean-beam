@@ -14,6 +14,7 @@ from pathlib import Path
 
 from beam_test.fixture_files import link_for_test
 from beam_test.host_skips import host_skip
+from beam_test.json_wire import decode_json
 from beam_test.test_env import legacy_python_environment
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -106,7 +107,8 @@ def check(prefix, environment):
             assert actual == artifact["hash"], artifact
 
 
-def selected_sdk(environment):
+def sdk_for_lake_environment(environment):
+    """Locate the SDK used by this test build for the clean-launcher baseline."""
     compiler = environment.get("LEAN", "lean")
     if not os.path.dirname(compiler):
         # Windows subprocess lookup does not use PATH from the supplied environment.
@@ -114,44 +116,11 @@ def selected_sdk(environment):
         if found is None:
             raise FileNotFoundError(f"compiler not found on PATH: {compiler!r}")
         compiler = found
-    prefix = subprocess.check_output([compiler, "--print-prefix"], cwd=ROOT, env=environment, text=True).strip()
+    prefix = subprocess.check_output(
+        [compiler, "--print-prefix"], cwd=ROOT, env=environment, encoding="utf-8", timeout=15
+    ).strip()
     assert prefix, "selected compiler returned no SDK prefix"
     return Path(prefix).resolve()
-
-
-def check_selected_sdk(sdk):
-    compiler = sdk / "bin" / ("lean" + suffix)
-    environment = dict(os.environ, LEAN_SYSROOT=str(sdk), PATH=str(sdk / "bin") + os.pathsep + os.environ["PATH"])
-    environment.pop("LEAN", None)
-    default_sdk = selected_sdk(environment)
-    assert default_sdk == sdk, "default selection ignored lean on PATH"
-    named_sdk = selected_sdk(dict(environment, LEAN="lean" + suffix))
-    assert named_sdk == sdk, "explicit compiler name ignored PATH"
-    with tempfile.TemporaryDirectory(prefix="beam-selected-sdk-") as temporary:
-        directory = Path(temporary)
-        ambient = directory / ("lean" + suffix)
-        ambient.write_bytes(b"not a Lean executable\n")
-        ambient.chmod(0o755)
-        poisoned = dict(environment, PATH=str(directory) + os.pathsep + environment["PATH"])
-        found = shutil.which("lean" + suffix, path=poisoned["PATH"])
-        assert found and Path(found).resolve() == ambient.resolve(), (found, ambient)
-        for rejected in [poisoned, dict(poisoned, LEAN="lean" + suffix)]:
-            try:
-                selected_sdk(rejected)
-            except OSError:
-                pass
-            else:
-                raise AssertionError("unusable PATH compiler fell back to another compiler")
-        explicit = dict(poisoned, LEAN=str(compiler))
-        explicit_sdk = selected_sdk(explicit)
-        assert explicit_sdk == sdk, "explicit selection consulted ambient lean"
-        try:
-            selected_sdk(dict(environment, LEAN=str(directory / ("missing-lean" + suffix))))
-        except FileNotFoundError:
-            pass
-        else:
-            raise AssertionError("missing explicit compiler fell back to lean on PATH")
-    print("construction SDK selection honors explicit compilers without ambient fallback", flush=True)
 
 
 def check_lake_environment(sdk):
@@ -215,70 +184,203 @@ def check_lake_environment(sdk):
     print("standalone construction matches the clean SDK baseline", flush=True)
 
 
-def check_installer_environment():
-    if os.name == "nt":
-        return  # The shell installer is qualified on POSIX; native Windows uses CMake.
-    with tempfile.TemporaryDirectory(prefix="beam-frontend-env-") as temporary:
-        directory = Path(temporary).resolve()
-        sdk = directory / "SDK with spaces"
-        (sdk / "bin").mkdir(parents=True)
-        selected_sdk = directory / "SDK alias"
-        selected_sdk.symlink_to(sdk, target_is_directory=True)
-        commands = directory / "commands"
-        commands.mkdir()
-        (commands / "elan").write_text('#!/bin/sh\nprintf "%s\\n" "$BEAM_TEST_SELECTED_SDK"\n')
-        (commands / "elan").chmod(0o755)
-        (sdk / "bin/lake").write_text("""#!/bin/sh
-set -eu
+def write_command(path, body):
+    path.write_text("#!/bin/sh\nset -eu\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def sdk_stand_ins(directory):
+    """Provide one selected SDK and report any attempted ambient fallback."""
+    sdk = directory / "SDK with spaces"
+    (sdk / "bin").mkdir(parents=True)
+    (sdk / "lib/lean").mkdir(parents=True)
+    alias = directory / "SDK alias"
+    alias.symlink_to(sdk, target_is_directory=True)
+    commands = directory / "commands"
+    commands.mkdir()
+    trace = directory / "trace"
+    trace.mkdir()
+
+    poison = 'printf "%s %s\n" "$0" "$*" >> "$SDK_TRACE/ambient"\nexit 97\n'
+    for name in ["lean", "lake"]:
+        write_command(commands / name, poison)
+    write_command(
+        commands / "elan",
+        """
+if [ "${1-}" = --help ]; then exit 0; fi
+printf '%s\n' "$@" > "$SDK_TRACE/elan"
+printf '%s\n' "${LEAN_SYSROOT-<unset>}" > "$SDK_TRACE/elan-sysroot"
+printf '%s\n' "$SDK_PREFIX"
+if [ "$SDK_PREFIX_STATUS" != 0 ]; then
+  echo 'fixture selected prefix failed' >&2
+fi
+exit "$SDK_PREFIX_STATUS"
+""",
+    )
+    write_command(
+        sdk / "bin/lean",
+        """
+printf '%s\n' "$@" >> "$SDK_TRACE/lean"
+printf '%s\n' "${LEAN_SYSROOT-<unset>}" >> "$SDK_TRACE/lean-sysroot"
+case "$1" in
+  --version)
+    printf '%s\n' "$SDK_VERSION"
+    if [ "$SDK_VERSION_STATUS" != 0 ]; then echo 'fixture selected version failed' >&2; fi
+    exit "$SDK_VERSION_STATUS"
+    ;;
+  --print-libdir) printf '%s\n' "$SDK_REAL/lib/lean" ;;
+  --githash) printf '%s\n' c0123456789abcdef0123456789abcdef0123456 ;;
+  *) exit 98 ;;
+esac
+""",
+    )
+    write_command(
+        sdk / "bin/lake",
+        """
+if [ "$1" = --version ]; then
+  printf '%s\n' "${LEAN_SYSROOT-<unset>}" > "$SDK_TRACE/lake-version-sysroot"
+  printf '%s\n' 'fixture Lake 8.0'
+  exit 0
+fi
+printf '%s\n' "$@" > "$SDK_TRACE/lake"
+printf '%s\n' "${LEAN-<unset>}" "${LEAN_SYSROOT-<unset>}" > "$SDK_TRACE/lake-compiler"
 for key in LAKE_HOME LEAN_PATH LEAN_SRC_PATH LEAN_CC LEAN_AR LEAN_ABORT_ON_PANIC; do
   if env | grep -q "^$key="; then
-    echo "frontend inherited $key" >&2
-    exit 1
+    echo "selected Lake inherited $key" >&2
+    exit 98
   fi
 done
-[ "$LEAN" = "$BEAM_TEST_SDK/bin/lean" ]
-[ "$LEAN_SYSROOT" = "$BEAM_TEST_SDK" ]
-[ "$1" = build ]
-touch "$BEAM_TEST_ENV_OBSERVED"
-""")
-        (sdk / "bin/lake").chmod(0o755)
-        environment = dict(
-            os.environ,
-            PATH=str(commands) + os.pathsep + os.environ["PATH"],
-            BEAM_TEST_SELECTED_SDK=str(selected_sdk),
-            BEAM_TEST_SDK=str(sdk),
-            BEAM_TEST_ENV_OBSERVED=str(directory / "observed"),
-        )
-        for key in ["LAKE_HOME", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_CC", "LEAN_AR", "LEAN_ABORT_ON_PANIC"]:
-            environment[key] = "unrelated-frontend-override"
-        result = subprocess.run(
-            [
-                "bash",
-                "-c",
-                """
+case "$1" in
+  build) exit "$SDK_BUILD_STATUS" ;;
+  script) printf '%s\n' '["lib/lean/libfixture.so"]' ;;
+  *) exit 98 ;;
+esac
+""",
+    )
+    env = dict(
+        os.environ,
+        PATH=str(commands) + os.pathsep + os.environ["PATH"],
+        LEAN=str(commands / "lean"),
+        LEAN_SYSROOT=str(directory / "poison-sysroot"),
+        SDK_REAL=str(sdk),
+        SDK_PREFIX=str(alias),
+        SDK_TRACE=str(trace),
+        SDK_PREFIX_STATUS="0",
+        SDK_VERSION="Lean (version 4.34.1, fixture platform)",
+        SDK_VERSION_STATUS="0",
+        SDK_BUILD_STATUS="0",
+    )
+    for key in ["LAKE_HOME", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_CC", "LEAN_AR", "LEAN_ABORT_ON_PANIC"]:
+        env[key] = "unrelated-ambient-override"
+    return sdk, trace, env
+
+
+def trace_lines(trace, name):
+    return (trace / name).read_text(encoding="utf-8").splitlines()
+
+
+def check_installer_environment(directory):
+    """The installer resolves the pinned frontend and runs exactly its Lake."""
+    command = [
+        "bash",
+        "-c",
+        """
 source scripts/install-beam.sh
 dont_ask=1
-runtime_artifacts_ready() { test -f "$BEAM_TEST_ENV_OBSERVED"; }
+prepared_repo_toolchain=leanprover/lean4:v4.34.1
+runtime_artifacts_ready() { test -f "$SDK_TRACE/lake"; }
 ensure_runtime_artifacts
 """,
-            ],
+    ]
+    for label, overrides, status, reaches_lake in [
+        ("selected", {}, 0, True),
+        ("missing prefix", {"SDK_PREFIX": str(directory / "missing")}, 1, False),
+        ("empty prefix", {"SDK_PREFIX": ""}, 1, False),
+        ("failed prefix with valid stdout", {"SDK_PREFIX_STATUS": "7"}, 7, False),
+        ("failed selected Lake", {"SDK_BUILD_STATUS": "9"}, 9, True),
+    ]:
+        root = directory / label
+        sdk, trace, env = sdk_stand_ins(root)
+        result = subprocess.run(command, cwd=ROOT, env=env | overrides, capture_output=True, check=False, timeout=15)
+        assert not (trace / "ambient").exists(), (label, "installer invoked ambient lean or lake")
+        assert result.returncode == status, (label, result)
+        assert trace_lines(trace, "elan") == ["run", "--install", "leanprover/lean4:v4.34.1", "lean", "--print-prefix"]
+        assert trace_lines(trace, "elan-sysroot") == ["<unset>"], label
+        assert (trace / "lake").is_file() is reaches_lake, (label, result)
+        if reaches_lake:
+            assert trace_lines(trace, "lake") == [
+                "build",
+                "Beam.LSP:shared",
+                "beam-cli",
+                "beam-daemon",
+                "lean-beam-mcp",
+                "beam-install-runtime",
+            ]
+            assert trace_lines(trace, "lake-compiler") == [str(sdk / "bin/lean"), str(sdk)], label
+    print("installer frontend uses the pinned SDK without ambient fallback", flush=True)
+
+
+def check_target_sdk(directory):
+    """Target fingerprinting and shared-runtime listing use the same selected SDK."""
+    selector = "leanprover/lean4:v4.34.1"
+    for label, overrides, error in [
+        ("selected", {}, None),
+        ("empty prefix", {"SDK_PREFIX": ""}, "returned empty stdout"),
+        ("failed prefix with valid stdout", {"SDK_PREFIX_STATUS": "7"}, "fixture selected prefix failed"),
+        ("missing selected compiler", {}, "could not execute external process"),
+        ("empty selected version", {"SDK_VERSION": ""}, "selected compiler command failed"),
+        ("failed version with valid stdout", {"SDK_VERSION_STATUS": "9"}, "fixture selected version failed"),
+        ("wrong selected version", {"SDK_VERSION": "Lean (version 4.35.0, fixture platform)"}, "name/version mismatch"),
+    ]:
+        root = directory / label
+        sdk, trace, env = sdk_stand_ins(root)
+        if label == "missing selected compiler":
+            (sdk / "bin/lean").unlink()
+        result = subprocess.run(
+            [fixture, "target-sdk", selector, root],
             cwd=ROOT,
-            env=environment,
+            env=env | overrides,
             capture_output=True,
-            text=True,
+            check=False,
             timeout=15,
         )
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert (directory / "observed").is_file()
-    print("installer frontend uses a clean selected-SDK environment", flush=True)
+        assert trace_lines(trace, "elan") == ["run", selector, "lean", "--print-prefix"], label
+        assert trace_lines(trace, "elan-sysroot") == ["<unset>"], label
+        assert not (trace / "ambient").exists(), (label, "target invoked ambient lean or lake")
+        if error is not None:
+            assert result.returncode != 0 and error.encode("utf-8") in result.stderr, (label, result)
+            if label == "missing selected compiler":
+                assert os.fsencode(sdk / "bin/lean") in result.stderr, result
+            assert result.stdout == b"", (label, result)
+            assert not (trace / "lake").exists(), (label, "rejected SDK reached runtime listing")
+            continue
+        assert result.returncode == 0, result
+        assert decode_json(result.stdout) == {
+            "fingerprint": {
+                "leanVersion": "Lean (version 4.34.1, fixture platform)",
+                "leanPrefix": str(sdk),
+                "leanLibDir": str(sdk / "lib/lean"),
+                "lakeVersion": "fixture Lake 8.0",
+                "compilerRevision": "c0123456789abcdef0123456789abcdef0123456",
+            },
+            "paths": ["lib/lean/libfixture.so"],
+        }, result
+        assert trace_lines(trace, "lean") == ["--version", "--print-libdir", "--githash"]
+        assert trace_lines(trace, "lean-sysroot") == ["<unset>"] * 3
+        assert trace_lines(trace, "lake-version-sysroot") == ["<unset>"]
+        assert trace_lines(trace, "lake") == ["script", "run", "beamSharedRuntimeFiles"]
+        assert trace_lines(trace, "lake-compiler") == [str(sdk / "bin/lean"), str(sdk)]
+    print("standalone construction fingerprints and invokes the selected target SDK", flush=True)
 
 
 def main():
     check_hardlinked_output()
-    sdk = selected_sdk(os.environ)
-    check_selected_sdk(sdk)
-    check_lake_environment(sdk)
-    check_installer_environment()
+    check_lake_environment(sdk_for_lake_environment(os.environ))
+    if os.name == "posix":
+        with tempfile.TemporaryDirectory(prefix="beam-sdk-selection-") as temporary:
+            directory = Path(temporary).resolve()
+            check_installer_environment(directory / "frontend")
+            check_target_sdk(directory / "target")
 
     if os.name == "nt":
         # Native Windows paths already contain backslashes. Use the real installed hash tool.

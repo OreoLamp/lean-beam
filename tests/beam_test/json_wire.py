@@ -51,3 +51,31 @@ def encode_frame(message):
 
 def same_json_scalar(actual, expected):
     return type(actual) is type(expected) and actual == expected
+
+
+def _same_ordered_json(actual, expected):
+    if type(actual) is dict:
+        return (
+            type(expected) is dict
+            and len(actual) == len(expected)
+            and all(
+                key == other_key and _same_ordered_json(value, other_value)
+                for (key, value), (other_key, other_value) in zip(actual.items(), expected.items())
+            )
+        )
+    if type(actual) is list:
+        return (
+            type(expected) is list
+            and len(actual) == len(expected)
+            and all(_same_ordered_json(value, other_value) for value, other_value in zip(actual, expected))
+        )
+    return same_json_scalar(actual, expected)
+
+
+def decode_matching_json(compact, pretty):
+    """Decode both outputs and require identical values, scalar types, and member order."""
+    actual = decode_json(compact)
+    expected = decode_json(pretty)
+    if not _same_ordered_json(actual, expected):
+        raise ValueError("compact and pretty JSON differ in values, types, or member order")
+    return actual

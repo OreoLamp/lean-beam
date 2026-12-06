@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from beam_test.installation_fixture import stage
+from beam_test.json_wire import decode_json, decode_matching_json
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -74,21 +75,40 @@ class ClientDoctorTest(unittest.TestCase):
             result[str(path.relative_to(self.root))] = (metadata.st_mode, metadata.st_mtime_ns, content)
         return result
 
-    def run_doctor(self, *args, expected=0, as_json=True, global_args=()):
+    def invoke_doctor(self, *args, expected, global_args=(), text=False):
         before = self.snapshot()
         command = [str(self.wrapper), *global_args, "doctor", "clients", *args]
-        if as_json:
-            command.append("--json")
-        result = subprocess.run(command, cwd=self.workspace, env=self.env, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(
+            command,
+            cwd=self.workspace,
+            env=self.env,
+            capture_output=True,
+            encoding="utf-8" if text else None,
+            check=False,
+            timeout=15,
+        )
         self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
         self.assertEqual(before, self.snapshot(), "doctor changed inspected files or created state")
         self.assertFalse(self.marker.exists(), "doctor launched the configured executable")
-        if as_json:
-            self.assertEqual(result.stderr, "")
-            report = json.loads(result.stdout)
-            self.assertEqual(report["kind"], "clientInspection")
-            return report
         return result
+
+    def run_doctor(self, *args, expected=0, as_json=True, global_args=()):
+        if not as_json:
+            return self.invoke_doctor(*args, expected=expected, global_args=global_args, text=True)
+        result = self.invoke_doctor(*args, "--json", expected=expected, global_args=global_args)
+        self.assertEqual(result.stderr, b"")
+        report = decode_json(result.stdout)
+        self.assertEqual(report["kind"], "clientInspection")
+        return report
+
+    def compare_json_formats(self, args, status):
+        compact = self.invoke_doctor(*args, expected=status)
+        pretty = self.invoke_doctor(*args, expected=status, global_args=("--pretty",))
+        self.assertEqual(compact.stderr, b"")
+        self.assertEqual(pretty.stderr, b"")
+        self.assertEqual(compact.stdout.count(b"\n"), 1)
+        self.assertGreater(pretty.stdout.count(b"\n"), 1)
+        return decode_matching_json(compact.stdout, pretty.stdout)
 
     @staticmethod
     def findings(report, client=None):
@@ -1188,16 +1208,17 @@ class ClientDoctorTest(unittest.TestCase):
             ("codex", "--config", "--verbose"),
             ("codex", "--config", ""),
         ]:
-            result = self.run_doctor(*args, expected=2, as_json=False)
             if "--json" not in args:
+                result = self.run_doctor(*args, expected=2, as_json=False)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(result.stderr.count("usage: lean-beam"), 1, result.stderr)
-                result = self.run_doctor(*args, "--json", expected=2, as_json=False)
-            failure = json.loads(result.stdout)
-            self.assertFalse(failure["ok"])
+                args = (*args, "--json")
+            result = self.invoke_doctor(*args, expected=2)
+            failure = decode_json(result.stdout)
+            self.assertIs(failure["ok"], False)
             self.assertEqual(failure["error"]["code"], "invalidParams")
             self.assertNotIn("kind", failure)
-            self.assertEqual(result.stderr, "")
+            self.assertEqual(result.stderr, b"")
             self.assertNotIn("usage:", failure["error"]["message"])
             if args[:2] == ("codex", "--config"):
                 self.assertEqual(failure["error"]["message"], "--config requires a file path.")
@@ -1217,31 +1238,17 @@ class ClientDoctorTest(unittest.TestCase):
             with self.subTest(status=status):
                 if contents is not None:
                     self.write(self.home / ".codex/config.toml", contents)
-                compact = self.run_doctor("codex", "--json", expected=status, as_json=False)
-                pretty = self.run_doctor("codex", "--json", expected=status, as_json=False, global_args=("--pretty",))
-                self.assertEqual(compact.stderr, "")
-                self.assertEqual(pretty.stderr, "")
-                self.assertEqual(json.loads(compact.stdout), json.loads(pretty.stdout))
-                self.assertEqual(json.loads(pretty.stdout)["kind"], "clientInspection")
-                self.assertEqual(compact.stdout.count("\n"), 1)
-                self.assertGreater(pretty.stdout.count("\n"), 1)
-                self.assertEqual(
-                    json.loads(compact.stdout, object_pairs_hook=list),
-                    json.loads(pretty.stdout, object_pairs_hook=list),
-                )
+                report = self.compare_json_formats(("codex", "--json"), status)
+                self.assertEqual(report["kind"], "clientInspection")
+                self.assertNotIn("ok", report)
 
     def test_pretty_errors_remain_separate_from_completed_inspections(self):
         for args in [("codex", "--json", "--verbose"), ("--pretty", "--json")]:
             with self.subTest(args=args):
-                compact = self.run_doctor(*args, expected=2, as_json=False)
-                pretty = self.run_doctor(*args, expected=2, as_json=False, global_args=("--pretty",))
-                failure = json.loads(pretty.stdout)
-                self.assertEqual(failure, json.loads(compact.stdout))
-                self.assertFalse(failure["ok"])
+                failure = self.compare_json_formats(args, 2)
+                self.assertIs(failure["ok"], False)
                 self.assertEqual(failure["error"]["code"], "invalidParams")
                 self.assertNotIn("kind", failure)
-                self.assertEqual(compact.stdout.count("\n"), 1)
-                self.assertGreater(pretty.stdout.count("\n"), 1)
 
     def test_failed_report_write_or_flush_never_appends_another_json(self):
         fixture = REPO / ".lake/build/bin/beam-cli-daemon-test"
@@ -1253,17 +1260,17 @@ class ClientDoctorTest(unittest.TestCase):
                             [str(fixture), "--client-report-output", str(severity), stream, format],
                             cwd=self.workspace,
                             env=self.env,
-                            text=True,
                             capture_output=True,
+                            check=False,
                             timeout=15,
                         )
                         self.assertEqual(result.returncode, max(1, severity), result.stderr)
-                        self.assertIn("fixture response write attempts: 1", result.stderr)
-                        self.assertNotIn('"ok": false', result.stdout)
+                        self.assertIn(b"fixture response write attempts: 1", result.stderr)
+                        self.assertNotIn(b'"ok": false', result.stdout)
                         if stream == "stdout-flush-fails":
-                            self.assertEqual(json.loads(result.stdout)["kind"], "clientInspection")
+                            self.assertEqual(decode_json(result.stdout)["kind"], "clientInspection")
                         else:
-                            self.assertTrue(result.stdout.startswith("{"), result.stdout)
+                            self.assertTrue(result.stdout.startswith(b"{"), result.stdout)
                             self.assertEqual(len(result.stdout), 12)
 
     def test_pi_agent_skills_locations(self):

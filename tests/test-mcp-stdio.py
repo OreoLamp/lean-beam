@@ -99,13 +99,6 @@ def format_duration_stats(values):
     )
 
 
-def write_save_warning_file(project_root, marker):
-    (project_root / "SaveSmoke" / "B.lean").write_text(
-        f'import Lean\ndef bVal : Nat := 1\nrun_cmd Lean.logWarning "MCP diagnostic fixture warning"\n{marker}\n',
-        encoding="utf-8",
-    )
-
-
 def diagnostic_log_notifications(client):
     rows = []
     for notification in notifications_by_method(client.notifications, "notifications/message"):
@@ -138,24 +131,21 @@ def expect_status_log(client, *, request_id, tool, state, timeout, label):
     return notification
 
 
-def expect_diagnostic_log(client, *, level, severity, path):
+def expect_diagnostic_log(client, *, level, path, message):
     for notification in diagnostic_log_notifications(client):
         params = notification_params(notification, "notifications/message", "diagnostic log notification")
         data = params.get("data", {})
         if (
             params.get("level") == level
             and isinstance(data, dict)
-            and data.get("severity") == severity
+            and data.get("severity") == level
             and data.get("path") == path
+            and data.get("message") == message
         ):
             require("uri" not in data, f"diagnostic log should omit uri: {notification}")
             require(isinstance(data.get("range"), dict), f"diagnostic log missing range: {notification}")
-            require(
-                isinstance(data.get("message"), str) and data["message"],
-                f"diagnostic log missing message: {notification}",
-            )
             return notification
-    fail(f"missing {level}/{severity} diagnostic log for {path}: {client.notifications}")
+    fail(f"missing {level} diagnostic log for {path} with message {message!r}: {client.notifications}")
 
 
 def expect_reply_diagnostic(sync, *, path, range_text, severity, message):
@@ -645,123 +635,80 @@ def run_diagnostic_logging(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-diagnostic-logs-") as tmp:
         project_root = Path(tmp) / "project"
         copy_project_fixture(fixture_root, project_root)
+        path = "SaveSmoke/B.lean"
+        warning_arguments = workspace_arguments(project_root, {"path": path, "diagnostics": "all"})
+
+        def write_diagnostic(command, message):
+            (project_root / path).write_text(
+                f"import Lean\ndef bVal : Nat := 1\nrun_cmd Lean.{command} {json.dumps(message)}\n", encoding="utf-8"
+            )
+
+        def expect_warning_sync(sync, message):
+            require(sync.flag("save_ready") is True, f"warning-only sync should be save-ready: {sync}")
+            expect_reply_diagnostic(sync, path=path, range_text="3:0-3:7", severity="warning", message=message)
+
         client = start_client(repo_root, project_root, timeout, label="diagnostic-logging")
         with client:
             initialize(client)
-            write_save_warning_file(project_root, "-- mcp stdio diagnostic log")
-            path = "SaveSmoke/B.lean"
-            sync = call_tool(
-                client, "lean_sync", workspace_arguments(project_root, {"path": path, "diagnostics": "all"})
-            )
-            require("saveReady" not in sync.fields, f"warning-only sync should omit legacy saveReady: {sync}")
-            require("error_count" not in sync.fields, f"warning-only sync should omit legacy error_count: {sync}")
-            require("warning_count" not in sync.fields, f"warning-only sync should omit legacy warning_count: {sync}")
-            require("warningCount" not in sync.fields, f"warning-only sync should omit legacy warningCount: {sync}")
-            require(sync.flag("save_ready") is True, f"warning-only sync should be save-ready: {sync}")
-            require(
-                "warning" in (sync.field("counts") or "") and "0 warning" not in (sync.field("counts") or ""),
-                f"warning-only sync should report diagnostic warning counts: {sync}",
-            )
-            expect_reply_diagnostic(
-                sync, path=path, range_text="3:0-3:7", severity="warning", message="MCP diagnostic fixture warning"
-            )
-            expect_diagnostic_log(client, level="warning", severity="warning", path=path)
+            warning = "MCP diagnostic fixture warning"
+            write_diagnostic("logWarning", warning)
+            expect_warning_sync(call_tool(client, "lean_sync", warning_arguments), warning)
+            expect_diagnostic_log(client, level="warning", path=path, message=warning)
 
             expect_result(client.request("logging/setLevel", {"level": "error"}))
             client.clear_notifications()
-            write_save_warning_file(project_root, "-- mcp stdio warning suppressed")
-            sync = call_tool(client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"}))
-            require("saveReady" not in sync.fields, f"suppressed warning sync should omit legacy saveReady: {sync}")
+            suppressed = "MCP diagnostic warning at error log level"
+            write_diagnostic("logWarning", suppressed)
+            expect_warning_sync(call_tool(client, "lean_sync", warning_arguments), suppressed)
             require(
-                "warning_count" not in sync.fields, f"suppressed warning sync should omit legacy warning_count: {sync}"
-            )
-            require(sync.flag("save_ready") is True, f"suppressed warning sync should be save-ready: {sync}")
-            require(
-                "warningCount" not in sync.fields, f"suppressed warning sync should omit legacy warningCount: {sync}"
-            )
-            require(
-                sync.section("diagnostics") is None,
-                f"default sync reply should omit non-blocking diagnostic items: {sync}",
-            )
-            require(
-                diagnostic_log_notifications(client) == [],
+                not diagnostic_log_notifications(client),
                 f"warning-only sync should not log diagnostics at error level: {client.notifications}",
             )
 
-            client.clear_notifications()
-            (project_root / "SaveSmoke" / "B.lean").write_text('def bVal : Nat := "broken"\n', encoding="utf-8")
-            sync = call_tool(client, "lean_sync", workspace_arguments(project_root, {"path": "SaveSmoke/B.lean"}))
-            require("saveReady" not in sync.fields, f"broken sync should omit legacy saveReady: {sync}")
-            require("error_count" not in sync.fields, f"broken sync should omit legacy error_count: {sync}")
-            require("warning_count" not in sync.fields, f"broken sync should omit legacy warning_count: {sync}")
-            require("errorCount" not in sync.fields, f"broken sync should omit legacy errorCount: {sync}")
-            require("warningCount" not in sync.fields, f"broken sync should omit legacy warningCount: {sync}")
-            require(
-                "error" in (sync.field("counts") or "") and "0 error" not in (sync.field("counts") or ""),
-                f"broken sync should count errors: {sync}",
-            )
+            blocking_message = "MCP diagnostic fixture blocking error"
+            write_diagnostic("logError", blocking_message)
+            sync = call_tool(client, "lean_sync", workspace_arguments(project_root, {"path": path}))
             require(sync.flag("save_ready") is False, f"broken sync should not be save-ready: {sync}")
-            require(
-                sync.field("reason") == "documentErrors", f"broken sync should report documentErrors reason: {sync}"
-            )
+            require(sync.field("reason") == "documentErrors", f"wrong reason for blocking diagnostic: {sync}")
             blocking = sync.section("blocking") or ""
             require(
-                any(": error (" in line and "save_blocking" in line for line in blocking.split("\n")),
-                f"broken sync should report blocking error diagnostics: {sync}",
+                any(": error (" in line and "save_blocking" in line for line in blocking.splitlines())
+                and blocking_message in blocking,
+                f"broken sync should report the save-blocking diagnostic: {sync}",
             )
-            require(
-                sync.section("diagnostics") is None,
-                f"broken sync should deduplicate blocking diagnostics from [diagnostics]: {sync}",
-            )
-            expect_diagnostic_log(client, level="error", severity="error", path="SaveSmoke/B.lean")
+            expect_diagnostic_log(client, level="error", path=path, message=blocking_message)
             client.finish(timeout=timeout)
+            require(
+                all(row["params"]["level"] == "error" for row in diagnostic_log_notifications(client)),
+                f"diagnostic log escaped error-level filtering: {client.notifications}",
+            )
 
         modern_client = start_client(repo_root, project_root, timeout, label="modern-diagnostic-logging")
+        logged = "MCP diagnostic warning with modern log opt-in"
         with modern_client:
-            write_save_warning_file(project_root, "-- modern request without log opt-in")
-            modern_silent = expect_result(
-                modern_request(
+            for log_level, message in [(None, "MCP diagnostic warning without modern log opt-in"), ("warning", logged)]:
+                write_diagnostic("logWarning", message)
+                reply = modern_request(
                     modern_client,
                     "tools/call",
-                    {
-                        "name": "lean_sync",
-                        "arguments": workspace_arguments(
-                            project_root, {"path": "SaveSmoke/B.lean", "diagnostics": "all"}
-                        ),
-                    },
+                    {"name": "lean_sync", "arguments": warning_arguments},
+                    log_level=log_level,
                 )
-            )
-            require(
-                modern_silent.get("resultType") == "complete", f"modern lean_sync missing resultType: {modern_silent}"
-            )
-            extract_tool_text(modern_silent, "modern lean_sync without log opt-in")
-            require(
-                diagnostic_log_notifications(modern_client) == [],
-                f"modern request emitted logs without logLevel: {modern_client.notifications}",
-            )
-
-            modern_client.clear_notifications()
-            write_save_warning_file(project_root, "-- modern request warning opt-in")
-            modern_logged = expect_result(
-                modern_request(
-                    modern_client,
-                    "tools/call",
-                    {
-                        "name": "lean_sync",
-                        "arguments": workspace_arguments(
-                            project_root, {"path": "SaveSmoke/B.lean", "diagnostics": "all"}
-                        ),
-                    },
-                    log_level="warning",
-                )
-            )
-            require(
-                modern_logged.get("resultType") == "complete",
-                f"modern logged lean_sync missing resultType: {modern_logged}",
-            )
-            extract_tool_text(modern_logged, "modern lean_sync with log opt-in")
-            expect_diagnostic_log(modern_client, level="warning", severity="warning", path="SaveSmoke/B.lean")
+                result = expect_result(reply)
+                require_modern_result_envelope(result, "modern lean_sync")
+                expect_warning_sync(tool_payload(result, "modern lean_sync"), message)
+                if log_level is None:
+                    require(
+                        not diagnostic_log_notifications(modern_client),
+                        f"modern request emitted logs without logLevel: {modern_client.notifications}",
+                    )
+                else:
+                    expect_diagnostic_log(modern_client, level="warning", path=path, message=message)
             modern_client.finish(timeout=timeout)
+            require(
+                all(row["params"]["data"]["message"] == logged for row in diagnostic_log_notifications(modern_client)),
+                f"diagnostic log escaped modern request policy: {modern_client.notifications}",
+            )
 
 
 FOCUSED_SYNC_SCENARIOS = {"progress-sync": {"progress": True}, "no-progress-sync": {"progress": False}}

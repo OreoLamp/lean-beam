@@ -8,103 +8,35 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
-from contextlib import contextmanager
 from pathlib import Path
 
 from beam_test.host_skips import require_loopback
-from beam_test.preflight import require_installation
-from beam_test.process_watchdog import run_with_watchdog
-from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
-
-if __name__ == "__main__":
-    prepare_legacy_python()
+from beam_test.installed_project import InstalledProject, load_target
+from beam_test.test_env import prepare_legacy_python
 
 REPO = Path(__file__).resolve().parent.parent
 
 
-class Case:
-    def __init__(self, base, name, installation, target):
-        self.root = base / name / "project"
-        self.wrapper = installation / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")
-        lean = Path(target["lean"])
-        self.lake = lean.parent / ("lake.exe" if os.name == "nt" else "lake")
-        self.toolchain = target["toolchain"]
-        self.env = prepare_execution_environment(base / name)
+def refused(case, *args, changed=None):
+    response = case.beam(*args)
+    assert not response["ok"], (args, response)
+    error = response["error"]
+    assert error["code"] == "saveImportsChanged", error
+    if changed is not None:
+        assert set(changed) <= set(error["data"]["changed_imports"]), error
+    assert error["data"]["recovery_plan"] == [f'lean-beam refresh "{args[-1]}"'], error
+    return error
 
-    def write(self, files, root=None):
-        for name, text in files.items():
-            path = (root or self.root) / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
 
-    def project(self, files, lakefile='name = "w"\ndefaultTargets = ["W"]\n[[lean_lib]]\nname = "W"\n'):
-        self.write({"lean-toolchain": self.toolchain + "\n", "lakefile.toml": lakefile, **files})
-        self.lake_run("build")
+def untrusted(case, module):
+    build_result = case.lake_run("build", "--no-build", module, check=False)
+    assert build_result.returncode != 0, module
 
-    def lake_run(self, *args, check=True, root=None):
-        result = run_with_watchdog([self.lake, *args], cwd=root or self.root, env=self.env, timeout=300)
-        if check:
-            assert result.returncode == 0, (args, result.stdout, result.stderr)
-        return result
 
-    def beam(self, *args):
-        result = run_with_watchdog([self.wrapper, "--root", self.root, *args], cwd=self.root, env=self.env, timeout=300)
-        try:
-            return json.loads(result.stdout)
-        except ValueError:
-            raise AssertionError((args, result.returncode, result.stdout, result.stderr))
-
-    def ok(self, *args):
-        response = self.beam(*args)
-        assert response["ok"], (args, response)
-        return response["result"]
-
-    def refused(self, *args, changed=None):
-        response = self.beam(*args)
-        assert not response["ok"], (args, response)
-        error = response["error"]
-        assert error["code"] == "saveImportsChanged", error
-        if changed is not None:
-            assert set(changed) <= set(error["data"]["changed_imports"]), error
-        assert error["data"]["recovery_plan"] == [f'lean-beam refresh "{args[-1]}"'], error
-        return error
-
-    def untrusted(self, module):
-        build_result = self.lake_run("build", "--no-build", module, check=False)
-        assert build_result.returncode != 0, module
-
-    def trusted(self, module):
-        self.lake_run("build", "--no-build", module)
-
-    @contextmanager
-    def owner(self, **env):
-        log = self.root.parent / "owner.stderr"
-        with log.open("w") as err:
-            process = subprocess.Popen(
-                [self.wrapper, "--root", self.root, "serve"],
-                cwd=self.root,
-                env=dict(self.env, **env),
-                stdout=subprocess.DEVNULL,
-                stderr=err,
-            )
-            try:
-                deadline = time.monotonic() + 60
-                while "serving Beam session" not in log.read_text():
-                    assert process.poll() is None, log.read_text()
-                    assert time.monotonic() < deadline, log.read_text()
-                    time.sleep(0.05)
-                yield
-            finally:
-                self.beam("stop")
-                try:
-                    process.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
+def trusted(case, module):
+    case.lake_run("build", "--no-build", module)
 
 
 def digest(paths):
@@ -123,14 +55,14 @@ def external_rebuild(case):
         case.ok("sync", "W/B.lean")
         case.write({"W/A.lean": "def double (n : Nat) : Nat := n + n + 1\n"})
         case.lake_run("build", "W.A")
-        error = case.refused("save", "W/B.lean", changed=["W.A"])
+        error = refused(case, "save", "W/B.lean", changed=["W.A"])
         assert error["data"]["sync"]["readiness"]["save_ready"], error
-        case.untrusted("W.B")
+        untrusted(case, "W.B")
         refreshed = case.ok("refresh", "W/B.lean")
         assert not refreshed["readiness"]["save_ready"], refreshed
         case.write({"W/B.lean": "import W.A\n\ntheorem dz : double 1 = 3 := rfl\n"})
         case.ok("save", "W/B.lean")
-        case.trusted("W.B")
+        trusted(case, "W.B")
 
 
 def transitive_unchanged_olean(case):
@@ -149,8 +81,8 @@ def transitive_unchanged_olean(case):
         case.write({"W/C.lean": "def c : Nat := 2\n"})
         case.lake_run("build", "W.A")
         assert olean.read_bytes() == before, "direct import olean should stay unchanged"
-        case.refused("save", "W/B.lean", changed=["W.C"])
-        case.untrusted("W.B")
+        refused(case, "save", "W/B.lean", changed=["W.C"])
+        untrusted(case, "W.B")
 
 
 def legacy_private_body(case):
@@ -169,8 +101,8 @@ def legacy_private_body(case):
         case.write({"W/C.lean": "module\n\npublic def value : Nat := 1\n"})
         case.lake_run("build", "W.C", "W.B")
         assert b_trace.read_bytes() == before, "the direct module import's trace should stay unchanged"
-        case.refused("save", "W/A.lean", changed=["W.C"])
-        case.untrusted("W.A")
+        refused(case, "save", "W/A.lean", changed=["W.C"])
+        untrusted(case, "W.A")
 
 
 def split_namespace(case):
@@ -197,8 +129,8 @@ def split_namespace(case):
         case.ok("sync", "App.lean")
         case.write({"Shared/Local.lean": "def localValue : Nat := 1\n"})
         case.lake_run("build", "Shared.Local")
-        case.refused("save", "App.lean", changed=["Shared.Local"])
-        case.untrusted("App")
+        refused(case, "save", "App.lean", changed=["Shared.Local"])
+        untrusted(case, "App")
 
 
 def rejected_close_save(case):
@@ -216,7 +148,7 @@ def rejected_close_save(case):
         before = digest(outputs)
         case.write({"W/A.lean": "def a : Nat := 1\ndef a2 : Nat := 2\n"})
         case.lake_run("build", "W.A")
-        case.refused("close-save", "W/B.lean", changed=["W.A"])
+        refused(case, "close-save", "W/B.lean", changed=["W.A"])
         assert digest(outputs) == before, "a refused close-save must keep the previous checkpoint"
         files = case.ok("open-files")["session"]["files"]
         assert any(f["path"] == "W/B.lean" for f in files), files
@@ -240,7 +172,7 @@ def beam_saved_dependency(case):
         assert response["error"]["code"] in ("syncBarrierIncomplete", "saveImportsChanged"), response
         case.ok("refresh", "W/B.lean")
         case.ok("save", "W/B.lean")
-        case.trusted("W.B")
+        trusted(case, "W.B")
 
 
 def unchanged_imports(case):
@@ -259,7 +191,7 @@ def unchanged_imports(case):
                 }
             )
             case.ok("save", "W/B.lean")
-        case.trusted("W.B")
+        trusted(case, "W.B")
 
 
 def trace_fingerprint(path):
@@ -283,10 +215,10 @@ def source_dir_resave(case):
         case.ok("save", "src/W/A.lean")
         # Only the publication record of the Lake module W.A can refuse the importer here.
         assert trace_fingerprint(trace) == before, "re-saving unchanged W.A should keep its trace"
-        case.refused("save", "src/W/B.lean", changed=["W.A"])
+        refused(case, "save", "src/W/B.lean", changed=["W.A"])
         case.ok("refresh", "src/W/B.lean")
         case.ok("save", "src/W/B.lean")
-        case.trusted("W.B")
+        trusted(case, "W.B")
 
 
 def inherited_search_path(case):
@@ -302,7 +234,7 @@ def inherited_search_path(case):
         case.ok("save", "W/B.lean")
         case.ok("refresh", "W/B.lean")
         case.ok("save", "W/B.lean")
-        case.trusted("W.B")
+        trusted(case, "W.B")
 
 
 CASES = [
@@ -324,15 +256,13 @@ def main():
     parser.add_argument("--toolchain", default=(REPO / "lean-toolchain").read_text().strip())
     parser.add_argument("--keep", action="store_true", help="keep the temporary projects")
     args = parser.parse_args()
-    installation = require_installation(args.installation, [args.toolchain], ["bin/lean-beam"])
+    installation, target = load_target(args.installation, args.toolchain, ["bin/lean-beam"])
     require_loopback()
-    manifest = json.loads((installation / "manifest.json").read_text())
-    (target,) = [t for t in manifest["components"]["targets"] if t["toolchain"] == args.toolchain]
     base = Path(tempfile.mkdtemp(prefix="beam-save-import-basis-")).resolve()
     try:
         for case in CASES:
             print(f"save import basis: {case.__name__}", flush=True)
-            case(Case(base, case.__name__, installation, target))
+            case(InstalledProject(base, case.__name__, installation, target))
     finally:
         if args.keep:
             print(f"kept {base}", file=sys.stderr)
@@ -341,4 +271,5 @@ def main():
 
 
 if __name__ == "__main__":
+    prepare_legacy_python()
     main()

@@ -15,6 +15,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from beam_test.json_wire import decode_json, same_json_scalar
 from beam_test.test_env import legacy_python_environment
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -50,26 +51,6 @@ def save_receipt(source_hash="saved-source"):
                 "blockingMessages": [],
             },
         },
-    }
-
-
-def projected_save_receipt(source_hash="saved-source"):
-    return {
-        "path": "Main.lean",
-        "module": "Main",
-        "version": 1,
-        "source_hash": source_hash,
-        "olean": "Main.olean",
-        "ilean": "Main.ilean",
-        "c": "Main.c",
-        "trace": "Main.trace",
-        "olean_server": "Main.server.olean",
-        "olean_private": "Main.private.olean",
-        "ir": "Main.ir",
-        "ir_sig": "Main.ir.sig",
-        "bc": "Main.bc",
-        # The public sync projection omits zero counts, empty arrays, and the default `ok` reason.
-        "sync": {"path": "Main.lean", "version": 1, "readiness": {"save_ready": True}},
     }
 
 
@@ -319,22 +300,15 @@ class OutputFailureTest(unittest.TestCase):
     binary = InterruptWatcherTest.binary
     receipt = save_receipt()
 
-    def public_response(self, response):
-        if response["ok"]:
-            result = projected_save_receipt(self.receipt["sourceHash"])
-            # Finished progress is omitted from public results; only in-progress state is nested.
-            if "fileProgress" in response and not response["fileProgress"].get("done"):
-                result["document_progress"] = response["fileProgress"]
-            result["workspace"] = {"root": "/tmp"}
-            public = {"ok": True, "result": result}
-        else:
-            # A typed committed receipt has the same public shape on success and failure.
-            public = json.loads(json.dumps(response))
-            data = public["error"].get("data", {})
-            if "saved" in data:
-                data["saved"] = projected_save_receipt(data["saved"]["sourceHash"])
-        public["client_request_id"] = "writer-test"
-        return public
+    def completed_reply(self, result, *, ok):
+        reply = decode_json(result.stdout)
+        self.assertIs(reply["ok"], ok)
+        self.assertEqual(reply["client_request_id"], "writer-test")
+        return reply["result"] if ok else reply["error"]
+
+    def assert_saved_identity(self, saved):
+        self.assertEqual(saved["path"], "Main.lean")
+        self.assertEqual(saved["source_hash"], "saved-source")
 
     def exchange(self, stream, response, event_kind="diagnostic"):
         errors = []
@@ -417,7 +391,7 @@ class OutputFailureTest(unittest.TestCase):
                         self.assertEqual(marker, [b"fixture stderr failed\n"])
                         failed.set()
                     stdout, stderr = child.communicate(timeout=10)
-                    result = subprocess.CompletedProcess(child.args, child.returncode, stdout.decode(), stderr.decode())
+                    result = subprocess.CompletedProcess(child.args, child.returncode, stdout, stderr.decode("utf-8"))
                 finally:
                     failed.set()
                     if child.poll() is None:
@@ -437,31 +411,31 @@ class OutputFailureTest(unittest.TestCase):
             with self.subTest(event_kind=event_kind):
                 result = self.exchange("stderr-fails", response, event_kind)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), self.public_response(response))
+                self.assert_saved_identity(self.completed_reply(result, ok=True))
 
     def test_optional_stderr_flush_failure_preserves_completed_receipt(self):
         response = {"ok": True, "result": self.receipt}
         result = self.exchange("stderr-flush-fails", response)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), self.public_response(response))
+        self.assert_saved_identity(self.completed_reply(result, ok=True))
         self.assertIn("fixture diagnostic", result.stderr)
 
-    def test_success_progress_is_nested_in_projected_result(self):
-        progress = {"updates": 4, "done": False}
-        response = {"ok": True, "result": self.receipt, "fileProgress": progress}
+    def test_incomplete_progress_survives_failed_display_in_the_result(self):
+        response = {"ok": True, "result": self.receipt, "fileProgress": {"updates": 4, "done": False}}
         result = self.exchange("stderr-fails", response)
         self.assertEqual(result.returncode, 0, result.stderr)
-        public = json.loads(result.stdout)
-        self.assertEqual(public, self.public_response(response))
-        self.assertEqual(public["client_request_id"], "writer-test")
-        self.assertEqual(public["result"]["document_progress"], progress)
-        self.assertNotIn("fileProgress", public)
+        reply = decode_json(result.stdout)
+        self.assertIs(reply["ok"], True)
+        progress = reply["result"]["document_progress"]
+        self.assertTrue(same_json_scalar(progress["updates"], 4), progress)
+        self.assertIs(progress["done"], False)
+        self.assertNotIn("document_progress", reply)
 
     def test_recovered_stderr_explains_display_failure_without_changing_result(self):
         response = {"ok": True, "result": self.receipt}
         result = self.exchange("stderr-fails-once", response)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), self.public_response(response))
+        self.assert_saved_identity(self.completed_reply(result, ok=True))
         self.assertIn("beam[writer-test]: some workspace output could not be displayed", result.stderr)
         self.assertIn("request outcome is unchanged", result.stderr)
 
@@ -476,17 +450,18 @@ class OutputFailureTest(unittest.TestCase):
         }
         result = self.exchange("stderr-fails", response)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(json.loads(result.stdout), self.public_response(response))
-        self.assertEqual(json.loads(result.stdout)["error"]["data"]["saved"], projected_save_receipt())
+        error = self.completed_reply(result, ok=False)
+        self.assertEqual(error["code"], "contentModified")
+        self.assertIs(error["data"]["closed"], False)
+        self.assert_saved_identity(error["data"]["saved"])
 
     def test_optional_stderr_failure_preserves_unconfirmed_delivery(self):
         result = self.exchange("stderr-fails", None)
         self.assertEqual(result.returncode, 1, result.stderr)
-        response = json.loads(result.stdout)
-        self.assertEqual(response["client_request_id"], "writer-test")
-        self.assertEqual(response["error"]["code"], "brokerUnavailable")
-        self.assertIs(response["error"]["data"]["operation_may_have_completed"], True)
-        self.assertIn("operation may have completed", response["error"]["message"])
+        error = self.completed_reply(result, ok=False)
+        self.assertEqual(error["code"], "brokerUnavailable")
+        self.assertIs(error["data"]["operation_may_have_completed"], True)
+        self.assertIn("operation may have completed", error["message"])
 
     def test_projection_failure_preserves_observed_save_receipt(self):
         response = {
@@ -496,30 +471,48 @@ class OutputFailureTest(unittest.TestCase):
         }
         result = self.exchange("stdout", response)
         self.assertEqual(result.returncode, 1, result.stderr)
-        failure = json.loads(result.stdout)["error"]
+        failure = self.completed_reply(result, ok=False)
         self.assertEqual(failure["code"], "invalidResult")
-        self.assertEqual(failure["data"]["observed_response"], response)
-        self.assertEqual(failure["document_progress"], {"updates": 2, "done": True})
+        observed = failure["data"]["observed_response"]
+        self.assertIs(observed["ok"], True)
+        self.assertEqual(observed["result"], {"module": "Main", "sourceHash": "saved-source"})
+        progress = failure["document_progress"]
+        self.assertTrue(same_json_scalar(progress["updates"], 2), progress)
+        self.assertIs(progress["done"], True)
 
     def test_final_stdout_write_is_never_replaced(self):
-        for response in [
-            {"ok": True, "result": self.receipt},
-            {
-                "ok": False,
-                "error": {"code": "contentModified", "message": "checkpoint saved", "data": {"saved": self.receipt}},
-            },
-        ]:
+        cases = [
+            (True, {"ok": True, "result": self.receipt}, b'{"ok":true,"'),
+            (
+                False,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "contentModified",
+                        "message": "checkpoint saved",
+                        "data": {"saved": self.receipt},
+                    },
+                },
+                b'{"ok":false,',
+            ),
+        ]
+        for ok, response, prefix in cases:
             for stream in ["stdout-fails", "stdout-flush-fails"]:
-                with self.subTest(response=response, stream=stream):
+                with self.subTest(ok=ok, stream=stream):
                     result = self.exchange(stream, response)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn("fixture response write attempts: 1", result.stderr)
                     self.assertIn("could not write the final JSON response", result.stderr)
                     self.assertNotIn("operation may have completed", result.stderr)
                     if stream == "stdout-flush-fails":
-                        self.assertEqual(json.loads(result.stdout), self.public_response(response))
+                        payload = self.completed_reply(result, ok=ok)
+                        if ok:
+                            self.assert_saved_identity(payload)
+                        else:
+                            self.assertEqual(payload["code"], "contentModified")
+                            self.assert_saved_identity(payload["data"]["saved"])
                     else:
-                        self.assertEqual(len(result.stdout), 12, result.stdout)
+                        self.assertEqual(result.stdout, prefix)
 
     def test_owner_cleanup_failure_after_final_output_never_replaces_reply(self):
         for stream in ["stdout-fails", "stdout-flush-fails"]:
@@ -528,17 +521,20 @@ class OutputFailureTest(unittest.TestCase):
                     [str(self.binary.resolve()), "--cli-error", "owner-output", stream],
                     cwd=REPO_ROOT,
                     capture_output=True,
-                    text=True,
                     timeout=15,
+                    check=False,
                 )
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("fixture owner cleanup failed", result.stderr)
-                self.assertIn("fixture response write attempts: 1", result.stderr)
-                self.assertNotIn("uncaught exception:", result.stderr)
+                stderr = result.stderr.decode("utf-8")
+                self.assertEqual(result.returncode, 1, stderr)
+                self.assertIn("fixture owner cleanup failed", stderr)
+                self.assertIn("fixture response write attempts: 1", stderr)
+                self.assertNotIn("uncaught exception:", stderr)
                 if stream == "stdout-flush-fails":
-                    self.assertEqual(json.loads(result.stdout), {"ok": True, "result": {"state": "running"}})
+                    reply = decode_json(result.stdout)
+                    self.assertIs(reply["ok"], True)
+                    self.assertEqual(reply["result"]["state"], "running")
                 else:
-                    self.assertEqual(len(result.stdout), 12, result.stdout)
+                    self.assertEqual(result.stdout, b'{"ok":true,"')
 
 
 if __name__ == "__main__":

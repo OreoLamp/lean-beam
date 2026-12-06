@@ -527,6 +527,11 @@ broker's `PublicationClaimTest` checks that a promotion stays
 recorded after its document closes. For a focused run, supply
 `--installation PATH --toolchain TOOLCHAIN`.
 
+The installed [recovery-plan driver](../tests/test-recovery-plan.py) and import-basis
+driver share the [project and CLI session fixture](../tests/beam_test/installed_project.py).
+Recovery runs through CLI and MCP and requires the old session to settle before
+rebuilding a dependency externally.
+
 `lake exe beam-transaction-test` checks reverse recovery order, typed original and recovery errors,
 and commit-cleanup failures. Fast and native-toolchain suites run it. The broker's
 `beam-publication-test` runs in Fast and native-toolchain suites and owns real-filesystem backup,

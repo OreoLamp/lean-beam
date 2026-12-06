@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
+import BeamTest.Broker.FixtureUtil
 
 /-!
 The transcript peer owns one LSP exchange. The fixture owns its process and both pipe readers
@@ -14,6 +15,7 @@ until they settle, including when a broker assertion fails.
 
 open Lean
 open Beam.Broker
+open BeamTest.Broker.TestUtil (finishWithIssues withScratchDir)
 
 namespace BeamTest.Broker.StreamDedupTest
 
@@ -105,23 +107,6 @@ private def awaitReaders
     | .pipeStillOpen => pure #["fixture stderr pipe remained open"]
   pure (stdoutIssues ++ stderrIssues)
 
-private def finishFixture (outcome : Except IO.Error Unit) (issues : Array String) : IO Unit := do
-  if issues.isEmpty then
-    IO.ofExcept outcome
-  else
-    let failures := match outcome with
-      | .ok () => issues
-      | .error err => #[err.toString] ++ issues
-    throw <| IO.userError (String.intercalate "\n" failures.toList)
-
-private def withScratch (check : System.FilePath → IO Unit) : IO Unit := do
-  let allocated ← IO.FS.createTempDir
-  let outcome ← (do check (← IO.FS.realPath allocated)).toBaseIO
-  let issues ← match ← (IO.FS.removeDirAll allocated).toBaseIO with
-    | .ok () => pure #[]
-    | .error err => pure #[s!"fixture scratch cleanup failed at {allocated}: {err}"]
-  finishFixture outcome issues
-
 private def withPeer
     (root : System.FilePath) (method : String) (publications : Array Json)
     (result : Json) (docs : Std.TreeMap String DocState)
@@ -142,7 +127,7 @@ private def withPeer
   let capture ← match ← (startBackendStderrCapture child.stderr).toBaseIO with
     | .ok capture => pure capture
     | .error err =>
-        finishFixture (.error err) (← terminationIssues proc)
+        finishWithIssues (.error err) (← terminationIssues proc)
         return
   let session : Session := {
     workspaceId := fixtureWorkspaceId
@@ -164,7 +149,7 @@ private def withPeer
   let peerIssues ← if outcome.isOk then pure #[] else terminationIssues proc
   let issues := peerIssues ++ (← awaitReaders reader capture)
   let stderr ← if outcome.isOk && issues.isEmpty then pure "" else capture.snapshot
-  finishFixture outcome (if stderr.isEmpty then issues else issues.push s!"fixture peer stderr:\n{stderr}")
+  finishWithIssues outcome (if stderr.isEmpty then issues else issues.push s!"fixture peer stderr:\n{stderr}")
 
 private def serverWithSession (session : Session) : IO ServerRuntime := do
   let server ← ServerRuntime.create { root := session.root } session.workspaceId
@@ -176,7 +161,7 @@ private def serverWithSession (session : Session) : IO ServerRuntime := do
     set { state with workspaces := state.workspaces.insert session.workspaceId workspace }
   pure server
 
-def trackedDiagnostics : IO Unit := withScratch fun root => do
+def trackedDiagnostics : IO Unit := withScratchDir fun root => do
   let uri := sessionUri (root / sourceName)
   let method := "textDocument/waitForDiagnostics"
   -- A first-seen warning is later in the file and reappears after a different snapshot.
@@ -200,7 +185,7 @@ def trackedDiagnostics : IO Unit := withScratch fun root => do
     unless diagnostics.map (·.message) == #["second warning"] do
       throw <| IO.userError s!"expected only the latest diagnostic snapshot, got {(toJson diagnostics).compress}"
 
-def runAtSetup : IO Unit := withScratch fun root => do
+def runAtSetup : IO Unit := withScratchDir fun root => do
   let path := root / sourceName
   let text := "def tracked : Nat := 1\n"
   IO.FS.writeFile path text

@@ -350,69 +350,62 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
       (← backendCounters endpoint) == before do
     throw <| IO.userError "oversized results disrupted the existing Lean backend"
 
-private def checkStartupFailureEvidence : IO Unit := do
-  let root ← mkTempProjectRoot "beam-stream-startup-evidence"
-  IO.FS.createDirAll root
-  try
-    for writeFailure in [false, true] do
-      let marker := root / s!"ready-{writeFailure}"
-      let logs := root / s!"logs-{writeFailure}"
-      if writeFailure then IO.FS.writeFile logs "preserve this non-directory"
-      let script := String.intercalate "\n" [
-        "import os,pathlib,sys,time",
-        "os.write(1,b'child stdout without newline')",
-        "os.write(2,b'child stderr without newline')",
-        "pathlib.Path(sys.argv[1]).write_text('ready')",
-        "time.sleep(60)"
-      ]
-      let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
-      let spawn := do
-        let child ← IO.Process.spawn {
-          toStdioConfig := capturedBrokerStdio
-          cmd := "python3"
-          args := #["-c", script, marker.toString]
-          setsid := true
-        }
-        pure child
-      let error? ← try
-        withBrokerFailureEvidence spawn (logs? := some logs) fun owner => do
-          ownerRef.set (some owner)
-          let mut attempts := 500
-          while !(← marker.pathExists) && attempts > 0 do
-            IO.sleep 10
-            attempts := attempts - 1
-          unless ← marker.pathExists do
-            throw <| IO.userError "startup evidence fake child was not ready"
-          waitForBrokerReadyForRoot (← freshTcpEndpoint) root (tries := 0)
-        pure none
-      catch error => pure (some error)
-      let some error := error?
-        | throw <| IO.userError "expected fake child readiness to fail"
-      for expected in ["timed out waiting for Beam daemon", "still running",
-          "child stdout without newline", "child stderr without newline", logs.toString] do
-        unless error.toString.contains expected do
-          throw <| IO.userError s!"startup failure omitted '{expected}': {error}"
-      if writeFailure then
-        unless error.toString.contains "evidence write" &&
-            (← IO.FS.readFile logs) == "preserve this non-directory" do
-          throw <| IO.userError "evidence failure replaced the primary error or changed its blocker"
-      else
-        unless (← IO.FS.readFile (logs / "daemon.stdout.log")) == "child stdout without newline" &&
-            (← IO.FS.readFile (logs / "daemon.stderr.log")) == "child stderr without newline" do
-          throw <| IO.userError "startup failure did not retain the original child output"
-      let some owner ← ownerRef.get
-        | throw <| IO.userError "startup evidence fake child was not spawned"
-      match ← owner.observe with
-      | some (.exited _) => pure ()
-      | _ => throw <| IO.userError "startup failure did not collect its child"
-  finally
-    IO.FS.removeDirAll root
+private def checkStartupFailureEvidence : IO Unit := withScratchDir fun root => do
+  for writeFailure in [false, true] do
+    let marker := root / s!"ready-{writeFailure}"
+    let logs := root / s!"logs-{writeFailure}"
+    if writeFailure then IO.FS.writeFile logs "preserve this non-directory"
+    let script := String.intercalate "\n" [
+      "import os,pathlib,sys,time",
+      "os.write(1,b'child stdout without newline')",
+      "os.write(2,b'child stderr without newline')",
+      "pathlib.Path(sys.argv[1]).write_text('ready')",
+      "time.sleep(60)"
+    ]
+    let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
+    let spawn := do
+      let child ← IO.Process.spawn {
+        toStdioConfig := capturedBrokerStdio
+        cmd := "python3"
+        args := #["-c", script, marker.toString]
+        setsid := true
+      }
+      pure child
+    let error? ← try
+      withBrokerFailureEvidence spawn (logs? := some logs) fun owner => do
+        ownerRef.set (some owner)
+        let mut attempts := 500
+        while !(← marker.pathExists) && attempts > 0 do
+          IO.sleep 10
+          attempts := attempts - 1
+        unless ← marker.pathExists do
+          throw <| IO.userError "startup evidence fake child was not ready"
+        waitForBrokerReadyForRoot (← freshTcpEndpoint) root (tries := 0)
+      pure none
+    catch error => pure (some error)
+    let some error := error?
+      | throw <| IO.userError "expected fake child readiness to fail"
+    for expected in ["timed out waiting for Beam daemon", "still running",
+        "child stdout without newline", "child stderr without newline", logs.toString] do
+      unless error.toString.contains expected do
+        throw <| IO.userError s!"startup failure omitted '{expected}': {error}"
+    if writeFailure then
+      unless error.toString.contains "evidence write" &&
+          (← IO.FS.readFile logs) == "preserve this non-directory" do
+        throw <| IO.userError "evidence failure replaced the primary error or changed its blocker"
+    else
+      unless (← IO.FS.readFile (logs / "daemon.stdout.log")) == "child stdout without newline" &&
+          (← IO.FS.readFile (logs / "daemon.stderr.log")) == "child stderr without newline" do
+        throw <| IO.userError "startup failure did not retain the original child output"
+    let some owner ← ownerRef.get
+      | throw <| IO.userError "startup evidence fake child was not spawned"
+    match ← owner.observe with
+    | some (.exited _) => pure ()
+    | _ => throw <| IO.userError "startup failure did not collect its child"
 
 /-- A capture that fails to start after the child and an earlier capture exist must still collect
 the child and drain the earlier capture, with the startup failure as the primary error. -/
-private def checkCaptureStartupFailureEvidence : IO Unit := do
-  let root ← mkTempProjectRoot "beam-stream-capture-startup"
-  IO.FS.createDirAll root
+private def checkCaptureStartupFailureEvidence : IO Unit := withScratchDir fun root => do
   let logs := root / "logs"
   let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
   try
@@ -450,11 +443,8 @@ private def checkCaptureStartupFailureEvidence : IO Unit := do
       throw <| IO.userError "capture startup failure did not retain the started stdout capture"
   finally
     if let some owner ← ownerRef.get then discard <| owner.terminate 5000
-    IO.FS.removeDirAll root
 
-private def checkUnconfirmedCleanupEvidence : IO Unit := do
-  let root ← mkTempProjectRoot "beam-stream-unconfirmed-evidence"
-  IO.FS.createDirAll root
+private def checkUnconfirmedCleanupEvidence : IO Unit := withScratchDir fun root => do
   let marker := root / "ready"
   let release := root / "release"
   let logs := root / "logs"
@@ -503,221 +493,217 @@ private def checkUnconfirmedCleanupEvidence : IO Unit := do
       match ← owner.terminate 5000 with
       | .exited _ => pure ()
       | .unconfirmed .. => throw <| IO.userError "unconfirmed-cleanup fake child was not collected"
-    IO.FS.removeDirAll root
 
 def main : IO Unit := do
   checkStartupFailureEvidence
   checkCaptureStartupFailureEvidence
   checkUnconfirmedCleanupEvidence
-  let port ← freshTcpPort
-  let endpoint : Beam.Broker.Endpoint := .tcp port
-  let root ← mkTempProjectRoot "beam-daemon-stream-contract"
-  copySaveProjectFixture root
-  let identity : Beam.Broker.DaemonIdentity := {
-    daemonId := "stream-contract-generation"
-    configHash := "stream-contract-config"
-  }
-  let action := fun (broker : Beam.Broker.BackendProcess) => do
-    waitForBrokerReadyForRoot endpoint root
-    checkInitialRequestErrors endpoint
-    checkOversizedValidationError endpoint
-    match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root identity with
-    | .exact => pure ()
-    | status =>
-        throw <| IO.userError
-          s!"daemon did not report its expected generation identity: {repr status}"
-    for mismatched in #[
-        { identity with daemonId := identity.daemonId ++ "-other" },
-        { identity with configHash := identity.configHash ++ "-other" }
-      ] do
-      match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root mismatched with
-      | .wrongGeneration _ => pure ()
+  withScratchProject "daemon-stream-contract" fun root => do
+    let port ← freshTcpPort
+    let endpoint : Beam.Broker.Endpoint := .tcp port
+    copySaveProjectFixture root
+    let identity : Beam.Broker.DaemonIdentity := {
+      daemonId := "stream-contract-generation"
+      configHash := "stream-contract-config"
+    }
+    let action := fun (broker : Beam.Broker.BackendProcess) => do
+      waitForBrokerReadyForRoot endpoint root
+      checkInitialRequestErrors endpoint
+      checkOversizedValidationError endpoint
+      match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root identity with
+      | .exact => pure ()
       | status =>
-          throw <| IO.userError s!"daemon generation mismatch was classified as {repr status}"
-    let otherRoot := root / "other-root"
-    IO.FS.createDirAll otherRoot
-    match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId otherRoot identity with
-    | .wrongRoot _ => pure ()
-    | status =>
-        throw <| IO.userError s!"daemon root mismatch was classified as {repr status}"
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
-    checkOversizedResults endpoint root
+          throw <| IO.userError
+            s!"daemon did not report its expected generation identity: {repr status}"
+      for mismatched in #[
+          { identity with daemonId := identity.daemonId ++ "-other" },
+          { identity with configHash := identity.configHash ++ "-other" }
+        ] do
+        match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root mismatched with
+        | .wrongGeneration _ => pure ()
+        | status =>
+            throw <| IO.userError s!"daemon generation mismatch was classified as {repr status}"
+      let otherRoot := root / "other-root"
+      IO.FS.createDirAll otherRoot
+      match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId otherRoot identity with
+      | .wrongRoot _ => pure ()
+      | status =>
+          throw <| IO.userError s!"daemon root mismatch was classified as {repr status}"
+      discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
+      checkOversizedResults endpoint root
 
-    let todoVersion ← syncVersion endpoint BeamTest.Fixtures.TodoFixture.brokerPath
-    let todoStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .todo {
-        path := BeamTest.Fixtures.TodoFixture.brokerPath
-        version? := some todoVersion
-        range? := some (.chars {
-          start := { line := BeamTest.Fixtures.TodoFixture.startLine, character := BeamTest.Fixtures.TodoFixture.startCharacter }
-          «end» := { line := BeamTest.Fixtures.TodoFixture.endLine, character := BeamTest.Fixtures.TodoFixture.endCharacter }
-        })
-        kinds? := some #[.sorry]
+      let todoVersion ← syncVersion endpoint BeamTest.Fixtures.TodoFixture.brokerPath
+      let todoStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .todo {
+          path := BeamTest.Fixtures.TodoFixture.brokerPath
+          version? := some todoVersion
+          range? := some (.chars {
+            start := { line := BeamTest.Fixtures.TodoFixture.startLine, character := BeamTest.Fixtures.TodoFixture.startCharacter }
+            «end» := { line := BeamTest.Fixtures.TodoFixture.endLine, character := BeamTest.Fixtures.TodoFixture.endCharacter }
+          })
+          kinds? := some #[.sorry]
+        }
       }
-    }
-    let todoResp := todoStream.response
-    let todoPayload ← expectOk todoResp
-    let todoResult : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? todoPayload
-    let todoSorry ← expectTodoKindOnly "todo" .sorry todoResult
-    if todoSorry.runAtPosition? != some BeamTest.Fixtures.TodoFixture.sorryPosition then
-      throw <| IO.userError
-        s!"expected todo runAtPosition at {BeamTest.Fixtures.TodoFixture.sorryPosition}, got {(toJson todoSorry).compress}"
+      let todoResp := todoStream.response
+      let todoPayload ← expectOk todoResp
+      let todoResult : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? todoPayload
+      let todoSorry ← expectTodoKindOnly "todo" .sorry todoResult
+      if todoSorry.runAtPosition? != some BeamTest.Fixtures.TodoFixture.sorryPosition then
+        throw <| IO.userError
+          s!"expected todo runAtPosition at {BeamTest.Fixtures.TodoFixture.sorryPosition}, got {(toJson todoSorry).compress}"
 
-    writeSaveWarningFile root "-- broker stream sync"
-    let syncRequestId := some "broker-stream-sync"
-    -- The representative raw exchange: request ID on every frame, events before one response, then EOF.
-    let syncStream ← runStandaloneExchangeToEof endpoint {
-      payload := .syncFile {
-        path := "SaveSmoke/B.lean"
-        diagnosticScope? := some .all
+      writeSaveWarningFile root "-- broker stream sync"
+      let syncRequestId := some "broker-stream-sync"
+      -- The representative raw exchange: request ID on every frame, events before one response, then EOF.
+      let syncStream ← runStandaloneExchangeToEof endpoint {
+        payload := .syncFile {
+          path := "SaveSmoke/B.lean"
+          diagnosticScope? := some .all
+        }
+        clientRequestId? := syncRequestId
       }
-      clientRequestId? := syncRequestId
-    }
-    expectStreamClientRequestId "sync_file" syncStream.messages syncRequestId
-    let syncResp := syncStream.response
-    discard <| requireFileProgress "sync_file terminal response" syncResp
-    let syncPayload ← expectOk syncResp
-    expectNoReplayDiagnosticsField "sync_file" syncPayload
-    let syncResult ← requireSyncFileResult "sync_file" syncPayload
-    if syncResult.version != 1 then
-      throw <| IO.userError s!"expected sync_file version 1, got {syncResult.version}"
-    if !syncResult.readiness.saveReady then
-      throw <| IO.userError s!"expected sync_file saveReady = true, got {(toJson syncResult).compress}"
-    if syncResult.readiness.blockingErrorCount != 0 then
-      throw <| IO.userError
-        s!"expected sync_file blocking error count = 0, got {(toJson syncResult).compress}"
-    let syncProgress := ← requireAnyStreamFileProgress "sync_file" syncStream.messages
-    let some syncLast := syncProgress.back?
-      | throw <| IO.userError "expected sync_file fileProgress tail"
-    if !syncLast.done then
-      throw <| IO.userError s!"expected sync_file final fileProgress to be done, got {(toJson syncLast).compress}"
-    let syncDiagnostics ← requireAnyStreamDiagnostics "sync_file" syncStream.messages
-    expectDiagnosticsForPath "sync_file" "SaveSmoke/B.lean" syncDiagnostics
+      expectStreamClientRequestId "sync_file" syncStream.messages syncRequestId
+      let syncResp := syncStream.response
+      discard <| requireFileProgress "sync_file terminal response" syncResp
+      let syncPayload ← expectOk syncResp
+      expectNoReplayDiagnosticsField "sync_file" syncPayload
+      let syncResult ← requireSyncFileResult "sync_file" syncPayload
+      if syncResult.version != 1 then
+        throw <| IO.userError s!"expected sync_file version 1, got {syncResult.version}"
+      if !syncResult.readiness.saveReady then
+        throw <| IO.userError s!"expected sync_file saveReady = true, got {(toJson syncResult).compress}"
+      if syncResult.readiness.blockingErrorCount != 0 then
+        throw <| IO.userError
+          s!"expected sync_file blocking error count = 0, got {(toJson syncResult).compress}"
+      let syncProgress := ← requireAnyStreamFileProgress "sync_file" syncStream.messages
+      let some syncLast := syncProgress.back?
+        | throw <| IO.userError "expected sync_file fileProgress tail"
+      if !syncLast.done then
+        throw <| IO.userError s!"expected sync_file final fileProgress to be done, got {(toJson syncLast).compress}"
+      let syncDiagnostics ← requireAnyStreamDiagnostics "sync_file" syncStream.messages
+      expectDiagnosticsForPath "sync_file" "SaveSmoke/B.lean" syncDiagnostics
 
-    let syncReplyStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .syncFile {
-        path := "SaveSmoke/B.lean"
-        diagnosticScope? := some .all
-        diagnosticsInResult? := some true
+      let syncReplyStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .syncFile {
+          path := "SaveSmoke/B.lean"
+          diagnosticScope? := some .all
+          diagnosticsInResult? := some true
+        }
       }
-    }
-    let syncReplyResp := syncReplyStream.response
-    let syncReplyPayload ← expectOk syncReplyResp
-    let syncReplyResult ← requireSyncFileResult "sync_file include diagnostics" syncReplyPayload
-    let some replyDiagnostics := syncReplyResult.diagnostics.items?
-      | throw <| IO.userError "expected sync_file final diagnostic items"
-    if replyDiagnostics.isEmpty then
-      throw <| IO.userError
-        s!"expected sync_file include diagnostics to replay diagnostics, got {syncReplyPayload.compress}"
-    expectDiagnosticsForPath "sync_file include diagnostics" "SaveSmoke/B.lean" replyDiagnostics
-    expectWarningDiagnosticPresent "sync_file include diagnostics" replyDiagnostics
+      let syncReplyResp := syncReplyStream.response
+      let syncReplyPayload ← expectOk syncReplyResp
+      let syncReplyResult ← requireSyncFileResult "sync_file include diagnostics" syncReplyPayload
+      let some replyDiagnostics := syncReplyResult.diagnostics.items?
+        | throw <| IO.userError "expected sync_file final diagnostic items"
+      if replyDiagnostics.isEmpty then
+        throw <| IO.userError
+          s!"expected sync_file include diagnostics to replay diagnostics, got {syncReplyPayload.compress}"
+      expectDiagnosticsForPath "sync_file include diagnostics" "SaveSmoke/B.lean" replyDiagnostics
+      expectWarningDiagnosticPresent "sync_file include diagnostics" replyDiagnostics
 
-    writeSaveWarningFile root "-- broker stream save"
-    let saveStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .saveOlean {
-        path := "SaveSmoke/B.lean"
-        diagnosticScope? := some .all
+      writeSaveWarningFile root "-- broker stream save"
+      let saveStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .saveOlean {
+          path := "SaveSmoke/B.lean"
+          diagnosticScope? := some .all
+        }
       }
-    }
-    let saveResp := saveStream.response
-    let savePayload ← expectOk saveResp
-    expectNoReplayDiagnosticsField "save_olean" savePayload
-    let saveVersion ← IO.ofExcept <| savePayload.getObjValAs? Nat "version"
-    if saveVersion != 2 then
-      throw <| IO.userError s!"expected save_olean version 2, got {saveVersion}"
-    let saveDiagnostics ← requireAnyStreamDiagnostics "save_olean" saveStream.messages
-    expectNonErrorDiagnosticsForPath "save_olean" "SaveSmoke/B.lean" saveDiagnostics
+      let saveResp := saveStream.response
+      let savePayload ← expectOk saveResp
+      expectNoReplayDiagnosticsField "save_olean" savePayload
+      let saveVersion ← IO.ofExcept <| savePayload.getObjValAs? Nat "version"
+      if saveVersion != 2 then
+        throw <| IO.userError s!"expected save_olean version 2, got {saveVersion}"
+      let saveDiagnostics ← requireAnyStreamDiagnostics "save_olean" saveStream.messages
+      expectNonErrorDiagnosticsForPath "save_olean" "SaveSmoke/B.lean" saveDiagnostics
 
-    writeSaveWarningFile root "-- broker stream close-save"
-    let closeStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .close {
-        path := "SaveSmoke/B.lean"
-        saveArtifacts? := some true
-        diagnosticScope? := some .all
+      writeSaveWarningFile root "-- broker stream close-save"
+      let closeStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .close {
+          path := "SaveSmoke/B.lean"
+          saveArtifacts? := some true
+          diagnosticScope? := some .all
+        }
       }
-    }
-    let closeResp := closeStream.response
-    let closePayload ← expectOk closeResp
-    expectNoReplayDiagnosticsField "close-save" closePayload
-    let closed ← IO.ofExcept <| closePayload.getObjValAs? Bool "closed"
-    if !closed then
-      throw <| IO.userError s!"expected close-save payload to report closed = true, got {closePayload.compress}"
-    let savedPayload ← IO.ofExcept <| closePayload.getObjVal? "saved"
-    let closeVersion ← IO.ofExcept <| savedPayload.getObjValAs? Nat "version"
-    if closeVersion != 3 then
-      throw <| IO.userError s!"expected close-save saved version 3, got {closeVersion}"
-    let closeDiagnostics ← requireAnyStreamDiagnostics "close-save" closeStream.messages
-    expectNonErrorDiagnosticsForPath "close-save" "SaveSmoke/B.lean" closeDiagnostics
+      let closeResp := closeStream.response
+      let closePayload ← expectOk closeResp
+      expectNoReplayDiagnosticsField "close-save" closePayload
+      let closed ← IO.ofExcept <| closePayload.getObjValAs? Bool "closed"
+      if !closed then
+        throw <| IO.userError s!"expected close-save payload to report closed = true, got {closePayload.compress}"
+      let savedPayload ← IO.ofExcept <| closePayload.getObjVal? "saved"
+      let closeVersion ← IO.ofExcept <| savedPayload.getObjValAs? Nat "version"
+      if closeVersion != 3 then
+        throw <| IO.userError s!"expected close-save saved version 3, got {closeVersion}"
+      let closeDiagnostics ← requireAnyStreamDiagnostics "close-save" closeStream.messages
+      expectNonErrorDiagnosticsForPath "close-save" "SaveSmoke/B.lean" closeDiagnostics
 
-    let standalonePath := root / "StandaloneSaveSmoke.lean"
-    IO.FS.writeFile standalonePath "import SaveSmoke.B\n\n#check bVal\n"
-    let standaloneSyncStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .syncFile { path := "StandaloneSaveSmoke.lean" }
-    }
-    let standaloneSyncResp := standaloneSyncStream.response
-    discard <| expectOk standaloneSyncResp
+      let standalonePath := root / "StandaloneSaveSmoke.lean"
+      IO.FS.writeFile standalonePath "import SaveSmoke.B\n\n#check bVal\n"
+      let standaloneSyncStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .syncFile { path := "StandaloneSaveSmoke.lean" }
+      }
+      let standaloneSyncResp := standaloneSyncStream.response
+      discard <| expectOk standaloneSyncResp
 
-    let standaloneSaveStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .saveOlean { path := "StandaloneSaveSmoke.lean" }
-    }
-    let standaloneSaveResp := standaloneSaveStream.response
-    expectErrorCode "standalone save_olean" Beam.Broker.saveTargetNotModuleCode standaloneSaveResp
+      let standaloneSaveStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .saveOlean { path := "StandaloneSaveSmoke.lean" }
+      }
+      let standaloneSaveResp := standaloneSaveStream.response
+      expectErrorCode "standalone save_olean" Beam.Broker.saveTargetNotModuleCode standaloneSaveResp
 
-    buildLakeTarget root "SaveSmoke/A.lean"
-    IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := \"broken\"\n"
+      buildLakeTarget root "SaveSmoke/A.lean"
+      IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := \"broken\"\n"
 
-    let staleSyncStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .syncFile { path := "SaveSmoke/A.lean" }
-    }
-    let staleSyncResp := staleSyncStream.response
-    expectErrorCode "stale sync_file" Beam.Broker.syncBarrierIncompleteCode staleSyncResp
-    discard <| requireFileProgress "stale sync_file terminal response" staleSyncResp
+      let staleSyncStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .syncFile { path := "SaveSmoke/A.lean" }
+      }
+      let staleSyncResp := staleSyncStream.response
+      expectErrorCode "stale sync_file" Beam.Broker.syncBarrierIncompleteCode staleSyncResp
+      discard <| requireFileProgress "stale sync_file terminal response" staleSyncResp
 
-    let staleSaveStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .saveOlean { path := "SaveSmoke/A.lean" }
-    }
-    let staleSaveResp := staleSaveStream.response
-    expectErrorCode "stale save_olean" Beam.Broker.syncBarrierIncompleteCode staleSaveResp
-    discard <| requireFileProgress "stale save_olean terminal response" staleSaveResp
+      let staleSaveStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .saveOlean { path := "SaveSmoke/A.lean" }
+      }
+      let staleSaveResp := staleSaveStream.response
+      expectErrorCode "stale save_olean" Beam.Broker.syncBarrierIncompleteCode staleSaveResp
+      discard <| requireFileProgress "stale save_olean terminal response" staleSaveResp
 
-    let staleCloseStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .close { path := "SaveSmoke/A.lean", saveArtifacts? := some true }
-    }
-    let staleCloseResp := staleCloseStream.response
-    expectErrorCode "stale close-save" Beam.Broker.syncBarrierIncompleteCode staleCloseResp
-    discard <| requireFileProgress "stale close-save terminal response" staleCloseResp
+      let staleCloseStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .close { path := "SaveSmoke/A.lean", saveArtifacts? := some true }
+      }
+      let staleCloseResp := staleCloseStream.response
+      expectErrorCode "stale close-save" Beam.Broker.syncBarrierIncompleteCode staleCloseResp
+      discard <| requireFileProgress "stale close-save terminal response" staleCloseResp
 
-    IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := 1\n"
-    buildLakeTarget root "SaveSmoke/A.lean"
-    discard <| expectOk <| ← runClient endpoint {
-      payload := .close { path := "SaveSmoke/A.lean" }
-    }
-    let staleTraceSyncResp ← runClient endpoint {
-      payload := .syncFile { path := "SaveSmoke/A.lean" }
-    }
-    discard <| expectOk staleTraceSyncResp
-    writeSaveWarningFile root "-- broker stream stale trace"
+      IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := 1\n"
+      buildLakeTarget root "SaveSmoke/A.lean"
+      discard <| expectOk <| ← runClient endpoint {
+        payload := .close { path := "SaveSmoke/A.lean" }
+      }
+      let staleTraceSyncResp ← runClient endpoint {
+        payload := .syncFile { path := "SaveSmoke/A.lean" }
+      }
+      discard <| expectOk staleTraceSyncResp
+      writeSaveWarningFile root "-- broker stream stale trace"
 
-    let staleTraceSaveStream ← runBrokerStreamUntilResponse endpoint {
-      payload := .saveOlean { path := "SaveSmoke/A.lean" }
-    }
-    let staleTraceSaveResp := staleTraceSaveStream.response
-    expectErrorCode "stale trace save_olean" Beam.Broker.saveTraceStaleCode staleTraceSaveResp
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.stats)
+      let staleTraceSaveStream ← runBrokerStreamUntilResponse endpoint {
+        payload := .saveOlean { path := "SaveSmoke/A.lean" }
+      }
+      let staleTraceSaveResp := staleTraceSaveStream.response
+      expectErrorCode "stale trace save_olean" Beam.Broker.saveTraceStaleCode staleTraceSaveResp
+      discard <| expectOk (← runClient endpoint Beam.Broker.Request.stats)
 
-    -- The daemon accepted shutdown but could not deliver its acknowledgement.
-    sendShutdownAndResetConnection port
-    requireGracefulExit "shutdown whose acknowledgement hit a reset connection" broker
-    match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root identity with
-    | .probeFailed { cause := .transport .connect _, .. } => pure ()
-    | status =>
-        throw <| IO.userError s!"stopped daemon was classified as {repr status}"
-    checkShutdownResponseBeforeExit root
-  try
+      -- The daemon accepted shutdown but could not deliver its acknowledgement.
+      sendShutdownAndResetConnection port
+      requireGracefulExit "shutdown whose acknowledgement hit a reset connection" broker
+      match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root identity with
+      | .probeFailed { cause := .transport .connect _, .. } => pure ()
+      | status =>
+          throw <| IO.userError s!"stopped daemon was classified as {repr status}"
+      checkShutdownResponseBeforeExit root
     withBrokerFailureEvidence
       (spawnLeanBroker endpoint root (identity? := some identity)
         (stdio := capturedBrokerStdio)) action
-  finally
-    try IO.FS.removeDirAll root catch _ => pure ()
 
 end BeamTest.Broker.StreamContractTest

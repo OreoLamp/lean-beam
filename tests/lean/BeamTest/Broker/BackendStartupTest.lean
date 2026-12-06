@@ -176,22 +176,14 @@ private def checkStartupFailure
       pure ()
     discard <| broker.tryWait
 
-def main : IO Unit := do
-  let root ← mkTempProjectRoot "beam-daemon-startup"
-  IO.FS.createDirAll root
+def main : IO Unit := withScratchDir fun root => do
   let plugin ← BeamTest.TestHarness.pluginPath
-  try
-    checkWorkspaceFallbackEnv root
-    checkCompilerMismatch root plugin
-    let responseErrorServer ← writeResponseErrorServer root
-    checkStartupFailure root responseErrorServer plugin "initialize failed" (checkPidGone := true)
-    let abruptExitServer ← writeAbruptExitServer root
-    checkStartupFailure root abruptExitServer plugin "stderr-tail-marker"
-      (forbidden? := some "stderr-prefix-start") (maxMessageLength? := some 17000)
-  finally
-    try
-      IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  checkWorkspaceFallbackEnv root
+  checkCompilerMismatch root plugin
+  let responseErrorServer ← writeResponseErrorServer root
+  checkStartupFailure root responseErrorServer plugin "initialize failed" (checkPidGone := true)
+  let abruptExitServer ← writeAbruptExitServer root
+  checkStartupFailure root abruptExitServer plugin "stderr-tail-marker"
+    (forbidden? := some "stderr-prefix-start") (maxMessageLength? := some 17000)
 
 end BeamTest.Broker.BackendStartupTest

@@ -456,33 +456,24 @@ private def expectWorkspaceRootError
       require s!"{label}: workspace error should contain '{expectedMessage}'"
         (err.message.contains expectedMessage)
 
-private def checkWorkspaceRootValidation : IO Unit := do
-  let fixtureRoot :=
-    System.FilePath.mk s!"/tmp/lean-beam-workspace-root-validation-{← IO.monoNanosNow}"
+private def checkWorkspaceRootValidation : IO Unit := withScratchDir fun fixtureRoot => do
   let emptyRoot := fixtureRoot / "empty"
   let fileRoot := fixtureRoot / "not-a-directory"
   let missingRoot := fixtureRoot / "missing"
-  try
-    IO.FS.createDirAll emptyRoot
-    IO.FS.writeFile fileRoot "not a workspace directory\n"
-    expectWorkspaceRootError "relative workspace root" "relative/project" "absolute path"
-    expectWorkspaceRootError "missing workspace root" missingRoot.toString s!"is missing or inaccessible: {missingRoot}"
-    expectWorkspaceRootError "workspace root file" fileRoot.toString "not a directory"
-    expectWorkspaceRootError "non-project workspace root" emptyRoot.toString
-      "not a Lean/Lake project"
+  IO.FS.createDirAll emptyRoot
+  IO.FS.writeFile fileRoot "not a workspace directory\n"
+  expectWorkspaceRootError "relative workspace root" "relative/project" "absolute path"
+  expectWorkspaceRootError "missing workspace root" missingRoot.toString s!"is missing or inaccessible: {missingRoot}"
+  expectWorkspaceRootError "workspace root file" fileRoot.toString "not a directory"
+  expectWorkspaceRootError "non-project workspace root" emptyRoot.toString
+    "not a Lean/Lake project"
 
-    let expectedRoot ← Beam.resolveExistingPath (← IO.currentDir)
-    match ← Beam.Lean.Workspace.resolveRoot expectedRoot.toString with
-    | .error err =>
-        throw <| IO.userError s!"current Lean project root was rejected: {err.message}"
-    | .ok root =>
-        require "valid workspace root should retain its canonical spelling" (root == expectedRoot)
-  finally
-    try
-      if ← fixtureRoot.pathExists then
-        IO.FS.removeDirAll fixtureRoot
-    catch _ =>
-      pure ()
+  let expectedRoot ← Beam.resolveExistingPath (← IO.currentDir)
+  match ← Beam.Lean.Workspace.resolveRoot expectedRoot.toString with
+  | .error err =>
+      throw <| IO.userError s!"current Lean project root was rejected: {err.message}"
+  | .ok root =>
+      require "valid workspace root should retain its canonical spelling" (root == expectedRoot)
 
 private def checkRuntimeSelectionRejected : IO Unit := do
   for flag in ["--beam-cli", "--lean-cmd", "--lean-plugin"] do
@@ -1232,8 +1223,7 @@ private def callLeanSync
   handleRpcRequestWithNotifications state opts notifications s!"lean_sync {path}" id "tools/call" <|
     some <| toolCallParams "lean_sync" arguments
 
-private def checkRuntimeAdmissionPolicy : IO Unit := do
-  let parent ← mkTempProjectRoot "lean-beam-mcp-admission-policy"
+private def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture (parent / "A")
@@ -1328,10 +1318,8 @@ private def checkRuntimeAdmissionPolicy : IO Unit := do
     require "drop and discovery must not resolve or admit" ((← counts.atomically get) == (3, 4))
   finally
     state.closeRuntime
-    if ← parent.pathExists then IO.FS.removeDirAll parent
 
-private def checkDocumentAdmission : IO Unit := do
-  let base ← mkTempProjectRoot "lean-beam-mcp-document-admission"
+private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   let root := base / "workspace"
   let outside := base / "Other.lean"
   let state ← Beam.Mcp.Server.ServerState.create
@@ -1404,11 +1392,9 @@ private def checkDocumentAdmission : IO Unit := do
     require "MCP rejection starts no backend session"
       ((← IO.ofExcept <| metrics.getObjValAs? Nat "sessionStarts") == 0)
   finally
-    try state.closeRuntime
-    finally IO.FS.removeDirAll base
+    state.closeRuntime
 
-private def checkIdempotentLifecycleTools : IO Unit := do
-  let root ← mkTempProjectRoot "lean-beam-mcp-idempotent-lifecycle"
+private def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-lifecycle" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture root
@@ -1472,14 +1458,8 @@ private def checkIdempotentLifecycleTools : IO Unit := do
     state.closeRuntime
   finally
     state.closeRuntime
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
 
-private def checkDiagnosticLogForwarding : IO Unit := do
-  let root ← mkTempProjectRoot "lean-beam-mcp-diagnostic-log"
+private def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture root
@@ -1589,16 +1569,10 @@ private def checkDiagnosticLogForwarding : IO Unit := do
     requireFieldAbsent "error log data" "save_blocking" errorData
   finally
     state.closeRuntime
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
 
 /-- `compact` is presentation only. Dispatch must carry each call's choice to the renderer, and the
 choice must not outlive its call. All three calls read the same accepted version. -/
-private def checkCompactDispatch : IO Unit := do
-  let root ← mkTempProjectRoot "lean-beam-mcp-compact-dispatch"
+private def checkCompactDispatch : IO Unit := withScratchProject "compact-dispatch" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture root
@@ -1623,11 +1597,6 @@ private def checkCompactDispatch : IO Unit := do
       require s!"{label}:\n--- actual ---\n{text}\n--- expected ---\n{expected}\n---" (text == expected)
   finally
     state.closeRuntime
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
 
 private def checkEvictionOptionsAndPolicy : IO Unit := do
   let defaults ← expectOk "default MCP options" <| Beam.Mcp.parseOptions {} []
@@ -1662,95 +1631,92 @@ private def checkEvictionOptionsAndPolicy : IO Unit := do
     | .ok _ => throw <| IO.userError s!"parseOptions unexpectedly accepted {repr badArgs}"
     | .error _ => pure ()
 
-  let rootA ← mkTempProjectRoot "lean-beam-mcp-evict-a"
-  let rootB ← mkTempProjectRoot "lean-beam-mcp-evict-b"
-  let state ← Beam.Mcp.Server.ServerState.create
-  try
-    copySaveProjectFixture rootA
-    copySaveProjectFixture rootB
-    let baseOpts ← mcpOptionsWithPlugin
-    let opts : Beam.Mcp.Server.Options := {
-      baseOpts with
-      eviction := {
-        workspaceIdleTimeoutSec := 0
-        maxWorkspaces := 1
-        maxOpenDocs := 1
+  -- One scratch owns both independent projects, so no partial acquisition can leak A.
+  withScratchDir fun base => do
+    let rootA := base / "evict-a"
+    let rootB := base / "evict-b"
+    let state ← Beam.Mcp.Server.ServerState.create
+    try
+      copySaveProjectFixture rootA
+      copySaveProjectFixture rootB
+      let baseOpts ← mcpOptionsWithPlugin
+      let opts : Beam.Mcp.Server.Options := {
+        baseOpts with
+        eviction := {
+          workspaceIdleTimeoutSec := 0
+          maxWorkspaces := 1
+          maxOpenDocs := 1
+        }
       }
-    }
-    let notifications : Beam.Mcp.Server.NotificationSink := { send := fun _ _ => pure () }
-    initMcpSession state opts notifications
+      let notifications : Beam.Mcp.Server.NotificationSink := { send := fun _ _ => pure () }
+      initMcpSession state opts notifications
 
-    -- 1. Open-doc LRU cap (maxOpenDocs = 1): syncing A then B in rootA evicts A.
-    let syncA ← callLeanSync state opts notifications rootA 10 "SaveSmoke/A.lean"
-    requireJsonBool "evict test sync A" "isError" false (← requireObjVal "syncA" "result" syncA)
-    let syncB ← callLeanSync state opts notifications rootA 11 "SaveSmoke/B.lean"
-    requireJsonBool "evict test sync B" "isError" false (← requireObjVal "syncB" "result" syncB)
+      -- 1. Open-doc LRU cap (maxOpenDocs = 1): syncing A then B in rootA evicts A.
+      let syncA ← callLeanSync state opts notifications rootA 10 "SaveSmoke/A.lean"
+      requireJsonBool "evict test sync A" "isError" false (← requireObjVal "syncA" "result" syncA)
+      let syncB ← callLeanSync state opts notifications rootA 11 "SaveSmoke/B.lean"
+      requireJsonBool "evict test sync B" "isError" false (← requireObjVal "syncB" "result" syncB)
 
-    let closeA ← handleRpcRequestWithNotifications state opts notifications "close evicted A" 12
-      "tools/call" <| some <| toolCallParams "lean_close" <|
-        withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/A.lean")]
-    let closeAPayload ← requireToolPayload "close evicted A" (← requireObjVal "closeA" "result" closeA)
-    requireJsonBool "A was already LRU-evicted by maxOpenDocs=1" "closed" false closeAPayload
+      let closeA ← handleRpcRequestWithNotifications state opts notifications "close evicted A" 12
+        "tools/call" <| some <| toolCallParams "lean_close" <|
+          withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/A.lean")]
+      let closeAPayload ← requireToolPayload "close evicted A" (← requireObjVal "closeA" "result" closeA)
+      requireJsonBool "A was already LRU-evicted by maxOpenDocs=1" "closed" false closeAPayload
 
-    let closeB ← handleRpcRequestWithNotifications state opts notifications "close live B" 13
-      "tools/call" <| some <| toolCallParams "lean_close" <|
-        withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/B.lean")]
-    let closeBPayload ← requireToolPayload "close live B" (← requireObjVal "closeB" "result" closeB)
-    requireJsonBool "B remained open under maxOpenDocs=1" "closed" true closeBPayload
+      let closeB ← handleRpcRequestWithNotifications state opts notifications "close live B" 13
+        "tools/call" <| some <| toolCallParams "lean_close" <|
+          withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/B.lean")]
+      let closeBPayload ← requireToolPayload "close live B" (← requireObjVal "closeB" "result" closeB)
+      requireJsonBool "B remained open under maxOpenDocs=1" "closed" true closeBPayload
 
-    -- 1b. Versions stay unique to their text across eviction and close: identical text reopens at
-    --     the same version, while changed text never reuses an earlier version.
-    let syncVersion (label : String) (resp : Json) : IO Nat := do
-      let result ← requireObjVal label "result" resp
-      requireJsonBool label "isError" false result
-      IO.ofExcept <| (← requireToolPayload label result).getObjValAs? Nat "version"
-    let versionA ← syncVersion "syncA version" syncA
-    let reopenedA ← syncVersion "reopen unchanged A" <|
-      ← callLeanSync state opts notifications rootA 100 "SaveSmoke/A.lean"
-    require s!"unchanged A reopens at version {versionA}, got {reopenedA}" (reopenedA == versionA)
-    let pathA := rootA / "SaveSmoke" / "A.lean"
-    IO.FS.writeFile pathA ((← IO.FS.readFile pathA) ++ "\n-- edited while closed\n")
-    discard <| callLeanSync state opts notifications rootA 101 "SaveSmoke/B.lean"
-    let editedA ← syncVersion "reopen edited A" <|
-      ← callLeanSync state opts notifications rootA 102 "SaveSmoke/A.lean"
-    require s!"edited A reopens above version {versionA}, got {editedA}" (editedA > versionA)
-    let staleHover ← handleRpcRequestWithNotifications state opts notifications "stale version hover" 103
-      "tools/call" <| some <| toolCallParams "lean_hover" <| withWorkspace rootA <| Json.mkObj [
-        ("path", toJson "SaveSmoke/A.lean"), ("version", toJson versionA),
-        ("line", toJson (1 : Nat)), ("character", toJson (0 : Nat))]
-    discard <| expectToolErrorCode "a pre-eviction version is rejected for edited text"
-      "contentModified" staleHover
+      -- 1b. Versions stay unique to their text across eviction and close: identical text reopens at
+      --     the same version, while changed text never reuses an earlier version.
+      let syncVersion (label : String) (resp : Json) : IO Nat := do
+        let result ← requireObjVal label "result" resp
+        requireJsonBool label "isError" false result
+        IO.ofExcept <| (← requireToolPayload label result).getObjValAs? Nat "version"
+      let versionA ← syncVersion "syncA version" syncA
+      let reopenedA ← syncVersion "reopen unchanged A" <|
+        ← callLeanSync state opts notifications rootA 100 "SaveSmoke/A.lean"
+      require s!"unchanged A reopens at version {versionA}, got {reopenedA}" (reopenedA == versionA)
+      let pathA := rootA / "SaveSmoke" / "A.lean"
+      IO.FS.writeFile pathA ((← IO.FS.readFile pathA) ++ "\n-- edited while closed\n")
+      discard <| callLeanSync state opts notifications rootA 101 "SaveSmoke/B.lean"
+      let editedA ← syncVersion "reopen edited A" <|
+        ← callLeanSync state opts notifications rootA 102 "SaveSmoke/A.lean"
+      require s!"edited A reopens above version {versionA}, got {editedA}" (editedA > versionA)
+      let staleHover ← handleRpcRequestWithNotifications state opts notifications "stale version hover" 103
+        "tools/call" <| some <| toolCallParams "lean_hover" <| withWorkspace rootA <| Json.mkObj [
+          ("path", toJson "SaveSmoke/A.lean"), ("version", toJson versionA),
+          ("line", toJson (1 : Nat)), ("character", toJson (0 : Nat))]
+      discard <| expectToolErrorCode "a pre-eviction version is rejected for edited text"
+        "contentModified" staleHover
 
-    -- 2. Workspace LRU cap (maxWorkspaces = 1): syncing rootB evicts idle rootA.
-    let syncRootB ← callLeanSync state opts notifications rootB 14 "SaveSmoke/A.lean"
-    requireJsonBool "evict test sync rootB" "isError" false (← requireObjVal "syncRootB" "result" syncRootB)
+      -- 2. Workspace LRU cap (maxWorkspaces = 1): syncing rootB evicts idle rootA.
+      let syncRootB ← callLeanSync state opts notifications rootB 14 "SaveSmoke/A.lean"
+      requireJsonBool "evict test sync rootB" "isError" false (← requireObjVal "syncRootB" "result" syncRootB)
 
-    let dropA ← handleRpcRequestWithNotifications state opts notifications "drop evicted rootA" 15
-      "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootA (Json.mkObj [])
-    let dropAPayload ← requireToolPayload "drop evicted rootA" (← requireObjVal "dropA" "result" dropA)
-    requireJsonBool "rootA was already LRU-evicted by maxWorkspaces=1" "dropped" false dropAPayload
+      let dropA ← handleRpcRequestWithNotifications state opts notifications "drop evicted rootA" 15
+        "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootA (Json.mkObj [])
+      let dropAPayload ← requireToolPayload "drop evicted rootA" (← requireObjVal "dropA" "result" dropA)
+      requireJsonBool "rootA was already LRU-evicted by maxWorkspaces=1" "dropped" false dropAPayload
 
-    -- 2b. Workspace eviction keeps the runtime's version floor for unchanged text.
-    let afterWorkspaceEviction ← syncVersion "resync after workspace eviction" <|
-      ← callLeanSync state opts notifications rootA 104 "SaveSmoke/A.lean"
-    require s!"workspace eviction keeps version {editedA}, got {afterWorkspaceEviction}"
-      (afterWorkspaceEviction == editedA)
+      -- 2b. Workspace eviction keeps the runtime's version floor for unchanged text.
+      let afterWorkspaceEviction ← syncVersion "resync after workspace eviction" <|
+        ← callLeanSync state opts notifications rootA 104 "SaveSmoke/A.lean"
+      require s!"workspace eviction keeps version {editedA}, got {afterWorkspaceEviction}"
+        (afterWorkspaceEviction == editedA)
 
-    -- 3. Idle workspace TTL sweeper evicts idle rootB.
-    let evictedCount ← state.evictIdleWorkspaces 1
-    require s!"idle sweeper should evict rootB (evicted={evictedCount})" (evictedCount == 1)
+      -- 3. Idle workspace TTL sweeper evicts idle rootB.
+      let evictedCount ← state.evictIdleWorkspaces 1
+      require s!"idle sweeper should evict rootB (evicted={evictedCount})" (evictedCount == 1)
 
-    let dropB ← handleRpcRequestWithNotifications state opts notifications "drop idle-evicted rootB" 16
-      "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootB (Json.mkObj [])
-    let dropBPayload ← requireToolPayload "drop idle-evicted rootB" (← requireObjVal "dropB" "result" dropB)
-    requireJsonBool "rootB was already evicted by idle sweeper" "dropped" false dropBPayload
-  finally
-    state.closeRuntime
-    for dir in #[rootA, rootB] do
-      try
-        if ← dir.pathExists then IO.FS.removeDirAll dir
-      catch _ =>
-        pure ()
+      let dropB ← handleRpcRequestWithNotifications state opts notifications "drop idle-evicted rootB" 16
+        "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootB (Json.mkObj [])
+      let dropBPayload ← requireToolPayload "drop idle-evicted rootB" (← requireObjVal "dropB" "result" dropB)
+      requireJsonBool "rootB was already evicted by idle sweeper" "dropped" false dropBPayload
+    finally
+      state.closeRuntime
 
 def main (args : List String) : IO Unit := do
   unless args.isEmpty do

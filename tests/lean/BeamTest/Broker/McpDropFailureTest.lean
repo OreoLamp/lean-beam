@@ -5,10 +5,12 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Mcp.Server
+import BeamTest.Broker.FixtureUtil
 import BeamTest.Broker.JsonAssert
 
 open Lean
 open BeamTest.Broker.JsonAssert
+open BeamTest.Broker.TestUtil (withScratchDir)
 
 namespace BeamTest.Broker.McpDropFailureTest
 
@@ -62,8 +64,7 @@ private def successfulResult (label : String) (response : Json) : IO String := d
   let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
   IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
 
-def run : IO Unit := do
-  let base := System.FilePath.mk s!"/tmp/beam-mcp-drop-failure-{← IO.monoNanosNow}"
+def run : IO Unit := withScratchDir fun base => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     for name in ["failed", "healthy"] do
@@ -162,6 +163,5 @@ def run : IO Unit := do
       ((← writes.get) == 0 && (← signals.get) == 0)
   finally
     state.closeRuntime
-    IO.FS.removeDirAll base
 
 end BeamTest.Broker.McpDropFailureTest

@@ -462,6 +462,13 @@ root with the cleanup helpers, which also verify resolved parent paths when remo
 Set `BEAM_TEST_TMP_ROOT` to an existing absolute directory outside a Git checkout to relocate
 these fixtures.
 
+Broker Lean fixtures allocate scratch with `withScratchDir` or `withScratchProject` from
+[FixtureUtil.lean](../tests/lean/BeamTest/Broker/FixtureUtil.lean). Each call creates an exclusive
+directory under `TMPDIR`, which the runner places inside its owned scratch, and removes it after
+the check, including after a failed fixture copy or spawn. A cleanup failure is reported together
+with the check's own failure. `withScratchProject` passes a not-yet-created child for a fixture copy
+or a deliberately absent path.
+
 The installer and compatibility tests read toolchain registries through
 [tests/lib/toolchain-registry.sh](../tests/lib/toolchain-registry.sh). The reader trims surrounding
 whitespace (including CRLF endings) and skips blank lines and whole-line comments, matching the

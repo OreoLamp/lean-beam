@@ -235,7 +235,7 @@ def main():
     args = parser.parse_args()
     installation, target = load_target(args.installation, args.toolchain, ["bin/lean-beam", "bin/lean-beam-mcp"])
     require_loopback()
-    base = Path(tempfile.mkdtemp(prefix="beam-recovery-plan-"))
+    base = Path(tempfile.mkdtemp(prefix="beam-recovery-plan-")).resolve()
     try:
         scenarios = ["regular", "upstream_error", "unsupported_save"]
         for surface in ("cli", "mcp"):

@@ -15,6 +15,14 @@ _MAX_HEADER_BYTES = 20
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 
 
+def encode_frame(message):
+    """Encode one broker frame: the UTF-8 body's decimal byte length, LF, then the body."""
+    body = json.dumps(message, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(body) > _MAX_BODY_BYTES:
+        raise ValueError(f"broker body exceeds {_MAX_BODY_BYTES} bytes")
+    return str(len(body)).encode("ascii") + b"\n" + body
+
+
 class BrokerConnection:
     def __init__(self, sock, deadline):
         self._socket = sock
@@ -43,10 +51,7 @@ class BrokerConnection:
         return result
 
     def write(self, message):
-        body = json.dumps(message, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        if len(body) > _MAX_BODY_BYTES:
-            raise ValueError(f"broker body exceeds {_MAX_BODY_BYTES} bytes")
-        self.write_bytes(str(len(body)).encode("ascii") + b"\n" + body)
+        self.write_bytes(encode_frame(message))
 
     def write_bytes(self, data):
         """Write deliberate raw input, such as a fixture's invalid length header."""

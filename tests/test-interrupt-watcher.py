@@ -15,6 +15,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from beam_test.broker_wire import encode_frame
 from beam_test.json_wire import decode_json, same_json_scalar
 from beam_test.test_env import legacy_python_environment
 
@@ -168,8 +169,7 @@ class InterruptWatcherTest(unittest.TestCase):
         release = threading.Event()
 
         def send_frame(connection, value):
-            payload = json.dumps(value).encode()
-            connection.sendall(str(len(payload)).encode() + b"\n" + payload)
+            connection.sendall(encode_frame(value))
 
         def serve(listener):
             try:
@@ -314,8 +314,7 @@ class OutputFailureTest(unittest.TestCase):
         errors = []
 
         def send_frame(connection, value):
-            payload = json.dumps(value).encode()
-            connection.sendall(str(len(payload)).encode() + b"\n" + payload)
+            connection.sendall(encode_frame(value))
 
         def serve(listener):
             try:

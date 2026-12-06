@@ -223,7 +223,8 @@ def run_with_watchdog(
     Timeout cleanup targets the owned POSIX process group or Windows process tree. Each
     cleanup wait is bounded separately; the timeout is not an OS process-creation bound.
     `timeout=None` waits without a deadline. An observer can inspect both complete, rewound text
-    captures before bounded tails are returned.
+    captures before bounded tails are returned. Tails and observer text replace invalid UTF-8 and
+    normalize CR; an observer that needs the exact bytes reads `stream.buffer` instead.
     """
     if timeout is not None and (
         isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0

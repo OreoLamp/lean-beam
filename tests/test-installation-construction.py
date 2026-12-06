@@ -292,18 +292,24 @@ runtime_artifacts_ready() { test -f "$SDK_TRACE/lake"; }
 ensure_runtime_artifacts
 """,
     ]
-    for label, overrides, status, reaches_lake in [
-        ("selected", {}, 0, True),
-        ("missing prefix", {"SDK_PREFIX": str(directory / "missing")}, 1, False),
-        ("empty prefix", {"SDK_PREFIX": ""}, 1, False),
-        ("failed prefix with valid stdout", {"SDK_PREFIX_STATUS": "7"}, 7, False),
-        ("failed selected Lake", {"SDK_BUILD_STATUS": "9"}, 9, True),
+    no_sdk = "elan selected no SDK directory for leanprover/lean4:v4.34.1"
+    for label, overrides, status, diagnostic, reaches_lake in [
+        ("selected", {}, 0, None, True),
+        ("missing prefix", {"SDK_PREFIX": str(directory / "missing")}, 1, no_sdk, False),
+        ("empty prefix", {"SDK_PREFIX": ""}, 1, no_sdk, False),
+        ("selected SDK without Lake", {}, 1, "SDK at {sdk} has no executable bin/lake", False),
+        ("failed prefix with valid stdout", {"SDK_PREFIX_STATUS": "7"}, 7, "fixture selected prefix failed", False),
+        ("failed selected Lake", {"SDK_BUILD_STATUS": "9"}, 9, None, True),
     ]:
         root = directory / label
         sdk, trace, env = sdk_stand_ins(root)
+        if label == "selected SDK without Lake":
+            (sdk / "bin/lake").unlink()
         result = subprocess.run(command, cwd=ROOT, env=env | overrides, capture_output=True, check=False, timeout=15)
         assert not (trace / "ambient").exists(), (label, "installer invoked ambient lean or lake")
         assert result.returncode == status, (label, result)
+        if diagnostic is not None:
+            assert os.fsencode(diagnostic.format(sdk=sdk)) in result.stderr, (label, result)
         assert trace_lines(trace, "elan") == ["run", "--install", "leanprover/lean4:v4.34.1", "lean", "--print-prefix"]
         assert trace_lines(trace, "elan-sysroot") == ["<unset>"], label
         assert (trace / "lake").is_file() is reaches_lake, (label, result)

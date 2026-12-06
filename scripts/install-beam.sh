@@ -1232,7 +1232,13 @@ ensure_runtime_artifacts() {
   confirm_path_edit "build Beam runtime artifacts in the source checkout" "$repo_root/.lake/build"
   echo "building beam runtime artifacts" >&2
   prepared_frontend_prefix="$(env -u LEAN_SYSROOT elan run --install "$prepared_repo_toolchain" lean --print-prefix)"
+  if [ -z "$prepared_frontend_prefix" ] || [ ! -d "$prepared_frontend_prefix" ]; then
+    die "elan selected no SDK directory for $prepared_repo_toolchain (lean --print-prefix printed '$prepared_frontend_prefix'); check 'elan toolchain list' and reinstall that toolchain"
+  fi
   prepared_frontend_prefix="$(cd -P "$prepared_frontend_prefix" && pwd)"
+  if [ ! -x "$prepared_frontend_prefix/bin/lake" ]; then
+    die "the $prepared_repo_toolchain SDK at $prepared_frontend_prefix has no executable bin/lake; reinstall that toolchain with elan"
+  fi
   (
     cd "$repo_root"
     env -u LAKE_HOME -u LEAN_PATH -u LEAN_SRC_PATH -u LEAN_CC -u LEAN_AR -u LEAN_ABORT_ON_PANIC \

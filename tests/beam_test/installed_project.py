@@ -18,6 +18,7 @@ from .test_env import prepare_execution_environment
 def load_target(configured, toolchain, executables):
     installation = require_installation(configured, [toolchain], executables)
     manifest = decode_json((installation / "manifest.json").read_bytes())
+    # `require_installation` has already required exactly one target for this toolchain.
     target = next(t for t in manifest["components"]["targets"] if t["toolchain"] == toolchain)
     return installation, target
 
@@ -77,15 +78,18 @@ class InstalledProject:
         return result
 
     def beam(self, *args, timeout=300):
+        stdout = []
         result = run_with_watchdog(
             [self.wrapper, "--root", self.root, *args],
             cwd=self.root,
             env=self.env,
             timeout=timeout,
             scratch=self.env["TMPDIR"],
+            # Decode the complete, unmodified reply; the returned tails are lossy.
+            observe=lambda out, _err: stdout.append(out.buffer.read()),
         )
         evidence = (args, result.returncode, result.stdout, result.stderr)
-        response = _cli_response(result.stdout.encode("utf-8"), evidence)
+        response = _cli_response(stdout[0], evidence)
         assert result.returncode >= 0 and response["ok"] is (result.returncode == 0), evidence
         return response
 

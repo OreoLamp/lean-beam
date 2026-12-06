@@ -902,7 +902,8 @@ SDK's Lake. The native driver supplies its build compiler for this baseline. POS
 verify that the installer frontend resolves its pinned selector through Elan and invokes the
 selected Lake, and that target construction fingerprints the selected SDK before handing it to
 Lake. Invalid selector results and failed selected commands must stop without an ambient
-compiler or Lake fallback.
+compiler or Lake fallback. The installer names the toolchain when Elan selects no SDK directory
+or the selected SDK has no executable Lake.
 For a focused run, use `lake build beam-installation-construction-test`, then
 `python3 tests/test-installation-construction.py`.
 `python3 tests/test-skill-budget.py` keeps `skills/lean-beam/SKILL.md` under 10,500 bytes and

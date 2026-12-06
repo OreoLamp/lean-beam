@@ -74,6 +74,16 @@ class ProcessWatchdog(unittest.TestCase):
         self.assertLess(len(result.stdout), 1024 * 1024 + 100)
         self.assertTrue(result.stdout.endswith("retained tail\n"))
 
+    def test_observer_buffer_keeps_exact_bytes_that_tails_normalize(self):
+        observed = []
+        result = watchdog.run_with_watchdog(
+            [sys.executable, "-c", r"import sys; sys.stdout.buffer.write(b'\xff\r\n')"],
+            timeout=5,
+            observe=lambda stdout, stderr: observed.append(stdout.buffer.read()),
+        )
+        self.assertEqual(observed, [b"\xff\r\n"])
+        self.assertEqual(result.stdout, "�\n")
+
     def test_none_timeout_is_unbounded_and_explicit_scratch_is_used(self):
         with tempfile.TemporaryDirectory(prefix="beam-watchdog-scratch-") as directory:
             popen = subprocess.Popen

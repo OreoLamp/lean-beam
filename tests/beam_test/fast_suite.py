@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""Fast suite steps, retaining the legacy runner's leaf inventory."""
+"""Fast suite selections and their checkout and installation prerequisites."""
 
 import sys
 from collections.abc import Callable
@@ -10,39 +10,18 @@ from .installation_fixture import prepare_project, stage
 from .runner import Step
 
 BUILD_TARGETS = (
-    "Beam.LSP:shared",
-    "BeamPrivateSaveGate:shared",
     "beam-cli",
+    "beam-cli-fixture",
+    "beam-process-fixture",
     "beam-daemon",
     "beam-daemon-fixture",
     "beam-lake-helper-client-fixture",
     "lean-beam-mcp",
-    "beam-system-contract-test",
-    "beam-transaction-test",
-    "beam-prune-lock-test",
     "beam-fast-test",
-    "beam-backend-process-test",
-    "beam-transport-test",
-    "beam-broker-protocol-test",
-    "beam-broker-pending-test",
-    "beam-broker-document-state-test",
-    "beam-closing-model-test",
-    "beam-publication-test",
-    "beam-broker-open-docs-test",
-    "beam-daemon-smoke-test",
-    "beam-sync-concurrency-test",
-    "beam-daemon-save-stream-test",
-    "beam-daemon-stream-contract-test",
-    "beam-sync-result-test",
-    "beam-daemon-backend-startup-test",
-    "beam-cli-daemon-test",
-    "beam-feedback-test",
-    "beam-mcp-render-test",
     "beam-installation-construction-test",
     "beam-installation-manifest-test",
     "beam-installation-lookup-test",
     "beam-installation-stage-fixture",
-    "beam-mcp-protocol-test",
 )
 
 
@@ -54,8 +33,13 @@ def fast_steps(ctx) -> list[Step]:
         steps.append(Step(name, action, needs=tuple(needs)))
 
     add("fast.build", lambda: ctx.build(*BUILD_TARGETS), "sdk.repo")
+    add("fast.plugin", lambda: ctx.build("Beam.LSP:shared"), "sdk.repo")
+    add("fast.save-gate", lambda: ctx.build("BeamPrivateSaveGate:shared"), "fast.plugin")
     add("lean.pure", lambda: ctx.lean_cases("pure"), "fast.build")
     add("lean.runtime", lambda: ctx.lean_cases("runtime"), "fast.build")
+    # The standalone live-stream case observes terminal delivery after real execution.
+    add("lean.loopback", lambda: ctx.lean_cases("loopback"), "fast.build", "loopback", "fast.plugin")
+    add("lean.worker", lambda: ctx.lean_cases("worker"), "fast.build", "fast.plugin")
 
     def stage_installation() -> None:
         work = ctx.work
@@ -64,14 +48,10 @@ def fast_steps(ctx) -> list[Step]:
         stage(installation, repo=ctx.repo, admitted=(ctx.selector, ctx.sdk), build_env=ctx.env("construction"))
         prepare_project(project, ctx.sdk, repo=ctx.repo, build_env=ctx.env("construction"))
 
-    add("fast.stage", stage_installation, "fast.build")
+    add("fast.stage", stage_installation, "fast.build", "fast.plugin")
 
     def run_python(script: str, *arguments: str, phase="execution", overrides=None, timeout=None, quiet=False) -> None:
         ctx.run(sys.executable, script, *arguments, phase=phase, overrides=overrides, timeout=timeout, quiet=quiet)
-
-    def run_binary(name: str, *, timeout=None, quiet=True) -> None:
-        suffix = ".exe" if sys.platform == "win32" else ""
-        ctx.run(ctx.repo / ".lake/build/bin" / f"{name}{suffix}", phase="execution", timeout=timeout, quiet=quiet)
 
     # File and harness checks do not need Lean build products.
     add("fast.daemon-safety", lambda: ctx.run("bash", "scripts/check-daemon-safety.sh"))
@@ -127,27 +107,12 @@ def fast_steps(ctx) -> list[Step]:
     add("fast.client-doctor-native", lambda: run_python("tests/test-client-doctor-native.py", quiet=True), "fast.build")
 
     # Native/broker leaves require the one repository build, but not staging.
-    add("fast.system-contracts", lambda: run_python("tests/test-system-contracts.py", quiet=True), "fast.build")
-    add("fast.transaction", lambda: run_binary("beam-transaction-test", timeout=30), "fast.build")
-    add("fast.prune-lock", lambda: run_binary("beam-prune-lock-test", timeout=30), "fast.build")
-    add("fast.backend-process", lambda: run_binary("beam-backend-process-test"), "fast.build")
-    add("fast.broker-transport", lambda: run_binary("beam-transport-test", timeout=30), "fast.build", "loopback")
-    add("fast.broker-protocol", lambda: run_binary("beam-broker-protocol-test"), "fast.build")
-    add("fast.broker-pending", lambda: run_binary("beam-broker-pending-test", timeout=60), "fast.build")
-    add("fast.broker-document-state", lambda: run_binary("beam-broker-document-state-test"), "fast.build")
-    add("fast.closing-model", lambda: run_binary("beam-closing-model-test"), "fast.build")
-    add("fast.publication-ownership", lambda: run_binary("beam-publication-test"), "fast.build")
-    add("fast.broker-open-docs", lambda: run_binary("beam-broker-open-docs-test"), "fast.build")
-    add("fast.worker-recovery", lambda: run_python("tests/test-worker-recovery.py", quiet=True), "fast.build")
-    add("fast.cli-daemon", lambda: run_binary("beam-cli-daemon-test", timeout=90), "fast.build", "loopback")
     add(
         "fast.interrupt-watcher",
         lambda: run_python("tests/test-interrupt-watcher.py", quiet=True),
         "fast.build",
         "loopback",
     )
-    add("fast.feedback", lambda: run_binary("beam-feedback-test"), "fast.build")
-    add("fast.mcp-render", lambda: run_binary("beam-mcp-render-test"), "fast.build")
     add(
         "fast.installation-manifest",
         lambda: run_python("tests/test-installation-manifest.py", quiet=True),
@@ -168,6 +133,7 @@ def fast_steps(ctx) -> list[Step]:
         "fast.installation-entrypoints",
         lambda: run_python("tests/test-installation-entrypoints.py", quiet=True),
         "fast.build",
+        "fast.plugin",
         "loopback",
     )
     add(
@@ -192,21 +158,13 @@ def fast_steps(ctx) -> list[Step]:
             ctx.retain()
             raise
 
-    add("fast.save-finalization", save_finalization, "fast.build", "loopback")
+    add("fast.save-finalization", save_finalization, "fast.build", "fast.save-gate", "loopback")
     add(
-        "fast.mcp-protocol",
-        lambda: run_binary(
-            "beam-mcp-protocol-test", timeout=float(ctx.source.get("BEAM_MCP_PROTOCOL_TEST_WATCHDOG_SECONDS") or "240")
-        ),
+        "fast.mcp-application",
+        lambda: run_python("tests/test-mcp-application.py", quiet=True),
         "fast.build",
+        "fast.plugin",
     )
-    add("fast.mcp-application", lambda: run_python("tests/test-mcp-application.py", quiet=True), "fast.build")
-    add("fast.daemon-smoke", lambda: run_binary("beam-daemon-smoke-test"), "fast.build", "loopback")
-    add("fast.sync-concurrency", lambda: run_binary("beam-sync-concurrency-test"), "fast.build", "loopback")
-    add("fast.daemon-save-stream", lambda: run_binary("beam-daemon-save-stream-test"), "fast.build", "loopback")
-    add("fast.daemon-stream-contract", lambda: run_binary("beam-daemon-stream-contract-test"), "fast.build", "loopback")
-    add("fast.sync-result", lambda: run_binary("beam-sync-result-test"), "fast.build")
-    add("fast.daemon-backend-startup", lambda: run_binary("beam-daemon-backend-startup-test"), "fast.build", "loopback")
 
     add(
         "fast.installed-contracts",

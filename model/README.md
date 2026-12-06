@@ -29,8 +29,8 @@ Concrete scenario runners belong in [the test tree](../tests/lean/BeamTest/Model
 import the model. The close-save runner is built and executed by the Beam fast suite:
 
 ```sh
-lake build beam-closing-model-test
-.lake/build/bin/beam-closing-model-test
+lake build beam-fast-test
+LEAN_ABORT_ON_PANIC=1 .lake/build/bin/beam-fast-test --filter model.closing.
 ```
 
 A proved model property is not automatically a proved implementation property. Keep the

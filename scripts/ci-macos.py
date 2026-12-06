@@ -23,7 +23,6 @@ ROOT_SOURCES = {
 # These complete leaves remain in the platform driver, Slow, or native qualification. Keep
 # orchestration and partially executed variants out: changing them still requires full coverage.
 PLATFORM_TEST_LEAVES = {
-    "tests/test-system-contracts.py",
     "tests/test-installation-manifest.py",
     "tests/test-installation-construction.py",
     "tests/test-installation-lookup.py",

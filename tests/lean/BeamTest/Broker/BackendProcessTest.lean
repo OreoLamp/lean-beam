@@ -6,13 +6,13 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.BackendProcess
 import Beam.System
+import BeamTest.Broker.JsonAssert
 
 open Beam.Broker
 
 namespace BeamTest.Broker.BackendProcessTest
 
-private def require (label : String) (condition : Bool) : IO Unit := do
-  unless condition do throw <| IO.userError label
+open BeamTest.Broker.JsonAssert
 
 private def requireExit (label : String) (outcome : BackendTermination) : IO Unit := do
   match outcome with
@@ -137,10 +137,12 @@ private def checkTerminationOutcomes : IO Unit := do
       (some (.userError "signal before wait failed")) => pure ()
   | _ => throw <| IO.userError "termination did not preserve both typed process failures"
 
-def check : IO Unit := do
+def competingOperations : IO Unit := do
   checkCompetingOperations .observe
   checkCompetingOperations .terminate
-  checkRetainedWaitFailure
-  checkTerminationOutcomes
+
+def retainedWaitFailure : IO Unit := checkRetainedWaitFailure
+
+def terminationOutcomes : IO Unit := checkTerminationOutcomes
 
 end BeamTest.Broker.BackendProcessTest

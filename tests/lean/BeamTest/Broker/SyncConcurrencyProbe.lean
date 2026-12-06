@@ -1,361 +1,129 @@
 /-
 Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
-Author: Emilio J. Gallego Arias
 -/
 
-import Beam.Path
-import BeamTest.Broker.ProcessUtil
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.SmokeUtil
+import BeamTest.Broker.JsonAssert
+import BeamTest.Broker.WorkerFixture
 
-open Lean
+open Lean Beam.Broker BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
 
 namespace BeamTest.Broker.SyncConcurrencyProbe
 
-open BeamTest.Broker.TestUtil
-open BeamTest.Broker.SmokeTest
-
-private abbrev tracedBrokerStdio : IO.Process.StdioConfig where
-  stdin := .null
-  stdout := .null
-  stderr := .piped
-
-private def writeConcurrencySlowSyncFile (root : System.FilePath) : IO System.FilePath := do
-  let dir := root / ".tmp" / s!"beam-sync-concurrency-probe-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
-  let path := dir / "SlowSync.lean"
-  IO.FS.writeFile path <| String.intercalate "\n" [
+private def writeHeldSource (root : System.FilePath) (name : String) :
+    IO (System.FilePath × System.FilePath) := do
+  let started := root / s!"{name}.started"
+  let release := root / s!"{name}.release"
+  let lines := [
     "import Lean",
-    "",
     "open Lean Elab Command",
-    "",
-    "elab \"concurrency_probe_sleep\" : command => do",
-    "  IO.sleep 3000",
-    "",
-    "def concurrencyProbeStart : Nat := 0",
-    "",
-    "concurrency_probe_sleep",
-    "",
-    "def concurrencyProbeDone : Nat := concurrencyProbeStart + 1",
+    "elab \"hold_worker_probe\" : command => do",
+    s!"  IO.FS.writeFile {toJson started.toString |>.compress} \"started\"",
+    s!"  let releasePath := System.FilePath.mk {toJson release.toString |>.compress}",
+    "  let deadline := (← IO.monoMsNow) + 30000",
+    "  while !(← releasePath.pathExists) do",
+    "    if (← IO.monoMsNow) >= deadline then throwError \"test release gate timed out\"",
+    "    IO.sleep 10",
+    "hold_worker_probe",
+    "def heldProbeValue : Nat := 1",
     ""
   ]
-  pure path
+  IO.FS.writeFile (root / s!"{name}.lean") (String.intercalate "\n" lines)
+  pure (started, release)
 
-private def writeValidStressSyncFiles (root : System.FilePath) (count : Nat) : IO (Array System.FilePath) := do
-  let dir := root / ".tmp" / s!"beam-sync-stress-probe-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
-  let mut paths := #[]
-  for i in [0:count] do
-    let path := dir / s!"Stress{i}.lean"
-    IO.FS.writeFile path <| String.intercalate "\n" [
-      "import Lean",
-      "",
-      "open Lean Elab Command",
-      "",
-      s!"elab \"stress_probe_sleep_{i}\" : command => do",
-      "  IO.sleep 1000",
-      "",
-      s!"def stressProbeStart{i} : Nat := {i}",
-      "",
-      s!"stress_probe_sleep_{i}",
-      "",
-      s!"def stressProbeDone{i} : Nat := stressProbeStart{i} + 1",
-      ""
-    ]
-    paths := paths.push path
-  pure paths
+private def waitForMarker (path : System.FilePath)
+    (request : Task (Except IO.Error Response)) : IO Unit := do
+  let deadline := (← IO.monoMsNow) + 15000
+  while !(← path.pathExists) do
+    if ← IO.hasFinished request then
+      let response ← IO.ofExcept request.get
+      throw <| IO.userError s!"worker request finished before gate {path}: {(toJson response).compress}"
+    unless (← IO.monoMsNow) < deadline do
+      throw <| IO.userError s!"Lean worker did not reach the held-command gate: {path}"
+    IO.sleep 10
 
-private def writeInvalidStressSyncFiles (root : System.FilePath) (count : Nat) : IO (Array System.FilePath) := do
-  let dir := root / ".tmp" / s!"beam-sync-invalid-stress-probe-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
-  let mut paths := #[]
-  for i in [0:count] do
-    let path := dir / s!"InvalidStress{i}.lean"
-    IO.FS.writeFile path <| String.intercalate "\n" [
-      "import Lean",
-      "",
-      "open Lean Elab Command",
-      "",
-      s!"elab \"invalid_stress_probe_sleep_{i}\" : command => do",
-      "  IO.sleep 500",
-      "",
-      s!"invalid_stress_probe_sleep_{i}",
-      "",
-      s!"def invalidStressNat{i} : Nat := \"not a nat\"",
-      s!"def invalidStressBool{i} : Bool := {i}",
-      s!"theorem invalidStressProof{i} : False := by",
-      "  exact trivial",
-      ""
-    ]
-    paths := paths.push path
-  pure paths
+private def settled (label : String) (task : Task (Except IO.Error Response)) : IO Response := do
+  match ← Beam.waitTaskWithTimeout task 10000 with
+  | some (.ok response) => pure response
+  | some (.error error) => throw <| IO.userError s!"{label} failed: {error}"
+  | none => throw <| IO.userError s!"{label} did not settle within 10 seconds"
 
-private def syncRequest
-    (path : String)
-    (clientRequestId : String) : Beam.Broker.Request := {
-  payload := .syncFile {
-    path := path
-  }
-  clientRequestId? := some clientRequestId
-}
+private abbrev RequestTask := Task (Except IO.Error Response)
 
-private def requireSyncOk (label : String) (resp : Beam.Broker.Response) : IO Unit := do
-  discard <| requireSyncFileResult label (← expectOk resp)
+private def withHeldRequest (label : String) (started release : System.FilePath)
+    (request : IO Response) (check : RequestTask → (String → IO Response → IO RequestTask) → IO α) :
+    IO α := do
+  let tasks ← IO.mkRef (#[] : Array (String × RequestTask))
+  let start := fun name action => do
+    let task ← IO.asTask (prio := Task.Priority.dedicated) action
+    tasks.modify (·.push (name, task))
+    pure task
+  withFixtureCleanup (cleanup := do
+    IO.FS.writeFile release "release"
+    let issues ← (← tasks.get).filterMapM fun (name, task) => do
+      match ← (settled name task).toBaseIO with
+      | .ok _ => pure none
+      | .error error => pure (some error.toString)
+    finishWithIssues (.ok ()) issues) do
+    let task ← start label request
+    waitForMarker started task
+    check task start
 
-private structure SyncOutcome where
-  label : String
-  ok : Bool
-  code? : Option String := none
-  saveReady? : Option Bool := none
-  errorCount? : Option Nat := none
-  detail : String
+private def checkIndependentOverlap (label : String) (payload : RequestPayload) : IO Unit :=
+  WorkerFixture.withWorkerRuntime "lean-independent-overlap" (fun _ => pure ()) fun root server => do
+    let (started, release) ← writeHeldSource root "Slow"
+    IO.FS.writeFile (root / "Fast.lean") "def independentValue : Nat := 2\n"
+    let slow ← withHeldRequest "held sync" started release
+        (WorkerFixture.call server (.syncFile { path := "Slow.lean" })) fun slow start => do
+      let peer ← start label (WorkerFixture.call server payload)
+      discard <| expectOk (← settled s!"{label} while another file is held" peer)
+      require "slow elaboration remains held until the test releases it"
+        (!(← IO.hasFinished slow) && !(← release.pathExists))
+      pure slow
+    discard <| expectOk (← IO.ofExcept slow.get)
 
-private def runSyncOutcome
-    (endpoint : Beam.Broker.Endpoint)
-    (path : String)
-    (clientRequestId : String) : IO SyncOutcome := do
-  let started ← IO.monoNanosNow
-  try
-    let resp ← runClient endpoint (syncRequest path clientRequestId)
-    let elapsedMs := ((← IO.monoNanosNow) - started) / 1000000
-    if resp.ok then
-      match resp.result? with
-      | some payload =>
-          match fromJson? (α := Beam.Broker.SyncFileResult) payload with
-          | .ok result =>
-              pure {
-                label := clientRequestId
-                ok := true
-                saveReady? := some result.readiness.saveReady
-                errorCount? := some result.readiness.blockingErrorCount
-                detail := s!"ok version={result.version} saveReady={result.readiness.saveReady} elapsedMs={elapsedMs}"
-              }
-          | .error err =>
-              pure {
-                label := clientRequestId
-                ok := false
-                code? := some "invalidSyncPayload"
-                detail := s!"ok response had invalid sync payload: {err}; response={(toJson resp).compress}"
-              }
-      | none =>
-          pure {
-            label := clientRequestId
-            ok := false
-            code? := some "missingResult"
-            detail := s!"ok response omitted result; response={(toJson resp).compress}"
-          }
-    else
-      let code := resp.error?.map (·.code) |>.getD "<missing>"
-      let message := resp.error?.map (·.message) |>.getD "<missing>"
-      pure {
-        label := clientRequestId
-        ok := false
-        code? := some code
-        detail := s!"error code={code} message={message} elapsedMs={elapsedMs}"
-      }
-  catch err =>
-    let elapsedMs := ((← IO.monoNanosNow) - started) / 1000000
-    pure {
-      label := clientRequestId
-      ok := false
-      code? := some "transportException"
-      detail := s!"transport exception after {elapsedMs}ms: {err}"
-    }
+def independentSyncOverlap : IO Unit :=
+  checkIndependentOverlap "independent sync" (.syncFile { path := "Fast.lean" })
 
-private def runStressRound
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath)
-    (round : Nat)
-    (paths : Array System.FilePath) : IO (Array SyncOutcome) := do
-  let mut tasks := #[]
-  for i in [0:paths.size] do
-    let path := paths[i]!
-    let relPath := Beam.pathRelativeToRootOrSelf root path
-    let requestId := s!"stress-r{round}-sync-{i}"
-    let task ← IO.asTask (prio := Task.Priority.dedicated) <|
-      runSyncOutcome endpoint relPath requestId
-    tasks := tasks.push task
-  let mut outcomes := #[]
-  for task in tasks do
-    outcomes := outcomes.push (← awaitTask "stress sync" task)
-  pure outcomes
+def independentHoverOverlap : IO Unit :=
+  checkIndependentOverlap "independent hover" (.hover { path := "Fast.lean", line := 0, character := 5 })
 
-private def stressFailureLines
-    (label : String)
-    (outcomes : Array SyncOutcome)
-    (bad : SyncOutcome → Bool) : List String :=
-  let failures := outcomes.filter bad
-  (s!"{label}: observed {failures.size} failures out of {outcomes.size} concurrent sync requests") ::
-    (failures.map (fun failure => s!"  {failure.label}: {failure.detail}")).toList
+def sameFileSupersession : IO Unit :=
+  WorkerFixture.withWorkerRuntime "lean-sync-supersession" (fun _ => pure ()) fun root server => do
+    let (started, release) ← writeHeldSource root "Main"
+    let request := WorkerFixture.call server (.syncFile { path := "Main.lean" })
+    let old ← withHeldRequest "superseded same-file sync" started release request fun old start => do
+      IO.FS.writeFile (root / "Main.lean") "def heldProbeValue : Nat := 2\n"
+      let newer ← start "newer same-file sync" request
+      let payload ← expectOk (← settled "newer same-file sync" newer)
+      let result ← requireSyncFileResult "newer same-file sync" payload
+      require "new sync observes the second document version" (result.version == 2)
+      pure old
+    let oldResponse ← IO.ofExcept old.get
+    require "older same-file sync returns a typed stale result or cancellation"
+      (oldResponse.error?.map (·.code) == some "contentModified" ||
+       oldResponse.error?.map (·.code) == some "requestCancelled")
 
-private def requireValidStressOutcomes
-    (label : String)
-    (outcomes : Array SyncOutcome) : IO Unit := do
-  let bad := fun outcome =>
-    !outcome.ok || outcome.saveReady? != some true || outcome.errorCount? != some 0
-  unless (outcomes.filter bad).isEmpty do
-    throw <| IO.userError <| String.intercalate "\n" <| stressFailureLines label outcomes bad
-
-private def requireInvalidStressOutcomes
-    (label : String)
-    (outcomes : Array SyncOutcome) : IO Unit := do
-  let bad := fun outcome =>
-    !outcome.ok || outcome.saveReady? != some false || outcome.errorCount?.getD 0 == 0
-  unless (outcomes.filter bad).isEmpty do
-    throw <| IO.userError <| String.intercalate "\n" <| stressFailureLines label outcomes bad
-
-private def runStressProbeWith
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath)
-    (label : String)
-    (paths : Array System.FilePath)
-    (check : String → Array SyncOutcome → IO Unit) : IO Unit := do
-  let mut allOutcomes := #[]
-  for round in [0:4] do
-    let outcomes ← runStressRound endpoint root round paths
-    allOutcomes := allOutcomes ++ outcomes
-  check label allOutcomes
-
-private def runStressProbe
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
-  runStressProbeWith endpoint root
-    "valid sync stress"
-    (← writeValidStressSyncFiles root 12)
-    requireValidStressOutcomes
-  runStressProbeWith endpoint root
-    "invalid sync stress"
-    (← writeInvalidStressSyncFiles root 12)
-    requireInvalidStressOutcomes
-
-private partial def waitUntilTraceContains
-    (traceRef : IO.Ref String)
-    (needle : String)
-    (tries : Nat := 100) : IO Unit := do
-  if (← traceRef.get).contains needle then
-    pure ()
-  else if tries == 0 then
-    throw <| IO.userError s!"timed out waiting for broker trace line containing '{needle}'"
-  else
-    IO.sleep 50
-    waitUntilTraceContains traceRef needle (tries - 1)
-
-private partial def drainTrace
-    (stream : IO.FS.Stream)
-    (traceRef : IO.Ref String) : IO Unit := do
-  let chunk ← stream.getLine
-  if chunk.isEmpty then
-    pure ()
-  else
-    traceRef.modify (· ++ chunk)
-    drainTrace stream traceRef
-
-private def writeSameFileSupersessionSlow (root : System.FilePath) : IO System.FilePath := do
-  let dir := root / ".tmp" / s!"beam-sync-supersession-probe-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
-  let path := dir / "SameFile.lean"
-  IO.FS.writeFile path <| String.intercalate "\n" [
-    "import Lean",
-    "",
-    "open Lean Elab Command",
-    "",
-    "elab \"same_file_supersession_sleep\" : command => do",
-    "  IO.sleep 3000",
-    "",
-    "same_file_supersession_sleep",
-    "",
-    "def sameFileSupersessionValue : Nat := 1",
-    ""
-  ]
-  pure path
-
-private def writeSameFileSupersessionFast (path : System.FilePath) : IO Unit := do
-  IO.FS.writeFile path <| String.intercalate "\n" [
-    "def sameFileSupersessionValue : Nat := 2",
-    ""
-  ]
-
-private def runSameFileSupersessionProbe
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath)
-    (traceRef : IO.Ref String) : IO Unit := do
-  let path ← writeSameFileSupersessionSlow root
-  let relPath := Beam.pathRelativeToRootOrSelf root path
-  let oldTask ← IO.asTask (prio := Task.Priority.dedicated) <|
-    runSyncOutcome endpoint relPath "same-file-old"
-  waitUntilTraceContains traceRef "sync_file await barrier clientRequestId=same-file-old"
-  writeSameFileSupersessionFast path
-  let newOutcome ← runSyncOutcome endpoint relPath "same-file-new"
-  let oldOutcome ← awaitTask "same-file old sync" oldTask
-  unless newOutcome.ok do
-    throw <| IO.userError s!"newer same-file sync should succeed, got {newOutcome.detail}"
-  -- Current behavior reports `contentModified` for the older in-flight sync. A future
-  -- same-file supersession path may report cancellation instead; either is a typed stale outcome.
-  unless oldOutcome.code? == some "contentModified" || oldOutcome.code? == some "requestCancelled" do
-    throw <| IO.userError <| String.intercalate "\n" [
-      "older same-file sync should finish with a typed stale/cancelled response",
-      s!"newer sync result: {newOutcome.detail}",
-      s!"older sync result: {oldOutcome.detail}"
-    ]
-
-private def lineIndex? (lines : Array String) (needle : String) : Option Nat := Id.run do
-  for h : i in [0:lines.size] do
-    if lines[i].contains needle then
-      return some i
-  none
-
-private def requireLineIndex (lines : Array String) (needle : String) : IO Nat := do
-  match lineIndex? lines needle with
-  | some index => pure index
-  | none =>
-      throw <| IO.userError s!"missing broker trace line containing '{needle}'\ntrace:\n{String.intercalate "\n" lines.toList}"
-
-private def checkOptionalOverlapTrace (trace : String) : IO Unit := do
-  let lines := (trace.split (· == '\n')).map (·.trimAscii.toString) |>.filter (!·.isEmpty) |>.toArray
-  discard <| requireLineIndex lines "sync_file await barrier clientRequestId=probe-slow"
-  discard <| requireLineIndex lines "sync_file barrier completed clientRequestId=probe-slow"
-
-def main : IO Unit := withScratchDir fun scratch => do
-  let portFile := scratch / "bound-port"
-  let root ← BeamTest.Broker.SmokeTest.repoRoot
-  let traceRef ← IO.mkRef ""
-  let child ← spawnLeanBrokerWithPlugin portFile root
-    (← BeamTest.Broker.SmokeTest.pluginPath) (← BeamTest.Broker.SmokeTest.leanCmd)
-    (stdio := tracedBrokerStdio) (env := #[("LEAN_BEAM_BROKER_TRACE", some "1")])
-  let broker ← adoptLeanBroker child
-  let traceTask ← IO.asTask (prio := Task.Priority.dedicated) do
-    try
-      drainTrace (IO.FS.Stream.ofHandle child.stderr) traceRef
-    catch _ =>
-      pure ()
-  withFixtureCleanup (do
-    let endpoint ← waitForBoundBroker portFile broker
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
-    let fastPath := "tests/scenario/docs/CommandA.lean"
-    requireSyncOk "warm fast sync" <| ← runClient endpoint (syncRequest fastPath "probe-warm")
-
-    let slowPath ← writeConcurrencySlowSyncFile root
-    let slowTask ← IO.asTask (prio := Task.Priority.dedicated) <|
-      runClient endpoint (syncRequest slowPath.toString "probe-slow")
-    waitUntilTraceContains traceRef "sync_file await barrier clientRequestId=probe-slow"
-
-    let fastResp ← runClient endpoint (syncRequest fastPath "probe-fast")
-    requireSyncOk "fast sync during slow sync" fastResp
-    let slowResp ← awaitTask "slow sync" slowTask
-    requireSyncOk "slow sync" slowResp
-
-    runStressProbe endpoint root
-    runSameFileSupersessionProbe endpoint root traceRef
-
-    let shutdownResp ← runClient endpoint Beam.Broker.Request.shutdown
-    discard <| expectOk shutdownResp
-    IO.sleep 100
-    checkOptionalOverlapTrace (← traceRef.get)) do
-    cleanupLeanBroker broker
-    let some _ ← Beam.waitTaskWithTimeout traceTask 5000
-      | throw <| IO.userError "sync concurrency daemon trace pipe did not drain"
+def activeCancellationSettles : IO Unit :=
+  WorkerFixture.withWorkerRuntime "lean-active-cancel" (fun _ => pure ()) fun root server => do
+    let (started, release) ← writeHeldSource root "Cancel"
+    IO.FS.writeFile (root / "After.lean") "def afterCancel : Nat := 7\n"
+    let handleRef ← IO.mkRef (none : Option RequestHandle)
+    let request := server.dispatchRequestWithHandle {
+      payload := .syncFile { path := "Cancel.lean" }
+      workspaceId? := some WorkerFixture.workspaceId
+      clientRequestId? := some "active-cancel"
+    } (fun handle => do
+      handleRef.set (some handle)
+      pure true)
+    let pending ← withHeldRequest "cancelled worker sync" started release request fun pending _ => do
+      let some handle ← handleRef.get | throw <| IO.userError "active request did not publish its handle"
+      require "cancellation starts while elaboration is active" (!(← IO.hasFinished pending))
+      require "cancel capability is attached to the active worker request" (← handle.cancel)
+      pure pending
+    -- Cancellation is cooperative. The gate is released and the producer settled before
+    -- the cancellation outcome is required.
+    expectErrCode (← IO.ofExcept pending.get) "requestCancelled"
+    discard <| expectOk (← WorkerFixture.call server (.syncFile { path := "After.lean" }))
 
 end BeamTest.Broker.SyncConcurrencyProbe
-
-def main := BeamTest.Broker.SyncConcurrencyProbe.main

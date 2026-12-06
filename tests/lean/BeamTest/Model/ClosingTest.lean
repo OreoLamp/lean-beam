@@ -4,8 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import BeamModel
-import BeamTest.Model.AdmissionTest
-import BeamTest.Model.PublicationTest
 
 open BeamModel.Closing
 
@@ -16,10 +14,10 @@ private def first : Lease := ⟨⟨1, 1⟩, doc⟩
 private def second : Lease := ⟨⟨1, 2⟩, doc⟩
 private def replacement : Lease := ⟨⟨2, 1⟩, doc⟩
 
-private def check (message : String) (condition : Bool) : IO Unit :=
-  unless condition do throw <| IO.userError message
+private def check (message : String) (condition : Bool) : Except String Unit :=
+  unless condition do throw message
 
-private def trace (label : String) (actions : List (Action × Outcome)) : IO State := do
+private def trace (label : String) (actions : List (Action × Outcome)) : Except String State := do
   let mut state : State := {}
   for ((action, expected), index) in actions.zipIdx do
     let (next, actual) := step state action
@@ -28,8 +26,7 @@ private def trace (label : String) (actions : List (Action × Outcome)) : IO Sta
     state := next
   pure state
 
-def runTests : IO Unit := do
-  BeamTest.Model.PublicationTest.runTests
+def closeLifecycle : Except String Unit := do
   let state ← trace "exclusive close with committed checkpoint" [
     (.reserve ⟨1, 0⟩ 10, .reserved first),
     (.accept ⟨1, 0⟩ 20, .rejected .closing),
@@ -113,10 +110,6 @@ def runTests : IO Unit := do
     (match beginRead { owner := 3, fence := 7 } with
       | .ok permit => permit == ⟨3, 7⟩
       | _ => false)
-  IO.println "closing model: 11 transition traces and read-admission checks passed"
+  pure ()
 
 end BeamTest.Model.ClosingTest
-
-def main : IO Unit := do
-  BeamTest.Model.ClosingTest.runTests
-  BeamTest.Model.AdmissionTest.runTests

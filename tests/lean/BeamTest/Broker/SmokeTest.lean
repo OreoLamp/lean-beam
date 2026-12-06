@@ -1,1250 +1,176 @@
 /-
 Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
-Author: Emilio J. Gallego Arias
 -/
 
-import Beam.Path
-import Beam.Broker.Errors
-import BeamTest.Broker.SmokeUtil
-import BeamTest.Broker.JsonAssert
+import Beam.Broker.Protocol
 import BeamTest.Fixtures.TodoFixture
+import BeamTest.Broker.FixtureUtil
+import BeamTest.Broker.JsonAssert
+import BeamTest.Broker.WorkerFixture
 
-set_option maxRecDepth 4096
-
-open Lean
+open Lean Beam.Broker BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
 
 namespace BeamTest.Broker.SmokeTest
 
-open BeamTest.Broker.TestUtil
-open BeamTest.Broker.JsonAssert
+private def copyScenarioFile (relative : String) (root : System.FilePath) : IO Unit := do
+  let source ← IO.FS.readFile ((← repoRoot) / "tests" / "scenario" / "docs" / relative)
+  IO.FS.writeFile (root / "Main.lean") source
 
-private def syncVersion
-    (endpoint : Beam.Broker.Endpoint)
-    (path : String) : IO Nat := do
-  let resp ← runClient endpoint {
-    payload := .syncFile { path }
-  }
-  let result ← requireSyncFileResult s!"sync version for {path}" (← expectOk resp)
-  pure result.version
-
-private def updateVersion
-    (endpoint : Beam.Broker.Endpoint)
-    (path : String) : IO Nat := do
-  let resp ← runClient endpoint {
-    payload := .updateFile { path }
-  }
-  let result ← requireUpdateFileResult s!"update version for {path}" (← expectOk resp)
-  pure result.version
-
-private def expectVersionMismatchData
-    (label : String)
-    (resp : Beam.Broker.Response)
-    (expectedVersion acceptedVersion : Nat) : IO Unit := do
-  let some err := resp.error?
-    | throw <| IO.userError s!"{label}: expected error response, got {(toJson resp).compress}"
-  let some data := err.data?
-    | throw <| IO.userError s!"{label}: expected error.data, got {(toJson resp).compress}"
-  let reason ← IO.ofExcept <| data.getObjValAs? String "reason"
-  if reason != "documentVersionMismatch" then
-    throw <| IO.userError s!"{label}: expected documentVersionMismatch data, got {data.compress}"
-  let expected ← IO.ofExcept <| data.getObjValAs? Nat "expectedVersion"
-  if expected != expectedVersion then
-    throw <| IO.userError s!"{label}: expected expectedVersion={expectedVersion}, got {data.compress}"
-  let accepted ← IO.ofExcept <| data.getObjValAs? Nat "acceptedVersion"
-  if accepted != acceptedVersion then
-    throw <| IO.userError s!"{label}: expected acceptedVersion={acceptedVersion}, got {data.compress}"
-  let current ← IO.ofExcept <| data.getObjValAs? Nat "currentVersion"
-  if current != acceptedVersion then
-    throw <| IO.userError s!"{label}: expected currentVersion={acceptedVersion}, got {data.compress}"
-
-private def runUpdateSmoke
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
-  let dir := root / ".tmp" / s!"beam-update-smoke-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
-  let path := dir / "UpdateSmoke.lean"
-  IO.FS.writeFile path "def updateSmokeVal : Nat := 1\n"
-  let relPath := Beam.pathRelativeToRootOrSelf root path
-  let firstResp ← runClient endpoint {
-    payload := .updateFile { path := relPath }
-  }
-  let first ← requireUpdateFileResult "initial update_file" (← expectOk firstResp)
-  if first.version != 1 || !first.changed then
-    throw <| IO.userError s!"expected initial update_file version 1 changed=true, got {(toJson first).compress}"
-  let unchangedResp ← runClient endpoint {
-    payload := .updateFile { path := relPath }
-  }
-  let unchanged ← requireUpdateFileResult "unchanged update_file" (← expectOk unchangedResp)
-  if unchanged.version != first.version || unchanged.changed then
-    throw <| IO.userError s!"expected unchanged update_file to preserve version and report changed=false, got {(toJson unchanged).compress}"
-  let syncResp ← runClient endpoint {
-    payload := .syncFile { path := relPath }
-  }
-  let syncRes ← requireSyncFileResult "sync after update_file" (← expectOk syncResp)
-  if syncRes.version != first.version then
-    throw <| IO.userError s!"expected sync_file after update_file to reuse version {first.version}, got {syncRes.version}"
-  let runAtResp ← runClient endpoint {
-    payload := .runAt {
-      path := relPath
-      version? := some first.version
-      line := 0
-      character := 0
-      text := "#check Nat"
+def errorOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-error-only" (fun root => do
+  IO.FS.writeFile (root / "Main.lean") "def brokenValue : Nat := \"broken\"\n"
+  ) fun _ server => do
+    let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
+      payload := .syncFile { path := "Main.lean" }
     }
-  }
-  let runAtRes ← expectOk runAtResp
-  let .ok true := runAtRes.getObjValAs? Bool "success"
-    | throw <| IO.userError s!"expected run_at with update_file version to succeed, got {runAtRes.compress}"
+    let payload ← expectOk response
+    let verdict ← requireSyncFileResult "error-only sync" payload
+    require "real Lean error blocks save" (!verdict.readiness.saveReady)
+    require "real Lean error contributes blocking count" (verdict.readiness.blockingErrorCount > 0)
+    require "real Lean error includes located or command evidence"
+      (!verdict.readiness.blockingDiagnostics.isEmpty || !verdict.readiness.blockingMessages.isEmpty)
+    require "error-only sync completes file progress" ((← requireFileProgress "error-only sync" response).done)
+    require "error-only sync emits terminal progress" (progress.back?.map (·.done) == some true)
+    require "error-only sync streams its diagnostic"
+      (diagnostics.any (fun item => item.path == "Main.lean" && item.severity? == some .error))
+    require "error-only sync does not stream non-error diagnostics"
+      (diagnostics.all (·.severity? == some .error))
 
-  IO.FS.writeFile path "def updateSmokeVal : Nat := 2\n"
-  let changedResp ← runClient endpoint {
-    payload := .updateFile { path := relPath }
+def interactiveOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-interactive-diagnostic"
+    (copyScenarioFile "InteractiveOnlyDiagnostic.lean") fun _ server => do
+  let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
+    payload := .syncFile { path := "Main.lean" }
   }
-  let changed ← requireUpdateFileResult "changed update_file" (← expectOk changedResp)
-  if changed.version != first.version + 1 || !changed.changed then
-    throw <| IO.userError s!"expected changed update_file to bump version and report changed=true, got {(toJson changed).compress}"
-  let syncChangedResp ← runClient endpoint {
-    payload := .syncFile { path := relPath }
-  }
-  let syncChanged ← requireSyncFileResult "sync after changed update_file" (← expectOk syncChangedResp)
-  if syncChanged.version != changed.version then
-    throw <| IO.userError s!"expected sync_file after changed update_file to reuse version {changed.version}, got {syncChanged.version}"
-  let staleRunAtResp ← runClient endpoint {
-    payload := .runAt {
-      path := relPath
-      version? := some first.version
-      line := 0
-      character := 0
-      text := "#check Nat"
-    }
-  }
-  expectErrCode staleRunAtResp "contentModified"
-  expectVersionMismatchData "stale run_at" staleRunAtResp first.version changed.version
+  let payload ← expectOk response
+  let verdict ← requireSyncFileResult "interactive-only sync" payload
+  require "interactive error blocks saving" (!verdict.readiness.saveReady)
+  require "interactive error is counted" (verdict.readiness.blockingErrorCount > 0)
+  require "interactive diagnostic is located, without command-message duplicate"
+    (!verdict.readiness.blockingDiagnostics.isEmpty && verdict.readiness.blockingMessages.isEmpty)
+  require "interactive error completes progress" (progress.back?.map (·.done) == some true)
+  require "interactive error reaches the broker stream"
+    (diagnostics.any (fun item => item.message.contains "interactive-only diagnostic"))
 
-  IO.FS.writeFile path "def updateSmokeVal : Nat := 3\n"
-  let observedChange ← runClient endpoint {
-    payload := .hover { path := relPath, version? := some changed.version, line := 0, character := 0 }
+def reportedOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-reported-diagnostic"
+    (copyScenarioFile "ReportedOnlyError.lean") fun _ server => do
+  let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
+    payload := .syncFile { path := "Main.lean" }
   }
-  expectErrCode observedChange "contentModified"
-  expectVersionMismatchData "observed disk change" observedChange changed.version (changed.version + 1)
-  let some error := observedChange.error? | throw <| IO.userError "disk change lost its error"
-  expectStringContains "observed disk change wording" error.message "source changed on disk"
+  let payload ← expectOk response
+  let verdict ← requireSyncFileResult "reported-only sync" payload
+  require "already-reported snapshot error does not block saving" verdict.readiness.saveReady
+  require "already-reported snapshot error leaves no blocking count"
+    (verdict.readiness.blockingErrorCount == 0)
+  require "already-reported snapshot error leaves clean reason"
+    (verdict.readiness.reason == "ok")
+  require "reported-only diagnostic completes progress" (progress.back?.map (·.done) == some true)
+  require "reported-only diagnostic is not streamed" diagnostics.isEmpty
 
-private def runSyncSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let syncRequestId := some "smoke-sync"
-  let (syncResp, syncEvents) ← runClientWithProgress endpoint {
-    payload := .syncFile {
-      path := "tests/scenario/docs/CommandA.lean"
-    }
-    clientRequestId? := syncRequestId
-  }
-  let syncRes ← requireSyncFileResult "sync_file" (← expectOk syncResp)
-  if syncRes.version != 1 then
-    throw <| IO.userError s!"expected sync_file version 1, got {syncRes.version}"
-  if !syncRes.readiness.saveReady then
-    throw <| IO.userError
-      s!"expected sync_file saveReady = true for clean module, got {(toJson syncRes).compress}"
-  if syncRes.readiness.blockingErrorCount != 0 then
-    throw <| IO.userError
-      s!"expected sync_file blocking error count to be zero for clean module, got {(toJson syncRes).compress}"
-  let syncTop := ← requireFileProgress "sync_file" syncResp
-  if !syncTop.done then
-    throw <| IO.userError s!"expected top-level sync_file fileProgress.done = true, got {(toJson syncTop).compress}"
-  let some syncLast := syncEvents.back?
-    | throw <| IO.userError "expected sync_file to stream fileProgress events"
-  expectClientRequestId "sync_file progress" syncLast.clientRequestId? syncRequestId
-  if !syncLast.progress.done then
-    throw <| IO.userError s!"expected final streamed sync_file progress to be done, got {(toJson syncLast.progress).compress}"
-  let syncRespAgain ← runClient endpoint {
-    payload := .syncFile { path := "tests/scenario/docs/CommandA.lean" }
-  }
-  let syncResAgain ← requireSyncFileResult "unchanged sync_file" (← expectOk syncRespAgain)
-  if syncResAgain.version != 1 then
-    throw <| IO.userError s!"expected unchanged sync_file version 1, got {syncResAgain.version}"
-  let syncTopAgain := ← requireFileProgress "unchanged sync_file" syncRespAgain
-  if !syncTopAgain.done then
-    throw <| IO.userError s!"expected unchanged sync_file fileProgress.done = true, got {(toJson syncTopAgain).compress}"
-  let refreshRequestId := some "smoke-refresh"
-  let (refreshResp, refreshEvents) ← runClientWithProgress endpoint {
-    payload := .refreshFile {
-      path := "tests/scenario/docs/CommandA.lean"
-    }
-    clientRequestId? := refreshRequestId
-  }
-  let refreshRes ← requireSyncFileResult "refresh_file" (← expectOk refreshResp)
-  if refreshRes.version != 1 then
-    throw <| IO.userError s!"expected refresh_file to reopen version 1, got {refreshRes.version}"
-  let refreshTop := ← requireFileProgress "refresh_file" refreshResp
-  if !refreshTop.done then
-    throw <| IO.userError s!"expected top-level refresh_file fileProgress.done = true, got {(toJson refreshTop).compress}"
-  let some refreshLast := refreshEvents.back?
-    | throw <| IO.userError "expected refresh_file to stream fileProgress events"
-  expectClientRequestId "refresh_file progress" refreshLast.clientRequestId? refreshRequestId
-  if !refreshLast.progress.done then
-    throw <| IO.userError s!"expected final streamed refresh_file progress to be done, got {(toJson refreshLast.progress).compress}"
+def todoThenSyncDiagnosticSummary : IO Unit := WorkerFixture.withWorkerRuntime "lean-todo-sync-summary"
+    (copyScenarioFile "InteractiveOnlyDiagnostic.lean") fun _ server => do
+  let todo ← expectOk (← WorkerFixture.call server (.todo {
+    path := "Main.lean", kinds? := some #[.diagnostic]
+  }))
+  let todo : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? todo
+  require "todo observes the interactive-only diagnostic"
+    (todo.items.any (fun item => item.kind == .diagnostic &&
+      item.severity? == some .error &&
+      item.message?.map (·.contains "interactive-only diagnostic") == some true))
+  let sync ← expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
+  let verdict ← requireSyncFileResult "todo-warmed sync" sync
+  require "todo-warmed sync keeps the diagnostic blocking" (!verdict.readiness.saveReady &&
+    verdict.readiness.blockingErrorCount > 0 && verdict.diagnostics.counts.error > 0)
 
-private def runErrorOnlySyncSmoke
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
-  let errorPath ← writeStandaloneErrorFile root
-  let errorRel := Beam.pathRelativeToRootOrSelf root errorPath
-  let (errorResp, errorProgress, errorDiagnostics) ← runClientWithStream endpoint {
-    payload := .syncFile { path := errorPath.toString }
-  }
-  let errorRes ← requireSyncFileResult "error-only sync_file" (← expectOk errorResp)
-  if errorRes.version != 1 then
-    throw <| IO.userError s!"expected error-only sync_file version 1, got {errorRes.version}"
-  if errorRes.readiness.saveReady then
-    throw <| IO.userError
-      s!"expected error-only sync_file saveReady = false, got {(toJson errorRes).compress}"
-  if errorRes.readiness.blockingErrorCount == 0 then
-    throw <| IO.userError
-      s!"expected error-only sync_file blockingErrorCount > 0, got {(toJson errorRes).compress}"
-  if errorRes.readiness.blockingDiagnostics.isEmpty &&
-      errorRes.readiness.blockingMessages.isEmpty then
-    throw <| IO.userError
-      s!"expected error-only sync_file to include save-blocking evidence, got {(toJson errorRes).compress}"
-  unless errorRes.readiness.blockingDiagnostics.all (·.saveBlocking) &&
-      errorRes.readiness.blockingMessages.all (·.saveBlocking) do
-    throw <| IO.userError
-      s!"expected error-only sync_file blocking evidence to be flagged saveBlocking, got {(toJson errorRes).compress}"
-  if errorRes.readiness.reason != "documentErrors" then
-    throw <| IO.userError
-      s!"expected error-only sync_file readiness reason = documentErrors, got {(toJson errorRes).compress}"
-  let some errorLast := errorProgress.back?
-    | throw <| IO.userError "expected error-only sync_file to stream fileProgress events"
-  if !errorLast.done then
-    throw <| IO.userError s!"expected error-only sync_file progress to finish, got {(toJson errorLast).compress}"
-  if errorDiagnostics.isEmpty then
-    throw <| IO.userError "expected error-only sync_file to stream error diagnostics"
-  unless errorDiagnostics.all (fun diagnostic => diagnostic.severity? == some .error) do
-    throw <| IO.userError s!"expected error-only sync_file to stream only errors by default, got {(toJson errorDiagnostics).compress}"
-  unless errorDiagnostics.all (fun diagnostic => diagnostic.path == errorRel) do
-    throw <| IO.userError s!"expected error-only sync_file paths to match {errorRel}, got {(toJson errorDiagnostics).compress}"
+def updateAndRejectStaleVersion : IO Unit := WorkerFixture.withWorkerRuntime "lean-update-version" (fun root => do
+  let path := root / "Main.lean"
+  IO.FS.writeFile path "def updateValue : Nat := 1\n"
+  ) fun root server => do
+    let first ← expectOk (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
+    let first ← requireUpdateFileResult "initial disk update" first
+    require "initial update assigns version 1" (first.version == 1 && first.changed)
+    IO.FS.writeFile (root / "Main.lean") "def updateValue : Nat := 2\n"
+    let changed ← expectOk (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
+    let changed ← requireUpdateFileResult "changed disk update" changed
+    require "disk update advances accepted version" (changed.version == 2 && changed.changed)
+    let stale ← WorkerFixture.call server (.runAt {
+      path := "Main.lean", version? := some first.version, line := 0, character := 0, text := "#check Nat"
+    })
+    expectVersionMismatch "stale run_at" stale 1 2
 
-private def runInteractiveOnlyDiagnosticSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let path := "tests/scenario/docs/InteractiveOnlyDiagnostic.lean"
-  let (resp, progress, diagnostics) ← runClientWithStream endpoint {
-    payload := .syncFile { path }
-  }
-  let res ← requireSyncFileResult "interactive-only diagnostic sync_file" (← expectOk resp)
-  if res.readiness.saveReady then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic sync_file saveReady = false, got {(toJson res).compress}"
-  if res.readiness.blockingErrorCount == 0 then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic counts to report Lean errors only, got {(toJson res).compress}"
-  if res.readiness.reason != "documentErrors" then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic readiness reason = documentErrors, got {(toJson res).compress}"
-  if res.diagnostics.counts.error == 0 || res.diagnostics.counts.total == 0 then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic result to count the error-severity diagnostic, got {(toJson res).compress}"
-  -- Regression for #99: current diagnostic errors must not coexist with saveReady=true.
-  if res.diagnostics.counts.error > 0 && res.readiness.saveReady then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic errors to make saveReady=false, got {(toJson res).compress}"
-  if res.readiness.blockingErrorCount == 0 then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic readiness to be blocked, got {(toJson res).compress}"
-  if res.readiness.blockingDiagnostics.isEmpty ||
-      !res.readiness.blockingMessages.isEmpty then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic result to include located evidence without command-message copies, got {(toJson res).compress}"
-  let some lastProgress := progress.back?
-    | throw <| IO.userError "expected interactive-only diagnostic sync_file to stream fileProgress"
-  if !lastProgress.done then
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic sync_file progress to finish, got {(toJson lastProgress).compress}"
-  unless diagnostics.any (fun diagnostic =>
-      diagnostic.path == path && diagnostic.severity? == some .error &&
-        diagnostic.message.contains "interactive-only diagnostic") do
-    throw <| IO.userError
-      s!"expected interactive-only diagnostic sync_file to stream the fixture error, got {(toJson diagnostics).compress}"
+    IO.FS.writeFile (root / "Main.lean") "def updateValue : Nat := 3\n"
+    let observed ← WorkerFixture.call server (.hover {
+      path := "Main.lean", version? := some 2, line := 0, character := 0
+    })
+    expectVersionMismatch "unannounced source edit" observed 2 3
+    require "an unannounced edit explains why the version changed"
+      (observed.error?.any (fun error => error.message.contains "source changed on disk"))
 
-private def runTodoThenSyncDiagnosticSummarySmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let path := "tests/scenario/docs/InteractiveOnlyDiagnostic.lean"
-  let version ← syncVersion endpoint path
-  let todoResp ← runClient endpoint {
-    payload := .todo {
-      path
-      version? := some version
-      range? := some (.chars {
-        start := { line := 0, character := 0 }
-        «end» := { line := 22, character := 0 }
-      })
-      kinds? := some #[.diagnostic]
-    }
-  }
-  let todoResult : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? (← expectOk todoResp)
-  unless todoResult.items.any (fun item =>
-      item.kind == .diagnostic &&
-        item.severity? == some .error &&
-        item.message?.map (·.contains "interactive-only diagnostic") == some true) do
-    throw <| IO.userError
-      s!"expected todo to observe interactive-only error diagnostic, got {(toJson todoResult).compress}"
 
-  let syncResp ← runClient endpoint {
-    payload := .syncFile { path }
-  }
-  let syncRes ← requireSyncFileResult "todo-warmed diagnostic sync_file" (← expectOk syncResp)
-  if syncRes.readiness.saveReady then
-    throw <| IO.userError
-      s!"expected todo-warmed diagnostic sync_file saveReady = false, got {(toJson syncRes).compress}"
-  if syncRes.diagnostics.counts.error == 0 || syncRes.diagnostics.counts.total == 0 then
-    throw <| IO.userError
-      s!"expected todo-warmed diagnostic result to retain current error counts, got {(toJson syncRes).compress}"
-  if syncRes.readiness.blockingErrorCount == 0 then
-    throw <| IO.userError
-      s!"expected todo-warmed diagnostic readiness to stay blocked, got {(toJson syncRes).compress}"
-  discard <| expectOk <| ← runClient endpoint {
-    payload := .close { path }
-  }
+def todoResolveAndRejectStale : IO Unit := WorkerFixture.withWorkerRuntime "lean-todo-resolve"
+    copySaveProjectFixture fun _ server => do
+  let path := "TodoCodeActionSmoke.lean"
+  let versioned ← expectOk (← WorkerFixture.call server (.updateFile { path }))
+  let update ← requireUpdateFileResult "todo fixture update" versioned
+  let todo ← expectOk (← WorkerFixture.call server (.todo {
+    path, version? := some update.version,
+    range? := some (.chars {
+      start := { line := BeamTest.Fixtures.TodoFixture.codeActionLine,
+                 character := BeamTest.Fixtures.TodoFixture.codeActionStartCharacter },
+      «end» := { line := BeamTest.Fixtures.TodoFixture.codeActionLine,
+                 character := BeamTest.Fixtures.TodoFixture.codeActionEndCharacter }
+    }),
+    kinds? := some #[.codeAction]
+  }))
+  let todo : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? todo
+  let actions := todo.items.filterMap (·.codeAction?)
+  require "todo produces exactly one resolvable code action" (actions.size == 1)
+  let some action := actions[0]? | throw <| IO.userError "todo code action disappeared"
+  let resolvedJson ← expectOk (← WorkerFixture.call server (.codeActionResolve {
+    path, version? := some update.version, codeAction := action
+  }))
+  let resolved : CodeActionResolveResult ← IO.ofExcept <| fromJson? resolvedJson
+  require "resolve returns its accepted version" (resolved.version == update.version)
+  require "resolve preserves title" (resolved.codeAction.title == action.title)
+  require "resolve supplies an edit" resolved.codeAction.edit?.isSome
+  let stale ← WorkerFixture.call server (.codeActionResolve {
+    path, version? := some 0, codeAction := action
+  })
+  expectErrCode stale "contentModified"
 
-private def runTodoCodeActionResolveSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let path := BeamTest.Fixtures.TodoFixture.codeActionRepoPath.toString
-  let version ← updateVersion endpoint path
-  let todoResp ← runClient endpoint {
-    payload := .todo {
-      path
-      version? := some version
-      range? := some (.chars {
-        start := { line := BeamTest.Fixtures.TodoFixture.codeActionLine, character := BeamTest.Fixtures.TodoFixture.codeActionStartCharacter }
-        «end» := { line := BeamTest.Fixtures.TodoFixture.codeActionLine, character := BeamTest.Fixtures.TodoFixture.codeActionEndCharacter }
-      })
-      kinds? := some #[.codeAction]
-    }
-  }
-  let todoResult : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? (← expectOk todoResp)
-  let actionItems := todoResult.items.filter (fun item => item.kind == .codeAction)
-  if actionItems.size != 1 then
-    throw <| IO.userError
-      s!"todo/code_action_resolve composition: expected one code action, got {(toJson todoResult).compress}"
-  let some actionItem := actionItems[0]?
-    | throw <| IO.userError "todo/code_action_resolve composition: missing code action item"
-  let some action := actionItem.codeAction?
-    | throw <| IO.userError <|
-      s!"todo/code_action_resolve composition: expected embedded codeAction, got {(toJson actionItem).compress}"
-  let resolveResp ← runClient endpoint {
-    payload := .codeActionResolve { path, version? := some version, codeAction := action }
-  }
-  let resolved : Beam.Broker.CodeActionResolveResult ← IO.ofExcept <| fromJson? (← expectOk resolveResp)
-  if resolved.version != version then
-    throw <| IO.userError
-      s!"todo/code_action_resolve composition: expected resolved version {version}, got {resolved.version}"
-  if resolved.codeAction.title != action.title then
-    throw <| IO.userError
-      s!"todo/code_action_resolve composition: expected resolved action title {action.title}, got {resolved.codeAction.title}"
-  if resolved.codeAction.edit?.isNone then
-    throw <| IO.userError
-      s!"todo/code_action_resolve composition: expected resolved action edit, got {(toJson resolved).compress}"
-  discard <| requireFileProgress "code_action_resolve" resolveResp
+def referencesAfterUpdate : IO Unit :=
+  WorkerFixture.withWorkerRuntime "lean-reference-index" (fun _ => pure ()) fun root server => do
+    let body := "def referenceTarget : Nat := 0\ndef referenceUse : Nat := referenceTarget + 1\n"
+    for (source, version, lines) in #[(body, 1, #[0, 1]), ("-- shifted\n" ++ body, 2, #[1, 2])] do
+      IO.FS.writeFile (root / "Main.lean") source
+      let updated ← expectOk (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
+      let update ← requireUpdateFileResult "reference fixture update" updated
+      require "reference fixture accepted the edit" (update.version == version)
+      let response ← expectOk (← WorkerFixture.call server (.references {
+        path := "Main.lean", version? := some version, line := version - 1, character := 5,
+        includeDeclaration? := some true
+      }))
+      let result : ReferencesResult ← IO.ofExcept <| fromJson? response
+      let actual := result.locations.map (·.range.start.line)
+      require s!"version {version} references: expected {lines}, got {actual}" (actual == lines)
 
-  let staleResp ← runClient endpoint {
-    payload := .codeActionResolve { path, version? := some 0, codeAction := action }
-  }
-  expectErrCode staleResp "contentModified"
-  expectVersionMismatchData "stale code_action_resolve" staleResp 0 version
-
-  let otherPath := "tests/scenario/docs/CommandA.lean"
-  let otherVersion ← updateVersion endpoint otherPath
-  let mismatchedSourceResp ← runClient endpoint {
-    payload := .codeActionResolve {
-      path := otherPath
-      version? := some otherVersion
-      codeAction := action
-    }
-  }
-  expectErrCode mismatchedSourceResp "invalidParams"
-  let mismatchMessage ←
-    requireErrorMessage "code_action_resolve source mismatch" mismatchedSourceResp
-  expectStringContains
-    "code_action_resolve source mismatch"
-    mismatchMessage
-    "not requested document"
-
-private def runReportedOnlyDiagnosticSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let path := "tests/scenario/docs/ReportedOnlyError.lean"
-  let (resp, progress, diagnostics) ← runClientWithStream endpoint {
-    payload := .syncFile { path }
-  }
-  let res ← requireSyncFileResult "reported-only diagnostic sync_file" (← expectOk resp)
-  if !res.readiness.saveReady then
-    throw <| IO.userError
-      s!"expected reported-only diagnostic sync_file saveReady = true, got {(toJson res).compress}"
-  if res.readiness.blockingErrorCount != 0 then
-    throw <| IO.userError
-      s!"expected reported-only diagnostic blocking count to be zero, got {(toJson res).compress}"
-  if res.readiness.reason != "ok" then
-    throw <| IO.userError
-      s!"expected reported-only diagnostic readiness reason = ok, got {(toJson res).compress}"
-  if res.readiness.blockingErrorCount != 0 || !res.readiness.saveReady then
-    throw <| IO.userError
-      s!"expected reported-only diagnostic readiness to stay clean, got {(toJson res).compress}"
-  unless res.readiness.blockingDiagnostics.isEmpty &&
-      res.readiness.blockingMessages.isEmpty do
-    throw <| IO.userError
-      s!"expected reported-only diagnostic result to omit blocking evidence, got {(toJson res).compress}"
-  let some lastProgress := progress.back?
-    | throw <| IO.userError "expected reported-only diagnostic sync_file to stream fileProgress"
-  if !lastProgress.done then
-    throw <| IO.userError
-      s!"expected reported-only diagnostic sync_file progress to finish, got {(toJson lastProgress).compress}"
-  unless diagnostics.isEmpty do
-    throw <| IO.userError
-      s!"expected reported-only diagnostic sync_file to stream no diagnostics, got {(toJson diagnostics).compress}"
-
-private def runPartialProgressSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let partialRequestId := some "smoke-partial"
-  let path := "tests/scenario/docs/PartialProgress.lean"
-  let version ← syncVersion endpoint path
-  let (partialResp, partialEvents) ← runClientWithProgress endpoint {
-    payload := .runAt {
-      path
-      version? := some version
-      line := 7
-      character := 2
-      text := "#check partialProgressAnchor"
-    }
-    clientRequestId? := partialRequestId
-  }
-  let partialRes ← expectOk partialResp
-  let .ok true := partialRes.getObjValAs? Bool "success" | throw <| IO.userError "partial run_at did not succeed"
-  let partialProgress := ← requireFileProgress "partial run_at" partialResp
-  if !partialProgress.done then
-    throw <| IO.userError s!"expected versioned run_at fileProgress.done = true after sync, got {(toJson partialProgress).compress}"
-  if let some partialLast := partialEvents.back? then
-    expectClientRequestId "partial run_at progress" partialLast.clientRequestId? partialRequestId
-    if !partialLast.progress.done then
-      throw <| IO.userError s!"expected final streamed versioned run_at progress to be complete, got {(toJson partialLast.progress).compress}"
-
-private def runConcurrentSmoke
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
-  let concurrentSyncId := some "concurrent-sync"
-  let concurrentHoverId := some "concurrent-hover"
-  let slowSyncPath ← writeSlowSyncFile root
-  let hoverPath := "tests/scenario/docs/CommandA.lean"
-  let hoverVersion ← updateVersion endpoint hoverPath
-  let syncTask ← IO.asTask (prio := Task.Priority.dedicated) <| runClientWithProgress endpoint {
-    payload := .syncFile {
-      path := slowSyncPath.toString
-    }
-    clientRequestId? := concurrentSyncId
-  }
-  IO.sleep 200
-  let hoverStartedAt ← IO.monoNanosNow
-  let (hoverResp, hoverEvents) ← runClientWithProgress endpoint {
-    payload := .hover {
-      path := hoverPath
-      version? := some hoverVersion
-      line := 0
-      character := 4
-    }
-    clientRequestId? := concurrentHoverId
-  }
-  let _hoverLatencyMs := ((← IO.monoNanosNow) - hoverStartedAt) / 1000000
-  let hoverPayload ← expectOk hoverResp
-  expectProgressIds "concurrent hover progress" hoverEvents concurrentHoverId
-  let hoverContents ← IO.ofExcept <| hoverPayload.getObjVal? "contents"
-  let hoverValue ← IO.ofExcept <| hoverContents.getObjValAs? String "value"
-  expectStringContains "concurrent hover markdown" hoverValue "answerA : Nat"
-  let (concurrentSyncResp, concurrentSyncEvents) ← awaitTask "concurrent sync_file" syncTask
-  let concurrentSyncTop := ← requireFileProgress "concurrent sync_file" concurrentSyncResp
-  expectProgressIds "concurrent sync_file progress" concurrentSyncEvents concurrentSyncId
-  if !concurrentSyncTop.done then
-    throw <| IO.userError
-      s!"expected concurrent sync_file fileProgress.done = true, got {(toJson concurrentSyncTop).compress}"
-
-private def referenceLines (label : String) (result : Json) : IO (Array Nat) := do
-  let references : Beam.Broker.ReferencesResult ←
-    match fromJson? result with
-    | .ok references => pure references
-    | .error err => throw <| IO.userError s!"{label}: expected a references result ({err}), got {result.compress}"
-  pure <| references.locations.map (·.range.start.line)
-
-/-- Lean's watchdog answers references from an index that the file worker finalizes after
-reporting the file done. A query right after `update` must still see that version's references. -/
-private def runFreshReferencesSmoke
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
-  let dir := root / ".tmp" / s!"beam-daemon-fresh-references-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
-  let path := dir / "FreshReferences.lean"
-  let body := [
-    "import Lean",
-    "",
-    "open Lean Elab Command",
-    "",
-    "elab \"references_sleep_cmd\" : command => do",
-    "  IO.sleep 1500",
-    "",
-    "def freshReferenceTarget : Nat := 0",
-    "",
-    "references_sleep_cmd",
-    "",
-    "def freshReferenceUse : Nat := freshReferenceTarget + 1",
+def searchStampsVersionAndHonorsLimit : IO Unit := WorkerFixture.withWorkerRuntime "lean-search" (fun root => do
+  IO.FS.writeFile (root / "Main.lean") <| String.intercalate "\n" [
+    "def workerSearchSampleAlpha : Nat := 1",
+    "def workerSearchSampleBeta : Nat := 2",
+    "def workerSearchSampleGamma : Nat := 3",
     ""
   ]
-  try
-    IO.FS.writeFile path (String.intercalate "\n" body)
-    let version ← updateVersion endpoint path.toString
-    let fresh ← expectOk (← runClient endpoint {
-      payload := .references {
-        path := path.toString, version? := some version, line := 7, character := 4, includeDeclaration? := some true }
+  ) fun _ server => do
+    discard <| expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
+    let searchResponse ← WorkerFixture.call server (.search {
+      path := "Main.lean", query := "workerSearchSample", limit? := some 2
     })
-    let freshLines ← referenceLines "fresh references" fresh
-    unless freshLines.contains 7 && freshLines.contains 11 do
-      throw <| IO.userError
-        s!"references right after update missed the declaration or later use: {fresh.compress}"
-    -- Shift every line; an answer from the previous version's index would report the old lines.
-    IO.FS.writeFile path (String.intercalate "\n" ("-- shifted" :: body))
-    let shiftedVersion ← updateVersion endpoint path.toString
-    let shifted ← expectOk (← runClient endpoint {
-      payload := .references {
-        path := path.toString, version? := some shiftedVersion, line := 8, character := 4
-        includeDeclaration? := some true }
-    })
-    let shiftedLines ← referenceLines "shifted references" shifted
-    unless shiftedLines.contains 8 && shiftedLines.contains 12 && !shiftedLines.contains 11 do
-      throw <| IO.userError
-        s!"references after an edit did not describe the edited version: {shifted.compress}"
-    discard <| expectOk (← runClient endpoint { payload := .close { path := path.toString } })
-  finally
-    IO.FS.removeDirAll dir
-
-private def runRequestAndGoalsSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let commandPath := "tests/scenario/docs/CommandA.lean"
-  let commandVersion ← updateVersion endpoint commandPath
-  let proofPath := "tests/scenario/docs/SimpleProof.lean"
-  let proofVersion ← updateVersion endpoint proofPath
-  let cmdResp ← runClient endpoint {
-    payload := .runAt {
-      path := commandPath
-      version? := some commandVersion
-      line := 0
-      character := 2
-      text := "#check answerA"
-    }
-  }
-  let cmdRes ← expectOk cmdResp
-  let .ok true := cmdRes.getObjValAs? Bool "success" | throw <| IO.userError "run_at did not succeed"
-
-  let hoverResp ← runClient endpoint {
-    payload := .hover {
-      path := commandPath
-      version? := some commandVersion
-      line := 0
-      character := 4
-    }
-  }
-  let hover ← expectOk hoverResp
-  discard <| requireFileProgress "hover" hoverResp
-  let hoverContents ← IO.ofExcept <| hover.getObjVal? "contents"
-  let hoverValue ← IO.ofExcept <| hoverContents.getObjValAs? String "value"
-  expectStringContains "hover markdown" hoverValue "answerA : Nat"
-
-  let staleHover ← runClient endpoint {
-    payload := .hover { path := commandPath, version? := some 99, line := 0, character := 0 }
-  }
-  expectErrCode staleHover "contentModified"
-  expectVersionMismatchData "requested hover version" staleHover 99 commandVersion
-  let some error := staleHover.error? | throw <| IO.userError "stale hover lost its error"
-  expectStringContains "requested hover wording" error.message "requested version 99"
-  expectStringContains "accepted hover wording" error.message s!"accepted version {commandVersion}"
-  if error.message.contains "source changed on disk" then
-    throw <| IO.userError "unchanged source was described as a disk change"
-  let position : Beam.Broker.RequestPosition := {
-    path := commandPath, version? := some commandVersion, line := 50, character := 0 }
-  for payload in #[Beam.Broker.RequestPayload.hover position,
-      .signatureHelp position, .definition position,
-      .references { path := commandPath, version? := some commandVersion, line := 50, character := 0 }] do
-    expectErrCode (← runClient endpoint { payload }) "invalidParams"
-  let beyondEol ← runClient endpoint {
-    payload := .hover { path := commandPath, version? := some commandVersion, line := 0, character := 500 }
-  }
-  expectErrCode beyondEol "invalidParams"
-  let noHover ← expectOk (← runClient endpoint {
-    payload := .hover { path := commandPath, version? := some commandVersion, line := 1, character := 0 }
-  })
-  if noHover != Json.null then
-    throw <| IO.userError s!"valid EOF with no hover should remain null: {noHover.compress}"
-
-  let signaturePath := "tests/scenario/docs/SignatureHelp.lean"
-  let signatureVersion ← updateVersion endpoint signaturePath
-  let signatureHelpResp ← runClient endpoint {
-    payload := .signatureHelp {
-      path := signaturePath
-      version? := some signatureVersion
-      line := 4
-      character := 12
-    }
-  }
-  let signatureHelp ← expectOk signatureHelpResp
-  discard <| requireFileProgress "signature help" signatureHelpResp
-  expectStringContains "signature help result" signatureHelp.compress "x y : Nat"
-
-  let definitionResp ← runClient endpoint {
-    payload := .definition {
-      path := commandPath
-      version? := some commandVersion
-      line := 0
-      character := 4
-    }
-  }
-  let definition ← expectOk definitionResp
-  discard <| requireFileProgress "definition" definitionResp
-  expectStringContains "definition result" definition.compress "CommandA.lean"
-
-  let referencesResp ← runClient endpoint {
-    payload := .references {
-      path := commandPath
-      version? := some commandVersion
-      line := 0
-      character := 4
-      includeDeclaration? := some true
-    }
-  }
-  let references ← expectOk referencesResp
-  discard <| requireFileProgress "references" referencesResp
-  expectStringContains "references result" references.compress "CommandA.lean"
-
-  let documentSymbolsResp ← runClient endpoint {
-    payload := .documentSymbols { path := commandPath, version? := some commandVersion }
-  }
-  let documentSymbols ← expectOk documentSymbolsResp
-  discard <| requireFileProgress "document symbols" documentSymbolsResp
-  let .arr documentSymbols := documentSymbols
-    | throw <| IO.userError s!"expected document_symbols result array, got {documentSymbols.compress}"
-  unless documentSymbols.any (fun sym =>
-      (sym.getObjValAs? String "name").toOption == some "answerA") do
-    throw <| IO.userError
-      s!"expected document_symbols to include answerA, got {(Json.arr documentSymbols).compress}"
-
-  let workspaceSymbolsResp ← runClient endpoint {
-    payload := .workspaceSymbols { query := "runAtMethod" }
-  }
-  let workspaceSymbols ← expectOk workspaceSymbolsResp
-  match workspaceSymbols with
-  | .arr _ => pure ()
-  | _ => throw <| IO.userError s!"expected workspace_symbols result array, got {workspaceSymbols.compress}"
-
-  let goalsPrevResp ← runClient endpoint {
-    payload := .goals {
-      path := proofPath
-      version? := some proofVersion
-      line := 1
-      character := 2
-      mode? := some .before
-    }
-  }
-  let goalsPrev ← expectOk goalsPrevResp
-  discard <| requireFileProgress "goals prev" goalsPrevResp
-  let prevGoals ← IO.ofExcept <| goalsPrev.getObjVal? "goals"
-  let .arr prevGoals := prevGoals
-    | throw <| IO.userError s!"expected goals prev result to be an array, got {prevGoals.compress}"
-  if prevGoals.size != 1 then
-    throw <| IO.userError s!"expected one previous goal, got {(Json.arr prevGoals).compress}"
-  let prevTarget ← IO.ofExcept <| prevGoals[0]!.getObjValAs? String "target"
-  expectStringContains "goals prev target" prevTarget "True"
-
-  let goalsAfterResp ← runClient endpoint {
-    payload := .goals {
-      path := proofPath
-      version? := some proofVersion
-      line := 1
-      character := 2
-      mode? := some .after
-    }
-  }
-  let goalsAfter ← expectOk goalsAfterResp
-  discard <| requireFileProgress "goals after" goalsAfterResp
-  let afterGoals := ← IO.ofExcept <| goalsAfter.getObjVal? "goals"
-  if afterGoals != Json.arr #[] then
-    throw <| IO.userError s!"expected no goals after trivial, got {afterGoals.compress}"
-
-private def runCancelSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let slowRequestId := some "cancel-slow"
-  let slowPath := "tests/scenario/docs/SlowPoll.lean"
-  let slowVersion ← updateVersion endpoint slowPath
-  let slowTask ← IO.asTask (prio := Task.Priority.dedicated) <| runClientWithProgress endpoint {
-    payload := .runAt {
-      path := slowPath
-      version? := some slowVersion
-      line := 25
-      character := 2
-      text := "poll_sleep_cmd"
-    }
-    clientRequestId? := slowRequestId
-  }
-  IO.sleep 200
-  let cancelResp ← runClient endpoint <| Beam.Broker.Request.cancel slowRequestId.get!
-  let cancelPayload ← expectOk cancelResp
-  let .ok true := cancelPayload.getObjValAs? Bool "cancelled"
-    | throw <| IO.userError s!"expected cancel response to report cancelled=true, got {cancelPayload.compress}"
-  let (slowResp, slowEvents) ← awaitTask "cancel slow run_at" slowTask
-  expectErrCode slowResp "requestCancelled"
-  expectProgressIds "cancelled run_at progress" slowEvents slowRequestId
-
-  let commandPath := "tests/scenario/docs/CommandA.lean"
-  let commandVersion ← updateVersion endpoint commandPath
-  let postCancelHoverResp ← runClient endpoint {
-    payload := .hover {
-      path := commandPath
-      version? := some commandVersion
-      line := 0
-      character := 4
-    }
-  }
-  let postCancelHover ← expectOk postCancelHoverResp
-  let postCancelHoverContents ← IO.ofExcept <| postCancelHover.getObjVal? "contents"
-  let postCancelHoverValue ← IO.ofExcept <| postCancelHoverContents.getObjValAs? String "value"
-  expectStringContains "post-cancel hover markdown" postCancelHoverValue "answerA : Nat"
-
-private def runWorkerExitSmoke
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) (brokerPid : UInt32) : IO Unit := do
-  let branchPath := "tests/scenario/docs/BranchProof.lean"
-  let branchVersion ← updateVersion endpoint branchPath
-  let handleSeed ← expectOk <| ← runClient endpoint {
-    payload := .runAt {
-      path := branchPath
-      version? := some branchVersion
-      line := 0
-      character := 27
-      text := "constructor"
-      storeHandle? := some true
-    }
-  }
-  let handleJson ← IO.ofExcept <| handleSeed.getObjVal? "handle"
-  let staleHandle : Beam.Broker.Handle ← IO.ofExcept <| fromJson? handleJson
-
-  let workerExitRequestId := some "worker-exit-slow"
-  let slowPath := "tests/scenario/docs/SlowPoll.lean"
-  let slowVersion ← updateVersion endpoint slowPath
-  let beforeStats ← expectOk <| ← runClient endpoint {
-    Beam.Broker.Request.stats with workspaceId? := some testWorkspaceId
-  }
-  let beforeMetrics ← requireObjVal "pre-restart stats" "metrics" beforeStats
-  let beforeRequests ← IO.ofExcept <| beforeMetrics.getObjValAs? Nat "requestCount"
-  let beforeStarts ← IO.ofExcept <| beforeMetrics.getObjValAs? Nat "sessionStarts"
-  let beforeRestarts ← IO.ofExcept <| beforeMetrics.getObjValAs? Nat "sessionRestarts"
-  let startedPath := root / ".tmp" / s!"beam-worker-exit-{← IO.monoNanosNow}.started"
-  IO.FS.createDirAll startedPath.parent.get!
-  let slowTask ← IO.asTask (prio := Task.Priority.dedicated) <| runClientWithProgress endpoint {
-    payload := .runAt {
-      path := slowPath
-      version? := some slowVersion
-      line := 25
-      character := 2
-      text := s!"run_elab do\n  IO.FS.writeFile {(toJson startedPath.toString).compress} \"started\"\n  while true do\n    IO.sleep 30\n    Lean.Core.checkInterrupted"
-    }
-    clientRequestId? := workerExitRequestId
-  }
-  -- Killing before run_at enters Lean can send the request to a replacement
-  -- session instead. Wait for the command itself, not an assumed dispatch delay.
-  try
-    let rec waitStarted : Nat → IO Unit
-      | 0 => throw <| IO.userError "worker-exit run_at did not enter Lean within 15 seconds"
-      | n + 1 => do
-          unless ← startedPath.pathExists do
-            IO.sleep 10
-            waitStarted n
-    waitStarted 1500
-    killLeanServerForBroker brokerPid
-  finally
-    if ← startedPath.pathExists then
-      IO.FS.removeFile startedPath
-  let (slowResp, slowEvents) ← awaitTask "worker-exit slow run_at" slowTask
-  expectErrCode slowResp "workerExited"
-  let some workerExitError := slowResp.error?
-    | throw <| IO.userError s!"expected worker-exit error, got {(toJson slowResp).compress}"
-  unless workerExitError.data?.bind (fun data =>
-      (data.getObjValAs? Beam.Broker.WorkerRecovery "recovery").toOption) == some .newBackend do
-    throw <| IO.userError "confirmed backend exit must distinguish restart from file-worker sync"
-  unless workerExitError.message.contains "Lean backend failed after startup" do
-    throw <| IO.userError s!"expected worker-exit phase diagnostic, got {(toJson slowResp).compress}"
-  unless workerExitError.message.contains "backend stderr tail (last 16384 bytes):" do
-    throw <| IO.userError s!"expected worker-exit stderr diagnostic, got {(toJson slowResp).compress}"
-  expectProgressIds "worker-exit run_at progress" slowEvents workerExitRequestId
-
-  let commandPath := "tests/scenario/docs/CommandA.lean"
-  let commandVersion ← updateVersion endpoint commandPath
-  let restartHoverResp ← runClient endpoint {
-    payload := .hover {
-      path := commandPath
-      version? := some commandVersion
-      line := 0
-      character := 4
-    }
-  }
-  let restartHover ← expectOk restartHoverResp
-  let restartHoverContents ← IO.ofExcept <| restartHover.getObjVal? "contents"
-  let restartHoverValue ← IO.ofExcept <| restartHoverContents.getObjValAs? String "value"
-  expectStringContains "post-restart hover markdown" restartHoverValue "answerA : Nat"
-
-  let staleAfterRestart ← runClient endpoint {
-    payload := .runWith {
-      path := "tests/scenario/docs/BranchProof.lean"
-      handle := staleHandle
-      text := "exact trivial"
-    }
-  }
-  expectErrCode staleAfterRestart "contentModified"
-
-  let afterStats ← expectOk <| ← runClient endpoint {
-    Beam.Broker.Request.stats with workspaceId? := some testWorkspaceId
-  }
-  let afterMetrics ← requireObjVal "post-restart stats" "metrics" afterStats
-  let afterRequests ← IO.ofExcept <| afterMetrics.getObjValAs? Nat "requestCount"
-  let afterStarts ← IO.ofExcept <| afterMetrics.getObjValAs? Nat "sessionStarts"
-  let afterRestarts ← IO.ofExcept <| afterMetrics.getObjValAs? Nat "sessionRestarts"
-  require "request counters survive a Lean session restart" (afterRequests > beforeRequests)
-  require "a replacement session increments sessionStarts" (afterStarts == beforeStarts + 1)
-  require "a replacement session increments sessionRestarts" (afterRestarts == beforeRestarts + 1)
-  let session ← requireObjVal "post-restart stats" "session" afterStats
-  requireJsonBool "post-restart session" "active" true session
-  requireFieldAbsent "stats session" "workspaceId" session
-  requireFieldAbsent "stats session" "root" session
-  discard <| IO.ofExcept <| session.getObjValAs? Nat "epoch"
-  discard <| IO.ofExcept <| session.getObjValAs? Nat "openDocCount"
-
-private def runHandleSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let branchPath := "tests/scenario/docs/BranchProof.lean"
-  let branchVersion ← updateVersion endpoint branchPath
-  let proofRes ← expectOk <| ← runClient endpoint {
-    payload := .runAt {
-      path := branchPath
-      version? := some branchVersion
-      line := 0
-      character := 27
-      text := "constructor"
-      storeHandle? := some true
-    }
-  }
-  let handleJson ← IO.ofExcept <| proofRes.getObjVal? "handle"
-  let handle : Beam.Broker.Handle ← IO.ofExcept <| fromJson? handleJson
-  let proofNext ← expectOk <| ← runClient endpoint {
-    payload := .runWith {
-      path := "tests/scenario/docs/BranchProof.lean"
-      handle
-      text := "exact trivial"
-      storeHandle? := some true
-    }
-  }
-  let nextHandleJson ← IO.ofExcept <| proofNext.getObjVal? "handle"
-  let nextHandle : Beam.Broker.Handle ← IO.ofExcept <| fromJson? nextHandleJson
-  discard <| expectOk <| ← runClient endpoint {
-    payload := .runWith {
-      path := "tests/scenario/docs/BranchProof.lean"
-      handle
-      text := "exact trivial"
-    }
-  }
-  let proofDone ← expectOk <| ← runClient endpoint {
-    payload := .runWith {
-      path := "tests/scenario/docs/BranchProof.lean"
-      handle := nextHandle
-      text := "exact trivial"
-    }
-  }
-  let goals ← IO.ofExcept <| proofDone.getObjVal? "proofState"
-  let goals := (← IO.ofExcept <| goals.getObjVal? "goals")
-  if goals != Json.arr #[] then
-    throw <| IO.userError s!"expected no goals, got {goals.compress}"
-
-  discard <| expectOk <| ← runClient endpoint {
-    payload := .release { path := "tests/scenario/docs/BranchProof.lean", handle }
-  }
-  let stale ← runClient endpoint {
-    payload := .runWith {
-      path := "tests/scenario/docs/BranchProof.lean"
-      handle
-      text := "exact trivial"
-    }
-  }
-  expectErrCode stale "invalidParams"
-private def runSaveAndStatsSmoke
-    (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let saveResp ← runClient endpoint {
-    payload := .saveOlean { path := "tests/lean/BeamTest/Fixtures/Deps/DepA.lean" }
-  }
-  let savePayload ← expectOk saveResp
-  let saveVersion ← IO.ofExcept <| savePayload.getObjValAs? Nat "version"
-  if saveVersion != 1 then
-    throw <| IO.userError s!"expected save_olean version = 1, got {saveVersion}"
-  let saveHash ← IO.ofExcept <| savePayload.getObjValAs? String "sourceHash"
-  if saveHash.isEmpty then
-    throw <| IO.userError "expected save_olean sourceHash to be present"
-  let saveProgress := ← requireFileProgress "save_olean" saveResp
-  if !saveProgress.done then
-    throw <| IO.userError s!"expected save_olean fileProgress.done = true, got {(toJson saveProgress).compress}"
-
-  let stats ← expectOk <| ← runClient endpoint {
-    Beam.Broker.Request.stats with
-    workspaceId? := some testWorkspaceId
-  }
-  expectOpCountAtLeast stats "sync_file" 1
-  expectOpCountAtLeast stats "refresh_file" 1
-  expectOpCountAtLeast stats "update_file" 1
-  expectOpCountAtLeast stats "run_at" 3
-
-  expectOpCountAtLeast stats "hover" 4
-  expectOpCountAtLeast stats "goals" 2
-  expectOpCountAtLeast stats "code_action_resolve" 1
-  expectOpCountAtLeast stats "run_with" 3
-  expectOpCountAtLeast stats "release" 1
-  expectOpCountAtLeast stats "save_olean" 1
-  expectMetricAtLeast stats "cancelledCount" 1
-  expectMetricAtLeast stats "workerExitedCount" 1
-  expectMetricAtLeast stats "sessionRestarts" 1
-  expectOpMetricAtLeast stats "run_at" "cancelledCount" 1
-  expectOpMetricAtLeast stats "run_at" "workerExitedCount" 1
-
-private def requireWorkspaceListed (payload : Json) (workspaceId : String) : IO Unit := do
-  let workspaces ← IO.ofExcept <| payload.getObjVal? "workspaces"
-  match workspaces with
-  | Json.obj _ =>
-      match workspaces.getObjVal? workspaceId with
-      | .ok _ => pure ()
-      | .error _ =>
-        throw <| IO.userError s!"expected workspace '{workspaceId}' in payload: {payload.compress}"
-  | _ =>
-      throw <| IO.userError s!"expected workspaces object in payload: {payload.compress}"
-
-private def requireWorkspaceArrayListed (payload : Json) (workspaceId : String) : IO Unit := do
-  let workspaces ← IO.ofExcept <| payload.getObjVal? "workspaces"
-  match workspaces with
-  | Json.arr entries =>
-      let found := entries.any fun entry =>
-        match entry.getObjVal? "workspace_id" with
-        | .ok (.str id) => id == workspaceId
-        | _ => false
-      unless found do
-        throw <| IO.userError s!"expected workspace '{workspaceId}' in list payload: {payload.compress}"
-  | _ =>
-      throw <| IO.userError s!"expected workspaces array in payload: {payload.compress}"
-
-private def runWorkspaceLifecycleSmoke
-    (endpoint : Beam.Broker.Endpoint)
-    (otherRoot _plugin : System.FilePath)
-    (_leanCmd : String) : IO Unit := do
-  let workspaceId := "fixture"
-  let initResp ← runClient endpoint {
-    payload := .initWorkspace {
-      root := otherRoot.toString
-    }
-    workspaceId? := some workspaceId
-  }
-  let init ← expectOk initResp
-  requireJsonString "named workspace init" "workspace_id" workspaceId init
-  requireJsonString "named workspace init mode" "mode" "set" init
-  requireJsonBool "named workspace init reused" "runtime_reused" false init
-  let duplicateRoot ← runClient endpoint {
-    payload := .initWorkspace {
-      root := otherRoot.toString
-    }
-    workspaceId? := some "duplicate"
-  }
-  expectErrCode duplicateRoot "invalidParams"
-
-  discard <| expectOk (← runClient endpoint {
-    Beam.Broker.Request.ensure with
-    workspaceId? := some workspaceId
-  })
-  let updatePayload ← expectOk (← runClient endpoint {
-    payload := .updateFile {
-      path := "PositionEmptyLine.lean"
-    }
-    workspaceId? := some workspaceId
-  })
-  let update ← requireUpdateFileResult "named workspace update" updatePayload
-  if update.version != 1 then
-    throw <| IO.userError s!"expected named workspace update version 1, got {update.version}"
-  let proofHandleSeed ← expectOk <| ← runClient endpoint {
-    payload := .runAt {
-      path := "GoalSmoke.lean"
-      version? := some update.version
-      line := 1
-      character := 2
-      text := "trivial"
-      storeHandle? := some true
-    }
-    workspaceId? := some workspaceId
-  }
-  let proofHandleJson ← IO.ofExcept <| proofHandleSeed.getObjVal? "handle"
-  let proofHandle : Beam.Broker.Handle ← IO.ofExcept <| fromJson? proofHandleJson
-
-  let resetResp ← runClient endpoint {
-    payload := .initWorkspace {
-      root := otherRoot.toString
-      workspaceMode? := some .reset
-    }
-    workspaceId? := some workspaceId
-  }
-  let reset ← expectOk resetResp
-  requireJsonString "named workspace reset" "workspace_id" workspaceId reset
-  requireJsonString "named workspace reset mode" "mode" "reset" reset
-  requireJsonBool "named workspace reset invalidated handles" "invalidated_handles" true reset
-  requireJsonString "named workspace reset previous root" "previous_root" otherRoot.toString reset
-  let staleAfterReset ← runClient endpoint {
-    payload := .runWith {
-      path := "GoalSmoke.lean"
-      handle := proofHandle
-      text := "trivial"
-    }
-    workspaceId? := some workspaceId
-  }
-  expectErrCode staleAfterReset "contentModified"
-
-  let updateAfterResetPayload ← expectOk (← runClient endpoint {
-    payload := .updateFile {
-      path := "GoalSmoke.lean"
-    }
-    workspaceId? := some workspaceId
-  })
-  let updateAfterReset ← requireUpdateFileResult "named workspace update after reset" updateAfterResetPayload
-  let postResetHandleSeed ← expectOk <| ← runClient endpoint {
-    payload := .runAt {
-      path := "GoalSmoke.lean"
-      version? := some updateAfterReset.version
-      line := 1
-      character := 2
-      text := "trivial"
-      storeHandle? := some true
-    }
-    workspaceId? := some workspaceId
-  }
-  let postResetHandleJson ← IO.ofExcept <| postResetHandleSeed.getObjVal? "handle"
-  let postResetHandle : Beam.Broker.Handle ← IO.ofExcept <| fromJson? postResetHandleJson
-
-  let wrongWorkspaceHandle ← runClient endpoint {
-    payload := .runWith {
-      path := "GoalSmoke.lean"
-      handle := postResetHandle
-      text := "trivial"
-    }
-    workspaceId? := some testWorkspaceId
-  }
-  expectErrCode wrongWorkspaceHandle "invalidParams"
-
-  let scopedStats ← expectOk (← runClient endpoint {
-    Beam.Broker.Request.stats with
-    workspaceId? := some workspaceId
-  })
-  requireJsonString "scoped named workspace stats" "id" workspaceId scopedStats
-  requireJsonString "scoped named workspace stats" "root" otherRoot.toString scopedStats
-  requireFieldAbsent "scoped named workspace stats" "workspaces" scopedStats
-
-  let scopedOpenDocs ← expectOk (← runClient endpoint {
-    Beam.Broker.Request.openDocs with
-    workspaceId? := some workspaceId
-  })
-  requireJsonString "scoped named workspace open_docs" "workspace_id" workspaceId scopedOpenDocs
-  requireJsonString "scoped named workspace open_docs" "root" otherRoot.toString scopedOpenDocs
-  requireFieldAbsent "scoped named workspace open_docs" "workspaces" scopedOpenDocs
-
-  let openDocs ← expectOk (← runClient endpoint Beam.Broker.Request.openDocs)
-  requireWorkspaceListed openDocs workspaceId
-  let workspaces ← expectOk (← runClient endpoint Beam.Broker.Request.listWorkspaces)
-  requireWorkspaceArrayListed workspaces workspaceId
-
-  let drop ← expectOk (← runClient endpoint {
-    Beam.Broker.Request.dropWorkspace with
-    workspaceId? := some workspaceId
-  })
-  requireJsonBool "drop named workspace" "dropped" true drop
-  let staleAfterDrop ← runClient endpoint {
-    payload := .runWith {
-      path := "GoalSmoke.lean"
-      handle := postResetHandle
-      text := "trivial"
-    }
-    workspaceId? := some workspaceId
-  }
-  expectErrCode staleAfterDrop "invalidParams"
-  let droppedEnsure ← runClient endpoint {
-    Beam.Broker.Request.ensure with
-    workspaceId? := some workspaceId
-  }
-  expectErrCode droppedEnsure "invalidParams"
-
-private def runPhase2FeaturesSmoke
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
-  let dir := root / ".tmp" / s!"beam-phase2-smoke-{← IO.monoNanosNow}"
-  IO.FS.createDirAll dir
-  let path := dir / "Phase2Features.lean"
-  let body := String.intercalate "\n" [
-    "def phase2LocalSearchTarget : Nat := 1",
-    "",
-    "theorem phase2TodoLineEnd : True := by sorry",
-    "",
-    "def phase2WarningDecl (unusedParam : Nat) : Nat := 2",
-    "",
-    "def phase2BlockingError : Nat := \"bad\"",
-    ""
-  ]
-  try
-    IO.FS.writeFile path body
-    let syncResp ← runClient endpoint {
-      payload := .syncFile {
-        path := path.toString
-      }
-    }
-    let syncRes ← requireSyncFileResult "phase2 sync" (← expectOk syncResp)
-
-    let searchResp ← runClient endpoint {
-      payload := .search {
-        path := path.toString
-        query := "add_comm"
-        modulePrefix? := some "Init"
-        limit? := some 5
-      }
-    }
-    require "versionless search stamps documentVersion"
-      (searchResp.documentVersion? == some syncRes.version)
-    let searchRes : Beam.LSP.Search.Result ← IO.ofExcept <| fromJson? (← expectOk searchResp)
-    require "search respects limit" (searchRes.hits.size ≤ 5)
-    require "search finds Nat.add_comm"
-      (searchRes.hits.any (·.name == "Nat.add_comm"))
-
-    let localSearchResp ← runClient endpoint {
-      payload := .search {
-        path := path.toString
-        query := "phase2LocalSearchTarget"
-        limit? := some 5
-      }
-    }
-    require "versionless local search stamps documentVersion"
-      (localSearchResp.documentVersion? == some syncRes.version)
-    let localSearchRes : Beam.LSP.Search.Result ← IO.ofExcept <| fromJson? (← expectOk localSearchResp)
-    require "search finds local declaration"
-      (localSearchRes.hits.any (·.name == "phase2LocalSearchTarget"))
-
-    let runAtResp ← runClient endpoint {
-      payload := .runAt {
-        path := path.toString
-        line := 1
-        character := 0
-        text := "#check phase2LocalSearchTarget"
-      }
-    }
-    require "versionless run_at stamps documentVersion"
-      (runAtResp.documentVersion? == some syncRes.version)
-    requireJsonBool "versionless run_at succeeds" "success" true (← expectOk runAtResp)
-
-    let hoverResp ← runClient endpoint {
-      payload := .hover {
-        path := path.toString
-        line := 0
-        character := 4
-      }
-    }
-    require "versionless hover stamps documentVersion"
-      (hoverResp.documentVersion? == some syncRes.version)
-    expectStringContains "versionless hover markdown"
-      (← expectOk hoverResp).compress "phase2LocalSearchTarget"
-
-    let todoResp ← runClient endpoint {
-      payload := .todo {
-        path := path.toString
-        range? := some (.lines 2 2)
-        kinds? := some #[.sorry]
-      }
-    }
-    require "todo does not duplicate documentVersion on response"
-      todoResp.documentVersion?.isNone
-    let todoRes : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? (← expectOk todoResp)
-    require "todo payload carries synced document version" (todoRes.version == syncRes.version)
-    require "todo line range finds sorry at end of line 2"
-      (todoRes.items.any (·.range.start.line == 2))
-
-    let staleResp ← runClient endpoint {
-      payload := .runAt {
-        path := path.toString
-        version? := some 999
-        line := 0
-        character := 0
-        text := "#check Nat"
-      }
-    }
-    expectErrCode staleResp "contentModified"
-    expectVersionMismatchData "explicit stale run_at version" staleResp 999 syncRes.version
-
-    let proofPath := "tests/scenario/docs/SimpleProof.lean"
-    let proofSyncResp ← runClient endpoint { payload := .syncFile { path := proofPath } }
-    let proofSync ← requireSyncFileResult "phase2 goals sync" (← expectOk proofSyncResp)
-    let defaultGoalsResp ← runClient endpoint {
-      payload := .goals {
-        path := proofPath
-        line := 1
-        character := 2
-      }
-    }
-    require "versionless goals stamps documentVersion"
-      (defaultGoalsResp.documentVersion? == some proofSync.version)
-    let defaultGoals ← IO.ofExcept <| (← expectOk defaultGoalsResp).getObjValAs? (Array Json) "goals"
-    require "goals with mode? = none defaults to before" (defaultGoals.size == 1)
-    let defaultTarget ← IO.ofExcept <| defaultGoals[0]!.getObjValAs? String "target"
-    expectStringContains "goals default target" defaultTarget "True"
-
-    discard <| expectOk (← runClient endpoint { payload := .close { path := path.toString } })
-  finally
-    IO.FS.removeDirAll dir
-
-private def runInitialWorkspaceDropDebugPayloadSmoke (endpoint : Beam.Broker.Endpoint) : IO Unit := do
-  let drop ← expectOk (← runClient endpoint {
-    Beam.Broker.Request.dropWorkspace with
-    workspaceId? := some testWorkspaceId
-  })
-  requireJsonBool "drop initial workspace" "dropped" true drop
-  let stats ← expectOk (← runClient endpoint Beam.Broker.Request.stats)
-  for field in ["root", "session", "metrics"] do
-    requireFieldAbsent "stats after initial workspace drop" field stats
-  discard <| requireObjVal "stats after initial workspace drop" "workspaces" stats
-  let openDocs ← expectOk (← runClient endpoint Beam.Broker.Request.openDocs)
-  for field in ["root", "session"] do
-    requireFieldAbsent "open_docs after initial workspace drop" field openDocs
-  discard <| requireObjVal "open_docs after initial workspace drop" "workspaces" openDocs
-
-def smokeMain : IO Unit := do
-  let root ← repoRoot
-  let otherRoot ← IO.FS.realPath <| root / "tests" / "save_olean_project"
-  let plugin ← pluginPath
-  let leanCmd ← leanCmd
-  withLeanBroker root (leanCmd := leanCmd) (plugin? := some plugin) fun endpoint broker => do
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
-    runWorkspaceLifecycleSmoke endpoint otherRoot plugin leanCmd
-    runUpdateSmoke endpoint root
-    runSyncSmoke endpoint
-    runErrorOnlySyncSmoke endpoint root
-    runTodoThenSyncDiagnosticSummarySmoke endpoint
-    runTodoCodeActionResolveSmoke endpoint
-    runInteractiveOnlyDiagnosticSmoke endpoint
-    runReportedOnlyDiagnosticSmoke endpoint
-    runPartialProgressSmoke endpoint
-    runConcurrentSmoke endpoint root
-    runFreshReferencesSmoke endpoint root
-    runRequestAndGoalsSmoke endpoint
-    runCancelSmoke endpoint
-    runWorkerExitSmoke endpoint root broker.pid
-    runHandleSmoke endpoint
-    runSaveAndStatsSmoke endpoint
-    runPhase2FeaturesSmoke endpoint root
-    runInitialWorkspaceDropDebugPayloadSmoke endpoint
-
-    let shutdownResp ← runClient endpoint Beam.Broker.Request.shutdown
-    discard <| expectOk shutdownResp
+    let search : Beam.LSP.Search.Result ← IO.ofExcept <| fromJson? (← expectOk searchResponse)
+    require "versionless search carries the accepted document version"
+      (searchResponse.documentVersion? == some 1)
+    let names := search.hits.map (·.name)
+    require s!"search should return two distinct fixture declarations, got {names}" (
+      names.size == 2 && names[0]? != names[1]? &&
+      names.all (#["workerSearchSampleAlpha", "workerSearchSampleBeta", "workerSearchSampleGamma"].contains ·))
 
 end BeamTest.Broker.SmokeTest

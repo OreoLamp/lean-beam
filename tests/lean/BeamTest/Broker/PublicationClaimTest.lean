@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import BeamTest.Case
 import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
 import BeamTest.Broker.JsonAssert
@@ -333,17 +334,18 @@ private def checkPublicationRecord : IO Unit := withFixture fun server owner _ =
   require s!"publication record did not advance: {first} then {second}, next {next}"
     (first < second && second < next)
 
-def run : IO Unit := do
-  checkBeforeClaim
-  checkPublicationRecord
-  checkClosingReservation
-  checkSchedule .reset
-  checkSchedule .drop
-  checkSchedule .updateFile
-  checkSchedule .refresh
-  checkSchedule .closeFile
-  checkSchedule .exited
-  checkSchedule .closeRuntime
-  checkSchedule .drop true
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"broker.publication-claim.before-claim", checkBeforeClaim⟩,
+  ⟨"broker.publication-claim.publication-record", checkPublicationRecord⟩,
+  ⟨"broker.publication-claim.closing-reservation", checkClosingReservation⟩,
+  ⟨"broker.publication-claim.schedule-reset", checkSchedule .reset⟩,
+  ⟨"broker.publication-claim.schedule-drop", checkSchedule .drop⟩,
+  ⟨"broker.publication-claim.schedule-updatefile", checkSchedule .updateFile⟩,
+  ⟨"broker.publication-claim.schedule-refresh", checkSchedule .refresh⟩,
+  ⟨"broker.publication-claim.schedule-closefile", checkSchedule .closeFile⟩,
+  ⟨"broker.publication-claim.schedule-exited", checkSchedule .exited⟩,
+  ⟨"broker.publication-claim.schedule-closeruntime", checkSchedule .closeRuntime⟩,
+  ⟨"broker.publication-claim.schedule-drop-true", checkSchedule .drop true⟩
+]
 
 end BeamTest.Broker.PublicationClaimTest

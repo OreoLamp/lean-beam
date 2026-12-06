@@ -7,20 +7,19 @@ import BeamModel.PublicationLaws
 open BeamModel.Publication
 namespace BeamTest.Model.PublicationTest
 
-def runTests : IO Unit := do
+def runTests : Except String Unit := do
   let success := run {} [.privateWrite, .workerComplete, .traceComplete, .promote]
   unless success.phase == .committed && success.canonicalCommits == 1 do
-    throw <| IO.userError "completed private preparation did not publish once"
+    throw "completed private preparation did not publish once"
   let abandoned := run {} [.abandon, .privateWrite, .workerComplete, .traceComplete, .promote]
   unless abandoned.phase == .abandoned && abandoned.privateWrites == 1 &&
       abandoned.canonicalCommits == 0 do
-    throw <| IO.userError "late private work regained publication authority"
+    throw "late private work regained publication authority"
   let lost := run {} [.workerComplete, .traceComplete, .ownerLost, .promote]
   unless lost.phase == .abandoned && lost.canonicalCommits == 0 do
-    throw <| IO.userError "replaced owner promoted a prepared candidate"
+    throw "replaced owner promoted a prepared candidate"
   let premature := run {} [.traceComplete, .promote]
   unless premature.canonicalCommits == 0 do
-    throw <| IO.userError "missing worker completion allowed promotion"
-  IO.println "publication model: passed"
+    throw "missing worker completion allowed promotion"
 
 end BeamTest.Model.PublicationTest

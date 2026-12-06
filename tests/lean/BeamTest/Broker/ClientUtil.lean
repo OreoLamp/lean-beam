@@ -107,10 +107,6 @@ def inFixtureWorkspace (req : Beam.Broker.Request) : Beam.Broker.Request :=
       else { req with workspaceId? := some testWorkspaceId }
   | .optional | .none => req
 
-structure ProgressEvent where
-  clientRequestId? : Option String := none
-  progress : Beam.Broker.SyncFileProgress
-
 private def clientResponse
     (label : String)
     (result : Except Beam.Broker.BrokerClientFailure Beam.Broker.Response) :
@@ -118,39 +114,6 @@ private def clientResponse
   match result with
   | .ok response => pure response
   | .error failure => throw <| IO.userError s!"{label}: {failure.detail}"
-
-def runClientWithStream
-    (endpoint : Beam.Broker.Endpoint)
-    (req : Beam.Broker.Request) :
-    IO (Beam.Broker.Response × Array Beam.Broker.SyncFileProgress × Array Beam.Broker.StreamDiagnostic) := do
-  let progressRef ← IO.mkRef #[]
-  let diagnosticRef ← IO.mkRef #[]
-  let result ← Beam.Broker.sendRequestWithCallbacksTimeoutResult endpoint (inFixtureWorkspace req)
-    testBrokerRequestTimeoutMs {
-    onFileProgress := fun progress =>
-      progressRef.modify fun seen => seen.push progress
-    onDiagnostic := fun diagnostic =>
-      diagnosticRef.modify fun seen => seen.push diagnostic
-  } .standalone
-  let resp ← clientResponse "broker request failed" result
-  pure (resp, ← progressRef.get, ← diagnosticRef.get)
-
-def runClientWithProgress
-    (endpoint : Beam.Broker.Endpoint)
-    (req : Beam.Broker.Request) : IO (Beam.Broker.Response × Array ProgressEvent) := do
-  let progressRef ← IO.mkRef #[]
-  let result ← Beam.Broker.sendRequestWithStreamTimeoutResult endpoint (inFixtureWorkspace req)
-      testBrokerRequestTimeoutMs (server := .standalone) fun stream =>
-    match stream with
-    | .fileProgress clientRequestId? progress =>
-        progressRef.modify fun seen => seen.push { clientRequestId?, progress }
-    | .diagnostic .. | .workspaceOutput .. | .response .. => pure ()
-  let resp ←
-    match result with
-    | .ok response => pure response
-    | .error failure =>
-        throw <| IO.userError s!"broker request failed: {failure.detail}"
-  pure (resp, ← progressRef.get)
 
 def runClient (endpoint : Beam.Broker.Endpoint) (req : Beam.Broker.Request) : IO Beam.Broker.Response := do
   clientResponse "broker request failed" <|
@@ -267,26 +230,14 @@ def expectOk (resp : Beam.Broker.Response) : IO Json := do
 def expectErrCode (resp : Beam.Broker.Response) (code : String) : IO Unit := do
   discard <| IO.ofExcept (BeamTest.Broker.JsonAssert.Pure.requireErrorCode "broker response" code resp)
 
-def expectOpCountAtLeast (payload : Json) (op : String) (minCount : Nat) : IO Unit := do
-  let metrics ← IO.ofExcept <| payload.getObjVal? "metrics"
-  let ops ← IO.ofExcept <| metrics.getObjVal? "ops"
-  let opPayload ← IO.ofExcept <| ops.getObjVal? op
-  let count ← IO.ofExcept <| opPayload.getObjValAs? Nat "count"
-  if count < minCount then
-    throw <| IO.userError s!"expected {op} count >= {minCount}, got {count}"
-
-def expectMetricAtLeast (payload : Json) (field : String) (minCount : Nat) : IO Unit := do
-  let metrics ← IO.ofExcept <| payload.getObjVal? "metrics"
-  let count ← IO.ofExcept <| metrics.getObjValAs? Nat field
-  if count < minCount then
-    throw <| IO.userError s!"expected {field} >= {minCount}, got {count}"
-
-def expectOpMetricAtLeast (payload : Json) (op field : String) (minCount : Nat) : IO Unit := do
-  let metrics ← IO.ofExcept <| payload.getObjVal? "metrics"
-  let ops ← IO.ofExcept <| metrics.getObjVal? "ops"
-  let opPayload ← IO.ofExcept <| ops.getObjVal? op
-  let count ← IO.ofExcept <| opPayload.getObjValAs? Nat field
-  if count < minCount then
-    throw <| IO.userError s!"expected {op}.{field} >= {minCount}, got {count}"
+def expectVersionMismatch (label : String) (response : Beam.Broker.Response)
+    (requested accepted : Nat) : IO Unit := do
+  let error ← IO.ofExcept <|
+    BeamTest.Broker.JsonAssert.Pure.requireErrorCode label "contentModified" response
+  let data ← BeamTest.Broker.JsonAssert.requireErrorData label error
+  BeamTest.Broker.JsonAssert.requireJsonString label "reason" "documentVersionMismatch" data
+  for (field, version) in [("expectedVersion", requested), ("acceptedVersion", accepted),
+      ("currentVersion", accepted)] do
+    BeamTest.Broker.JsonAssert.requireJsonInt label field (Int.ofNat version) data
 
 end BeamTest.Broker.TestUtil

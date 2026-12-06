@@ -3,16 +3,45 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
-import Init.System.IO
-import Std.Data.HashSet.Basic
-import BeamTest.Broker.PureProtocolTest
-import BeamTest.Broker.RequestProtocolTest
-import BeamTest.Broker.RequestValidationTest
-import BeamTest.Broker.WorkspaceResultTest
+
+import BeamTest.Broker.BackendProcessTest
+import BeamTest.Broker.BackendStartupTest
+import BeamTest.Broker.CliDaemonTest
+import BeamTest.Broker.DocumentAdmissionTest
+import BeamTest.Broker.DocumentStateTest
+import BeamTest.Broker.FeedbackTest
 import BeamTest.Broker.McpAdmissionTest
+import BeamTest.Broker.McpDropFailureTest
+import BeamTest.Broker.McpOutputTest
+import BeamTest.Broker.McpProtocolTest
+import BeamTest.Broker.McpRuntimeLifetimeTest
+import BeamTest.Broker.OpenDocsTest
+import BeamTest.Broker.OutputTest
+import BeamTest.Broker.PendingTest
+import BeamTest.Broker.PublicationClaimTest
+import BeamTest.Broker.PublicationTest
+import BeamTest.Broker.PureProtocolTest
 import BeamTest.Broker.ReferencesTest
 import BeamTest.Broker.RequestHandleTest
+import BeamTest.Broker.RequestProtocolTest
+import BeamTest.Broker.RequestValidationTest
+import BeamTest.Broker.SaveAdmissionTest
+import BeamTest.Broker.SaveStreamTest
+import BeamTest.Broker.SmokeTest
+import BeamTest.Broker.StreamContractTest
 import BeamTest.Broker.StreamDedupTest
+import BeamTest.Broker.SyncConcurrencyProbe
+import BeamTest.Broker.SyncResultTest
+import BeamTest.Broker.TeardownTest
+import BeamTest.Broker.TransportTest
+import BeamTest.Broker.WorkerRecoveryTest
+import BeamTest.Broker.WorkerRoutingTest
+import BeamTest.Broker.WorkspaceLifecycleTest
+import BeamTest.Broker.WorkspaceOutputTest
+import BeamTest.Broker.WorkspaceResultTest
+import BeamTest.Broker.WrapperAuthorizationTest
+import BeamTest.Case
+import BeamTest.Installation.PruneLockTest
 import BeamTest.LSP.Requests.RunAt.ProfileWireTest
 import BeamTest.LSP.Requests.Todo.ScannerTest
 import BeamTest.Mcp.DiscoveryTest
@@ -20,10 +49,18 @@ import BeamTest.Mcp.OperationInputTest
 import BeamTest.Mcp.OptionsTest
 import BeamTest.Mcp.ProtocolDecodeTest
 import BeamTest.Mcp.ProtocolStateTest
+import BeamTest.Mcp.RenderTest
+import BeamTest.Model.AdmissionTest
+import BeamTest.Model.ClosingTest
+import BeamTest.Model.PublicationTest
 import BeamTest.OutputEnvelopeTest
 import BeamTest.OutputTest
+import BeamTest.SystemContractTest
 import BeamTest.SystemTimeTest
+import BeamTest.TransactionTest
 import BeamTest.VersionTest
+import Init.System.IO
+import Std.Data.HashSet.Basic
 
 /-!
 The fast runner validates case IDs and owns selection and reporting.
@@ -36,15 +73,18 @@ namespace BeamTest.FastTest
 private inductive Suite where
   | pure
   | runtime
+  | loopback
+  | worker
   deriving BEq
 
 private def Suite.name : Suite → String
   | .pure => "pure"
   | .runtime => "runtime"
+  | .loopback => "loopback"
+  | .worker => "worker"
 
-private structure Case (Check : Type) where
-  id : String
-  check : Check
+private def Suite.all : Array Suite := #[.pure, .runtime, .loopback, .worker]
+
 
 private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"system-time.format-utc", SystemTimeTest.formatUtc⟩,
@@ -140,7 +180,28 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"mcp.admission-limit-flag", fun () => Mcp.OptionsTest.maxUnfinishedRequests⟩,
   ⟨"mcp.runtime-selection-flags", fun () => Mcp.OptionsTest.runtimeSelectionRejected⟩,
   ⟨"mcp.eviction-flags", fun () => Mcp.OptionsTest.evictionFlags⟩,
-  ⟨"mcp.admission-pools", fun () => Broker.McpAdmissionTest.checkPoolPrimitives⟩
+  ⟨"mcp.admission-pools", fun () => Broker.McpAdmissionTest.checkPoolPrimitives⟩,
+  ⟨"broker.sync-result.first-sync-projection", fun () => Broker.SyncResultTest.firstSyncProjection⟩,
+  ⟨"broker.sync-result.readiness-evidence", fun () => Broker.SyncResultTest.readinessEvidence⟩,
+  ⟨"broker.sync-result.effective-severity-counts", fun () => Broker.SyncResultTest.effectiveSeverityCounts⟩,
+  ⟨"broker.sync-result.diagnostic-readiness-precedence", fun () => Broker.SyncResultTest.diagnosticReadinessPrecedence⟩,
+  ⟨"broker.sync-result.save-blocking-projection", fun () => Broker.SyncResultTest.saveBlockingProjection⟩,
+  ⟨"mcp.render.literal-text", fun () => Mcp.RenderTest.renderContracts⟩,
+  ⟨"model.admission.schedules", fun () => Model.AdmissionTest.runTests⟩,
+  ⟨"model.publication.schedules", fun () => Model.PublicationTest.runTests⟩,
+  ⟨"model.closing.schedules", fun () => Model.ClosingTest.closeLifecycle⟩,
+  ⟨"broker.pending.progress-display", fun () => Broker.PendingTest.progressDisplay⟩,
+  ⟨"broker.feedback.warnings", fun () => Broker.FeedbackTest.feedbackWarnings⟩,
+  ⟨"broker.feedback.input-round-trip", fun () => Broker.FeedbackTest.feedbackInputRoundTrip⟩,
+  ⟨"broker.feedback.input-errors", fun () => Broker.FeedbackTest.feedbackInputErrors⟩,
+  ⟨"cli.presentation.sdk-runtime-admission", fun () => Broker.CliDaemonTest.casePresentationSdkRuntimeAdmission⟩,
+  ⟨"cli.presentation.client-response", fun () => Broker.CliDaemonTest.casePresentationClientResponse⟩,
+  ⟨"cli.presentation.workspace-output", fun () => Broker.CliDaemonTest.casePresentationWorkspaceOutput⟩,
+  ⟨"cli.presentation.public-positions", fun () => Broker.CliDaemonTest.casePresentationPublicPositions⟩,
+  ⟨"cli.presentation.recovery-hints", fun () => Broker.CliDaemonTest.casePresentationRecoveryHints⟩,
+  ⟨"cli.presentation.sync-wait-specs", fun () => Broker.CliDaemonTest.casePresentationSyncWaitSpecs⟩,
+  ⟨"cli.daemon-control.config-lowering", fun () => Broker.CliDaemonTest.caseDaemonControlConfigLowering⟩,
+  ⟨"cli.broker-client.request-sealing", fun () => Broker.CliDaemonTest.caseBrokerClientRequestSealing⟩
 ]
 
 private def runtimeCases : Array (Case (IO Unit)) := #[
@@ -154,8 +215,165 @@ private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"request-handle.callback-veto", Broker.RequestHandleTest.testCallbackVeto⟩,
   ⟨"request-handle.callback-error", Broker.RequestHandleTest.testCallbackError⟩,
   ⟨"request-handle.unrelated-workspace", Broker.RequestHandleTest.testUnrelatedWorkspace⟩,
-  ⟨"request-handle.mismatched-workspace", Broker.RequestHandleTest.testMismatchedWorkspace⟩
-]
+  ⟨"request-handle.mismatched-workspace", Broker.RequestHandleTest.testMismatchedWorkspace⟩,
+  ⟨"broker.wrapper-authorization", Broker.WrapperAuthorizationTest.run⟩,
+  ⟨"broker.transport.buffered-framing", Broker.TransportTest.checkBufferedFraming⟩,
+  ⟨"broker.fixture.startup-evidence", Broker.StreamContractTest.checkStartupFailureEvidence⟩,
+  ⟨"broker.fixture.capture-startup-evidence", Broker.StreamContractTest.checkCaptureStartupFailureEvidence⟩,
+  ⟨"broker.fixture.unconfirmed-cleanup-evidence", Broker.StreamContractTest.checkUnconfirmedCleanupEvidence⟩,
+  ⟨"mcp.dispatch.workspace-root", Broker.McpProtocolTest.checkWorkspaceRootValidation⟩,
+  ⟨"mcp.dispatch.modern", Broker.McpProtocolTest.checkModernProtocol⟩,
+  ⟨"mcp.dispatch.legacy", Broker.McpProtocolTest.checkServerBasics⟩,
+  ⟨"mcp.dispatch.document-admission", Broker.McpProtocolTest.checkDocumentAdmission⟩,
+  ⟨"mcp.lifetime.drop-failure", Broker.McpDropFailureTest.run⟩,
+  ⟨"broker.backend-process.competing-operations", Broker.BackendProcessTest.competingOperations⟩,
+  ⟨"broker.backend-process.retained-wait-failure", Broker.BackendProcessTest.retainedWaitFailure⟩,
+  ⟨"broker.backend-process.termination-outcomes", Broker.BackendProcessTest.terminationOutcomes⟩,
+  ⟨"broker.workspace-output.retirement", Broker.WorkspaceOutputTest.retirement⟩,
+  ⟨"broker.workspace-output.readiness", Broker.WorkspaceOutputTest.readiness⟩,
+  ⟨"broker.workspace-output.overflow", Broker.WorkspaceOutputTest.overflow⟩,
+  ⟨"broker.workspace-output.forwarded-omission", Broker.WorkspaceOutputTest.forwardedOmission⟩,
+  ⟨"broker.workspace-output.responsive-consumer", Broker.WorkspaceOutputTest.responsiveConsumer⟩,
+  ⟨"broker.workspace-output.prompt-capture", Broker.WorkspaceOutputTest.promptCapture⟩,
+  ⟨"broker.workspace-output.cancellation-capture", Broker.WorkspaceOutputTest.cancellationCapture⟩,
+  ⟨"installation.transaction.commit", TransactionTest.commit⟩,
+  ⟨"installation.transaction.abort", TransactionTest.abort⟩,
+  ⟨"installation.transaction.empty", TransactionTest.empty⟩,
+  ⟨"broker.publication.publication-transactions", Broker.PublicationTest.publicationTransactions⟩,
+  ⟨"installation.prune-lock.successful-case", Installation.PruneLockTest.successfulCase⟩,
+  ⟨"installation.prune-lock.initialization-failure-without-pid", Installation.PruneLockTest.initializationFailureWithoutPid⟩,
+  ⟨"installation.prune-lock.initialization-failure-with-pid", Installation.PruneLockTest.initializationFailureWithPid⟩,
+  ⟨"installation.prune-lock.contention-case", Installation.PruneLockTest.contentionCase⟩,
+  ⟨"installation.prune-lock.acquisition-failure-case", Installation.PruneLockTest.acquisitionFailureCase⟩,
+  ⟨"installation.prune-lock.cleanup-failure-only", Installation.PruneLockTest.cleanupFailureOnly⟩,
+  ⟨"installation.prune-lock.combined-operation-and-cleanup-failure", Installation.PruneLockTest.combinedOperationAndCleanupFailure⟩,
+  ⟨"broker.startup.workspace-fallback-environment", Broker.BackendStartupTest.workspaceFallbackEnvironment⟩,
+  ⟨"broker.startup.compiler-mismatch", Broker.BackendStartupTest.compilerMismatch⟩,
+  ⟨"broker.startup.startup-response-failure", Broker.BackendStartupTest.startupResponseFailure⟩,
+  ⟨"broker.startup.startup-abrupt-exit", Broker.BackendStartupTest.startupAbruptExit⟩,
+  ⟨"broker.open-docs.inactive-payload", Broker.OpenDocsTest.inactivePayload⟩,
+  ⟨"broker.open-docs.doc-projection", Broker.OpenDocsTest.docProjection⟩,
+  ⟨"system.exact-leaf.inspect", SystemContractTest.checkExactLeaf⟩,
+  ⟨"system.exact-leaf.publication", SystemContractTest.checkPublicationSafety⟩,
+  ⟨"system.exact-leaf.create-race", SystemContractTest.checkConcurrentCreation⟩,
+  ⟨"cli.args.root-parsing", Broker.CliDaemonTest.caseArgsRootParsing⟩,
+  ⟨"cli.args.project-root-selection", Broker.CliDaemonTest.caseArgsProjectRootSelection⟩,
+  ⟨"cli.args.profile-argument-parsing", Broker.CliDaemonTest.caseArgsProfileArgumentParsing⟩,
+  ⟨"cli.args.lean-operation-requests", Broker.CliDaemonTest.caseArgsLeanOperationRequests⟩,
+  ⟨"cli.args.diagnostic-scope", Broker.CliDaemonTest.caseArgsDiagnosticScope⟩,
+  ⟨"cli.presentation.client-doctor-isolation", Broker.CliDaemonTest.casePresentationClientDoctorIsolation⟩,
+  ⟨"cli.presentation.client-report-output", Broker.CliDaemonTest.casePresentationClientReportOutput⟩,
+  ⟨"cli.presentation.final-response-write", Broker.CliDaemonTest.casePresentationFinalResponseWrite⟩,
+  ⟨"cli.daemon-control.failure-context", Broker.CliDaemonTest.caseDaemonControlFailureContext⟩,
+  ⟨"cli.daemon-control.unreadable-startup-log", Broker.CliDaemonTest.caseDaemonControlUnreadableStartupLog⟩,
+  ⟨"cli.daemon-control.typed-failure-classification", Broker.CliDaemonTest.caseDaemonControlTypedFailureClassification⟩,
+  ⟨"cli.daemon-control.serve-does-not-probe", Broker.CliDaemonTest.caseDaemonControlServeDoesNotProbe⟩,
+  ⟨"cli.daemon-control.unconfirmed-shutdown", Broker.CliDaemonTest.caseDaemonControlUnconfirmedShutdown⟩,
+  ⟨"cli.daemon-control.typed-registry-reads", Broker.CliDaemonTest.caseDaemonControlTypedRegistryReads⟩,
+  ⟨"cli.daemon-control.recovery-generation-recheck", Broker.CliDaemonTest.caseDaemonControlRecoveryGenerationRecheck⟩,
+  ⟨"cli.daemon-control.incident-retention", Broker.CliDaemonTest.caseDaemonControlIncidentRetention⟩,
+  ⟨"cli.daemon-control.doctor-incident-lines", Broker.CliDaemonTest.caseDaemonControlDoctorIncidentLines⟩,
+  ⟨"cli.daemon-control.incident-does-not-recreate-root", Broker.CliDaemonTest.caseDaemonControlIncidentDoesNotRecreateRoot⟩,
+  ⟨"cli.daemon-control.path-canonicalization", Broker.CliDaemonTest.caseDaemonControlPathCanonicalization⟩,
+  ⟨"cli.daemon-control.lock-lifecycle", Broker.CliDaemonTest.caseDaemonControlLockLifecycle⟩,
+  ⟨"cli.stderr-capture.sink-failure", Broker.CliDaemonTest.caseStderrCaptureSinkFailure⟩,
+  ⟨"cli.stderr-capture.disable-synchronization", Broker.CliDaemonTest.caseStderrCaptureDisableSynchronization⟩,
+  ⟨"cli.stderr-capture.inherited-pipe", Broker.CliDaemonTest.caseStderrCaptureInheritedPipe⟩,
+  ⟨"broker.document-state.worker-failure-projection", Broker.DocumentStateTest.workerFailureProjection⟩,
+  ⟨"broker.document-state.worker-failure-admissions", Broker.DocumentStateTest.workerFailureAdmissions⟩,
+  ⟨"broker.document-state.accepted-basis", Broker.DocumentStateTest.acceptedBasis⟩,
+  ⟨"broker.document-state.position-bounds", Broker.DocumentStateTest.positionBounds⟩,
+  ⟨"broker.document-state.tracked-module-name", Broker.DocumentStateTest.trackedModuleName⟩,
+  ⟨"broker.document-state.record-file-progress", Broker.DocumentStateTest.recordFileProgress⟩,
+  ⟨"broker.document-state.sync-file-decision-open", Broker.DocumentStateTest.syncFileDecisionOpen⟩,
+  ⟨"broker.document-state.sync-file-decision-unchanged", Broker.DocumentStateTest.syncFileDecisionUnchanged⟩,
+  ⟨"broker.document-state.sync-file-decision-change", Broker.DocumentStateTest.syncFileDecisionChange⟩,
+  ⟨"broker.document-state.line-ending-version", Broker.DocumentStateTest.lineEndingVersion⟩,
+  ⟨"broker.document-state.mark-synced-version", Broker.DocumentStateTest.markSyncedVersion⟩,
+  ⟨"broker.document-state.mark-saved-version", Broker.DocumentStateTest.markSavedVersion⟩,
+  ⟨"broker.document-state.save-hash-decision", Broker.DocumentStateTest.saveHashDecision⟩,
+  ⟨"broker.pending.active-registry", Broker.PendingTest.activeRegistry⟩,
+  ⟨"broker.pending.active-registry-close-drain", Broker.PendingTest.activeRegistryCloseDrain⟩,
+  ⟨"broker.pending.pending-cancellation-identity", Broker.PendingTest.pendingCancellationIdentity⟩,
+  ⟨"broker.pending.pending-store-resolve", Broker.PendingTest.pendingStoreResolve⟩,
+  ⟨"broker.pending.pending-store-close", Broker.PendingTest.pendingStoreClose⟩,
+  ⟨"broker.pending.pending-store-closed-admission", Broker.PendingTest.pendingStoreClosedAdmission⟩,
+  ⟨"broker.pending.pending-store-close-race", Broker.PendingTest.pendingStoreCloseRace⟩,
+  ⟨"broker.pending.pending-outcome-precedence", Broker.PendingTest.pendingOutcomePrecedence⟩,
+  ⟨"broker.pending.pending-raw-worker-error", Broker.PendingTest.pendingRawWorkerError⟩,
+  ⟨"broker.pending.pending-resolve-error", Broker.PendingTest.pendingResolveError⟩,
+  ⟨"broker.pending.progress-lines", Broker.PendingTest.progressLines⟩,
+  ⟨"broker.pending.progress-version-selection", Broker.PendingTest.progressVersionSelection⟩,
+  ⟨"broker.pending.diagnostic-beyond-progress-range", Broker.PendingTest.diagnosticBeyondProgressRange⟩,
+  ⟨"broker.pending.diagnostic-emitter-failure-isolation", Broker.PendingTest.diagnosticEmitterFailureIsolation⟩,
+  ⟨"broker.pending.progress-emitter-failure-isolation", Broker.PendingTest.progressEmitterFailureIsolation⟩,
+  ⟨"broker.pending.progress-scope-routing", Broker.PendingTest.progressScopeRouting⟩,
+  ⟨"broker.feedback.rendering", Broker.FeedbackTest.feedbackRendering⟩,
+  ⟨"broker.feedback.confidential-output", Broker.FeedbackTest.feedbackConfidentialOutput⟩,
+  ⟨"broker.feedback.bundle-write", Broker.FeedbackTest.feedbackBundleWrite⟩,
+  ⟨"broker.feedback.evidence-path-boundary", Broker.FeedbackTest.feedbackEvidencePathBoundary⟩,
+  ⟨"broker.feedback.confidential-directory-bundle", Broker.FeedbackTest.feedbackConfidentialDirectoryBundle⟩,
+  ⟨"broker.feedback.confidential-zip-bundle", Broker.FeedbackTest.feedbackConfidentialZipBundle⟩,
+  ⟨"broker.feedback.zip-bundle-round-trip", Broker.FeedbackTest.feedbackZipBundleRoundTrip⟩,
+  ⟨"broker.feedback.unredacted-bundle-paths", Broker.FeedbackTest.feedbackUnredactedBundlePaths⟩
+] ++ Broker.WorkspaceLifecycleTest.cases ++ Broker.PublicationClaimTest.cases ++
+  Broker.TeardownTest.cases ++ Broker.DocumentAdmissionTest.cases ++
+  Broker.McpOutputTest.cases ++ Broker.McpRuntimeLifetimeTest.cases ++
+  (if System.Platform.isWindows then #[] else #[
+    ⟨"system.exact-leaf.foreign-owner", SystemContractTest.checkForeignOwner⟩
+  ])
+
+private def loopbackCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.transport.tcp-stops", Broker.TransportTest.checkBufferedTcpStops⟩,
+  ⟨"broker.daemon.request-rejection", Broker.StreamContractTest.checkRequestRejection⟩,
+  ⟨"broker.daemon.generation", Broker.StreamContractTest.checkGeneration⟩,
+  ⟨"broker.daemon.shutdown-acknowledgement", Broker.StreamContractTest.checkShutdownAcknowledgement⟩,
+  ⟨"broker.daemon.shutdown-after-reset", Broker.StreamContractTest.checkShutdownAfterReset⟩,
+  ⟨"broker.daemon.oversized-delivery", Broker.StreamContractTest.checkOversizedDelivery⟩,
+  ⟨"broker.daemon.live-stream", Broker.StreamContractTest.checkDaemonStream⟩,
+  ⟨"cli.broker-client.request-delivery-evidence", Broker.CliDaemonTest.caseBrokerClientRequestDeliveryEvidence⟩,
+  ⟨"cli.broker-client.silent-endpoint-probe-timeout", Broker.CliDaemonTest.caseBrokerClientSilentEndpointProbeTimeout⟩,
+  ⟨"cli.broker-client.silent-shutdown-timeout", Broker.CliDaemonTest.caseBrokerClientSilentShutdownTimeout⟩,
+  ⟨"cli.broker-client.plain-task-cancellation", Broker.CliDaemonTest.caseBrokerClientPlainTaskCancellation⟩,
+  ⟨"cli.broker-client.send-interruption", Broker.CliDaemonTest.caseBrokerClientSendInterruption⟩,
+  ⟨"cli.broker-client.wrong-greeting", Broker.CliDaemonTest.caseBrokerClientWrongGreeting⟩,
+  ⟨"cli.broker-client.connection-closed-incident", Broker.CliDaemonTest.caseBrokerClientConnectionClosedIncident⟩
+] ++ Broker.OutputTest.cases
+
+private def workerCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.save-verdict.nonmodule", Broker.SaveAdmissionTest.checkStandaloneSaveRefusal⟩,
+  ⟨"broker.save-verdict.stale-barrier", Broker.SaveAdmissionTest.checkStaleBarrier⟩,
+  ⟨"broker.save-verdict.stale-trace", Broker.SaveAdmissionTest.checkStaleSaveTrace⟩,
+  ⟨"mcp.dispatch.runtime-admission", Broker.McpProtocolTest.checkRuntimeAdmissionPolicy⟩,
+  ⟨"mcp.dispatch.idempotent-lifecycle", Broker.McpProtocolTest.checkIdempotentLifecycleTools⟩,
+  ⟨"mcp.dispatch.diagnostic-logs", Broker.McpProtocolTest.checkDiagnosticLogForwarding⟩,
+  ⟨"mcp.dispatch.compact", Broker.McpProtocolTest.checkCompactDispatch⟩,
+  ⟨"mcp.dispatch.eviction", Broker.McpProtocolTest.checkEvictionPolicy⟩,
+  ⟨"broker.lean.independent-sync-overlap", Broker.SyncConcurrencyProbe.independentSyncOverlap⟩,
+  ⟨"broker.lean.independent-hover-overlap", Broker.SyncConcurrencyProbe.independentHoverOverlap⟩,
+  ⟨"broker.lean.same-file-supersession", Broker.SyncConcurrencyProbe.sameFileSupersession⟩,
+  ⟨"broker.lean.active-cancellation-settles", Broker.SyncConcurrencyProbe.activeCancellationSettles⟩,
+  ⟨"broker.save-verdict.crlf-sync-save-replay", Broker.SaveStreamTest.crlfSyncSaveReplay⟩,
+  ⟨"broker.save-verdict.unsupported-setup-sync-verdict", Broker.SaveStreamTest.unsupportedSetupSyncVerdict⟩,
+  ⟨"broker.save-verdict.diagnostic-save-verdict", Broker.SaveStreamTest.diagnosticSaveVerdict⟩,
+  ⟨"broker.lean.workspace-drop-worker-isolation", Broker.WorkerRoutingTest.realWorkspaceDropStopsOnlyItsWorker⟩,
+  ⟨"broker.lean.request-version-routing", Broker.WorkerRoutingTest.versionedBrokerRequestSurface⟩,
+  ⟨"broker.lean.handle-routing", Broker.WorkerRoutingTest.runAtRunWithReleaseRoutesHandle⟩,
+  ⟨"broker.lean.error-only-sync", Broker.SmokeTest.errorOnlySync⟩,
+  ⟨"broker.lean.interactive-only-diagnostic", Broker.SmokeTest.interactiveOnlyDiagnostic⟩,
+  ⟨"broker.lean.reported-only-diagnostic", Broker.SmokeTest.reportedOnlyDiagnostic⟩,
+  ⟨"broker.lean.todo-then-sync-diagnostic-summary", Broker.SmokeTest.todoThenSyncDiagnosticSummary⟩,
+  ⟨"broker.lean.update-and-reject-stale-version", Broker.SmokeTest.updateAndRejectStaleVersion⟩,
+  ⟨"broker.lean.todo-resolve-and-reject-stale", Broker.SmokeTest.todoResolveAndRejectStale⟩,
+  ⟨"broker.lean.references-after-update", Broker.SmokeTest.referencesAfterUpdate⟩,
+  ⟨"broker.lean.search-stamps-version-and-honors-limit", Broker.SmokeTest.searchStampsVersionAndHonorsLimit⟩
+] ++ Broker.WorkerRecoveryTest.cases
+
+private def casesFor : Suite → Array (Case (Unit → IO Unit))
+  | .pure => pureCases.map fun test => ⟨test.id, fun () => IO.ofExcept (test.check ())⟩
+  | .runtime => runtimeCases.map fun test => ⟨test.id, fun () => test.check⟩
+  | .loopback => loopbackCases.map fun test => ⟨test.id, fun () => test.check⟩
+  | .worker => workerCases.map fun test => ⟨test.id, fun () => test.check⟩
 
 private def isIdWhitespace (char : Char) : Bool :=
   -- Unicode White_Space, including line separators that would break receipts.
@@ -198,20 +416,22 @@ private inductive Command where
 private def parseCommand : List String → Except String Command
   | [] => .ok (.run .all)
   | ["--list"] => .ok .list
-  | ["--suite", "pure"] => .ok (.run (.suite .pure))
-  | ["--suite", "runtime"] => .ok (.run (.suite .runtime))
-  | ["--suite", value] => .error s!"unknown suite {value.quote}"
+  | ["--suite", value] =>
+      match Suite.all.find? (·.name == value) with
+      | some suite => .ok (.run (.suite suite))
+      | none => .error s!"unknown suite {value.quote}"
   | ["--filter", ""] => .error "the case prefix must be nonempty"
   | ["--filter", namePrefix] => .ok (.run (.matching namePrefix))
   | args => .error s!"invalid arguments {repr args}"
 
 private def reject (message : String) : IO UInt32 := do
   IO.eprintln message
-  IO.eprintln "usage: beam-fast-test [--list | --suite pure|runtime | --filter PREFIX]"
+  let suites := String.intercalate "|" (Suite.all.toList.map (·.name))
+  IO.eprintln s!"usage: beam-fast-test [--list | --suite {suites} | --filter PREFIX]"
   return 2
 
-private def runCases (stdout : IO.FS.Stream) (suite : Suite) (cases : Array (Case α))
-    (execute : α → IO Unit) : IO (Array String) := do
+private def runCases (stdout : IO.FS.Stream) (suite : Suite) (cases : Array (Case (Unit → IO Unit))) :
+    IO (Array String) := do
   let mut failed := #[]
   for testCase in cases do
     let label := s!"{suite.name} {testCase.id}"
@@ -219,7 +439,7 @@ private def runCases (stdout : IO.FS.Stream) (suite : Suite) (cases : Array (Cas
     -- Retain the case label in captured output even when execution aborts on a Lean panic.
     stdout.flush
     try
-      execute testCase.check
+      testCase.check ()
     catch error =>
       IO.eprintln s!"FAIL {label}: {error}"
       failed := failed.push testCase.id
@@ -231,32 +451,33 @@ def main (args : List String) : IO UInt32 := do
   match parseCommand args with
   | .error message => reject message
   | .ok command =>
-    if let .error message := validateCaseIds (pureCases.map (·.id) ++ runtimeCases.map (·.id)) then
+    let suites := Suite.all.map fun suite => (suite, casesFor suite)
+    let ids := suites.flatMap fun (_, cases) => cases.map (·.id)
+    if let .error message := validateCaseIds ids then
       IO.eprintln message
       return 2
     let selection : Selection := match command with
       | .list => .all
       | .run selection => selection
-    let selectedPure := pureCases.filter (fun testCase => selection.includes .pure testCase.id)
-    let selectedRuntime := runtimeCases.filter (fun testCase => selection.includes .runtime testCase.id)
-    if selectedPure.isEmpty && selectedRuntime.isEmpty then
+    let selected := suites.map fun (suite, cases) =>
+      (suite, cases.filter fun testCase => selection.includes suite testCase.id)
+    if selected.all (fun (_, cases) => cases.isEmpty) then
       return ← reject s!"no test cases selected for {selection.description}"
     let stdout ← IO.getStdout
     match command with
     | .list =>
-      for testCase in selectedPure do
-        stdout.putStrLn s!"pure {testCase.id}"
-      for testCase in selectedRuntime do
-        stdout.putStrLn s!"runtime {testCase.id}"
+      for (suite, cases) in selected do
+        for testCase in cases do
+          stdout.putStrLn s!"{suite.name} {testCase.id}"
       return 0
     | .run _ =>
       -- Lean enables panic abort when the variable is present, including an empty value.
       if (← IO.getEnv "LEAN_ABORT_ON_PANIC").isNone then
         IO.eprintln "Set LEAN_ABORT_ON_PANIC=1 before launching beam-fast-test."
         return 2
-      let failedPure ← runCases stdout .pure selectedPure (fun check => IO.ofExcept (check ()))
-      let failedRuntime ← runCases stdout .runtime selectedRuntime (fun check => check)
-      let failed := failedPure ++ failedRuntime
+      let mut failed := #[]
+      for (suite, cases) in selected do
+        failed := failed ++ (← runCases stdout suite cases)
       if failed.isEmpty then
         return 0
       IO.eprintln s!"Failed cases ({failed.size})"

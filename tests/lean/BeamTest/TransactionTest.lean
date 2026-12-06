@@ -4,15 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Transaction
+import BeamTest.Broker.JsonAssert
 
 namespace BeamTest.TransactionTest
+
+open BeamTest.Broker.JsonAssert
 
 private inductive Fault where
   | operation | cancelled | recovery (index : Nat)
   deriving BEq, Repr
-
-private def require (message : String) (condition : Bool) : IO Unit :=
-  unless condition do throw <| IO.userError message
 
 private def action (events : IO.Ref (Array Nat)) (index : Nat)
     (fail : Bool := false) : EIO Fault Unit := do
@@ -71,16 +71,15 @@ private def testEmpty : IO Unit := do
   | .committed .. => throw <| IO.userError "empty abort incorrectly committed"
 
 /-- Recovery ordering and typed error preservation, independently of filesystem publication. -/
-def run : IO Unit := do
-  testCommit
+def commit : IO Unit := testCommit
+
+def abort : IO Unit := do
   testAbort .operation false #[]
   testAbort .operation true #[]
   testAbort .operation true #[1]
   testAbort .operation true #[2, 1]
   testAbort .cancelled true #[2, 1]
-  testEmpty
-  IO.println "transaction scope tests passed"
+
+def empty : IO Unit := testEmpty
 
 end BeamTest.TransactionTest
-
-def main := BeamTest.TransactionTest.run

@@ -185,12 +185,14 @@ def check_relative_native_sdk_paths(lake, scratch, env, includes):
 
 def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> None:
     """Portable checks against the providing SDK's ordinary build, before native installation."""
-    for executable in [
-        "beam-backend-process-test",
-        "beam-transport-test",
-        "beam-transaction-test",
-        "beam-publication-test",
-        "beam-prune-lock-test",
+    for prefix in [
+        "broker.backend-process.",
+        "broker.workspace-output.",
+        "broker.transport.",
+        "installation.transaction.",
+        "broker.publication.",
+        "installation.prune-lock.",
+        "system.exact-leaf.",
     ]:
         run(
             [
@@ -199,11 +201,12 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
                 "--timeout",
                 "30",
                 "--",
-                REPO / ".lake/build/bin" / f"{executable}{EXE}",
+                REPO / ".lake/build/bin" / f"beam-fast-test{EXE}",
+                "--filter",
+                prefix,
             ],
-            env=build_env,
+            env={**build_env, "LEAN_ABORT_ON_PANIC": "1"},
         )
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-system-contracts.py"], env=build_env)
     run([sys.executable, "-X", "utf8", REPO / "tests/test-client-doctor-native.py"], env=build_env)
     run(
         [sys.executable, "-X", "utf8", REPO / "tests/test-save-trace-format.py", "--lean-prefix", lean_prefix],
@@ -270,17 +273,12 @@ def qualify(args, lean_prefix, scratch):
                 "--no-cache",
                 "build",
                 "beam-cli",
+                "beam-fast-test",
+                "beam-process-fixture",
                 "beam-lake-helper-client-fixture",
-                "beam-cli-daemon-test",
                 "beam-installation-lookup-test",
                 "beam-installation-construction-test",
                 "beam-installation-manifest-test",
-                "beam-system-contract-test",
-                "beam-backend-process-test",
-                "beam-transport-test",
-                "beam-transaction-test",
-                "beam-publication-test",
-                "beam-prune-lock-test",
                 "BeamTest.PathBoundaryTest",
             ],
             env=build_env,

@@ -6,9 +6,6 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Mcp.Server
 import Beam.Mcp.Options
-import BeamTest.Broker.McpDropFailureTest
-import BeamTest.Broker.McpOutputTest
-import BeamTest.Broker.McpRuntimeLifetimeTest
 import BeamTest.Broker.JsonAssert
 import BeamTest.Broker.TestUtil
 import BeamTest.TestHarness
@@ -32,7 +29,7 @@ private def expectWorkspaceRootError
       require s!"{label}: workspace error should contain '{expectedMessage}'"
         (err.message.contains expectedMessage)
 
-private def checkWorkspaceRootValidation : IO Unit := withScratchDir fun fixtureRoot => do
+def checkWorkspaceRootValidation : IO Unit := withScratchDir fun fixtureRoot => do
   IO.FS.writeFile (fixtureRoot / "lean-toolchain") "fixture-toolchain\n"
   let emptyRoot := fixtureRoot / "empty"
   let fileRoot := fixtureRoot / "not-a-directory"
@@ -197,7 +194,7 @@ private def requireModernResultEnvelope (label : String) (result : Json) : IO Un
   let serverInfo ← requireObjVal label "io.modelcontextprotocol/serverInfo" resultMeta
   requireJsonString label "name" Beam.Mcp.serverName serverInfo
 
-private def checkModernProtocol : IO Unit := do
+def checkModernProtocol : IO Unit := do
   let state ← Beam.Mcp.Server.ServerState.create
   let opts : Beam.Mcp.Server.Options := {}
 
@@ -227,7 +224,7 @@ private def checkModernProtocol : IO Unit := do
   let unknownNotification ← Beam.Mcp.Server.handleJson state opts (rpcNotification "notifications/example-unknown")
   require "unknown notification produces no reply" unknownNotification.isNone
 
-private def checkServerBasics : IO Unit := do
+def checkServerBasics : IO Unit := do
   let state ← Beam.Mcp.Server.ServerState.create
   let opts : Beam.Mcp.Server.Options := {}
 
@@ -393,7 +390,7 @@ private def callLeanSync
   handleRpcRequestWithNotifications state opts notifications s!"lean_sync {path}" id "tools/call" <|
     some <| toolCallParams "lean_sync" arguments
 
-private def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
+def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture (parent / "A")
@@ -501,7 +498,7 @@ private def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent =
   finally
     state.closeRuntime
 
-private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
+def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   let root := base / "workspace"
   let outside := base / "Other.lean"
   let state ← Beam.Mcp.Server.ServerState.create
@@ -553,7 +550,7 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   finally
     state.closeRuntime
 
-private def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-lifecycle" fun root => do
+def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-lifecycle" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture root
@@ -628,7 +625,7 @@ private def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idemp
   finally
     state.closeRuntime
 
-private def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log" fun root => do
+def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture root
@@ -749,7 +746,7 @@ private def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagno
 
 /-- `compact` is presentation only. Dispatch must carry each call's choice to the renderer, and the
 choice must not outlive its call. All three calls read the same accepted version. -/
-private def checkCompactDispatch : IO Unit := withScratchProject "compact-dispatch" fun root => do
+def checkCompactDispatch : IO Unit := withScratchProject "compact-dispatch" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
     copySaveProjectFixture root
@@ -775,7 +772,7 @@ private def checkCompactDispatch : IO Unit := withScratchProject "compact-dispat
   finally
     state.closeRuntime
 
-private def checkEvictionPolicy : IO Unit := do
+def checkEvictionPolicy : IO Unit := do
   -- One scratch owns both independent projects, so no partial acquisition can leak A.
   withScratchDir fun base => do
     let rootA := base / "evict-a"
@@ -863,22 +860,4 @@ private def checkEvictionPolicy : IO Unit := do
     finally
       state.closeRuntime
 
-def main (args : List String) : IO Unit := do
-  unless args.isEmpty do
-    throw <| IO.userError s!"beam-mcp-protocol-test takes no arguments, got {repr args}"
-  BeamTest.Broker.McpOutputTest.run
-  BeamTest.Broker.McpRuntimeLifetimeTest.run
-  checkWorkspaceRootValidation
-  checkModernProtocol
-  checkServerBasics
-  checkRuntimeAdmissionPolicy
-  checkDocumentAdmission
-  checkIdempotentLifecycleTools
-  BeamTest.Broker.McpDropFailureTest.run
-  checkDiagnosticLogForwarding
-  checkCompactDispatch
-  checkEvictionPolicy
-
 end BeamTest.Broker.McpProtocolTest
-
-def main := BeamTest.Broker.McpProtocolTest.main

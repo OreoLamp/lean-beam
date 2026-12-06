@@ -23,75 +23,6 @@ abbrev nullBrokerStdio : IO.Process.StdioConfig where
 def daemonExe : IO System.FilePath := do
   pure <| (← IO.appPath).parent.getD (System.FilePath.mk ".") / (if System.Platform.isWindows then "beam-daemon-fixture.exe" else "beam-daemon-fixture")
 
-private structure ProcessInfo where
-  pid : Nat
-  ppid : Nat
-  state : String
-  cmd : String
-
-private def isZombie (proc : ProcessInfo) : Bool :=
-  proc.state.contains "Z"
-
-private def listProcesses : IO (Array ProcessInfo) := do
-  let out ← IO.Process.output {
-    cmd := "ps"
-    args := #["-eo", "pid=,ppid=,state=,args="]
-  }
-  if out.exitCode != 0 then
-    throw <| IO.userError s!"failed to list processes\n{out.stderr}"
-  let mut procs := #[]
-  for rawLine in out.stdout.split (· == '\n') do
-    let parts : List String :=
-      (rawLine.trimAscii.toString.split (· == ' ') |>.filterMap fun part =>
-        let part := part.trimAscii.toString
-        if part.isEmpty then none else some part).toList
-    match parts with
-    | pidText :: ppidText :: stateText :: cmdParts =>
-        match pidText.toNat?, ppidText.toNat? with
-        | some pid, some ppid =>
-            procs := procs.push {
-              pid
-              ppid
-              state := stateText
-              cmd := String.intercalate " " cmdParts
-            }
-        | _, _ =>
-            pure ()
-    | _ =>
-        pure ()
-  pure procs
-
-private def requireUniquePid (label : String) (candidates : Array ProcessInfo) : IO Nat := do
-  match candidates.toList with
-  | [proc] =>
-      pure proc.pid
-  | [] =>
-      throw <| IO.userError s!"expected one {label} process, found none"
-  | _ =>
-      throw <| IO.userError s!"expected one {label} process, found {candidates.size}"
-
-private partial def waitForPidGone (pid : Nat) (tries : Nat := 40) : IO Unit := do
-  if tries == 0 then
-    throw <| IO.userError s!"timed out waiting for pid {pid} to exit"
-  let procs ← listProcesses
-  if procs.any (fun proc => proc.pid == pid && !isZombie proc) then
-    IO.sleep 100
-    waitForPidGone pid (tries - 1)
-  else
-    pure ()
-
-def killLeanServerForBroker (brokerPid : UInt32) : IO Unit := do
-  let procs ← listProcesses
-  let serverPid ← requireUniquePid "Lean server" <| procs.filter fun proc =>
-    proc.ppid == brokerPid.toNat && proc.cmd.contains "--server"
-  let out ← IO.Process.output {
-    cmd := "kill"
-    args := #["-9", toString serverPid]
-  }
-  if out.exitCode != 0 then
-    throw <| IO.userError s!"failed to kill Lean server pid {serverPid}\n{out.stderr}"
-  waitForPidGone serverPid
-
 def spawnLeanBrokerWithPlugin
     (portFile root leanPlugin : System.FilePath)
     (leanCmd : String := "lean")
@@ -154,24 +85,5 @@ def waitForBoundBroker (portFile : System.FilePath) (broker : Beam.Broker.Backen
         IO.sleep 10
         awaitPort remaining
   awaitPort ((timeoutMs + 9) / 10)
-
-def cleanupLeanBroker (broker : Beam.Broker.BackendProcess) : IO Unit := do
-  match ← broker.terminate 5000 with
-  | .exited _ => pure ()
-  | .unconfirmed waitError? signalError? =>
-      let details := (waitError?.toList ++ signalError?.toList).map (fun err => s!": {err}")
-      throw <| IO.userError s!"could not confirm exit of Beam daemon {broker.pid}{String.join details}"
-
-def withLeanBroker (root : System.FilePath)
-    (act : Beam.Broker.Endpoint → Beam.Broker.BackendProcess → IO α)
-    (leanCmd : String := "lean") (plugin? : Option System.FilePath := none) :
-    IO α := withScratchDir fun scratch => do
-  let plugin ← match plugin? with
-    | some plugin => pure plugin
-    | none => BeamTest.TestHarness.pluginPath
-  let portFile := scratch / "bound-port"
-  let child ← spawnLeanBrokerWithPlugin portFile root plugin leanCmd
-  let broker ← adoptLeanBroker child
-  withFixtureCleanup (do act (← waitForBoundBroker portFile broker) broker) (cleanupLeanBroker broker)
 
 end BeamTest.Broker.TestUtil

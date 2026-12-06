@@ -56,7 +56,7 @@ def save_receipt(source_hash="saved-source"):
 
 
 class InterruptWatcherTest(unittest.TestCase):
-    binary = REPO_ROOT / ".lake/build/bin/beam-cli-daemon-test"
+    binary = REPO_ROOT / ".lake/build/bin/beam-cli-fixture"
 
     def check_mode(self, mode, final_signal=signal.SIGINT):
         result = subprocess.run(

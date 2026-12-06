@@ -143,8 +143,9 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "python.unit",
         "lean.pure",
         "lean.runtime",
+        "lean.loopback",
+        "lean.worker",
         "fast.mcp-application",
-        "fast.mcp-protocol",
         "markdown",
         "extended-ci",
         "compat-owner",
@@ -213,10 +214,13 @@ def test_unit_options_keep_their_defaults_when_omitted():
     [
         ("sdk", "fast.build", "fast.daemon-safety"),
         ("stage", "fast.installed-root-discovery", "fast.save-finalization"),
-        ("loopback", "fast.cli-daemon", "lean.runtime"),
+        ("loopback", "lean.loopback", "lean.worker"),
+        ("plugin", "lean.worker", "lean.runtime"),
     ],
 )
 def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsys, fault, blocked, independent):
+    fault_names = {"sdk": "SDK admission", "stage": "staging", "loopback": "loopback", "plugin": "plugin"}
+
     def admit(selector, source):
         if fault == "sdk":
             raise SystemExit("test SDK admission error")
@@ -231,17 +235,20 @@ def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsy
             raise SystemExit("test loopback error")
 
     monkeypatch.setattr(cli, "admit_pinned_sdk", admit)
+
+    def run(ctx, *command, **kwargs):
+        if fault == "plugin" and command[1:] == ("build", "Beam.LSP:shared"):
+            raise OSError("test plugin error")
+
     monkeypatch.setattr(cli, "require_loopback", loopback)
     monkeypatch.setattr("beam_test.fast_suite.stage", stage)
     monkeypatch.setattr("beam_test.fast_suite.prepare_project", lambda *args, **kwargs: None)
-    monkeypatch.setattr(SuiteContext, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(SuiteContext, "run", run)
     assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     output = capsys.readouterr().out
     assert f"[beam-test] blocked {blocked} (" in output
     assert f"[beam-test] passed {independent} in " in output
-    assert (
-        f"test {'SDK admission' if fault == 'sdk' else 'staging' if fault == 'stage' else 'loopback'} error" in output
-    )
+    assert f"test {fault_names[fault]} error" in output
 
 
 def test_slow_requires_both_sdks_before_it_builds(tmp_path, monkeypatch, capsys):
@@ -354,7 +361,7 @@ def test_fast_retains_save_failure_and_runs_later_native_cases(tmp_path, monkeyp
     assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     (receipt,) = tmp_path.glob("beam-fast-*/save-receipt")
     assert receipt.read_text(encoding="utf-8") == "failing owner settled"
-    assert "[beam-test] passed fast.sync-result in " in capsys.readouterr().out
+    assert "[beam-test] passed fast.mcp-application in " in capsys.readouterr().out
 
 
 def test_installer_failure_retains_the_installers_owned_evidence(tmp_path, monkeypatch, capsys):

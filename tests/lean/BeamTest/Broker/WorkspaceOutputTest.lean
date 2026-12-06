@@ -6,13 +6,12 @@ Author: Emilio J. Gallego Arias
 
 import Beam.WorkspaceOutput
 import Beam.ProcessJob
+import BeamTest.Broker.JsonAssert
 
 namespace BeamTest.Broker.WorkspaceOutputTest
 
 open Beam.WorkspaceOutput
-
-private def require (message : String) (condition : Bool) : IO Unit :=
-  unless condition do throw <| IO.userError message
+open BeamTest.Broker.JsonAssert
 
 private def borrow (buffer : Buffer) : IO Publisher := do
   let some publisher ← buffer.borrow | throw <| IO.userError "expected a live request"
@@ -135,31 +134,14 @@ private def checkResponsiveConsumer : IO Unit := do
     received := received + (text chunks).utf8ByteSize
   require "fixture did not exceed the pending budget" (received > byteLimit)
 
-/-- Child mode in the existing portable process test executable. -/
-def producer (flood : Bool) : IO Unit := do
-  let stdout ← IO.getStdout
-  let stderr ← IO.getStderr
-  stdout.putStr "α"
-  stdout.flush
-  stderr.putStr "warning"
-  stderr.flush
-  unless (← (← IO.getStdin).getLine) == "release\n" do
-    throw <| IO.userError "output producer was not released"
-  let fragment := String.ofList (List.replicate chunkLimit 'x')
-  while flood do
-    stdout.putStr fragment
-    stdout.flush
-  -- The parent stops consuming while this exceeds both pipe capacity and its pending budget.
-  stdout.putStr (String.ofList (List.replicate (2 * byteLimit) 'x'))
-  -- Exercise malformed and incomplete UTF-8 independently of typed result transport.
-  stdout.write (ByteArray.mk #[255, 226])
-  stdout.flush
-
 private def checkPromptCapture (cancel : Bool) : IO Unit := do
   let buffer ← Buffer.create
   let publisher ← borrow buffer
+  let suffix := if System.Platform.isWindows then ".exe" else ""
+  let fixture := (← IO.appPath).parent.getD (System.FilePath.mk ".") /
+    ("beam-process-fixture" ++ suffix)
   let child ← IO.Process.spawn {
-    cmd := (← IO.appPath).toString
+    cmd := fixture.toString
     args := #[if cancel then "--workspace-output-flood" else "--workspace-output-producer"]
     stdin := .piped, stdout := .piped, stderr := .piped
     setsid := true
@@ -222,13 +204,18 @@ private def checkPromptCapture (cancel : Bool) : IO Unit := do
     (chunks[0]?.any (·.omittedBefore))
   IO.println s!"workspace output: {2 * byteLimit}-byte burst drained in {(← IO.monoMsNow) - (← releasedAt.get)} ms"
 
-def check : IO Unit := do
-  checkRetirement
-  checkReadiness
-  checkOverflow
-  checkForwardedOmission
-  checkResponsiveConsumer
-  checkPromptCapture false
-  checkPromptCapture true
+def retirement : IO Unit := checkRetirement
+
+def readiness : IO Unit := checkReadiness
+
+def overflow : IO Unit := checkOverflow
+
+def forwardedOmission : IO Unit := checkForwardedOmission
+
+def responsiveConsumer : IO Unit := checkResponsiveConsumer
+
+def promptCapture : IO Unit := checkPromptCapture false
+
+def cancellationCapture : IO Unit := checkPromptCapture true
 
 end BeamTest.Broker.WorkspaceOutputTest

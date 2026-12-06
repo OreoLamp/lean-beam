@@ -8,9 +8,11 @@ import Beam.Feedback
 import Beam.Feedback.Broker
 import Beam.Version
 import BeamTest.Broker.JsonAssert
+import BeamTest.Broker.FixtureUtil
 
 open Lean
 open BeamTest.Broker.JsonAssert
+open BeamTest.Broker.TestUtil (withScratchDir)
 
 namespace BeamTest.Broker.FeedbackTest
 
@@ -18,14 +20,14 @@ private def homeFixture : IO String := do
   let home? ← IO.getEnv "HOME"
   pure <| home?.getD "/tmp/beam-feedback-home"
 
-private def checkBestEffortBrokerWarning : IO Unit := do
+private def checkBestEffortBrokerWarning : Except String Unit := do
   let warnings := #["existing warning"]
   let (payload, warnings) := Beam.Feedback.clientResponsePayloadOrWarning "stats"
     (.error { cause := .requestTimeout 250 }) warnings
-  requireJsonNull "timed-out feedback broker payload" "payload"
+  BeamTest.Broker.JsonAssert.Pure.requireJsonNull "timed-out feedback broker payload" "payload"
     (Json.mkObj [("payload", payload)])
-  require "feedback should preserve existing warnings" (warnings[0]? == some "existing warning")
-  require "feedback should turn a typed timeout into a warning"
+  BeamTest.Broker.JsonAssert.Pure.require "feedback should preserve existing warnings" (warnings[0]? == some "existing warning")
+  BeamTest.Broker.JsonAssert.Pure.require "feedback should turn a typed timeout into a warning"
     (warnings[1]?.any (fun warning =>
       warning.contains "stats unavailable" && warning.contains "timed out after 250 ms"))
 
@@ -35,20 +37,10 @@ private def localPathFromResult (home path : String) : System.FilePath :=
   else
     System.FilePath.mk path
 
-private def removeTempDir (path : System.FilePath) : IO Unit := do
-  if ← path.pathExists then
-    IO.FS.removeDirAll path
-
 private def withTempPath
     (stem : String)
     (action : System.FilePath → IO α) : IO α := do
-  let scratchRoot := (← IO.currentDir) / ".lake" / "build" / "beam-feedback-test-scratch"
-  IO.FS.createDirAll scratchRoot
-  let path := scratchRoot / s!"{stem}-{← IO.monoNanosNow}"
-  try
-    action path
-  finally
-    removeTempDir path
+  withScratchDir fun scratch => action (scratch / stem)
 
 private def withTempDir
     (stem : String)
@@ -183,8 +175,9 @@ private def checkRenderAndRedaction : IO Unit := do
     require "compact MCP markdown should redact HOME" (!compact.contains home)
     require "redacted report should still show a readable placeholder" (result.markdown.contains "~/project")
 
-private def checkInputRoundTrip : IO Unit := do
-  let home ← homeFixture
+open BeamTest.Broker.JsonAssert.Pure in
+private def checkInputRoundTrip : Except String Unit := do
+  let home := "/fixture/home"
   let input : Beam.Feedback.Input := {
     sampleInput home with
       impact? := some "Blocks local proof repair."
@@ -211,7 +204,7 @@ private def checkInputRoundTrip : IO Unit := do
   require "decoded feedback bundle" (decoded.bundle == .zip)
   require "decoded feedback redact" (!decoded.redact)
   let some firstEvidence := input.evidence[0]?
-    | throw <| IO.userError "feedback input fixture missing first evidence"
+    | throw "feedback input fixture missing first evidence"
   let evidenceJson := toJson firstEvidence
   requireJsonString "feedback evidence json" "name" "trace.json" evidenceJson
   requireFieldAbsent "feedback evidence json" "content?" evidenceJson
@@ -290,17 +283,18 @@ private def checkConfidentialOutput : IO Unit := do
   require "confidential feedback serialization should restore required redaction"
     (normalized.confidential && normalized.redact)
 
-private def checkInputErrorMessages : IO Unit := do
+open BeamTest.Broker.JsonAssert.Pure in
+private def checkInputErrorMessages : Except String Unit := do
   match fromJson? (α := Beam.Feedback.Input) Json.null with
   | .ok _ =>
-      throw <| IO.userError "non-object feedback input decoded unexpectedly"
+      throw "non-object feedback input decoded unexpectedly"
   | .error err =>
       require "non-object feedback input error should name JSON object requirement"
         (err.contains "feedback input must be a JSON object")
 
   match fromJson? (α := Beam.Feedback.Input) (Json.mkObj []) with
   | .ok _ =>
-      throw <| IO.userError "empty feedback input decoded unexpectedly"
+      throw "empty feedback input decoded unexpectedly"
   | .error err =>
       require "empty feedback input error should name missing title"
         (err.contains "missing required string field 'title'")
@@ -309,7 +303,7 @@ private def checkInputErrorMessages : IO Unit := do
     ("title", toJson (3 : Nat))
   ] with
   | .ok _ =>
-      throw <| IO.userError "wrong-type feedback title decoded unexpectedly"
+      throw "wrong-type feedback title decoded unexpectedly"
   | .error err =>
       require "wrong-type feedback title error should name the field"
         (err.contains "field 'title' must be a string")
@@ -318,7 +312,7 @@ private def checkInputErrorMessages : IO Unit := do
     ("kind", toJson "incident")
   ] with
   | .ok _ =>
-      throw <| IO.userError "invalid feedback kind decoded unexpectedly"
+      throw "invalid feedback kind decoded unexpectedly"
   | .error err =>
       require "invalid feedback kind error should name allowed values"
         (err.contains "expected feedback kind")
@@ -328,7 +322,7 @@ private def checkInputErrorMessages : IO Unit := do
     ("redact", toJson false)
   ] with
   | .ok _ =>
-      throw <| IO.userError "confidential feedback with disabled redaction decoded unexpectedly"
+      throw "confidential feedback with disabled redaction decoded unexpectedly"
   | .error err =>
       require "confidential feedback should require redaction"
         (err.contains "'confidential' requires redaction")
@@ -337,7 +331,7 @@ private def checkInputErrorMessages : IO Unit := do
     ("confidental", toJson true)
   ] with
   | .ok _ =>
-      throw <| IO.userError "unknown feedback input field decoded unexpectedly"
+      throw "unknown feedback input field decoded unexpectedly"
   | .error err =>
       require "unknown feedback input fields should fail closed"
         (err.contains "feedback input accepts no undeclared fields: confidental")
@@ -348,7 +342,7 @@ private def checkInputErrorMessages : IO Unit := do
     ("confidential", toJson true)
   ] with
   | .ok _ =>
-      throw <| IO.userError "unknown feedback evidence field decoded unexpectedly"
+      throw "unknown feedback evidence field decoded unexpectedly"
   | .error err =>
       require "unknown feedback evidence fields should be rejected"
         (err.contains "feedback evidence entry accepts no undeclared fields: confidential")
@@ -357,7 +351,7 @@ private def checkInputErrorMessages : IO Unit := do
     ("request", toJson "not-an-object")
   ] with
   | .ok _ =>
-      throw <| IO.userError "non-object feedback request decoded unexpectedly"
+      throw "non-object feedback request decoded unexpectedly"
   | .error err =>
       require "feedback request should require a JSON object"
         (err.contains "invalid 'request': expected a JSON object")
@@ -366,7 +360,7 @@ private def checkInputErrorMessages : IO Unit := do
     ("response", Json.arr #[])
   ] with
   | .ok _ =>
-      throw <| IO.userError "non-object feedback response decoded unexpectedly"
+      throw "non-object feedback response decoded unexpectedly"
   | .error err =>
       require "feedback response should require a JSON object"
         (err.contains "invalid 'response': expected a JSON object")
@@ -561,19 +555,27 @@ private def checkUnredactedBundlePaths : IO Unit := do
       let report ← expectOk "parse unredacted feedback report bundle json" <| Json.parse reportText
       requireJsonString "unredacted feedback bundle report" "bundle_dir" bundleDirText report
 
-def main : IO Unit := do
-  checkBestEffortBrokerWarning
+def feedbackWarnings : Except String Unit := checkBestEffortBrokerWarning
+
+def feedbackRendering : IO Unit := do
   checkRenderAndRedaction
-  checkInputRoundTrip
-  checkConfidentialOutput
-  checkInputErrorMessages
-  checkBundleWrite
-  checkEvidencePathBoundary
-  checkConfidentialBundleWrite .dir
-  checkConfidentialBundleWrite .zip
-  checkZipBundleReportRoundTrip
-  checkUnredactedBundlePaths
+
+def feedbackConfidentialOutput : IO Unit := checkConfidentialOutput
+
+def feedbackInputRoundTrip : Except String Unit := checkInputRoundTrip
+
+def feedbackInputErrors : Except String Unit := checkInputErrorMessages
+
+def feedbackBundleWrite : IO Unit := checkBundleWrite
+
+def feedbackEvidencePathBoundary : IO Unit := checkEvidencePathBoundary
+
+def feedbackConfidentialDirectoryBundle : IO Unit := checkConfidentialBundleWrite .dir
+
+def feedbackConfidentialZipBundle : IO Unit := checkConfidentialBundleWrite .zip
+
+def feedbackZipBundleRoundTrip : IO Unit := checkZipBundleReportRoundTrip
+
+def feedbackUnredactedBundlePaths : IO Unit := checkUnredactedBundlePaths
 
 end BeamTest.Broker.FeedbackTest
-
-def main := BeamTest.Broker.FeedbackTest.main

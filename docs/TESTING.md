@@ -28,7 +28,7 @@ Checks shared by the selected suites run once, and the final summary covers all 
 | Suite | Coverage |
 | --- | --- |
 | `unit` | Lean pure cases and Python unit cases. When `unit` is the only suite, use `-k`, `-q`, `-v`, `-x`, or `--durations N` to adjust the Python run. |
-| `fast` | Lean pure and runtime cases, Python unit cases, broker checks, and same-compiler installed workflows. |
+| `fast` | All four Lean selections, Python unit cases, checkout process checks, and same-compiler installed workflows. |
 | `slow` | Multi-toolchain MCP, wrapper, and save workflows through a temporary installation. |
 | `lsp` | Coverage metadata, interactive goldens, DSL scenarios, and programmatic scenarios. |
 | `install` | Installer and runtime layout qualification. |
@@ -45,7 +45,7 @@ own session, as Beam daemons do with `setsid`, are outside this check. Interrupt
 the interrupted step's captured output and the summary of the finished steps, then exits 130.
 
 A warm `unit` run takes about 4 seconds, including the Python unit cases, Lake's up-to-date check
-of `beam-fast-test`, and the Lean pure case. It prints its five slowest Python cases. Investigate a
+of `beam-fast-test`, and its pure cases. It prints its five slowest Python cases. Investigate a
 sustained rise; the suite does not fail on wall time.
 
 | Change | While iterating | Qualification command |
@@ -134,9 +134,7 @@ steps still print these records. CI and `BEAM_TEST_FORBID_HOST_SKIPS=1` reject t
 ## Race-Test Discipline
 
 `lake build BeamModel` checks the independent specification library, including proofs for the
-[exclusive close-save model](CLOSE_SAVE_MODEL.md). `lake build beam-closing-model-test`
-builds that library and its scenario runner; `.lake/build/bin/beam-closing-model-test` runs the
-explicit transition schedules. The fast suite includes the runner and its library dependency.
+[exclusive close-save model](CLOSE_SAVE_MODEL.md). The explicit transition schedules run in `beam-fast-test --filter model.closing.`.
 These checks validate the abstract model; the broker's runtime guarantees also require integration
 tests.
 
@@ -245,24 +243,26 @@ at the filesystem root, launcher identity and feedback, and a real MCP sync, tod
 sequence. The [version oracle](../tests/beam_test/project_version.py) reads the checkout's
 `Beam.Version.projectVersion` for the installed version checks.
 
-Fast builds the Lake target `beam-fast-test` and runs `--suite pure` and `--suite runtime`
-under the process watchdog before installation staging. The binary also accepts `--list` to
-show suite names and case IDs, or `--filter PREFIX` to run matching IDs across both suites.
-Invoke it with no arguments to run both suites. It prints `start <suite> <id>` and
-`pass <suite> <id>` receipts and reports failed case IDs together.
+Fast runs all four selections from `beam-fast-test` before installation staging:
 
-The pure selection owns broker wire codecs, request routing, and readiness policy.
-`fast.broker-protocol` runs the separate broker runtime checks for workspaces, document
-admission and refresh, publication claims, teardown, and wrapper authorization. Standalone
-broker fixtures bind port zero and publish their actual endpoint from the daemon process.
+- `pure` evaluates pure case bodies covering codecs, parsing, and policy.
+- `runtime` covers in-process state, owned files, and controlled child processes.
+- `loopback` covers transports. Live daemon delivery cases also need the Lean plugin.
+- `worker` uses in-process broker or MCP dispatch with a real Lean worker and plugin.
+
+`--list` shows suite names and case IDs. `--filter PREFIX` runs matching IDs across suites,
+and an invocation with no arguments runs every selection. The runner prints `start <suite> <id>`
+and `pass <suite> <id>` receipts and reports failed case IDs together. Standalone daemon
+fixtures bind port zero and publish their actual endpoint from the daemon process.
 
 For focused execution from the repository root, use the fixture-owned scratch paths described in
-[Test Environments](#test-environments) and set `LEAN_ABORT_ON_PANIC=1` for the binary after
-applying the environment policy. Listing works with the variable unset.
+[Test Environments](#test-environments) and set `LEAN_ABORT_ON_PANIC=1` after applying the
+environment policy. Listing works with the variable unset.
 
 ```sh
+lake build beam-fast-test
 python3 tests/lib/process_watchdog.py --timeout 60 -- env LEAN_ABORT_ON_PANIC=1 \
-  .lake/build/bin/beam-fast-test --suite runtime
+  .lake/build/bin/beam-fast-test --filter broker.transport.buffered-framing
 ```
 
 The runtime selection needs Python for the fake peer. Pure case bodies perform no subprocess or
@@ -276,7 +276,7 @@ typed results and errors. `lsp.todo-scanner` pins the lexical `sorry` fallback a
 [JSON-RPC envelopes and method parameters](../tests/lean/BeamTest/Mcp/ProtocolDecodeTest.lean),
 [protocol state](../tests/lean/BeamTest/Mcp/ProtocolStateTest.lean),
 [admission classes](../tests/lean/BeamTest/Broker/McpAdmissionTest.lean), and
-[startup options](../tests/lean/BeamTest/Mcp/OptionsTest.lean). `fast.mcp-protocol` runs
+[startup options](../tests/lean/BeamTest/Mcp/OptionsTest.lean). The runtime and worker selections also run
 request dispatch, runtime admission, diagnostics, and eviction against the stateful server.
 Model proofs and negative elaboration checks run at build time through their existing targets
 and dependencies.
@@ -359,7 +359,7 @@ Current Beam coverage includes:
   `doctor`, installed-state pruning, and installed MCP wrapper coverage
   in [tests/test-beam-install.sh](../tests/test-beam-install.sh), with focused prune safety and
   invalid-runtime identity cases in [tests/test-beam-prune.sh](../tests/test-beam-prune.sh).
-  Fast and native SDK qualification also run `beam-prune-lock-test` for cleanup before and after
+  Fast and native SDK qualification also run `beam-fast-test --filter installation.prune-lock.` for cleanup before and after
   PID initialization, immediate reacquisition, untouched contending locks, and preservation of
   typed operation and cleanup failures without recursively deleting unexpected contents.
   [tests/test-install-lock.sh](../tests/test-install-lock.sh) covers shell installer exit statuses,
@@ -434,7 +434,7 @@ The existing CLI daemon unit executable also checks strict text-event decoding, 
 accepted text before the terminal response, and execution cleanup while a gated writer remains
 blocked. Cancellation must reject pending and late optional output; required diagnostic overflow
 must fail delivery explicitly.
-The portable `beam-backend-process-test` executable checks raw pipe capture, short flushed UTF-8
+The portable `beam-fast-test --filter broker.backend-process.` cases checks raw pipe capture, short flushed UTF-8
 fragments, bounded overflow and omission markers, and cancellation of an active output flood.
 Both the fast suite and native toolchain jobs run it, including Windows and macOS native jobs.
 The MCP output fixture checks repeated empty-buffer wakeups, a completion tail behind a blocked
@@ -559,9 +559,9 @@ driver share the [project and CLI session fixture](../tests/beam_test/installed_
 Recovery runs through CLI and MCP and requires the old session to settle before
 rebuilding a dependency externally.
 
-`lake exe beam-transaction-test` checks reverse recovery order, typed original and recovery errors,
+`beam-fast-test --filter installation.transaction.` checks reverse recovery order, typed original and recovery errors,
 and commit-cleanup failures. Fast and native-toolchain suites run it. The broker's
-`beam-publication-test` runs in Fast and native-toolchain suites and owns real-filesystem backup,
+`beam-fast-test --filter broker.publication.` runs in Fast and native-toolchain suites and owns real-filesystem backup,
 replacement, restoration, and cleanup-failure coverage. It checks a real obstruction at the last
 output hash and requires all output hashes to be absent before the first canonical replacement.
 LSP save scenarios check complete
@@ -903,8 +903,7 @@ When changing a shared MCP scenario helper's return type, run
 `BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` sets the completion deadline (30 seconds by default). The suites run the
 smoke client under `tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS`
 defaulting to 600 seconds. This external watchdog covers stalls beyond those individual waits,
-including blocked I/O. The MCP protocol test executable has a separate 240-second external
-watchdog configurable with `BEAM_MCP_PROTOCOL_TEST_WATCHDOG_SECONDS`.
+including blocked I/O. Fast bounds its in-process MCP cases with the Lean selection watchdogs.
 
 The watchdog captures stdout/stderr in files and reads at most the final 1 MiB of each, so inherited
 writers cannot keep output collection waiting for EOF. This bounds the returned strings, not disk
@@ -1093,16 +1092,10 @@ The current GitHub Actions workflow maps to the testing surfaces like this:
 - `toolchains`: registry validation and compatibility-matrix generation as described above
 - `macos-platform`: the combined macOS job described above
 - `native-toolchain`: [tests/test-native-toolchain.py](../tests/test-native-toolchain.py), including
-  execution of the portable `beam-backend-process-test` and `beam-transport-test` on every native
-  platform, including Windows
+  the portable `broker.backend-process.`, `broker.workspace-output.`, and `broker.transport.`
+  selections from `beam-fast-test` under a 30-second watchdog per group.
 - `lsp`: `./scripts/beam-test.sh lsp`
 - `beam-fast`: `./scripts/beam-test.sh fast`
-  also executes `beam-backend-process-test`. Run it alone with
-  `lake build beam-backend-process-test` followed by `.lake/build/bin/beam-backend-process-test`
-  (`.exe` on Windows). Its controlled process operations require no POSIX commands or real PIDs.
-  The framing, refill and TCP cancellation tests run with
-  `lake build beam-transport-test` followed by `.lake/build/bin/beam-transport-test`
-  (`.exe` on Windows); both Fast and native qualification execute them under a 30-second watchdog.
 - `beam-slow`: `./scripts/beam-test.sh slow`
 - `beam-install`: [tests/test-beam-install.sh](../tests/test-beam-install.sh)
 - `beam-toolchain-compat`: [tests/test-beam-toolchain-compat.sh](../tests/test-beam-toolchain-compat.sh)

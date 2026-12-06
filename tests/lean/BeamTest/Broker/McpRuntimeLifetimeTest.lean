@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Server
 import Beam.Mcp.StdioServer
 import BeamTest.Broker.FixtureUtil
@@ -715,25 +716,26 @@ private def checkAutomaticEvictionSelection : IO Unit := withScratchDir fun scra
   require "an already-claimed workspace is not evicted twice" (← broker.workspaceRoot? claimedId).isSome
   broker.close
 
-def run : IO Unit := do
-  checkPermanentClosure
-  checkSharedCleanupFailure
-  checkOversizedResponseIsolation
-  checkUnrepresentableReplyIds
-  checkReservedReplyBoundary
-  checkExecutionAdmissionLifetime
-  checkDiagnosticOmissionProjection
-  checkLiveExecutionFence
-  checkQueuedEviction true
-  checkQueuedEviction false
-  checkStartedEviction
-  checkRecoveryCapacity 1
-  checkRecoveryCapacity 2
-  checkRecoveryCapacity 32
-  checkRecoveryOutputBudget
-  checkReserveOutputIsolation
-  checkReserveReleaseOnFailure
-  checkEvictionCleanupDuringEof
-  checkAutomaticEvictionSelection
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"mcp.lifetime.permanent-closure", checkPermanentClosure⟩,
+  ⟨"mcp.lifetime.shared-cleanup-failure", checkSharedCleanupFailure⟩,
+  ⟨"mcp.lifetime.oversized-response-isolation", checkOversizedResponseIsolation⟩,
+  ⟨"mcp.lifetime.unrepresentable-reply-ids", checkUnrepresentableReplyIds⟩,
+  ⟨"mcp.lifetime.reserved-reply-boundary", checkReservedReplyBoundary⟩,
+  ⟨"mcp.lifetime.execution-admission-lifetime", checkExecutionAdmissionLifetime⟩,
+  ⟨"mcp.lifetime.diagnostic-omission-projection", checkDiagnosticOmissionProjection⟩,
+  ⟨"mcp.lifetime.live-execution-fence", checkLiveExecutionFence⟩,
+  ⟨"mcp.lifetime.queued-eviction-true", checkQueuedEviction true⟩,
+  ⟨"mcp.lifetime.queued-eviction-false", checkQueuedEviction false⟩,
+  ⟨"mcp.lifetime.started-eviction", checkStartedEviction⟩,
+  ⟨"mcp.lifetime.recovery-capacity-1", checkRecoveryCapacity 1⟩,
+  ⟨"mcp.lifetime.recovery-capacity-2", checkRecoveryCapacity 2⟩,
+  ⟨"mcp.lifetime.recovery-capacity-32", checkRecoveryCapacity 32⟩,
+  ⟨"mcp.lifetime.recovery-output-budget", checkRecoveryOutputBudget⟩,
+  ⟨"mcp.lifetime.reserve-output-isolation", checkReserveOutputIsolation⟩,
+  ⟨"mcp.lifetime.reserve-release-on-failure", checkReserveReleaseOnFailure⟩,
+  ⟨"mcp.lifetime.eviction-cleanup-during-eof", checkEvictionCleanupDuringEof⟩,
+  ⟨"mcp.lifetime.automatic-eviction-selection", checkAutomaticEvictionSelection⟩
+]
 
 end BeamTest.Broker.McpRuntimeLifetimeTest

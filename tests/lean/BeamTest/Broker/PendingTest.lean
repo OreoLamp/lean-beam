@@ -439,7 +439,8 @@ private def observeFileProgress
     | throw <| IO.userError "observeProgress cleared fileProgress"
   pure next
 
-private def checkSyncFileProgressDisplay : IO Unit := do
+open BeamTest.Broker.JsonAssert.Pure in
+private def checkSyncFileProgressDisplay : Except String Unit := do
   require "display includes range and done=false"
     (SyncFileProgress.displayDetails {
       updates := 4
@@ -609,25 +610,38 @@ private def checkSetupFileProgressStreamsByScope : IO Unit := do
   require "all diagnostic scope streams user-facing setup-file status and warning"
     (allStreamed.map (·.message) == #[setupProgress.message, warning.message])
 
-def main : IO Unit := do
-  checkActiveRegistry
-  checkActiveRegistryCloseDrain
-  checkPendingCancellationIdentity
-  checkPendingStoreResolve
-  checkPendingStoreClose
-  checkPendingStoreClosedAdmission
-  checkPendingStoreCloseRace
-  checkPendingOutcomeCancellationPrecedence
-  checkPendingRawWorkerError
-  checkPendingResolveError
-  checkSyncFileProgressDisplay
-  checkSyncFileProgressLines
-  checkSyncFileProgressVersionSelection
-  checkDiagnosticLineCanExceedProgressRange
-  checkDiagnosticEmitterFailureIsolation
-  checkProgressEmitterFailureIsolation
-  checkSetupFileProgressStreamsByScope
+def activeRegistry : IO Unit := checkActiveRegistry
+
+def activeRegistryCloseDrain : IO Unit := checkActiveRegistryCloseDrain
+
+def pendingCancellationIdentity : IO Unit := checkPendingCancellationIdentity
+
+def pendingStoreResolve : IO Unit := checkPendingStoreResolve
+
+def pendingStoreClose : IO Unit := checkPendingStoreClose
+
+def pendingStoreClosedAdmission : IO Unit := checkPendingStoreClosedAdmission
+
+def pendingStoreCloseRace : IO Unit := checkPendingStoreCloseRace
+
+def pendingOutcomePrecedence : IO Unit := checkPendingOutcomeCancellationPrecedence
+
+def pendingRawWorkerError : IO Unit := checkPendingRawWorkerError
+
+def pendingResolveError : IO Unit := checkPendingResolveError
+
+def progressDisplay : Except String Unit := checkSyncFileProgressDisplay
+
+def progressLines : IO Unit := checkSyncFileProgressLines
+
+def progressVersionSelection : IO Unit := checkSyncFileProgressVersionSelection
+
+def diagnosticBeyondProgressRange : IO Unit := checkDiagnosticLineCanExceedProgressRange
+
+def diagnosticEmitterFailureIsolation : IO Unit := checkDiagnosticEmitterFailureIsolation
+
+def progressEmitterFailureIsolation : IO Unit := checkProgressEmitterFailureIsolation
+
+def progressScopeRouting : IO Unit := checkSetupFileProgressStreamsByScope
 
 end BeamTest.Broker.PendingTest
-
-def main := BeamTest.Broker.PendingTest.main

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Errors
 import Beam.Broker.Lean
 import Beam.Broker.Server
@@ -670,15 +671,16 @@ private def checkRefreshFencesOlderRead : IO Unit := withScratchDir fun root => 
       let some _ ← Beam.waitTaskWithTimeout older 5000
         | throw <| IO.userError "older-read fixture left a source read running"
 
-def run : IO Unit := do
-  checkDocumentAdmission
-  checkDocumentSourceInputs
-  checkSourceEncoding
-  checkSourceObservationFailures
-  checkDocumentAdmissionBeforeRead
-  checkRefreshAdmittedIdentity
-  checkRefreshAdmittedIdentity .newerUpdate
-  checkRefreshAdmittedIdentity .pendingSync
-  checkRefreshFencesOlderRead
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"broker.document-admission.document-admission", checkDocumentAdmission⟩,
+  ⟨"broker.document-admission.document-source-inputs", checkDocumentSourceInputs⟩,
+  ⟨"broker.document-admission.source-encoding", checkSourceEncoding⟩,
+  ⟨"broker.document-admission.source-observation-failures", checkSourceObservationFailures⟩,
+  ⟨"broker.document-admission.document-admission-before-read", checkDocumentAdmissionBeforeRead⟩,
+  ⟨"broker.document-admission.refresh-admitted-identity", checkRefreshAdmittedIdentity⟩,
+  ⟨"broker.document-admission.refresh-admitted-identity-newerupdate", checkRefreshAdmittedIdentity .newerUpdate⟩,
+  ⟨"broker.document-admission.refresh-admitted-identity-pendingsync", checkRefreshAdmittedIdentity .pendingSync⟩,
+  ⟨"broker.document-admission.refresh-fences-older-read", checkRefreshFencesOlderRead⟩
+]
 
 end BeamTest.Broker.DocumentAdmissionTest

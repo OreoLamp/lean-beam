@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Errors
 import Beam.Broker.Lean
 import Beam.Broker.Protocol
@@ -455,10 +456,6 @@ private def checkLifecycleTeardownReleasesStateMutex
   finally
     if ← sentinel.pathExists then
       IO.FS.removeFile sentinel
-
-private def checkLifecycleTeardownConcurrency : IO Unit := do
-  checkLifecycleTeardownReleasesStateMutex .reset
-  checkLifecycleTeardownReleasesStateMutex .drop
 
 private def failedStderrCapture
     (path : System.FilePath)
@@ -1156,37 +1153,39 @@ private def checkSessionCloseAdmission : IO Unit := do
   require "closed admission should leave no active request"
     ((← ActiveRequestRegistry.count runtime.activeRequests) == 0)
 
-def run : IO Unit := do
-  checkFixtureChildCleanupOnFailure
-  checkFixtureCleanupRejectsWaitFailure
-  checkLateWriteFailure .open
-  checkLateWriteFailure .closed
-  checkLateWriteFailure .cancelled
-  checkShutdownReplyCleanup .timeout
-  checkShutdownReplyCleanup .success
-  checkShutdownReplyCleanup .error
-  checkShutdownReplyCleanup .writeFailure
-  checkReaderFailureOverlapsClose .readerFirst
-  checkReaderFailureOverlapsClose .closeFirst
-  checkUnconfirmedCleanup .runtimeClose .signalFailure true
-  checkUnconfirmedCleanup .runtimeClose .exitNotObserved
-  checkUnconfirmedCleanup .runtimeClose .waitFailure
-  checkUnconfirmedCleanup .readerFailure .signalFailure true
-  checkUnconfirmedCleanup .readerFailure .waitFailure
-  checkFailedReaderAdmission
-  checkUnconfirmedCleanup .reset .signalFailure
-  checkUnconfirmedCleanup .drop .exitNotObserved
-  checkLifecycleTeardownConcurrency
-  checkLifecycleCleanupFailureCommits .reset
-  checkLifecycleCleanupFailureCommits .drop
-  checkLifecycleCleanupFailureCommits .drop .stall
-  checkRuntimeCloseDetachesAllSessions false
-  checkRuntimeCloseDetachesAllSessions true
-  checkDeadSessionCleanupReleasesStateMutex
-  checkExitedSessionCleanupFailure false
-  checkExitedSessionCleanupFailure true
-  checkExitedSessionCleanupFailure false .runtimeClose
-  checkExitedSessionCleanupFailure true .runtimeClose
-  checkSessionCloseAdmission
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"broker.teardown.fixture-child-cleanup-on-failure", checkFixtureChildCleanupOnFailure⟩,
+  ⟨"broker.teardown.fixture-cleanup-rejects-wait-failure", checkFixtureCleanupRejectsWaitFailure⟩,
+  ⟨"broker.teardown.late-write-failure-open", checkLateWriteFailure .open⟩,
+  ⟨"broker.teardown.late-write-failure-closed", checkLateWriteFailure .closed⟩,
+  ⟨"broker.teardown.late-write-failure-cancelled", checkLateWriteFailure .cancelled⟩,
+  ⟨"broker.teardown.shutdown-reply-cleanup-timeout", checkShutdownReplyCleanup .timeout⟩,
+  ⟨"broker.teardown.shutdown-reply-cleanup-success", checkShutdownReplyCleanup .success⟩,
+  ⟨"broker.teardown.shutdown-reply-cleanup-error", checkShutdownReplyCleanup .error⟩,
+  ⟨"broker.teardown.shutdown-reply-cleanup-writefailure", checkShutdownReplyCleanup .writeFailure⟩,
+  ⟨"broker.teardown.reader-failure-overlaps-close-readerfirst", checkReaderFailureOverlapsClose .readerFirst⟩,
+  ⟨"broker.teardown.reader-failure-overlaps-close-closefirst", checkReaderFailureOverlapsClose .closeFirst⟩,
+  ⟨"broker.teardown.unconfirmed-cleanup-runtimeclose-signalfailure-true", checkUnconfirmedCleanup .runtimeClose .signalFailure true⟩,
+  ⟨"broker.teardown.unconfirmed-cleanup-runtimeclose-exitnotobserved", checkUnconfirmedCleanup .runtimeClose .exitNotObserved⟩,
+  ⟨"broker.teardown.unconfirmed-cleanup-runtimeclose-waitfailure", checkUnconfirmedCleanup .runtimeClose .waitFailure⟩,
+  ⟨"broker.teardown.unconfirmed-cleanup-readerfailure-signalfailure-true", checkUnconfirmedCleanup .readerFailure .signalFailure true⟩,
+  ⟨"broker.teardown.unconfirmed-cleanup-readerfailure-waitfailure", checkUnconfirmedCleanup .readerFailure .waitFailure⟩,
+  ⟨"broker.teardown.failed-reader-admission", checkFailedReaderAdmission⟩,
+  ⟨"broker.teardown.unconfirmed-cleanup-reset-signalfailure", checkUnconfirmedCleanup .reset .signalFailure⟩,
+  ⟨"broker.teardown.unconfirmed-cleanup-drop-exitnotobserved", checkUnconfirmedCleanup .drop .exitNotObserved⟩,
+  ⟨"broker.teardown.lifecycle-teardown-releases-state-mutex-reset", checkLifecycleTeardownReleasesStateMutex .reset⟩,
+  ⟨"broker.teardown.lifecycle-teardown-releases-state-mutex-drop", checkLifecycleTeardownReleasesStateMutex .drop⟩,
+  ⟨"broker.teardown.lifecycle-cleanup-failure-commits-reset", checkLifecycleCleanupFailureCommits .reset⟩,
+  ⟨"broker.teardown.lifecycle-cleanup-failure-commits-drop", checkLifecycleCleanupFailureCommits .drop⟩,
+  ⟨"broker.teardown.lifecycle-cleanup-failure-commits-drop-stall", checkLifecycleCleanupFailureCommits .drop .stall⟩,
+  ⟨"broker.teardown.runtime-close-detaches-all-sessions-false", checkRuntimeCloseDetachesAllSessions false⟩,
+  ⟨"broker.teardown.runtime-close-detaches-all-sessions-true", checkRuntimeCloseDetachesAllSessions true⟩,
+  ⟨"broker.teardown.dead-session-cleanup-releases-state-mutex", checkDeadSessionCleanupReleasesStateMutex⟩,
+  ⟨"broker.teardown.exited-session-cleanup-failure-false", checkExitedSessionCleanupFailure false⟩,
+  ⟨"broker.teardown.exited-session-cleanup-failure-true", checkExitedSessionCleanupFailure true⟩,
+  ⟨"broker.teardown.exited-session-cleanup-failure-false-runtimeclose", checkExitedSessionCleanupFailure false .runtimeClose⟩,
+  ⟨"broker.teardown.exited-session-cleanup-failure-true-runtimeclose", checkExitedSessionCleanupFailure true .runtimeClose⟩,
+  ⟨"broker.teardown.session-close-admission", checkSessionCloseAdmission⟩
+]
 
 end BeamTest.Broker.TeardownTest

@@ -40,7 +40,17 @@ private def writeExecutable (path : System.FilePath) (body : String) : IO Unit :
   let rwx : IO.AccessRight := { read := true, write := true, execution := true }
   IO.setAccessRights path ⟨rwx, rwx, rwx⟩
 
-private def checkCompilerMismatch (root plugin : System.FilePath) : IO Unit := do
+-- Startup resolves the plugin path before launching the fake. Only the path is
+-- needed here, since the Lake helper and fake server never load a plugin.
+private def writeFixtureLakeHelper (root : System.FilePath)
+    (leanCommand? : Option System.FilePath := none) : IO System.FilePath := do
+  let helper := root / "startup-helper"
+  let commandArg := leanCommand?.elim "" (fun cmd => " --lean-cmd " ++ shellQuote cmd.toString)
+  writeExecutable helper <| "#!/bin/sh\nexec " ++ shellQuote (← daemonExe).toString ++
+    commandArg ++ " --lean-plugin " ++ shellQuote root.toString ++ " \"$@\"\n"
+  pure helper
+
+private def checkCompilerMismatch (root : System.FilePath) : IO Unit := do
   let sdk := root / "mismatched SDK"
   let command := sdk / "bin/lean"
   let launched := root / "unexpected-server-launch"
@@ -50,10 +60,7 @@ private def checkCompilerMismatch (root plugin : System.FilePath) : IO Unit := d
     "--githash) printf '%s\\n' " ++ shellQuote (String.ofList (List.replicate 40 '0')) ++ ";;",
     "*) printf launched > " ++ shellQuote launched.toString ++ "; exit 97;;", "esac", ""
   ]
-  let helper := root / "mismatched-helper.sh"
-  writeExecutable helper <| "#!/bin/sh\nexec " ++
-    shellQuote (← daemonExe).toString ++
-    " --lean-cmd " ++ shellQuote command.toString ++ " \"$@\"\n"
+  let helper ← writeFixtureLakeHelper root (some command)
   let response ← Beam.Broker.runLakeHelperServerEnv helper { root := root.toString }
   match response with
   | .error failure =>
@@ -61,7 +68,7 @@ private def checkCompilerMismatch (root plugin : System.FilePath) : IO Unit := d
         throw <| IO.userError s!"mismatch lost its repair diagnostic: {failure.message}"
   | .ok _ => throw <| IO.userError "mismatched helper returned a successful environment"
   let config := Beam.Broker.BrokerConfig.ofRuntime root {
-    command := command.toString, plugin, daemonBin := helper
+    command := command.toString, plugin := root, daemonBin := helper
     toolchain := "fixture mismatch", identity := ⟨sdk, "fixture"⟩
   }
   let runtime ← Beam.Broker.ServerRuntime.create config "fixture"
@@ -135,13 +142,24 @@ private def writeAbruptExitServer (root : System.FilePath) : IO System.FilePath 
   pure script
 
 private def checkStartupFailure
-    (root fakeServer plugin : System.FilePath)
+    (root fakeServer : System.FilePath)
     (expected : String)
     (checkPidGone := false)
     (forbidden? : Option String := none)
     (maxMessageLength? : Option Nat := none) : IO Unit := do
-  withLeanBroker root (leanCmd := fakeServer.toString) (plugin? := some plugin) fun endpoint _ => do
-    let resp ← runClient endpoint Beam.Broker.Request.ensure
+  let helper ← writeFixtureLakeHelper root
+  let config := Beam.Broker.BrokerConfig.ofRuntime root {
+    command := fakeServer.toString
+    plugin := root
+    daemonBin := helper
+    toolchain := "startup fixture"
+    identity := ⟨root, "startup fixture"⟩
+  }
+  let runtime ← Beam.Broker.ServerRuntime.create config "startup-fixture"
+  try
+    let resp ← runtime.dispatchRequestWithHandle
+      { Beam.Broker.Request.ensure with workspaceId? := some "startup-fixture" }
+      (fun _ => pure true)
     if resp.ok then
       throw <| IO.userError s!"expected backend startup failure, got success {(toJson resp).compress}"
     let some err := resp.error?
@@ -165,16 +183,23 @@ private def checkStartupFailure
       let pidText ← IO.FS.readFile (root / "fake-lean.pid")
       let some pid := pidText.trimAscii.toString.toNat?
         | throw <| IO.userError s!"invalid fake backend pid '{pidText}'"
+      runtime.close
       waitForProcessGone pid
+  finally
+    runtime.close
 
-def main : IO Unit := withScratchDir fun root => do
-  let plugin ← BeamTest.TestHarness.pluginPath
-  checkWorkspaceFallbackEnv root
-  checkCompilerMismatch root plugin
+def workspaceFallbackEnvironment : IO Unit := withScratchDir checkWorkspaceFallbackEnv
+
+def compilerMismatch : IO Unit := withScratchDir fun root => do
+  checkCompilerMismatch root
+
+def startupResponseFailure : IO Unit := withScratchDir fun root => do
   let responseErrorServer ← writeResponseErrorServer root
-  checkStartupFailure root responseErrorServer plugin "initialize failed" (checkPidGone := true)
+  checkStartupFailure root responseErrorServer "initialize failed" (checkPidGone := true)
+
+def startupAbruptExit : IO Unit := withScratchDir fun root => do
   let abruptExitServer ← writeAbruptExitServer root
-  checkStartupFailure root abruptExitServer plugin "stderr-tail-marker"
+  checkStartupFailure root abruptExitServer "stderr-tail-marker"
     (forbidden? := some "stderr-prefix-start") (maxMessageLength? := some 17000)
 
 end BeamTest.Broker.BackendStartupTest

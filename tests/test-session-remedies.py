@@ -50,7 +50,7 @@ def main():
         (project / "lakefile.toml").write_text('name = "remedy_fixture"\n', encoding="utf-8")
         control = scratch / "session's Ω"
         generation = "generation 'Ω'\t\n\x1b\\tail\\"
-        fixture = REPO / ".lake/build/bin" / ("beam-cli-daemon-test" + EXE)
+        fixture = REPO / ".lake/build/bin" / ("beam-cli-fixture" + EXE)
         commands = invoke(
             {
                 "executable": str(fixture),

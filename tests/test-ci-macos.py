@@ -159,14 +159,14 @@ class MacOSCoverageTest(unittest.TestCase):
 
     def test_regressions_and_complete_leaves_can_accompany_product_changes(self):
         for path in [
-            "tests/lean/BeamTest/Broker/ProtocolTest.lean",
-            "tests/lean/BeamTest/Broker/BackendProcessTestMain.lean",
+            "tests/lean/BeamTest/Broker/DocumentAdmissionTest.lean",
+            "tests/lean/BeamTest/Broker/BackendProcessTest.lean",
             "tests/lean/BeamTest/Fixtures/Deps/DepA.lean",
             "tests/scenario/docs/CloseFixture.lean",
             "tests/scenario/closePending.scn",
             "tests/interactive/proofBasis.lean",
             "tests/interactive/expected/proofBasis.out",
-            "tests/test-system-contracts.py",
+            "tests/lean/BeamTest/SystemContractTest.lean",
             "tests/test-installation-entrypoints.py",
             "tests/test-beam-prune.sh",
             "tests/test-install-lock.sh",

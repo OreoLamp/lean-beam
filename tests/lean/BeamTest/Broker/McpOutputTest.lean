@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.StdioOutput
 import BeamTest.Broker.JsonAssert
 
@@ -652,28 +653,29 @@ private def checkWorkspaceCancellation : IO Unit := do
     writer.fail (IO.userError "workspace cancellation fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-def run : IO Unit := do
-  checkBlockedWriter
-  checkRetiredWriterOutcome
-  checkReservationCapacity
-  checkRejectionBackpressure
-  checkRecoveryBudget
-  checkSharedResponseBudget
-  checkFirstFailure false
-  checkFirstFailure true
-  checkNotificationBudgets
-  checkDiagnosticOverflow { diagnosticRecords := 1 }
-  checkDiagnosticOverflow { diagnosticBytes := 20 }
-  checkDiagnosticOverflow { pendingBytes := 52, reservedResponseBytes := 8 }
-  checkEncodedSize
-  checkCancelledReservation
-  checkCancellationAndReuse
-  checkWriteFailure
-  checkWorkspaceText
-  checkWorkspaceBudget
-  checkWorkspaceWakeups
-  checkWorkspaceLogPolicy false
-  checkWorkspaceLogPolicy true
-  checkWorkspaceCancellation
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"mcp.output.blocked-writer", checkBlockedWriter⟩,
+  ⟨"mcp.output.retired-writer-outcome", checkRetiredWriterOutcome⟩,
+  ⟨"mcp.output.reservation-capacity", checkReservationCapacity⟩,
+  ⟨"mcp.output.rejection-backpressure", checkRejectionBackpressure⟩,
+  ⟨"mcp.output.recovery-budget", checkRecoveryBudget⟩,
+  ⟨"mcp.output.shared-response-budget", checkSharedResponseBudget⟩,
+  ⟨"mcp.output.first-failure-false", checkFirstFailure false⟩,
+  ⟨"mcp.output.first-failure-true", checkFirstFailure true⟩,
+  ⟨"mcp.output.notification-budgets", checkNotificationBudgets⟩,
+  ⟨"mcp.output.diagnostic-overflow-1", checkDiagnosticOverflow { diagnosticRecords := 1 }⟩,
+  ⟨"mcp.output.diagnostic-overflow-20", checkDiagnosticOverflow { diagnosticBytes := 20 }⟩,
+  ⟨"mcp.output.diagnostic-overflow-52-8", checkDiagnosticOverflow { pendingBytes := 52, reservedResponseBytes := 8 }⟩,
+  ⟨"mcp.output.encoded-size", checkEncodedSize⟩,
+  ⟨"mcp.output.cancelled-reservation", checkCancelledReservation⟩,
+  ⟨"mcp.output.cancellation-and-reuse", checkCancellationAndReuse⟩,
+  ⟨"mcp.output.write-failure", checkWriteFailure⟩,
+  ⟨"mcp.output.workspace-text", checkWorkspaceText⟩,
+  ⟨"mcp.output.workspace-budget", checkWorkspaceBudget⟩,
+  ⟨"mcp.output.workspace-wakeups", checkWorkspaceWakeups⟩,
+  ⟨"mcp.output.workspace-log-policy-false", checkWorkspaceLogPolicy false⟩,
+  ⟨"mcp.output.workspace-log-policy-true", checkWorkspaceLogPolicy true⟩,
+  ⟨"mcp.output.workspace-cancellation", checkWorkspaceCancellation⟩
+]
 
 end BeamTest.Broker.McpOutputTest

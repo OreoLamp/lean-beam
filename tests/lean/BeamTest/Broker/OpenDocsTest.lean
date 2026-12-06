@@ -7,10 +7,12 @@ Author: Emilio J. Gallego Arias
 import Beam.Broker.OpenDocs
 import BeamTest.Broker.JsonAssert
 import BeamTest.Broker.DocumentFixture
+import BeamTest.Broker.FixtureUtil
 
 open Lean
 open Beam.Broker
 open BeamTest.Broker.JsonAssert
+open BeamTest.Broker.TestUtil (withScratchDir)
 
 namespace BeamTest.Broker.OpenDocsTest
 
@@ -37,8 +39,8 @@ private def checkInactivePayload : IO Unit := do
   require "inactive session has empty files"
     ((← requireArray "inactive files" (← requireObjVal "inactive session" "files" session)).isEmpty)
 
-private def checkDocProjection : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-open-docs-test-{← IO.monoNanosNow}"
+def docProjection : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "open-docs-project"
   try
     IO.FS.createDirAll root
     let path := root / "Demo.lean"
@@ -114,10 +116,6 @@ private def checkDocProjection : IO Unit := do
     catch _ =>
       pure ()
 
-def main : IO Unit := do
-  checkInactivePayload
-  checkDocProjection
+def inactivePayload : IO Unit := checkInactivePayload
 
 end BeamTest.Broker.OpenDocsTest
-
-def main := BeamTest.Broker.OpenDocsTest.main

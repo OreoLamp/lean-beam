@@ -397,21 +397,30 @@ private def checkHashBasedNeedsSave : IO Unit := do
   require "importer synced before an unsaved dep edit reports needsSave"
     (hintsUnsaved.size == 1 && hintsUnsaved[0]!.needsSave == true)
 
-def main : IO Unit := do
-  checkWorkerFailure
-  checkWorkerFailureAdmissions
-  checkAcceptedBasis
-  checkPositionBounds
-  checkTrackedModuleName
-  checkRecordFileProgress
-  checkSyncFileDecisionOpen
-  checkSyncFileDecisionUnchanged
-  checkSyncFileDecisionChange
-  checkLineEndingVersion
-  checkMarkSyncedVersion
-  checkMarkSavedVersion
-  checkHashBasedNeedsSave
+def workerFailureProjection : IO Unit := checkWorkerFailure
+
+def workerFailureAdmissions : IO Unit := checkWorkerFailureAdmissions
+
+def acceptedBasis : IO Unit := checkAcceptedBasis
+
+def positionBounds : IO Unit := checkPositionBounds
+
+def trackedModuleName : IO Unit := checkTrackedModuleName
+
+def recordFileProgress : IO Unit := checkRecordFileProgress
+
+def syncFileDecisionOpen : IO Unit := checkSyncFileDecisionOpen
+
+def syncFileDecisionUnchanged : IO Unit := checkSyncFileDecisionUnchanged
+
+def syncFileDecisionChange : IO Unit := checkSyncFileDecisionChange
+
+def lineEndingVersion : IO Unit := checkLineEndingVersion
+
+def markSyncedVersion : IO Unit := checkMarkSyncedVersion
+
+def markSavedVersion : IO Unit := checkMarkSavedVersion
+
+def saveHashDecision : IO Unit := checkHashBasedNeedsSave
 
 end BeamTest.Broker.DocumentStateTest
-
-def main := BeamTest.Broker.DocumentStateTest.main

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Errors
 import Beam.Broker.Lean
 import Beam.Broker.Server
@@ -297,9 +298,10 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
         for request in requests do
           request.resolveFailure (responseFailureFor .internalError "completed-reset fixture cleanup")
 
-def run : IO Unit := do
-  checkWorkspaceLifecycleProtocol
-  checkWorkspaceSnapshotResetIsolation
-  checkCompletedRequestResetIsolation
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"broker.workspace.workspace-lifecycle-protocol", checkWorkspaceLifecycleProtocol⟩,
+  ⟨"broker.workspace.workspace-snapshot-reset-isolation", checkWorkspaceSnapshotResetIsolation⟩,
+  ⟨"broker.workspace.completed-request-reset-isolation", checkCompletedRequestResetIsolation⟩
+]
 
 end BeamTest.Broker.WorkspaceLifecycleTest

@@ -191,7 +191,7 @@ class PartialSetupDoctorTest(unittest.TestCase):
                 self.assertIn("beam:", result.stderr)
 
     def test_failed_output_never_appends_json(self):
-        fixture = REPO_ROOT / ".lake/build/bin/beam-cli-daemon-test"
+        fixture = REPO_ROOT / ".lake/build/bin/beam-cli-fixture"
         for mode in ["text", "json"]:
             for stream in ["stdout-fails", "stdout-flush-fails"]:
                 with self.subTest(mode=mode, stream=stream):

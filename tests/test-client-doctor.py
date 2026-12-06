@@ -1251,7 +1251,7 @@ class ClientDoctorTest(unittest.TestCase):
                 self.assertNotIn("kind", failure)
 
     def test_failed_report_write_or_flush_never_appends_another_json(self):
-        fixture = REPO / ".lake/build/bin/beam-cli-daemon-test"
+        fixture = REPO / ".lake/build/bin/beam-cli-fixture"
         for severity in [0, 1, 2]:
             for stream in ["stdout-fails", "stdout-flush-fails"]:
                 for format in ["compact", "pretty"]:

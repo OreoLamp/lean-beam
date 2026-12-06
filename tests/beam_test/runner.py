@@ -203,7 +203,7 @@ class SuiteContext:
             self.repo / ".lake/build/bin" / f"beam-fast-test{suffix}",
             "--suite",
             selection,
-            timeout={"pure": 30, "runtime": 60}[selection],
+            timeout=30 if selection == "pure" else None,
             overrides={"LEAN_ABORT_ON_PANIC": "1"},
         )
 

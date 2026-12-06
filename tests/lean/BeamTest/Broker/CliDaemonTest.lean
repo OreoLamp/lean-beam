@@ -18,14 +18,21 @@ import Beam.Daemon.Debug
 import Beam.Daemon.Paths
 import Beam.Path
 import BeamTest.Broker.JsonAssert
-import BeamTest.Broker.InterruptWatcherTest
-import BeamTest.Broker.OutputTest
+import BeamTest.Broker.TestUtil
 import BeamTest.PathBoundaryTest
 
 open Lean
 open BeamTest.Broker.JsonAssert (require requireJsonNull requireJsonString requireFieldAbsent)
+open BeamTest.Broker.TestUtil (withScratchDir)
 
 namespace BeamTest.Broker.CliDaemonTest
+
+private def pureRequire (label : String) (condition : Bool) : Except String Unit :=
+  BeamTest.Broker.JsonAssert.Pure.require label condition
+
+private def pureRequireSubstring (label needle haystack : String) : Except String Unit :=
+  pureRequire s!"{label}: expected '{needle}' in '{haystack}'"
+    (Beam.Cli.hasSubstring haystack needle)
 
 -- The native compiler-origin check must not accidentally become a loaded-runtime query.
 elab "#check_beam_compiler_literal" : command => do
@@ -112,8 +119,8 @@ private def ensureTestControlDir (root : System.FilePath) : IO System.FilePath :
   Beam.ensurePrivateDir "test Beam session directory" control
   pure control
 
-private def checkLeanConfigLowering : IO Unit := do
-  let root := System.FilePath.mk "/tmp/beam-backend-config-project"
+private def checkLeanConfigLowering : Except String Unit := do
+  let root := System.FilePath.mk "/beam-fixture/backend-config-project"
   let daemonBin := System.FilePath.mk "/bundle/bin/beam-daemon"
   let lean : Beam.Runtime.Description := {
     command := "/toolchain/bin/lean"
@@ -125,13 +132,13 @@ private def checkLeanConfigLowering : IO Unit := do
   let leanOnly :=
     Beam.Cli.RuntimeDescription.toWorkspaceBinding lean
       Beam.Cli.projectDaemonWorkspaceId root
-  require "Lean-only lowering should retain the complete Lean command"
+  pureRequire "Lean-only lowering should retain the complete Lean command"
     (leanOnly.leanCmd == lean.command)
-  require "Lean-only lowering should retain the complete Lean plugin"
+  pureRequire "Lean-only lowering should retain the complete Lean plugin"
     (leanOnly.plugin == lean.plugin.toString)
-  require "Lean-only lowering should retain the complete Lean toolchain"
+  pureRequire "Lean-only lowering should retain the complete Lean toolchain"
     (leanOnly.toolchain == lean.toolchain)
-  require "Lean-only lowering should retain its bundle identity"
+  pureRequire "Lean-only lowering should retain its bundle identity"
     (leanOnly.bundleId == lean.identity.generation)
   let leanOnlyDesired : Beam.Cli.DesiredConfig := {
     root, runtime := lean
@@ -139,34 +146,34 @@ private def checkLeanConfigLowering : IO Unit := do
   let differentPlugin : Beam.Cli.DesiredConfig := {
     leanOnlyDesired with runtime := { lean with plugin := "/other/plugin.so" }
   }
-  require "configuration hashes should distinguish backend plugins"
+  pureRequire "configuration hashes should distinguish backend plugins"
     (leanOnlyDesired.configHash != differentPlugin.configHash)
   let replacement := { leanOnlyDesired with runtime := { lean with identity := { lean.identity with generation := "replacement" } } }
-  require "generation changes at the same execution paths must invalidate session identity"
+  pureRequire "generation changes at the same execution paths must invalidate session identity"
     (replacement.configHash != leanOnlyDesired.configHash)
   let independent := { lean with identity := { lean.identity with installation := "/independent" } }
-  require "installation ownership participates in frozen configuration identity"
+  pureRequire "installation ownership participates in frozen configuration identity"
     (({ leanOnlyDesired with runtime := independent }).configHash != leanOnlyDesired.configHash)
-  require "matching paths and generations cannot erase installation ownership"
+  pureRequire "matching paths and generations cannot erase installation ownership"
     (!lean.sameRuntime independent)
-  require "selector aliases do not change execution identity"
+  pureRequire "selector aliases do not change execution identity"
     (lean.sameRuntime { lean with toolchain := "alias" })
 
   let alias := { lean with toolchain := "different diagnostic alias" }
-  require "selector aliases do not change the project configuration hash"
+  pureRequire "selector aliases do not change the project configuration hash"
     (alias.configHash root == lean.configHash root)
   for changed in [{ lean with command := "/other/lean" },
       { lean with plugin := "/other/plugin" }, { lean with daemonBin := "/other/helper" },
       independent, { lean with identity := { lean.identity with generation := "new-generation" } }] do
-    require "each execution or ownership field changes the runtime binding" (!lean.sameRuntime changed)
-    require "each execution or ownership field changes the project configuration"
+    pureRequire "each execution or ownership field changes the runtime binding" (!lean.sameRuntime changed)
+    pureRequire "each execution or ownership field changes the project configuration"
       (lean.configHash root != changed.configHash root)
-  require "project root participates in the configuration hash"
+  pureRequire "project root participates in the configuration hash"
     (lean.configHash root != lean.configHash "/another/project")
-  require "CLI and daemon share the same configuration identity"
+  pureRequire "CLI and daemon share the same configuration identity"
     (leanOnlyDesired.configHash == lean.configHash root)
   let lowered := Beam.Broker.BrokerConfig.ofRuntime root lean
-  require "daemon lowering retains the same execution components"
+  pureRequire "daemon lowering retains the same execution components"
     (lowered.lean?.any fun config => config.command == lean.command && config.plugin == lean.plugin &&
       config.lakeHelper == lean.daemonBin)
 
@@ -300,7 +307,7 @@ private def checkRequestDeliveryEvidence : IO Unit := do
         release.resolve ()
         IO.ofExcept (← IO.wait server)
 
-private def checkSilentEndpointProbeTimeout : IO Unit := do
+private def checkSilentEndpointProbeTimeout : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let release ← IO.Promise.new
     let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
@@ -311,7 +318,7 @@ private def checkSilentEndpointProbeTimeout : IO Unit := do
         configHash := "silent-endpoint"
       }
       match ← Beam.Daemon.daemonGenerationStatus endpoint
-          Beam.Cli.projectDaemonWorkspaceId (System.FilePath.mk "/tmp") identity
+          Beam.Cli.projectDaemonWorkspaceId root identity
           "test-capability" with
       | .probeFailed { cause := .requestTimeout timeoutMs, .. } =>
           require "silent endpoint should preserve its typed request timeout"
@@ -370,14 +377,14 @@ private def serveDisconnectCancelledPlainRequest
   finally
     Beam.Broker.Transport.closeConnection requestConn
 
-private def checkPlainBrokerTaskCancellation : IO Unit := do
+private def checkPlainBrokerTaskCancellation : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let requestObserved ← IO.Promise.new
     let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
       serveDisconnectCancelledPlainRequest listener requestObserved
     let requestTask ← IO.asTask (prio := Task.Priority.dedicated) <|
-      (Beam.Cli.requestBroker (System.FilePath.mk "/tmp")
-        (projectDaemonClientForTest endpoint (System.FilePath.mk "/tmp")) Beam.Broker.Request.stats).run
+      (Beam.Cli.requestBroker root
+        (projectDaemonClientForTest endpoint root) Beam.Broker.Request.stats).run
     let some _ ← IO.wait requestObserved.result?
       | throw <| IO.userError "plain wrapper request observation promise dropped"
     IO.cancel requestTask
@@ -502,13 +509,13 @@ private def serveWrongDaemonGreeting
   finally
     Beam.Broker.Transport.closeConnection conn
 
-private def checkWrongGreetingProtectsRequest : IO Unit := do
+private def checkWrongGreetingProtectsRequest : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
       serveWrongDaemonGreeting listener
     let msg ← expectCliErrorMessage "wrong daemon greeting" <|
-      Beam.Cli.requestBroker (System.FilePath.mk "/tmp")
-        (projectDaemonClientForTest endpoint (System.FilePath.mk "/tmp")) {
+      Beam.Cli.requestBroker root
+        (projectDaemonClientForTest endpoint root) {
           payload := .runAt {
             path := "Secret.lean"
             version? := some 1
@@ -524,8 +531,8 @@ private def checkWrongGreetingProtectsRequest : IO Unit := do
           (!requestSeen)
     | .error err => throw err
 
-private def checkStderrCaptureSurvivesSinkFailure : IO Unit := do
-  let path := System.FilePath.mk s!"/tmp/beam-stderr-capture-{← IO.monoNanosNow}.txt"
+private def checkStderrCaptureSurvivesSinkFailure : IO Unit := withScratchDir fun scratch => do
+  let path := scratch / "stderr-capture.txt"
   let contents := String.ofList (List.replicate 20000 'x')
   try
     IO.FS.writeFile path contents
@@ -552,8 +559,8 @@ private abbrev stderrDescendantStdio : IO.Process.StdioConfig where
   stdout := .null
   stderr := .piped
 
-private def checkStderrSinkDisableIsSynchronized : IO Unit := do
-  let path := System.FilePath.mk s!"/tmp/beam-stderr-sink-sync-{← IO.monoNanosNow}.txt"
+private def checkStderrSinkDisableIsSynchronized : IO Unit := withScratchDir fun scratch => do
+  let path := scratch / "stderr-sink-sync.txt"
   let entered ← IO.mkRef false
   let release ← IO.mkRef false
   try
@@ -624,48 +631,48 @@ private def sampleBrokerHandle : Beam.Broker.Handle := {
   raw := Json.mkObj [("value", toJson "raw-handle")]
 }
 
-private def checkProjectDaemonRequestSealing : IO Unit := do
+private def checkProjectDaemonRequestSealing : Except String Unit := do
   let selectedClient : Beam.Cli.ProjectDaemonClient := {
     endpoint := .tcp 42424
     identity := { daemonId := "selected-generation", configHash := "selected-config" }
     capability := "test-capability"
     workspaceId := "selected-workspace"
-    controlDir := System.FilePath.mk "/tmp/beam-selected-control"
+    controlDir := System.FilePath.mk "/beam-fixture/selected-control"
   }
   let selectedCancel := selectedClient.sealRequest <| Beam.Broker.Request.cancel "request"
-  require "selected descriptor workspace should scope cancellation"
+  pureRequire "selected descriptor workspace should scope cancellation"
     (selectedCancel.workspaceId? == some "selected-workspace")
-  require "selected descriptor capability should authorize cancellation"
+  pureRequire "selected descriptor capability should authorize cancellation"
     (selectedCancel.daemonCapability? == some "test-capability")
   let overwrittenCancel := selectedClient.sealRequest {
     Beam.Broker.Request.cancel "request" with
     workspaceId? := some "caller-selected-workspace"
     daemonCapability? := some "caller-selected-capability"
   }
-  require "selected descriptor workspace should replace caller-supplied routing"
+  pureRequire "selected descriptor workspace should replace caller-supplied routing"
     (overwrittenCancel.workspaceId? == some "selected-workspace")
-  require "selected descriptor capability should replace caller-supplied authority"
+  pureRequire "selected descriptor capability should replace caller-supplied authority"
     (overwrittenCancel.daemonCapability? == some "test-capability")
   let selectedStats := selectedClient.sealRequest Beam.Broker.Request.stats
-  require "selected descriptor workspace should scope optional workspace operations"
+  pureRequire "selected descriptor workspace should scope optional workspace operations"
     (selectedStats.workspaceId? == some "selected-workspace")
 
-private def checkClientResponsePresentation : IO Unit := do
+private def checkClientResponsePresentation : Except String Unit := do
   let semantic := Beam.Broker.Response.success Json.null
   let presented :=
     (Beam.Cli.prepareControlResponse semantic (some "visible-request")).json
-  requireJsonString "presented response" "client_request_id" "visible-request" presented
+  BeamTest.Broker.JsonAssert.Pure.requireJsonString
+    "presented response" "client_request_id" "visible-request" presented
   match fromJson? (α := Beam.Broker.Response) presented with
   | .ok response =>
-      throw <| IO.userError
-        s!"presentation-decorated response decoded as semantic response: {(toJson response).compress}"
+      throw s!"presentation-decorated response decoded as semantic response: {(toJson response).compress}"
   | .error _ => pure ()
 
 private def checkFinalResponseWriteEvidence : IO Unit := do
   let saved := Json.mkObj [("module", toJson "Main"), ("sourceHash", toJson "committed")]
   let typedSave : Beam.Broker.SaveOleanResult := {
-    module := "Main", sourceHash := "committed", olean := "/tmp/Main.olean"
-    ilean := "/tmp/Main.ilean", c := "/tmp/Main.c", trace := "/tmp/Main.olean.trace"
+    module := "Main", sourceHash := "committed", olean := "/beam-fixture/Main.olean"
+    ilean := "/beam-fixture/Main.ilean", c := "/beam-fixture/Main.c", trace := "/beam-fixture/Main.olean.trace"
     sync := {
       path := "Main.lean", version := 1, diagnostics := { counts := {} }
       readiness := { saveReady := true, reason := "ok" }
@@ -698,40 +705,40 @@ private def checkFinalResponseWriteEvidence : IO Unit := do
     require "failed final writer must retain the exact received response" (actual == toJson response)
     require "failed final writer must not retry" ((← attempts.get) == 1)
 
-private def checkWorkspaceOutputPresentation : IO Unit := do
+private def checkWorkspaceOutputPresentation : Except String Unit := do
   let first : Beam.WorkspaceOutput.Chunk := { source := .stderr, text := "config line 9791 ünïcödé " }
   let (state, initial) := ({} : Beam.Cli.WorkspaceOutputFormat).render first
-  require "ordinary fragments must not wait for a newline" (initial == first.text)
+  pureRequire "ordinary fragments must not wait for a newline" (initial == first.text)
   let (state, marker) := state.render { first with text := "935 ünïcödé", omittedBefore := true }
-  require "omission marker must have its own line"
+  pureRequire "omission marker must have its own line"
     (marker == "\nbeam: earlier workspace output omitted\n")
   let (state, remainder) := state.render { first with text := " ✔ continuation" }
-  require "a truncated line may span multiple chunks" remainder.isEmpty
+  pureRequire "a truncated line may span multiple chunks" remainder.isEmpty
   let (state, recovered) := state.render { first with text := "\nconfig line 9793 ünïcödé ✔\nlast fragment" }
-  require "resume at the next complete line without losing its Unicode text"
+  pureRequire "resume at the next complete line without losing its Unicode text"
     (recovered == "config line 9793 ünïcödé ✔\nlast fragment")
   let (_, ending) := state.render { first with text := " complete\n" }
-  require "ordinary fragments after recovery remain unchanged" (ending == " complete\n")
+  pureRequire "ordinary fragments after recovery remain unchanged" (ending == " complete\n")
   let (_, atStart) := ({} : Beam.Cli.WorkspaceOutputFormat).render
     { first with text := "partial\nnext\n", omittedBefore := true }
-  require "a gap at a line boundary must not add an empty line"
+  pureRequire "a gap at a line boundary must not add an empty line"
     (atStart == "beam: earlier workspace output omitted\nnext\n")
 
 /-- A position printed by the CLI uses the public convention and converts back to the same LSP
 position, so callers can paste it into a position argument. -/
-private def checkPublicPositions : IO Unit := do
+private def checkPublicPositions : Except String Unit := do
   let diagnostic : Beam.Broker.StreamDiagnostic := {
     path := "A.lean", uri := "file:///w/A.lean", severity? := some .error, message := "boom"
     range := { start := { line := 2, character := 4 }, «end» := { line := 2, character := 9 } }
   }
-  requireSubstring "stderr diagnostics print 1-based lines and 0-based characters"
+  pureRequireSubstring "stderr diagnostics print 1-based lines and 0-based characters"
     "A.lean:3:4: boom" (Beam.Cli.formatStreamDiagnostic diagnostic)
   for line in [0, 1, 41] do
-    require s!"public line round-trips for LSP line {line}"
+    pureRequire s!"public line round-trips for LSP line {line}"
       (Beam.LSP.Lib.PublicPosition.lineToLsp? (Beam.LSP.Lib.PublicPosition.lineOfLsp line) == some line)
-  require "public line 0 is rejected" (Beam.LSP.Lib.PublicPosition.lineToLsp? 0).isNone
+  pureRequire "public line 0 is rejected" (Beam.LSP.Lib.PublicPosition.lineToLsp? 0).isNone
 
-private def checkCliRecoveryHints : IO Unit := do
+private def checkCliRecoveryHints : Except String Unit := do
   let staleData := Json.mkObj [
     ("targetPath", toJson "SaveSmoke/A.lean"),
     ("recoveryPlan", toJson (#[
@@ -744,71 +751,71 @@ private def checkCliRecoveryHints : IO Unit := do
     "Lean diagnostics barrier did not complete"
     (some staleData)
   let some hint := Beam.Cli.responseRecoveryHint? syncBarrierResp
-    | throw <| IO.userError "syncBarrierIncomplete should produce a CLI recovery hint"
-  requireSubstring "syncBarrier recovery hint" "lean-beam save \"SaveSmoke/B.lean\"" hint
-  requireSubstring "syncBarrier recovery hint" "lean-beam refresh \"SaveSmoke/A.lean\"" hint
-  require "syncBarrier recovery must not suggest an external build" (!hint.contains "lake build")
-  requireSubstring "syncBarrier recovery must stop on failure" "stop if a step fails" hint
-  requireSubstring "syncBarrier recovery must inspect readiness" "save readiness" hint
+    | throw "syncBarrierIncomplete should produce a CLI recovery hint"
+  pureRequireSubstring "syncBarrier recovery hint" "lean-beam save \"SaveSmoke/B.lean\"" hint
+  pureRequireSubstring "syncBarrier recovery hint" "lean-beam refresh \"SaveSmoke/A.lean\"" hint
+  pureRequire "syncBarrier recovery must not suggest an external build" (!hint.contains "lake build")
+  pureRequireSubstring "syncBarrier recovery must stop on failure" "stop if a step fails" hint
+  pureRequireSubstring "syncBarrier recovery must inspect readiness" "save readiness" hint
 
   let fallbackResp := Beam.Broker.errorResponseFor
     .syncBarrierIncomplete
     "Lean diagnostics barrier did not complete"
     (some <| Json.mkObj [("targetPath", toJson "SaveSmoke/A.lean")])
-  require "syncBarrier missing plan must not invent fallback commands"
+  pureRequire "syncBarrier missing plan must not invent fallback commands"
     (Beam.Cli.responseRecoveryHint? fallbackResp).isNone
   for plan in [toJson (#[] : Array String), toJson #[toJson (1 : Nat)]] do
     let malformed := Beam.Broker.errorResponseFor .syncBarrierIncomplete
       "Lean diagnostics barrier did not complete"
       (some <| Json.mkObj [("recoveryPlan", plan)])
-    require "empty or malformed plans must not produce guessed recovery commands"
+    pureRequire "empty or malformed plans must not produce guessed recovery commands"
       (Beam.Cli.responseRecoveryHint? malformed).isNone
 
-private def checkSyncWaitSpecs : IO Unit := do
+private def checkSyncWaitSpecs : Except String Unit := do
   let okResp :=
     (Beam.Broker.Response.success <| toJson ({
       path := "Demo.lean"
       version := 5
       : Beam.Broker.SyncFileResult
     })).withFileProgress { updates := 2, done := true }
-  require "sync complete message should include version and progress"
+  pureRequire "sync complete message should include version and progress"
     ((Beam.Cli.syncWaitSpec "Demo.lean").completeMsg okResp ==
       "beam: sync complete for Demo.lean (version 5, fp updates=2)")
-  require "refresh complete message should share sync-like formatting"
+  pureRequire "refresh complete message should share sync-like formatting"
     ((Beam.Cli.refreshWaitSpec "Demo.lean").completeMsg okResp ==
       "beam: refresh complete for Demo.lean (version 5, fp updates=2)")
   let publicTodoSpec := Beam.Cli.leanTodoWaitSpec "Demo.lean"
     (some { start := { line := 1, character := 0 }, «end» := { line := 2, character := 3 } }) "todo"
-  require "todo wait action should accept public wrapper label"
+  pureRequire "todo wait action should accept public wrapper label"
     (publicTodoSpec.action == "todo")
-  requireSubstring "todo start message should use public wrapper label"
+  pureRequireSubstring "todo start message should use public wrapper label"
     "beam: querying todo for Demo.lean:2:0-3:3"
     publicTodoSpec.startMsg
-  requireSubstring "todo complete message should use public wrapper label"
+  pureRequireSubstring "todo complete message should use public wrapper label"
     "beam: todo complete for Demo.lean:2:0-3:3"
     (publicTodoSpec.completeMsg okResp)
   let publicDefinitionSpec := Beam.Cli.leanDefinitionWaitSpec "Demo.lean" 1 2 "definition"
-  require "definition wait action should accept public wrapper label"
+  pureRequire "definition wait action should accept public wrapper label"
     (publicDefinitionSpec.action == "definition")
-  requireSubstring "definition start message should use public wrapper label"
+  pureRequireSubstring "definition start message should use public wrapper label"
     "beam: running definition on Demo.lean:2:2"
     publicDefinitionSpec.startMsg
   let publicSignatureHelpSpec := Beam.Cli.leanSignatureHelpWaitSpec "Demo.lean" 1 2 "signature-help"
-  require "signature-help wait action should accept public wrapper label"
+  pureRequire "signature-help wait action should accept public wrapper label"
     (publicSignatureHelpSpec.action == "signature-help")
-  requireSubstring "signature-help start message should use public wrapper label"
+  pureRequireSubstring "signature-help start message should use public wrapper label"
     "beam: running signature-help on Demo.lean:2:2"
     publicSignatureHelpSpec.startMsg
   let publicDocumentSymbolsSpec := Beam.Cli.leanDocumentSymbolsWaitSpec "Demo.lean" "document-symbols"
-  require "document-symbols wait action should accept public wrapper label"
+  pureRequire "document-symbols wait action should accept public wrapper label"
     (publicDocumentSymbolsSpec.action == "document-symbols")
-  requireSubstring "document-symbols complete message should use public wrapper label"
+  pureRequireSubstring "document-symbols complete message should use public wrapper label"
     "beam: document-symbols complete for Demo.lean"
     (publicDocumentSymbolsSpec.completeMsg okResp)
   let publicGoalsSpec := Beam.Cli.leanGoalsWaitSpec "Demo.lean" 1 2 .before (some "goals")
-  require "goals wait action should accept public wrapper label"
+  pureRequire "goals wait action should accept public wrapper label"
     (publicGoalsSpec.action == "goals")
-  requireSubstring "goals start message should use public wrapper label"
+  pureRequireSubstring "goals start message should use public wrapper label"
     "beam: running goals on Demo.lean:2:2"
     publicGoalsSpec.startMsg
 
@@ -822,12 +829,12 @@ private def checkSyncWaitSpecs : IO Unit := do
       }
       : Beam.Broker.SyncFileResult
     })
-  requireSubstring "sync not-ready message"
+  pureRequireSubstring "sync not-ready message"
     "saveReady=false (documentErrors, blockingErrorCount=1)"
     ((Beam.Cli.syncWaitSpec "Demo.lean").completeMsg notReadyResp)
 
-private def checkCliRootParsing : IO Unit := do
-  let missingRoot := System.FilePath.mk s!"/tmp/beam-cli-missing-root-{← IO.monoNanosNow}"
+private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
+  let missingRoot := scratch / "missing-root"
   expectUsageContains
     "missing explicit CLI root should use the workspace error boundary"
     "workspace root does not exist"
@@ -836,7 +843,7 @@ private def checkCliRootParsing : IO Unit := do
     "relative session directory should be rejected"
     "--session-dir requires an absolute path"
     (Beam.Cli.parseCliOptions {} ["--session-dir", "relative-session", "status"])
-  let root := System.FilePath.mk s!"/tmp/beam-cli-root-{← IO.monoNanosNow}"
+  let root := scratch / "cli-root"
   let control := root / "shared-control"
   try
     IO.FS.createDirAll control
@@ -853,7 +860,7 @@ private def checkCliRootParsing : IO Unit := do
     require "global selectors should not leak into command arguments" (opts.args == ["stats"])
     let literalSelectors ← cliValue <| Beam.Cli.parseCliOptions {} [
       "run-at", "Demo.lean", "1", "0", "0", "--",
-      "--root", "/tmp/literal-root", "--session-dir", "/tmp/literal-session"
+      "--root", "/beam-fixture/literal-root", "--session-dir", "/beam-fixture/literal-session"
     ]
     require "command-level -- should make literal --root text opaque to global parsing"
       (literalSelectors.explicitRoot?.isNone)
@@ -862,7 +869,7 @@ private def checkCliRootParsing : IO Unit := do
     require "global parsing should preserve the complete command tail after its first argument"
       (literalSelectors.args == [
         "run-at", "Demo.lean", "1", "0", "0", "--",
-        "--root", "/tmp/literal-root", "--session-dir", "/tmp/literal-session"
+        "--root", "/beam-fixture/literal-root", "--session-dir", "/beam-fixture/literal-session"
       ])
     let literalPretty ← cliValue <| Beam.Cli.parseCliOptions {} [
       "run-at", "Demo.lean", "1", "0", "0", "--pretty"
@@ -877,8 +884,8 @@ private def checkCliRootParsing : IO Unit := do
     if ← root.pathExists then
       IO.FS.removeDirAll root
 
-private def checkProjectRootSelection : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-cli-root-selection-{← IO.monoNanosNow}"
+private def checkProjectRootSelection : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "cli-root-selection"
   let leanRoot := root / "lean"
   let rocqRoot := leanRoot / "rocq"
   let nested := rocqRoot / "src"
@@ -1065,8 +1072,8 @@ private def checkDiagnosticScopeArgs : IO Unit := do
     expectUsageContains s!"{label} diagnostic scope should reject obsolete +full"
       "+all-diagnostics" (parse ["+full"])
 
-private def checkDaemonFailureContext : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-daemon-failure-context-{← IO.monoNanosNow}"
+private def checkDaemonFailureContext : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "daemon-failure-context"
   try
     IO.FS.createDirAll root
     discard <| ensureTestControlDir root
@@ -1083,12 +1090,12 @@ private def checkDaemonFailureContext : IO Unit := do
         workspaceId := Beam.Cli.projectDaemonWorkspaceId
         root := root.toString
         leanCmd := "lean --server"
-        plugin := "/tmp/beam-plugin"
+        plugin := "/beam-fixture/beam-plugin"
         toolchain := "leanprover/lean4:test"
         bundleId := "bundle-test"
       }
       configHash := "config-test"
-      daemonBin := "/tmp/beam-daemon-test"
+      daemonBin := "/beam-fixture/beam-daemon-test"
       installationRoot := root.toString
       startedAt := "2026-07-02T00:00:00Z"
     }
@@ -1144,8 +1151,8 @@ private def checkDaemonFailureContext : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkDaemonFailureUnreadableStartupLog : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-daemon-unreadable-startup-log-{← IO.monoNanosNow}"
+private def checkDaemonFailureUnreadableStartupLog : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "daemon-unreadable-startup-log"
   try
     IO.FS.createDirAll root
     discard <| ensureTestControlDir root
@@ -1180,8 +1187,8 @@ private def checkDaemonFailureUnreadableStartupLog : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkTypedDaemonFailureClassification : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-daemon-typed-failure-{← IO.monoNanosNow}"
+private def checkTypedDaemonFailureClassification : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "daemon-typed-failure"
   try
     IO.FS.createDirAll root
     discard <| ensureTestControlDir root
@@ -1231,12 +1238,12 @@ private def writeTestRegistryEntry
       workspaceId := Beam.Cli.projectDaemonWorkspaceId
       root := root.toString
       leanCmd := "lean --server"
-      plugin := "/tmp/beam-plugin"
+      plugin := "/beam-fixture/beam-plugin"
       toolchain := "leanprover/lean4:test"
       bundleId := "bundle-test"
     }
     configHash := "config-test"
-    daemonBin := "/tmp/beam-daemon-test"
+    daemonBin := "/beam-fixture/beam-daemon-test"
     installationRoot := root.toString
     startedAt := "2026-07-05T00:00:00Z"
   }
@@ -1285,8 +1292,8 @@ private def checkProbeFailureDispositions
             (cli.failure.error.code == "sessionUnresponsive" && cli.remedyCommand?.isNone &&
               (data.getObjVal? "remedyCommand").toOption.isNone)
 
-private def checkRecoveryGenerationRecheck : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-recovery-generation-test-{← IO.monoNanosNow}"
+private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "recovery-generation-test"
   try
     IO.FS.createDirAll root
     let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
@@ -1317,8 +1324,8 @@ private def checkRecoveryGenerationRecheck : IO Unit := do
   finally
     if ← root.pathExists then IO.FS.removeDirAll root
 
-private def checkServeDoesNotProbe : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-serve-no-probe ' {← IO.monoNanosNow}"
+private def checkServeDoesNotProbe : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "serve-no-probe ' "
   let runtime : Beam.Runtime.Description := {
     command := "/missing/lean", plugin := "/missing/plugin", toolchain := "test"
     identity := ⟨"/missing/installation", "test-bundle"⟩
@@ -1366,8 +1373,8 @@ private def checkServeDoesNotProbe : IO Unit := do
   finally
     if ← root.pathExists then IO.FS.removeDirAll root
 
-private def checkUnconfirmedShutdown : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-unconfirmed-shutdown ' {← IO.monoNanosNow}"
+private def checkUnconfirmedShutdown : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "unconfirmed-shutdown ' "
   try
     let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
     let .tcp port := endpoint
@@ -1426,8 +1433,8 @@ private def checkUnconfirmedShutdown : IO Unit := do
   finally
     if ← root.pathExists then IO.FS.removeDirAll root
 
-private def checkTypedRegistryReads : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-typed-registry-test-{← IO.monoNanosNow}"
+private def checkTypedRegistryReads : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "typed-registry-test"
   try
     IO.FS.createDirAll root
     discard <| ensureTestControlDir root
@@ -1616,8 +1623,8 @@ private def checkTypedRegistryReads : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkBrokerConnectionClosedIncident : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-broker-connection-closed-incident-{← IO.monoNanosNow}"
+private def checkBrokerConnectionClosedIncident : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "broker-connection-closed-incident"
   try
     IO.FS.createDirAll root
     withClosingBrokerEndpoint fun endpoint => do
@@ -1662,8 +1669,8 @@ private def checkBrokerConnectionClosedIncident : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkDaemonFailureIncidentRetention : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-daemon-incident-retention-{← IO.monoNanosNow}"
+private def checkDaemonFailureIncidentRetention : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "daemon-incident-retention"
   try
     IO.FS.createDirAll root
     discard <| ensureTestControlDir root
@@ -1696,8 +1703,8 @@ private def checkDaemonFailureIncidentRetention : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkDoctorDaemonFailureIncidentLines : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-doctor-daemon-incidents-{← IO.monoNanosNow}"
+private def checkDoctorDaemonFailureIncidentLines : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "doctor-daemon-incidents"
   try
     IO.FS.createDirAll root
     let absentLines ← Beam.Cli.daemonFailureIncidentDoctorLines root
@@ -1729,8 +1736,8 @@ private def checkDoctorDaemonFailureIncidentLines : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-daemon-incident-deleted-root-{← IO.monoNanosNow}"
+private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "daemon-incident-deleted-root"
   try
     IO.FS.createDirAll root
     let control ← ensureTestControlDir root
@@ -1748,11 +1755,10 @@ private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkPathCanonicalization : IO Unit := do
-  let stamp ← IO.monoNanosNow
-  let root := System.FilePath.mk s!"/tmp/beam-path-canonical-root-{stamp}"
-  let alias := System.FilePath.mk s!"/tmp/beam-path-canonical-alias-{stamp}"
-  let dotdotAlias := System.FilePath.mk s!"/tmp/beam-path-dotdot-alias-{stamp}"
+private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "canonical-root"
+  let alias := scratch / "canonical-alias"
+  let dotdotAlias := scratch / "dotdot-alias"
   let missingUnderRoot := root / "missing" / "session"
   let missingUnderAlias := alias / "missing" / "session"
   try
@@ -1798,8 +1804,8 @@ private def checkPathCanonicalization : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkLockLifecycle : IO Unit := do
-  let root := System.FilePath.mk s!"/tmp/beam-cli-lock-test-{← IO.monoNanosNow}"
+private def checkLockLifecycle : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "cli-lock-test"
   let lockPath := root / "lock"
   try
     Beam.Cli.withLock lockPath do
@@ -1823,7 +1829,7 @@ private def checkLockLifecycle : IO Unit := do
     catch _ =>
       pure ()
 
-private def checkSdkRuntimeAdmission : IO Unit := do
+private def checkSdkRuntimeAdmission : Except String Unit := do
   let layout : Beam.Installation.Bundled.Layout := { root := "/sdk" }
   let p : Beam.Installation.Bundled.Provenance := {
     schemaVersion := 3
@@ -1850,99 +1856,14 @@ private def checkSdkRuntimeAdmission : IO Unit := do
     compilerRevision := Lean.githash, sourceRevision := p.sourceCommit, buildId := p.buildId
   }
   let validate := Beam.Installation.Bundled.validateProvenance (layout.home / "provenance.json") compiled Lean.githash
-  discard <| IO.ofExcept <| (validate p).mapError (·.message)
+  discard <| (validate p).mapError (·.message)
   for invalid in [{ p with schemaVersion := 0 }, { p with payloadHash := "" },
       { p with buildId := "replacement-build" }] do
-    require "invalid native construction record must fail" (!(validate invalid).isOk)
+    pureRequire "invalid native construction record must fail" (!(validate invalid).isOk)
   for revision in ["stale-compiler", ""] do
-    require "compiled compiler identity must be independently checked"
+    pureRequire "compiled compiler identity must be independently checked"
       (!(Beam.Installation.Bundled.validateProvenance (layout.home / "provenance.json")
         { compiled with compilerRevision := revision } Lean.githash p).isOk)
-
-private def withFirstStderrWrite (before : IO Unit) (action : IO α) : IO α := do
-  let stderr ← IO.getStderr
-  let first ← IO.mkRef true
-  let observed := { stderr with putStr := fun text => do
-    if ← first.get then
-      first.set false
-      before
-    stderr.putStr text
-  }
-  IO.withStderr observed action
-
-/-- Run the real CLI request/rendering path against a parent-owned fake broker. -/
-private def blockedOutputRequest : Beam.Broker.Request := {
-  payload := .saveOlean { path := "Main.lean" }
-}
-
-def blockedOutput (stream : String) (port : UInt16) : Beam.Cli.CliM Unit := do
-  let root : System.FilePath := "/tmp"
-  let client := projectDaemonClientForTest (.tcp port) root
-  match stream with
-  | "progress-start" =>
-      ExceptT.mk <| withFirstStderrWrite (do
-        IO.println "progress start reached"
-        (← IO.getStdout).flush
-        -- The parent sends SIGINT before releasing the first progress write.
-        unless (← (← IO.getStdin).getLine) == "release\n" do
-          throw <| IO.userError "progress start gate was not released") <|
-        (Beam.Cli.callBrokerWithProgress root client blockedOutputRequest
-          (Beam.Cli.syncWaitSpec "Main.lean")).run
-  | "stderr" =>
-      ExceptT.mk <| withFirstStderrWrite (do
-        IO.println "diagnostic write reached"
-        (← IO.getStdout).flush) <|
-        (Beam.Cli.callBrokerWithProgress root client blockedOutputRequest
-          (Beam.Cli.syncWaitSpec "Main.lean")).run
-  | "stderr-fails" | "stderr-fails-once" | "stderr-flush-fails" =>
-      let stderr ← IO.getStderr
-      let first ← IO.mkRef true
-      let fail : IO Unit := do
-        if ← first.get then
-          first.set false
-          IO.println "fixture stderr failed"
-          (← IO.getStdout).flush
-        throw <| IO.userError "fixture stderr write or flush failed"
-      let failing := if stream == "stderr-flush-fails" then
-          { stderr with flush := fail }
-        else
-          { stderr with putStr := fun text => do
-            -- Progress tests must fail on the broker event, after the request
-            -- was sent, rather than on the locally queued start notice.
-            if text.contains "fixture progress start" then return
-            if (← first.get) || stream == "stderr-fails" then fail
-            else stderr.putStr text
-          }
-      let spec := { Beam.Cli.syncWaitSpec "Main.lean" with startMsg := "fixture progress start" }
-      ExceptT.mk <| IO.withStderr failing <|
-        (Beam.Cli.callBrokerWithProgress root client blockedOutputRequest spec).run
-  | "stdout" => Beam.Cli.callBroker root client blockedOutputRequest
-  | "stdout-progress" =>
-      Beam.Cli.callBrokerWithProgress root client blockedOutputRequest
-        (Beam.Cli.syncWaitSpec "Main.lean")
-  | _ => throw <| Beam.Cli.CliFailure.usage s!"unknown blocked output stream: {stream}"
-
-/-- Exercise physical writes and flushes while counting every final response attempt. -/
-def withFailedStdout (stream : String) (action : Beam.Cli.CliM Unit)
-    (output : Beam.Cli.FailureOutput := .jsonAndDiagnostic) : IO UInt32 := do
-  let stdout ← IO.getStdout
-  let attempts ← IO.mkRef 0
-  let failing := if stream == "stdout-fails" then
-      { stdout with putStr := fun text => do
-        attempts.modify (· + 1)
-        stdout.putStr (text.take 12).toString
-        stdout.flush
-        throw <| IO.userError "fixture stdout write failed"
-      }
-    else
-      { stdout with flush := do
-        attempts.modify (· + 1)
-        stdout.flush
-        throw <| IO.userError "fixture stdout flush failed"
-      }
-  let code ← IO.withStdout failing <| Beam.Cli.run (action *> pure 0) output
-  IO.eprintln s!"fixture response write attempts: {← attempts.get}"
-  pure code
 
 private def checkClientDoctorFailureIsolation : IO Unit := do
   let failed ← Beam.Cli.ClientDoctor.inspectSafely .codex false do
@@ -1957,7 +1878,7 @@ private def checkClientDoctorFailureIsolation : IO Unit := do
   require "inspection faults retain explicit scope and Pi's lack of MCP"
     (explicit.mcp == .notApplicable && explicit.skill == .outOfScope)
 
-def clientReport (severity : String) : Beam.Cli.ClientDoctor.Report := {
+private def clientReport (severity : String) : Beam.Cli.ClientDoctor.Report := {
   workspace := "fixture"
   clients := #[{
     client := .codex
@@ -1993,139 +1914,50 @@ private def checkClientReportOutput : IO Unit := do
         require "report output retains the typed report at the output boundary"
           ((data.getObjVal? "inspection").toOption == some (toJson report))
 
-def main : IO Unit := do
-  checkSdkRuntimeAdmission
-  checkClientDoctorFailureIsolation
-  checkClientReportOutput
-  checkLeanConfigLowering
-  checkProjectDaemonRequestSealing
-  checkClientResponsePresentation
-  checkFinalResponseWriteEvidence
-  checkWorkspaceOutputPresentation
-  checkPublicPositions
-  checkCliRecoveryHints
-  checkSyncWaitSpecs
-  checkCliRootParsing
-  checkProjectRootSelection
-  checkProfileArgumentParsing
-  checkLeanOperationRequests
-  checkDiagnosticScopeArgs
-  checkDaemonFailureContext
-  checkDaemonFailureUnreadableStartupLog
-  checkTypedDaemonFailureClassification
-  checkRequestDeliveryEvidence
-  checkSilentEndpointProbeTimeout
-  checkSilentShutdownTimeout
-  checkPlainBrokerTaskCancellation
-  checkBrokerSendInterruption
-  checkWrongGreetingProtectsRequest
-  checkStderrCaptureSurvivesSinkFailure
-  checkStderrSinkDisableIsSynchronized
-  checkStderrCaptureDoesNotJoinInheritedPipe
-  OutputTest.check
-  checkBrokerConnectionClosedIncident
-  checkServeDoesNotProbe
-  checkUnconfirmedShutdown
-  checkTypedRegistryReads
-  checkRecoveryGenerationRecheck
-  checkDaemonFailureIncidentRetention
-  checkDoctorDaemonFailureIncidentLines
-  checkDaemonFailureIncidentDoesNotRecreateRoot
-  checkPathCanonicalization
-  checkLockLifecycle
+/-! Case entry points retained for the fast runner. IDs are `cli.<group>.<case>`; the loopback
+cases are only the broker-client checks that bind a fake TCP endpoint. -/
+
+def caseArgsRootParsing : IO Unit := checkCliRootParsing
+def caseArgsProjectRootSelection : IO Unit := checkProjectRootSelection
+def caseArgsProfileArgumentParsing : IO Unit := checkProfileArgumentParsing
+def caseArgsLeanOperationRequests : IO Unit := checkLeanOperationRequests
+def caseArgsDiagnosticScope : IO Unit := checkDiagnosticScopeArgs
+
+def casePresentationSdkRuntimeAdmission : Except String Unit := checkSdkRuntimeAdmission
+def casePresentationClientDoctorIsolation : IO Unit := checkClientDoctorFailureIsolation
+def casePresentationClientReportOutput : IO Unit := checkClientReportOutput
+def casePresentationClientResponse : Except String Unit := checkClientResponsePresentation
+def casePresentationFinalResponseWrite : IO Unit := checkFinalResponseWriteEvidence
+def casePresentationWorkspaceOutput : Except String Unit := checkWorkspaceOutputPresentation
+def casePresentationPublicPositions : Except String Unit := checkPublicPositions
+def casePresentationRecoveryHints : Except String Unit := checkCliRecoveryHints
+def casePresentationSyncWaitSpecs : Except String Unit := checkSyncWaitSpecs
+
+def caseDaemonControlConfigLowering : Except String Unit := checkLeanConfigLowering
+def caseDaemonControlFailureContext : IO Unit := checkDaemonFailureContext
+def caseDaemonControlUnreadableStartupLog : IO Unit := checkDaemonFailureUnreadableStartupLog
+def caseDaemonControlTypedFailureClassification : IO Unit := checkTypedDaemonFailureClassification
+def caseDaemonControlServeDoesNotProbe : IO Unit := checkServeDoesNotProbe
+def caseDaemonControlUnconfirmedShutdown : IO Unit := checkUnconfirmedShutdown
+def caseDaemonControlTypedRegistryReads : IO Unit := checkTypedRegistryReads
+def caseDaemonControlRecoveryGenerationRecheck : IO Unit := checkRecoveryGenerationRecheck
+def caseDaemonControlIncidentRetention : IO Unit := checkDaemonFailureIncidentRetention
+def caseDaemonControlDoctorIncidentLines : IO Unit := checkDoctorDaemonFailureIncidentLines
+def caseDaemonControlIncidentDoesNotRecreateRoot : IO Unit := checkDaemonFailureIncidentDoesNotRecreateRoot
+def caseDaemonControlPathCanonicalization : IO Unit := checkPathCanonicalization
+def caseDaemonControlLockLifecycle : IO Unit := checkLockLifecycle
+
+def caseBrokerClientRequestDeliveryEvidence : IO Unit := checkRequestDeliveryEvidence
+def caseBrokerClientRequestSealing : Except String Unit := checkProjectDaemonRequestSealing
+def caseBrokerClientSilentEndpointProbeTimeout : IO Unit := checkSilentEndpointProbeTimeout
+def caseBrokerClientSilentShutdownTimeout : IO Unit := checkSilentShutdownTimeout
+def caseBrokerClientPlainTaskCancellation : IO Unit := checkPlainBrokerTaskCancellation
+def caseBrokerClientSendInterruption : IO Unit := checkBrokerSendInterruption
+def caseBrokerClientWrongGreeting : IO Unit := checkWrongGreetingProtectsRequest
+def caseBrokerClientConnectionClosedIncident : IO Unit := checkBrokerConnectionClosedIncident
+
+def caseStderrCaptureSinkFailure : IO Unit := checkStderrCaptureSurvivesSinkFailure
+def caseStderrCaptureDisableSynchronization : IO Unit := checkStderrSinkDisableIsSynchronized
+def caseStderrCaptureInheritedPipe : IO Unit := checkStderrCaptureDoesNotJoinInheritedPipe
 
 end BeamTest.Broker.CliDaemonTest
-
-def main (args : List String) : IO UInt32 :=
-  match args with
-  | ["--session-commands", installation, root, control, generation] => do
-      let command := Beam.Cli.installationSessionCommand installation root control
-      IO.println <| (Json.mkObj [
-        ("status", toJson (command .status)),
-        ("stop", toJson (command .stop)),
-        ("recover", toJson (command (.recoverGeneration generation)))
-      ]).compress
-      pure 0
-  | "--record-invocation" :: arguments => do
-      IO.println (toJson arguments).compress
-      pure 0
-  | [] => do BeamTest.Broker.CliDaemonTest.main; pure 0
-  | ["--interrupt-watcher", mode] => BeamTest.Broker.InterruptWatcherTest.child mode
-  | ["--blocked-output", stream, port] => do
-      let some port := port.toNat?
-        | throw <| IO.userError "invalid fixture port"
-      unless port > 0 && port < 65536 do throw <| IO.userError "invalid fixture port"
-      if stream == "stdout-fails" || stream == "stdout-flush-fails" then
-        BeamTest.Broker.CliDaemonTest.withFailedStdout stream <|
-          BeamTest.Broker.CliDaemonTest.blockedOutput "stdout" port.toUInt16
-      else
-        Beam.Cli.run <| BeamTest.Broker.CliDaemonTest.blockedOutput stream port.toUInt16 *> pure 0
-  | ["--cli-error", "owner-output", stream] =>
-      BeamTest.Broker.CliDaemonTest.withFailedStdout stream <|
-        Beam.Cli.withOwnerResponse fun printReadiness => do
-          try
-            printReadiness <| Beam.Broker.Response.success <| Json.mkObj [("state", toJson "running")]
-          finally
-            -- A raw cleanup error replaces the typed writer failure, just as an
-            -- owner finalizer can. The enclosing output scope must retain the guard.
-            let cleanup : IO Unit := throw <| IO.userError "fixture owner cleanup failed"
-            cleanup
-  | ["--doctor-report-output", mode, stream] =>
-      BeamTest.Broker.CliDaemonTest.withFailedStdout stream
-        (Beam.Cli.doctor "." (fun _ => pure ["fixture inspection complete"])
-          { explicitRoot? := some "." } (json := mode == "json"))
-        (output := if mode == "json" then .json else .text)
-  | ["--client-report-output", severity, stream, format] => do
-      let format ← match format with
-        | "compact" => pure Beam.Cli.JsonOutputFormat.compact
-        | "pretty" => pure Beam.Cli.JsonOutputFormat.pretty
-        | _ => throw <| IO.userError "invalid report fixture format"
-      BeamTest.Broker.CliDaemonTest.withFailedStdout stream do
-        discard <| Beam.Cli.ClientDoctor.emitReport
-          (BeamTest.Broker.CliDaemonTest.clientReport severity) { json := true } format
-  | ["--cli-error", "internal"] => Beam.Cli.run do
-      let action : IO Unit := throw <| IO.userError "fixture unexpected fault"
-      action
-      pure 0
-  | ["--cli-error", "doctor-lookup", root, control] =>
-      let root := System.FilePath.mk root
-      let control := System.FilePath.mk control
-      Beam.Cli.run do
-        Beam.Cli.doctor "."
-          (fun root => Beam.Cli.withProjectDaemon
-            (fun _ => pure "fixture-requested-config") root (fun _ => pure []) (some control))
-          { explicitRoot? := some root, explicitControlDir? := some control }
-        pure 0
-  | ["--cli-error", "pre-input", kind] => do
-      IO.eprintln "fixture-input-ready"
-      (← IO.getStderr).flush
-      Beam.Cli.run do
-        if kind == "text" then
-          discard <| Beam.Cli.parseTextArg "run-at fixture" ["--stdin"]
-        else
-          discard <| Beam.Cli.parseHandleArg "-"
-        throw <| Beam.Cli.CliFailure.setup "input fixture unexpectedly reached EOF"
-  | ["--cli-error", "input-io", kind] => Beam.Cli.run do
-      let error : IO.Error := match kind with
-        | "missing" => .noFileOrDirectory "fixture-input" 2 "missing"
-        | "permission" => .permissionDenied (some "fixture-input") 13 "denied"
-        | "eio" => .hardwareFault 5 "fixture IO fault"
-        | _ => .resourceExhausted none 24 "fixture resource exhaustion"
-      throw <| Beam.Cli.CliFailure.inputFile "--text-file" "fixture-input" error
-  | ["--cli-error", "broker"] => Beam.Cli.run do
-      let failure : Beam.Broker.ResponseFailure := {
-        error := {
-          code := "fileChanged"
-          message := "fixture stale file"
-          data? := some (Json.mkObj [("version", toJson (7 : Nat))])
-        }
-        fileProgress? := some { updates := 9, done := false }
-      }
-      Beam.Cli.failOnError (.errorResult failure) (some "fixture-request")
-      pure 0
-  | ["--cli-error", "semantic"] => Beam.Cli.run do
-      let response := Beam.Broker.Response.success (Json.mkObj [("success", toJson false)])
-      Beam.Cli.failOnError response
-      Beam.Cli.printResponse response
-      pure 0
-  | _ => throw <| IO.userError "unexpected CLI daemon test arguments"

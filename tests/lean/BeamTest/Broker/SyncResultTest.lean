@@ -11,7 +11,7 @@ import Lean
 open Lean
 open Lean.Lsp
 open Beam.Broker
-open BeamTest.Broker.JsonAssert
+open BeamTest.Broker.JsonAssert.Pure
 
 namespace BeamTest.Broker.SyncResultTest
 
@@ -47,7 +47,7 @@ private def commandEvidence (message : String) : SyncBlockingCommandMessage := {
   completionBlocking := false
 }
 
-private def checkFirstSyncResult : IO Unit := do
+private def checkFirstSyncResult : Except String Unit := do
   let warning := diagnostic 0 0 1 (some .warning) "warning only"
   let readiness : SyncSaveReadiness := {
     saveReady := true
@@ -61,7 +61,7 @@ private def checkFirstSyncResult : IO Unit := do
   require "first sync readiness is current verdict"
     (result.readiness.saveReady && result.readiness.reason == "ok")
 
-private def checkCurrentCountsAndReadinessEvidence : IO Unit := do
+private def checkCurrentCountsAndReadinessEvidence : Except String Unit := do
   let duplicate := diagnostic 0 0 1 (some .warning) "duplicated warning"
   let added := diagnostic 1 0 1 (some .error) "new error"
   let readiness : SyncSaveReadiness := {
@@ -84,7 +84,7 @@ private def checkCurrentCountsAndReadinessEvidence : IO Unit := do
 
 /-- Lean can publish the incomplete-barrier message below error severity. Both inputs share the
 raw severity, so counting raw severity, or upgrading every diagnostic, changes the counts. -/
-private def checkEffectiveSeverityCounts : IO Unit := do
+private def checkEffectiveSeverityCounts : Except String Unit := do
   let barrier := diagnostic 0 0 1 (some .information) "Failed to build module dependencies."
   let control := diagnostic 1 0 1 (some .information) "ordinary information"
   let readiness : SyncSaveReadiness := {
@@ -97,7 +97,7 @@ private def checkEffectiveSeverityCounts : IO Unit := do
   require s!"effective severity counts the barrier as an error and keeps the control's bucket, got {repr counts}"
     (counts == { error := 1, information := 1 } && counts.total == 2)
 
-private def checkDiagnosticErrorsDoNotOverrideReadiness : IO Unit := do
+private def checkDiagnosticErrorsDoNotOverrideReadiness : Except String Unit := do
   let interactiveDiagnostic := diagnostic 0 0 1 (some .error) "interactive-only diagnostic"
   let readiness : SyncSaveReadiness := {
     saveReady := true
@@ -116,7 +116,7 @@ private def checkDiagnosticErrorsDoNotOverrideReadiness : IO Unit := do
     (result.readiness.blockingDiagnostics.isEmpty &&
       result.readiness.blockingMessages.isEmpty)
 
-private def checkSaveBlockingEvidenceProjection : IO Unit := do
+private def checkSaveBlockingEvidenceProjection : Except String Unit := do
   let blockingDiagnostic := diagnostic 0 0 1 (some .error) "save-blocking diagnostic"
   let readiness : SyncSaveReadiness := {
     saveReady := false
@@ -132,13 +132,14 @@ private def checkSaveBlockingEvidenceProjection : IO Unit := do
       result.readiness.blockingMessages.size == 1 &&
       result.readiness.blockingMessages[0]?.map (·.saveBlocking) == some true)
 
-def main : IO Unit := do
-  checkFirstSyncResult
-  checkCurrentCountsAndReadinessEvidence
-  checkEffectiveSeverityCounts
-  checkDiagnosticErrorsDoNotOverrideReadiness
-  checkSaveBlockingEvidenceProjection
+def firstSyncProjection : Except String Unit := checkFirstSyncResult
+
+def readinessEvidence : Except String Unit := checkCurrentCountsAndReadinessEvidence
+
+def effectiveSeverityCounts : Except String Unit := checkEffectiveSeverityCounts
+
+def diagnosticReadinessPrecedence : Except String Unit := checkDiagnosticErrorsDoNotOverrideReadiness
+
+def saveBlockingProjection : Except String Unit := checkSaveBlockingEvidenceProjection
 
 end BeamTest.Broker.SyncResultTest
-
-def main := BeamTest.Broker.SyncResultTest.main

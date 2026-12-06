@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
+import BeamTest.Broker.JsonAssert
 import Beam.Broker.Output
 import Beam.Broker.Errors
 import Beam.ProcessJob
@@ -14,9 +16,7 @@ open BeamTest.Broker.TestUtil (receiveSocketBytes requirePeerEof)
 
 namespace BeamTest.Broker.OutputTest
 
-private def require (message : String) (condition : Bool) : IO Unit :=
-  unless condition do throw <| IO.userError message
-
+open BeamTest.Broker.JsonAssert (require)
 private def withOutputPeer
     (act : Transport.Connection → Transport.Connection → IO α) : IO α := do
   let listener ← Transport.bindAndListen (.tcp 0)
@@ -524,20 +524,21 @@ private def checkRecoveryObservesStop : IO Unit := do
   require "recovery completion lost its frame phase"
     ((← phase.get) == if reported then .terminalComplete else .sendingTerminal)
 
-def check : IO Unit := do
-  checkCodec
-  checkEofRejectsSuffix
-  checkCompletedTail
-  checkBlockedWriter
-  checkCancelledOutput
-  checkExistingDiagnosticAllowance
-  checkAcceptedCapacity
-  checkRequiredCapacity
-  checkOverflowAfterDeliveredFrame
-  checkFrameLimit
-  checkPartialFrameFailure
-  checkPostTerminalCleanupFailure
-  checkFailureBeforeOutput
-  checkRecoveryObservesStop
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"broker.output.codec", checkCodec⟩,
+  ⟨"broker.output.eof-rejects-suffix", checkEofRejectsSuffix⟩,
+  ⟨"broker.output.completed-tail", checkCompletedTail⟩,
+  ⟨"broker.output.blocked-writer", checkBlockedWriter⟩,
+  ⟨"broker.output.cancelled-output", checkCancelledOutput⟩,
+  ⟨"broker.output.existing-diagnostic-allowance", checkExistingDiagnosticAllowance⟩,
+  ⟨"broker.output.accepted-capacity", checkAcceptedCapacity⟩,
+  ⟨"broker.output.required-capacity", checkRequiredCapacity⟩,
+  ⟨"broker.output.overflow-after-delivered-frame", checkOverflowAfterDeliveredFrame⟩,
+  ⟨"broker.output.frame-limit", checkFrameLimit⟩,
+  ⟨"broker.output.partial-frame-failure", checkPartialFrameFailure⟩,
+  ⟨"broker.output.post-terminal-cleanup-failure", checkPostTerminalCleanupFailure⟩,
+  ⟨"broker.output.failure-before-output", checkFailureBeforeOutput⟩,
+  ⟨"broker.output.recovery-observes-stop", checkRecoveryObservesStop⟩
+]
 
 end BeamTest.Broker.OutputTest

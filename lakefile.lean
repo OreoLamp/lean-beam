@@ -167,21 +167,9 @@ lean_exe "beam-fast-test" where
   srcDir := "tests/lean"
   root := `BeamTest.FastTest
 
-lean_exe "beam-system-contract-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.SystemContractTest
-
-lean_exe "beam-prune-lock-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Installation.PruneLockTest
-
 lean_exe "beam-lsp-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.TestRunner
-
-lean_exe "beam-transaction-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.TransactionTest
 
 lean_exe "beam-lsp-scenario-test" where
   srcDir := "tests/lean"
@@ -230,78 +218,6 @@ lean_exe "beam-cli" where
   moreLinkLibs := #[beamSharedRuntime]
   moreLinkArgs := beamSharedRuntimeLinkArgs
 
-lean_exe "beam-daemon-smoke-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.SmokeTestMain
-
-lean_exe "beam-sync-concurrency-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.SyncConcurrencyProbe
-
-lean_exe "beam-daemon-save-stream-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.SaveStreamTestMain
-
-lean_exe "beam-daemon-stream-contract-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.StreamContractTestMain
-
-lean_exe "beam-sync-result-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.SyncResultTest
-
-lean_exe "beam-daemon-backend-startup-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.BackendStartupTestMain
-
-lean_exe "beam-broker-protocol-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.ProtocolTest
-
-lean_exe "beam-backend-process-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.BackendProcessTestMain
-
-lean_exe "beam-broker-pending-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.PendingTest
-
-lean_exe "beam-broker-document-state-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.DocumentStateTest
-
-lean_exe "beam-publication-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.PublicationTest
-
-lean_exe "beam-closing-model-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Model.ClosingTest
-
-lean_exe "beam-broker-open-docs-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.OpenDocsTest
-
-lean_exe "beam-transport-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.TransportTest
-
-lean_exe "beam-cli-daemon-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.CliDaemonTest
-
-lean_exe "beam-feedback-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.FeedbackTest
-
-lean_exe "beam-mcp-render-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Mcp.RenderTest
-
-lean_exe "beam-mcp-protocol-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.McpProtocolTest
-
 lean_exe "beam-install-runtime" where
   root := `Beam.Install.Main
 
@@ -316,6 +232,14 @@ lean_exe "beam-installation-manifest-test" where
 lean_exe "beam-installation-lookup-test" where
   srcDir := "tests/lean"
   root := `BeamTest.Installation.LookupTest
+
+lean_exe "beam-cli-fixture" where
+  srcDir := "tests/lean"
+  root := `BeamTest.Broker.CliFixture
+
+lean_exe "beam-process-fixture" where
+  srcDir := "tests/lean"
+  root := `BeamTest.Broker.ProcessFixture
 
 lean_exe "beam-daemon-fixture" where
   srcDir := "tests/lean"

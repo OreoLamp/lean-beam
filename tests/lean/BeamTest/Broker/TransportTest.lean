@@ -5,15 +5,13 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Broker.Transport
+import BeamTest.Broker.JsonAssert
 
 open Beam.Broker
 
 namespace BeamTest.Broker.TransportTest
 
-private def require (label : String) (cond : Bool) : IO Unit := do
-  unless cond do
-    throw <| IO.userError label
-
+open BeamTest.Broker.JsonAssert (require)
 private def expectIoErrorMessage (label : String) (act : IO α) : IO String := do
   let result ←
     try
@@ -86,7 +84,7 @@ private def requireFrameStop (label : String) (expected : FrameStop)
   | .error actual => require label (actual == expected)
   | .ok _ => throw <| IO.userError label
 
-private def checkBufferedFraming : IO Unit := do
+def checkBufferedFraming : IO Unit := do
   -- A complete burst performs one receive, not one receive/poll per header character.
   let messages := #["", "λ🙂"] ++ Array.replicate 20 (String.ofList (List.replicate 128 'x'))
   let burst := messages.foldl (fun bytes text => bytes ++ frameBytes text) ByteArray.empty
@@ -237,7 +235,7 @@ private def withTcpPair
       if let .ok server ← IO.wait accepted then
         Transport.closeConnection server
 
-private def checkBufferedTcpStops : IO Unit := do
+def checkBufferedTcpStops : IO Unit := do
   withTcpPair fun client server => do
     -- With no bytes consumed, exercise raw UV cancellation independently of partial framing.
     let deadline := (← IO.monoNanosNow) + 20 * 1000000
@@ -288,12 +286,4 @@ private def checkBufferedTcpStops : IO Unit := do
         ((← pendingReadStops.get) == 1)
       -- Discard this connection now: header/body bytes were consumed before the stop.
 
-def check : IO Unit := do
-  checkBufferedFraming
-  checkBufferedTcpStops
-
 end BeamTest.Broker.TransportTest
-
-def main : IO Unit := do
-  BeamTest.Broker.TransportTest.check
-  IO.println "TCP framing and cancellation tests passed"

@@ -6,6 +6,8 @@ import Beam.Broker.Publication
 
 open Lean System Beam.Broker
 
+namespace BeamTest.Broker.PublicationTest
+
 private def paths (outputs : LeanSaveOutputs) : Array FilePath :=
   #[some outputs.oleanPath, outputs.oleanServerPath?, outputs.oleanPrivatePath?,
     some outputs.ileanPath, outputs.irPath?, outputs.irSigPath?, some outputs.cPath,
@@ -272,7 +274,7 @@ private def checkRollback (failRestore : Bool) : IO Unit := IO.FS.withTempDir fu
         (← IO.FS.readFile traceBackup) == "old:Rollback.trace" do
       throw <| IO.userError "failed rollback disposal removed recovery backups"
 
-def main : IO Unit := IO.FS.withTempDir fun root => do
+def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Main.olean",
     oleanServerPath? := some (root / "Main.olean.server"),
@@ -327,6 +329,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
     throw <| IO.userError "precommit failure invalidated the existing checkpoint"
   unless (← readHashes canonical) == priorHashes do
     throw <| IO.userError "precommit failure invalidated canonical hashes"
+
   invalid.dispose true
   -- A late hash failure must happen before even the first canonical artifact is replaced.
   let blockedHash := (root / "Main.bc").addExtension "hash"
@@ -375,3 +378,5 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   checkBeforeReplacement .committing
   checkCommittedCleanupFailure
   IO.println "publication ownership: passed"
+
+end BeamTest.Broker.PublicationTest

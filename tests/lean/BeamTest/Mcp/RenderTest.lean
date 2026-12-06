@@ -7,11 +7,13 @@ import Beam.Mcp.Render
 import BeamTest.Broker.JsonAssert
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert
+open BeamTest.Broker.JsonAssert.Pure
+
+namespace BeamTest.Mcp.RenderTest
 
 /-! MCP text rendering from accepted results and errors. -/
 
-private def requireEq (label actual expected : String) : IO Unit :=
+private def requireEq (label actual expected : String) : Except String Unit :=
   require s!"{label}:\n--- actual ---\n{actual}\n--- expected ---\n{expected}\n---" (actual == expected)
 
 private def mkPos (line character : Nat) : Lean.Lsp.Position :=
@@ -20,7 +22,7 @@ private def mkPos (line character : Nat) : Lean.Lsp.Position :=
 private def mkRange (sl sc el ec : Nat) : Lean.Lsp.Range :=
   { start := mkPos sl sc, «end» := mkPos el ec }
 
-private def checkTsvCell : IO Unit := do
+private def checkTsvCell : Except String Unit := do
   requireEq "plain cell" (Beam.Mcp.tsvCell "Foo/Bar.lean") "Foo/Bar.lean"
   requireEq "windows path unchanged" (Beam.Mcp.tsvCell "C:\\work\\new\\test.lean") "C:\\work\\new\\test.lean"
   requireEq "internal quote unchanged" (Beam.Mcp.tsvCell "foo\"bar") "foo\"bar"
@@ -28,7 +30,7 @@ private def checkTsvCell : IO Unit := do
   requireEq "tab escaped" (Beam.Mcp.tsvCell "a\tb.lean") "\"a\\u0009b.lean\""
   requireEq "newline escaped" (Beam.Mcp.tsvCell "a\nb") "\"a\\nb\""
 
-private def checkBeamVersion : IO Unit := do
+private def checkBeamVersion : Except String Unit := do
   let fullIdentity : Beam.Version.Identity := {
     name := "lean-beam-mcp"
     version := "0.2.0"
@@ -52,7 +54,7 @@ private def checkBeamVersion : IO Unit := do
     (Beam.Mcp.renderBeamVersion fullIdentity)
     "name: lean-beam-mcp\nversion: 0.2.0\nmcp_protocol: 2026-07-28\nwrapper: /opt/beam/bin/lean-beam-mcp\nbeam_home: /opt/beam\nbeam_cli: /opt/beam/bin/lean-beam\nserver_binary: /opt/beam/libexec/lean-beam-mcp\nruntime_payload: /opt/beam/lib\nmanifest: /opt/beam/manifest.json\nsource_commit: abc1234\nbundled_lean: v4.36.0\nsource_branch: main\nsource_dirty: true\nactive_root: /repo\nruntime_active: false\nruntime_current: false\nruntime_error: manifest stale"
 
-private def checkSyncAndProgress : IO Unit := do
+private def checkSyncAndProgress : Except String Unit := do
   let cleanSync : Beam.Broker.SyncFileResult := {
     path := "Main.lean"
     version := 3
@@ -138,7 +140,7 @@ private def checkSyncAndProgress : IO Unit := do
   require "the same result renders full messages without the compact presentation"
     ((Beam.Mcp.renderProjectedResponse declCompactProj).contains "  expected Nat")
 
-private def checkSaveReceipt : IO Unit := do
+private def checkSaveReceipt : Except String Unit := do
   let sync : Beam.Broker.SyncFileResult := {
     path := "SaveSmoke/B.lean"
     version := 2
@@ -161,7 +163,7 @@ private def checkSaveReceipt : IO Unit := do
     (Beam.Mcp.renderProjectedResponse proj)
     "v2\nmodule: SaveSmoke.B\nsource_hash: deadbeef\ntrace: .lake/build/lib/lean/SaveSmoke/B.trace\nsave_ready: true"
 
-private def checkRunAtAndProfile : IO Unit := do
+private def checkRunAtAndProfile : Except String Unit := do
   let goal : Beam.LSP.Lib.Goal := {
     userName? := some "case1"
     hyps := #[{ names := #["n"], type := "Nat" }]
@@ -205,7 +207,7 @@ private def checkRunAtAndProfile : IO Unit := do
     (Beam.Mcp.renderProjectedResponse proj)
     "v6\nsuccess: true\nbasis: tactic\ngoals: 1\n\n[messages]\ninformation:\n  Nat.add : Nat → Nat → Nat\n\n[goals]\n1:\n  case case1\n  n : Nat\n  ⊢ n = n\n\n[profile]\nelapsed_ms: 12.5\ninitial_threshold_ms: 1\ncollapsed_spans: 1\nomitted_from_top: 0\n\n[top_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\tinner_span\tinner_category\tinner_duration_ms\tinner_tag\tinner_label\n0\tElab.definition.value\t12\telab\tdef foo\t1\tKernel\t8\ttypecheck\tsimp\n\n[phase_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\n1\tKernel\t8\ttypecheck\tsimp\n0\tElab.definition.value\t12\telab\tdef foo\n\n[spans]\nspan\tparent\tthread\tstart_ms\tduration_ms\tcategory\ttag\trange\tlabel\n0\t\t0\t0\t12\tElab.definition.value\telab\t1:0-3:5\tdef foo\n1\t0\t0\t2\t8\tKernel\ttypecheck\t2:2-2:8\tsimp"
 
-private def checkTodo : IO Unit := do
+private def checkTodo : Except String Unit := do
   let docUri := "file:///repo/Demo.lean"
   let otherUri := "file:///repo/Other.lean"
   let g1 : Beam.LSP.Lib.Goal := { hyps := #[], goalPrefix := "⊢ ", target := "P" }
@@ -305,7 +307,7 @@ private def checkTodo : IO Unit := do
     (Beam.Mcp.renderProjectedResponse emptyTodoProj)
     "v2\nitems: 0"
 
-private def checkHoverSearchLocationsGoalsCloseDrop : IO Unit := do
+private def checkHoverSearchLocationsGoalsCloseDrop : Except String Unit := do
   let hover : Lean.Lsp.Hover := {
     contents := { kind := .markdown, value := "```lean\nNat.add : Nat → Nat → Nat\n```" }
     range? := some (mkRange 2 0 2 7)
@@ -361,7 +363,7 @@ private def checkHoverSearchLocationsGoalsCloseDrop : IO Unit := do
     (Beam.Mcp.renderDropWorkspace false (some "notFound"))
     "dropped: false\nreason: notFound"
 
-private def checkErrors : IO Unit := do
+private def checkErrors : Except String Unit := do
   let root := some (System.FilePath.mk "/repo")
 
   -- 1. contentModified / documentVersionMismatch normalizes file:// URI to workspace-relative path
@@ -449,7 +451,7 @@ private def checkErrors : IO Unit := do
     "error: invalidResult\nmessage: malformed save receipt\n\n[observed_response]\n{\"ok\":true,\"result\":{\"module\":\"Main\"}}"
 
 /-- MCP recovery steps are tool calls with JSON arguments; only JSON escaping applies to the path. -/
-private def checkRecoveryCommands : IO Unit := do
+private def checkRecoveryCommands : Except String Unit := do
   requireEq "MCP save step"
     (Beam.Broker.RecoveryStep.save "My Dir/$x'y.lean").toMcpString
     "lean_save {\"path\":\"My Dir/$x'y.lean\"}"
@@ -459,7 +461,7 @@ private def checkRecoveryCommands : IO Unit := do
 
 /-- File operations whose options differ must render differently: the options decide what happens to
 existing files, so an agent cannot apply the action correctly without them. -/
-private def checkResourceOpOptions : IO Unit := do
+private def checkResourceOpOptions : Except String Unit := do
   let renderOp (change : Lean.Lsp.DocumentChange) : String :=
     let todo : Beam.LSP.Todo.TodoResult := {
       uri := "file:///repo/Main.lean"
@@ -473,7 +475,7 @@ private def checkResourceOpOptions : IO Unit := do
       }]
     }
     Beam.Mcp.renderProjectedResponse {payload := .todo todo, workspaceRoot? := some "/repo"}
-  let expectOp (label line : String) (change : Lean.Lsp.DocumentChange) : IO Unit := do
+  let expectOp (label line : String) (change : Lean.Lsp.DocumentChange) : Except String Unit := do
     requireEq label (renderOp change)
       s!"v1\nitems: 1\n\n[code_actions]\n1:0-1:0: File op\n  resource_op: {line}"
   expectOp "create without options" "create New.lean" (.create { uri := "file:///repo/New.lean" })
@@ -497,7 +499,7 @@ private def checkResourceOpOptions : IO Unit := do
     (.delete delete)
 
 /-- A sync error's reason refers to its own receipt, so the shown path is the receipt's path. -/
-private def checkSyncErrorReason : IO Unit := do
+private def checkSyncErrorReason : Except String Unit := do
   let sync : Beam.Broker.SyncFileResult := {
     path := "Main.lean"
     version := 2
@@ -511,7 +513,7 @@ private def checkSyncErrorReason : IO Unit := do
   requireEq "sync error with reason" (Beam.Mcp.renderToolError error)
     "error: saveUnsupportedSetup\nmessage: Lake refused\nreason: lakeSetupRefused\npath: Main.lean\n\n[sync]\nv2\nsave_ready: true"
 
-def main : IO Unit := do
+def renderContracts : Except String Unit := do
   checkTsvCell
   checkBeamVersion
   checkSyncAndProgress
@@ -523,4 +525,6 @@ def main : IO Unit := do
   checkSyncErrorReason
   checkErrors
   checkRecoveryCommands
-  IO.println "PASS: beam-mcp-render-test"
+  pure ()
+
+end BeamTest.Mcp.RenderTest

@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.Protocol
 import BeamTest.Broker.TestUtil
+import BeamTest.Broker.WorkerFixture
 import Lean
 
 open Lean
@@ -52,18 +53,17 @@ private def expectErrorSyncVerdict
       s!"expected {label} sync.readiness.saveReady = {expectedSaveReady}, got {(toJson sync).compress}"
   pure sync
 
-private def checkCrlfSyncSaveReplay : IO Unit := withScratchProject "crlf-save-replay" fun root => do
-  copySaveProjectFixture root
+def crlfSyncSaveReplay : IO Unit := WorkerFixture.withWorkerRuntime "crlf-save-replay"
+    (fun root => copySaveProjectFixture root) fun root server => do
   let source := root / "SaveSmoke" / "B.lean"
   let crlf := "def bVal : Nat := 42\r\n"
   IO.FS.writeFile source crlf
-  withLeanBroker root fun endpoint _ => do
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
-    let synced ← runClient endpoint { payload := .syncFile { path := "SaveSmoke/B.lean" } }
+  do
+    let synced ← WorkerFixture.call server (.syncFile { path := "SaveSmoke/B.lean" })
     let result ← requireSyncFileResult "CRLF sync" (← expectOk synced)
     unless result.readiness.saveReady && (← requireFileProgress "CRLF sync" synced).done do
       throw <| IO.userError s!"expected CRLF sync to complete and permit save: {(toJson result).compress}"
-    discard <| expectOk (← runClient endpoint { payload := .saveOlean { path := "SaveSmoke/B.lean" } })
+    discard <| expectOk (← WorkerFixture.call server (.saveOlean { path := "SaveSmoke/B.lean" }))
     unless (← IO.FS.readBinFile source) == crlf.toUTF8 do
       throw <| IO.userError "CRLF sync/save rewrote source bytes"
     let selected ← IO.Process.output {
@@ -86,10 +86,9 @@ private def checkCrlfSyncSaveReplay : IO Unit := withScratchProject "crlf-save-r
       throw <| IO.userError s!"Lake did not replay the CRLF checkpoint:\n{output}"
     unless (← IO.FS.readBinFile source) == crlf.toUTF8 do
       throw <| IO.userError "Lake replay rewrote CRLF source bytes"
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
 
-private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "unsupported-save-setup" fun root => do
-  copySaveProjectFixture root
+def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "unsupported-save-setup"
+    (fun root => copySaveProjectFixture root) fun root server => do
   IO.FS.writeFile (root / "lakefile.toml") <| String.intercalate "\n" [
     "name = \"SaveSmoke\"",
     "moreLeanArgs = [\"-Dweak.batchOnlySetup=true\"]",
@@ -98,7 +97,7 @@ private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "un
     ""
   ]
   writeSaveWarningFile root "-- unsupported setup"
-  withLeanBroker root fun endpoint _ => do
+  do
     let requests : Array Beam.Broker.RequestPayload := #[
       .saveOlean { path := "SaveSmoke/B.lean", diagnosticScope? := some .all },
       .close {
@@ -108,7 +107,7 @@ private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "un
       }
     ]
     for payload in requests do
-      let (response, _, _) ← runClientWithStream endpoint { payload }
+      let (response, _, _) ← WorkerFixture.callWithStream server { payload }
       expectErrCode response "saveUnsupportedSetup"
       let some error := response.error?
         | throw <| IO.userError "expected unsupported save error"
@@ -123,7 +122,7 @@ private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "un
           (← IO.ofExcept <| data.getObjValAs? String "reason") ==
             "Lake module uses batch-only moreLeanArgs" do
         throw <| IO.userError s!"unsupported save lost helper failure data: {data.compress}"
-      let opened ← expectOk (← runClient endpoint {
+      let opened ← expectOk (← WorkerFixture.callRequest server {
         Beam.Broker.Request.openDocs with workspaceId? := some testWorkspaceId
       })
       let session ← IO.ofExcept <| opened.getObjVal? "session"
@@ -133,18 +132,12 @@ private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "un
           | .ok path => path == "SaveSmoke/B.lean"
           | .error _ => false) do
         throw <| IO.userError "unsupported save closed its document"
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
 
-def main : IO Unit := do
-  checkUnsupportedSetupSyncVerdict
-  checkCrlfSyncSaveReplay
-  withScratchProject "daemon-save-stream" fun root => do
-    copySaveProjectFixture root
-    withLeanBroker root fun endpoint _ => do
-      discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
-
-      writeSaveWarningFile root "-- default warning-only save"
-      let (defaultResp, defaultProgress, defaultDiagnostics) ← runClientWithStream endpoint {
+def diagnosticSaveVerdict : IO Unit := WorkerFixture.withWorkerRuntime "save-diagnostic-verdict"
+    (fun root => copySaveProjectFixture root) fun root server => do
+  writeSaveWarningFile root "-- default warning-only save"
+  do
+      let (defaultResp, defaultProgress, defaultDiagnostics) ← WorkerFixture.callWithStream server {
         payload := .saveOlean { path := "SaveSmoke/B.lean" }
       }
       let defaultPayload ← expectOk defaultResp
@@ -167,7 +160,7 @@ def main : IO Unit := do
         throw <| IO.userError s!"expected default save_olean to suppress warning diagnostics, got {(toJson defaultDiagnostics).compress}"
 
       writeSaveWarningFile root "-- full warning-only save"
-      let (fullResp, fullProgress, streamedDiagnostics) ← runClientWithStream endpoint {
+      let (fullResp, fullProgress, streamedDiagnostics) ← WorkerFixture.callWithStream server {
         payload := .saveOlean {
           path := "SaveSmoke/B.lean"
           diagnosticScope? := some .all
@@ -195,7 +188,7 @@ def main : IO Unit := do
       expectNonErrorDiagnosticsForPath "full save_olean" "SaveSmoke/B.lean" streamedDiagnostics
       expectWarningDiagnosticPresent "full save_olean" streamedDiagnostics
 
-      let (repeatResp, repeatProgress, repeatDiagnostics) ← runClientWithStream endpoint {
+      let (repeatResp, repeatProgress, repeatDiagnostics) ← WorkerFixture.callWithStream server {
         payload := .saveOlean {
           path := "SaveSmoke/B.lean"
           diagnosticScope? := some .all
@@ -224,7 +217,7 @@ def main : IO Unit := do
         "",
         "def brokenSave : Nat := \"oops\""
       ] ++ "\n"
-      let (errorResp, _errorProgress, errorDiagnostics) ← runClientWithStream endpoint {
+      let (errorResp, _errorProgress, errorDiagnostics) ← WorkerFixture.callWithStream server {
         payload := .saveOlean {
           path := "SaveSmoke/B.lean"
           diagnosticScope? := some .all
@@ -257,7 +250,7 @@ def main : IO Unit := do
           s!"expected save_olean error stream to include an error diagnostic for SaveSmoke/B.lean, got {(toJson errorDiagnostics).compress}"
 
       writeSaveWarningFile root "-- full close-save"
-      let (closeResp, closeProgress, closeDiagnostics) ← runClientWithStream endpoint {
+      let (closeResp, closeProgress, closeDiagnostics) ← WorkerFixture.callWithStream server {
         payload := .close {
           path := "SaveSmoke/B.lean"
           saveArtifacts? := some true
@@ -291,12 +284,10 @@ def main : IO Unit := do
       expectNonErrorDiagnosticsForPath "full close-save" "SaveSmoke/B.lean" closeDiagnostics
       expectWarningDiagnosticPresent "full close-save" closeDiagnostics
 
-      let openDocsPayload ← expectOk <| ← runClient endpoint {
+      let openDocsPayload ← expectOk <| ← WorkerFixture.callRequest server {
         Beam.Broker.Request.openDocs with
         workspaceId? := some testWorkspaceId
       }
       expectNoTrackedLeanDoc openDocsPayload "SaveSmoke/B.lean"
-
-      discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
 
 end BeamTest.Broker.SaveStreamTest

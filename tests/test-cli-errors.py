@@ -41,9 +41,7 @@ class CliErrorsTest(unittest.TestCase):
             stage(installation)
         cls.installation = installation.resolve()
         cls.cli = installation / "libexec" / ("beam-cli.exe" if os.name == "nt" else "beam-cli")
-        cls.fixture = (
-            REPO / ".lake/build/bin" / ("beam-cli-daemon-test.exe" if os.name == "nt" else "beam-cli-daemon-test")
-        )
+        cls.fixture = REPO / ".lake/build/bin" / ("beam-cli-fixture.exe" if os.name == "nt" else "beam-cli-fixture")
         cls.env = prepare_execution_environment(cls.root, overrides={"BEAM_PROGRESS": "0"})
 
     def invoke(self, *args, executable=None, timeout=15, input=None, env=None):

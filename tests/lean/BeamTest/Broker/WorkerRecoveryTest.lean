@@ -4,7 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Broker.Server
+import BeamTest.Case
 import BeamTest.Broker.JsonAssert
+import BeamTest.Broker.FixtureUtil
+import BeamTest.Broker.WorkerFixture
 
 open Lean Beam.Broker BeamTest.Broker.JsonAssert
 
@@ -648,35 +651,39 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
     for task in ← tasks.get do discard <| IO.ofExcept task.get
     server.close
 
-def run (description : Beam.Runtime.Description) (root : System.FilePath) : IO Unit := do
-  for (name, code, cancelled, recovery) in [
-      ("exited", JsonRpc.ErrorCode.workerExited, false, Recovery.sync),
-      ("crashed", .workerCrashed, false, .update),
-      ("cancelled", .workerCrashed, true, .sync),
-      ("refresh-failed", .workerCrashed, false, .refresh),
-      ("ordinary-error", .contentModified, false, .sync)] do
-    runCase description (root / name) code cancelled recovery
-    IO.println s!"worker recovery: {name} passed"
-  for (name, fault) in [("missing-source", SourceFault.missing), ("invalid-utf8", .invalidUtf8)] do
-    for (command, recovery) in [("sync", Recovery.sync), ("update", .update)] do
-      runCase description (root / s!"{name}-{command}") .workerCrashed false recovery (some fault)
-      IO.println s!"worker recovery: {name} preserves failed state before {command} recovery passed"
-  runRealExit description (root / "real-exit")
-  runImporterRecovery description (root / "edited-importer") true
-  IO.println "worker recovery: edited-source update invalidates its importer passed"
-  runImporterRecovery description (root / "unchanged-importer") false
-  IO.println "worker recovery: unchanged-source update preserves its importer passed"
-  runLateError description (root / "late-document") .reopen
-  IO.println "worker recovery: late error after document reopening passed"
-  runLateError description (root / "late-workspace") .workspace
-  IO.println "worker recovery: late error after workspace replacement passed"
-  runLateError description (root / "late-change") .change
-  IO.println "worker recovery: late error after ordinary didChange passed"
-  runQueuedReply description (root / "queued-reply")
-  IO.println "worker recovery: withheld second reply released during recovery passed"
-  runClosingReply description (root / "closing-reply")
-  for closeAfter in [false, true] do
-    for edited in [false, true] do
-      runSaveRecovery description (root / s!"save-{closeAfter}-{edited}") closeAfter edited
+/-- Each failure and recovery schedule gets its own project and runner receipt. -/
+private def recoveryCase (name : String)
+    (check : Beam.Runtime.Description → System.FilePath → IO Unit) : Case (IO Unit) :=
+  ⟨s!"broker.worker-recovery.{name}",
+    BeamTest.Broker.TestUtil.withScratchProject name fun root => do
+      check (← WorkerFixture.runtimeDescription root) root⟩
+
+def cases : Array (Case (IO Unit)) := #[
+  recoveryCase "exited" fun runtime root => runCase runtime root .workerExited false .sync,
+  recoveryCase "crashed" fun runtime root => runCase runtime root .workerCrashed false .update,
+  recoveryCase "cancelled" fun runtime root => runCase runtime root .workerCrashed true .sync,
+  recoveryCase "refresh-failed" fun runtime root => runCase runtime root .workerCrashed false .refresh,
+  recoveryCase "ordinary-error" fun runtime root => runCase runtime root .contentModified false .sync,
+  recoveryCase "missing-source-sync" fun runtime root =>
+    runCase runtime root .workerCrashed false .sync (some .missing),
+  recoveryCase "missing-source-update" fun runtime root =>
+    runCase runtime root .workerCrashed false .update (some .missing),
+  recoveryCase "invalid-utf8-sync" fun runtime root =>
+    runCase runtime root .workerCrashed false .sync (some .invalidUtf8),
+  recoveryCase "invalid-utf8-update" fun runtime root =>
+    runCase runtime root .workerCrashed false .update (some .invalidUtf8),
+  recoveryCase "real-exit" runRealExit,
+  recoveryCase "edited-importer" fun runtime root => runImporterRecovery runtime root true,
+  recoveryCase "unchanged-importer" fun runtime root => runImporterRecovery runtime root false,
+  recoveryCase "late-document" fun runtime root => runLateError runtime root .reopen,
+  recoveryCase "late-workspace" fun runtime root => runLateError runtime root .workspace,
+  recoveryCase "late-change" fun runtime root => runLateError runtime root .change,
+  recoveryCase "queued-reply" runQueuedReply,
+  recoveryCase "closing-reply" runClosingReply,
+  recoveryCase "save-unchanged" fun runtime root => runSaveRecovery runtime root false false,
+  recoveryCase "save-edited" fun runtime root => runSaveRecovery runtime root false true,
+  recoveryCase "close-save-unchanged" fun runtime root => runSaveRecovery runtime root true false,
+  recoveryCase "close-save-edited" fun runtime root => runSaveRecovery runtime root true true
+]
 
 end BeamTest.Broker.WorkerRecoveryTest

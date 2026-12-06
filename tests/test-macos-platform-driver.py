@@ -96,17 +96,34 @@ class PlatformDriverTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result)
         build = records[0]
         self.assertEqual(build["command"], "lake")
-        for target in ["beam-cli-daemon-test", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
+        for target in ["beam-fast-test", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
             self.assertIn(target, build["args"])
         commands = [(r["command"], r["args"]) for r in records]
         self.assertIn(("python3", ["tests/test-installation-entrypoints.py"]), commands)
-        self.assertIn(
-            (
-                "python3",
-                ["tests/lib/process_watchdog.py", "--timeout", "90", "--", ".lake/build/bin/beam-cli-daemon-test"],
-            ),
-            commands,
-        )
+        platform_filters = [
+            "cli.args.",
+            "cli.presentation.",
+            "cli.daemon-control.",
+            "cli.broker-client.",
+            "cli.stderr-capture.",
+            "broker.output.",
+        ]
+        for prefix in platform_filters:
+            self.assertIn(
+                (
+                    "python3",
+                    [
+                        "tests/lib/process_watchdog.py",
+                        "--timeout",
+                        "90",
+                        "--",
+                        ".lake/build/bin/beam-fast-test",
+                        "--filter",
+                        prefix,
+                    ],
+                ),
+                commands,
+            )
         self.assertEqual(records[-1]["command"], "prune")
 
         # Compose the real native preflight with the actual shell driver's recorded calls.
@@ -121,29 +138,33 @@ class PlatformDriverTest(unittest.TestCase):
                 leaves.append("test-beam-prune.sh")
             else:
                 arguments = record["args"]
-                leaves.append(Path(arguments[-1] if "--" in arguments else arguments[0]).name)
+                leaves.append(arguments[-1] if "--filter" in arguments else Path(arguments[0]).name)
         for call in run.call_args_list:
             arguments = list(map(str, call.args[0]))
-            self.assertIs(call.kwargs["env"], env)
             if arguments[1] == "-X":
+                self.assertIs(call.kwargs["env"], env)
                 self.assertEqual(arguments[2], "utf8")
                 leaves.append(Path(arguments[3]).name)
             else:
                 self.assertEqual(arguments[1:5], [str(ROOT / "tests/lib/process_watchdog.py"), "--timeout", "30", "--"])
-                leaves.append(Path(arguments[-1]).name.removesuffix(".exe"))
+                self.assertEqual(Path(arguments[5]).name.removesuffix(".exe"), "beam-fast-test")
+                self.assertEqual(arguments[6], "--filter")
+                self.assertEqual(call.kwargs["env"], {**env, "LEAN_ABORT_ON_PANIC": "1"})
+                leaves.append(arguments[7])
         self.assertEqual(
             Counter(leaves),
             Counter(
                 [
-                    "beam-cli-daemon-test",
+                    *platform_filters,
                     "test-installation-entrypoints.py",
                     "test-beam-prune.sh",
-                    "beam-backend-process-test",
-                    "beam-transport-test",
-                    "beam-transaction-test",
-                    "beam-publication-test",
-                    "beam-prune-lock-test",
-                    "test-system-contracts.py",
+                    "broker.backend-process.",
+                    "broker.workspace-output.",
+                    "broker.transport.",
+                    "installation.transaction.",
+                    "broker.publication.",
+                    "installation.prune-lock.",
+                    "system.exact-leaf.",
                     "test-client-doctor-native.py",
                     "test-save-trace-format.py",
                     "test-installation-manifest.py",
@@ -152,7 +173,7 @@ class PlatformDriverTest(unittest.TestCase):
                 ]
             ),
         )
-        self.assertEqual(len(records), 4, records)  # Build plus the three standalone checks.
+        self.assertEqual(len(records), len(platform_filters) + 3, records)
         (trace_call,) = [
             call
             for call in run.call_args_list
@@ -161,7 +182,7 @@ class PlatformDriverTest(unittest.TestCase):
         self.assertEqual(trace_call.args[0][-2:], ["--lean-prefix", sdk])
 
     def test_failure_stops_and_preserves_status(self):
-        for failure in [".lake/build/bin/beam-cli-daemon-test", "tests/test-installation-entrypoints.py"]:
+        for failure in [".lake/build/bin/beam-fast-test", "tests/test-installation-entrypoints.py"]:
             with self.subTest(failure=failure):
                 result, records = self.run_driver(failure)
                 self.assertEqual(result.returncode, 73, result)

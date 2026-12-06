@@ -496,9 +496,11 @@ def main : IO Unit := do
   checkStartupFailureEvidence
   checkCaptureStartupFailureEvidence
   checkUnconfirmedCleanupEvidence
-  withScratchProject "daemon-stream-contract" fun root => do
+  withScratchDir fun scratch => do
+    let root := scratch / "daemon-stream-contract"
     copySaveProjectFixture root
-    let portFile := root / "bound-port"
+    -- Keep the port receipt beside, not inside, the project the daemon serves.
+    let portFile := scratch / "bound-port"
     let identity : Beam.Broker.DaemonIdentity := {
       daemonId := "stream-contract-generation"
       configHash := "stream-contract-config"

@@ -131,7 +131,8 @@ def serverHello : Except String Unit := do
   | .error err => throw s!"server greeting rejected authored JSON: {err}"
   let wrong : DaemonIdentity := { daemonId := "other-generation", configHash := identity.configHash }
   let .error wrongError := ServerHello.decode wrong wire | throw "server greeting accepted another generation"
-  require "server greeting rejects another generation" (wrongError.contains "identity does not match")
+  require "server greeting rejects another generation"
+    (wrongError == "Beam daemon greeting identity does not match the selected session")
   let unsupported := (literal.setObjVal! "schemaVersion" (toJson (2 : Nat))).compress
   let .error error := ServerHello.decode identity unsupported
     | throw "server greeting accepted unsupported schema"

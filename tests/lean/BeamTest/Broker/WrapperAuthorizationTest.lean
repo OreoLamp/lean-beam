@@ -13,7 +13,7 @@ namespace BeamTest.Broker.WrapperAuthorizationTest
 
 open Beam.Broker
 open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Broker.TestUtil (withFixtureCleanup withScratchDir)
 
 def run : IO Unit := withScratchDir fun base => do
   let rootPath := base / "workspace"
@@ -23,7 +23,7 @@ def run : IO Unit := withScratchDir fun base => do
   let runtime ← Beam.Broker.ServerRuntime.create
     ({ root } : Beam.Broker.BrokerConfig) "fixture"
     (.wrapper { daemonId := "generation-a", configHash := "config-a" } capability)
-  try
+  withFixtureCleanup (cleanup := runtime.close) do
     for (label, capability?) in [
         ("missing", none),
         ("wrong", some "another-generation-secret")
@@ -31,9 +31,8 @@ def run : IO Unit := withScratchDir fun base => do
       let response ← runtime.dispatchRequest { Request.stats with
         daemonCapability? := capability?
       }
-      require s!"wrapper daemon should reject {label} capability"
-        (response.error?.any fun err =>
-          err.code == "invalidParams" && err.message.contains "invalid Beam daemon capability")
+      discard <| requireError s!"wrapper daemon rejects {label} capability"
+        "invalidParams" "invalid Beam daemon capability" response
 
     let stats ← runtime.dispatchRequest { Request.stats with
       daemonCapability? := some capability
@@ -46,9 +45,7 @@ def run : IO Unit := withScratchDir fun base => do
         workspaceId? := some "fixture"
         daemonCapability? := some capability
       }
-      require s!"wrapper daemon should disable dynamic {payload.op.key}"
-        (response.error?.any fun err =>
-          err.code == "invalidParams" && err.message.contains "wrapper-owned daemon mode")
-  finally runtime.close
+      discard <| requireError s!"wrapper daemon disables dynamic {payload.op.key}" "invalidParams"
+        s!"broker op '{payload.op.key}' is unavailable in wrapper-owned daemon mode" response
 
 end BeamTest.Broker.WrapperAuthorizationTest

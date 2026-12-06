@@ -41,19 +41,29 @@ def cleanupFixtureChild
         "owned fixture child did not exit within its cleanup bound" ++
           (signalError?.map (fun error => s!": {error}")).getD ""
 
+/-- Own one fixture child. `exitConfirmed?` is set when the owner's own wait first returns the
+child's exit, so a check can tell whether cleanup confirmed settlement before it returned without
+observing (and reaping) the child itself. -/
 def withFixtureChild
     (args : IO.Process.SpawnArgs)
-    (act : IO.Process.Child args.toStdioConfig → BackendProcess → IO α) : IO α := do
+    (act : IO.Process.Child args.toStdioConfig → BackendProcess → IO α)
+    (exitConfirmed? : Option (IO.Ref Bool) := none) : IO α := do
   let child ← IO.Process.spawn args
-  let process ← BackendProcess.create (Beam.processChildPid child) child.tryWait child.kill
+  let tryWait := do
+    let status? ← child.tryWait
+    if status?.isSome then
+      if let some confirmed := exitConfirmed? then confirmed.set true
+    pure status?
+  let process ← BackendProcess.create (Beam.processChildPid child) tryWait child.kill
   BeamTest.Broker.TestUtil.withFixtureCleanup (act child process) (cleanupFixtureChild process)
 
 def withShutdownObservedSession
     (workspaceId : WorkspaceId)
     (root sentinel : System.FilePath)
     (behavior : ShutdownBehavior)
-    (act : Session → IO α) : IO α :=
-  withFixtureChild {
+    (act : Session → IO α)
+    (exitConfirmed? : Option (IO.Ref Bool) := none) : IO α :=
+  withFixtureChild (exitConfirmed? := exitConfirmed?) {
     toStdioConfig := brokerStdio
     cmd := "python3"
     args := #[

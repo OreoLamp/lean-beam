@@ -19,7 +19,7 @@ open Lean
 open Lean.Lsp
 open Beam.Broker
 open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Broker.TestUtil (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
 open BeamTest.Broker.FixtureChild (withFixtureChild)
 
@@ -35,17 +35,15 @@ private def checkWorkspaceLifecycleProtocol : IO Unit := do
 
   let runtime ← Beam.Broker.ServerRuntime.create
     ({ root } : Beam.Broker.BrokerConfig) "fixture"
-  try
+  withFixtureCleanup (cleanup := runtime.close) do
     require "broker workspace query should expose the constructor workspace"
       ((← runtime.workspaceRoot? "fixture") == some root)
     require "broker workspace query should reject an unknown workspace"
       ((← runtime.workspaceRoot? "unknown") == none)
     for request in #[Request.ensure, { payload := .initWorkspace { root := root.toString } },
         { payload := .dropWorkspace }] do
-      let missingWorkspaceResp ← runtime.dispatchRequest request
-      require s!"{request.op.key} should reject omitted workspace identity"
-        (missingWorkspaceResp.error?.any fun err =>
-          err.code == "invalidParams" && err.message.contains "workspaceId is required")
+      discard <| requireError s!"{request.op.key} rejects omitted workspace identity"
+        "invalidParams" "workspaceId is required" (← runtime.dispatchRequest request)
     let processStatsResp ← runtime.dispatchRequest Request.stats
     let some processStats := processStatsResp.result?
       | throw <| IO.userError s!"process-wide stats failed: {(toJson processStatsResp).compress}"
@@ -116,7 +114,6 @@ private def checkWorkspaceLifecycleProtocol : IO Unit := do
         require "typed broker workspace initialization should report a new runtime"
           (!initialized.runtimeReused && !initialized.invalidatedHandles)
     requireFreshMetrics "workspace recreation after drop"
-  finally runtime.close
 
 private def checkWorkspaceSnapshotResetIsolation : IO Unit := withScratchDir fun base => do
   let workspaceId := "snapshot-reset"
@@ -134,7 +131,12 @@ private def checkWorkspaceSnapshotResetIsolation : IO Unit := withScratchDir fun
       payload := .updateFile { path := "Slow.lean" }
       workspaceId? := some workspaceId
     }
-  try
+  let cleanup := do
+    releaseRead
+    let some _ ← Beam.waitTaskWithTimeout requestTask 5000
+      | throw <| IO.userError "snapshot-reset fixture left a source read running"
+    runtime.close
+  withFixtureCleanup (cleanup := cleanup) do
     let some (some ()) ← Beam.waitTaskWithTimeout readEntered 5000
       | throw <| IO.userError "snapshot-reset read did not capture its admitted contents"
     let oldGeneration ← runtime.state.atomically do
@@ -166,11 +168,6 @@ private def checkWorkspaceSnapshotResetIsolation : IO Unit := withScratchDir fun
         |>.isSome
     require "a stale snapshot should not start a backend in the replacement workspace"
       !leanSessionActive
-  finally
-    releaseRead
-    let some _ ← Beam.waitTaskWithTimeout requestTask 5000
-      | throw <| IO.userError "snapshot-reset fixture left a source read running"
-    runtime.close
 
 private def withPendingOnlySession
     (workspaceId : WorkspaceId) (root exit : System.FilePath)
@@ -240,7 +237,12 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
   IO.FS.writeFile (oldRoot / "Demo.lean") "def demo : Nat := 1\n"
   withPendingOnlySession workspaceId oldRoot exit fun session => do
     let runtime ← ServerRuntime.create ({ root := oldRoot } : BrokerConfig) workspaceId
-    try
+    let cleanup := do
+      try
+        if !(← exit.pathExists) then
+          IO.FS.writeFile exit "exit"
+      finally runtime.close
+    withFixtureCleanup (cleanup := cleanup) do
       let documentHandle ← IO.mkRef (none : Option RequestHandle)
       runtime.state.atomically do
         let state ← get
@@ -294,11 +296,6 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
         -- These promises were removed from the store, so runtime closure cannot settle them.
         for request in requests do
           request.resolveFailure (responseFailureFor .internalError "completed-reset fixture cleanup")
-    finally
-      try
-        if !(← exit.pathExists) then
-          IO.FS.writeFile exit "exit"
-      finally runtime.close
 
 def run : IO Unit := do
   checkWorkspaceLifecycleProtocol

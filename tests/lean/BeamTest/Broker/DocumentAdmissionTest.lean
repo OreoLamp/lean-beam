@@ -20,7 +20,7 @@ open Lean
 open Lean.Lsp
 open Beam.Broker
 open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Broker.TestUtil (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
 open BeamTest.Broker.FixtureChild
 
@@ -70,7 +70,7 @@ private def withDocumentAdmissionSession
     (readSource : System.FilePath → IO ByteArray := IO.FS.readBinFile) : IO Unit := do
   let workspaceId := "document-admission"
   let runtime ← ServerRuntime.create { root } workspaceId (readSource := readSource)
-  try
+  withFixtureCleanup (cleanup := runtime.close) do
     withShutdownObservedSession workspaceId root (root / "shutdown") .exit fun initial => do
       let writes ← IO.mkRef (#[] : Array (String × Json))
       let opened ← IO.mkRef (none : Option TextDocumentItem)
@@ -123,9 +123,7 @@ private def withDocumentAdmissionSession
           | throw <| IO.userError "document admission fixture workspace is missing"
         let workspace := { workspace with lean := { nextEpoch := 2, session? := some session } }
         set { state with workspaces := state.workspaces.insert workspaceId workspace }
-      try act runtime writes
-      finally runtime.close
-  finally runtime.close
+      withFixtureCleanup (act runtime writes) runtime.close
 
 private def requireSourceInputFailure (label : String) (response : Response) : IO Unit := do
   let some error := response.error?
@@ -147,7 +145,7 @@ private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
     require "a content reader receives only regular sources" ((← path.metadata).type == .file)
     IO.FS.readBinFile path
   let cold ← ServerRuntime.create { root } "document-admission" (readSource := readSource)
-  try
+  withFixtureCleanup (cleanup := cold.close) do
     IO.FS.writeFile main "def sourceInputFixture : Nat := 1\n"
     IO.FS.writeFile (root / "notes.txt") "ordinary notes\n"
     IO.FS.writeFile (root / "UPPER.LEAN") "def uppercaseFixture := 1\n"
@@ -179,7 +177,10 @@ private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
     IO.FS.writeFile deniedSource "def deniedSourceFixture := 1\n"
     let restricted ← IO.Process.output { cmd := "chmod", args := #["000", denied.toString] }
     require "restrict source ancestor permissions" (restricted.exitCode == 0)
-    try
+    let restorePermissions := do
+      let restored ← IO.Process.output { cmd := "chmod", args := #["700", denied.toString] }
+      require "restore source ancestor permissions" (restored.exitCode == 0)
+    withFixtureCleanup (cleanup := restorePermissions) do
       match ← deniedSource.metadata.toBaseIO with
       | .error (.permissionDenied ..) =>
           let response ← cold.dispatchRequest {
@@ -203,9 +204,6 @@ private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
             throw <| IO.userError skip.stderr.trimAscii.toString
           IO.eprint skip.stderr
       | .error error => throw error
-    finally
-      let restored ← IO.Process.output { cmd := "chmod", args := #["700", denied.toString] }
-      require "restore source ancestor permissions" (restored.exitCode == 0)
     require "rejected source inputs never invoke the content reader" ((← reads.get) == 0)
     cold.state.atomically do
       let some workspace := (← get).workspaces.get? "document-admission"
@@ -254,8 +252,6 @@ private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
         payload := .close { path := "Absent/../Main.lean" }
       })
       requireReleasedDocumentScopes "plain close" runtime
-  finally
-    cold.close
 
 private def checkSourceEncoding : IO Unit := withScratchDir fun root => do
   let path := root / "Encoding.lean"
@@ -266,7 +262,7 @@ private def checkSourceEncoding : IO Unit := withScratchDir fun root => do
     require s!"{label}: identifies invalid encoding"
       (response.error?.any (·.message.contains "not valid UTF-8"))
   let cold ← ServerRuntime.create { root } "document-admission"
-  try
+  withFixtureCleanup (cleanup := cold.close) do
     IO.FS.writeBinFile path invalid
     for request in documentAdmissionRequests "document-admission" path.toString do
       requireEncodingFailure "cold source encoding" (← cold.dispatchRequest request)
@@ -304,8 +300,6 @@ private def checkSourceEncoding : IO Unit := withScratchDir fun root => do
       require "invalid source cleanup sends exactly one didClose"
         ((← writes.get).map Prod.fst == (sent.map Prod.fst).push "textDocument/didClose")
       requireReleasedDocumentScopes "invalid source cleanup" runtime
-  finally
-    cold.close
 
 private def checkSourceObservationFailures : IO Unit := withScratchDir fun root => do
   let path := root / "Fault.lean"
@@ -358,7 +352,7 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   admissionSymlink (root / "sub") (base / "root-alias")
   admissionSymlink root (base / "workspace-alias")
   let cold ← ServerRuntime.create { root } "document-admission"
-  try
+  withFixtureCleanup (cleanup := cold.close) do
     for path in #[outside.toString, (sibling / "Other.lean").toString,
         "../external/Other.lean", "outside-alias.lean", "outside-directory/Other.lean",
         "outside-directory/../Other.lean",
@@ -378,7 +372,6 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
     let metrics ← requireObjVal "rejected document stats" "metrics" stats
     require "rejected documents start no session"
       ((← IO.ofExcept <| metrics.getObjValAs? Nat "sessionStarts") == 0)
-  finally cold.close
   withDocumentAdmissionSession root fun runtime writes => do
     for path in #["Main.lean", inside.toString, "sub/../Main.lean", "inside-alias.lean",
         (base / "root-alias" / ".." / "Main.lean").toString] do
@@ -450,7 +443,7 @@ private def checkDocumentAdmissionBeforeRead : IO Unit := withScratchDir fun bas
   let writerReady := base / "writer-ready"
   let releaseWriter := base / "release-writer"
   let runtime ← ServerRuntime.create { root } "document-admission"
-  try
+  withFixtureCleanup (cleanup := runtime.close) do
     let result ← IO.Process.output { cmd := "mkfifo", args := #[fifo.toString] }
     require "document admission fixture creates its owned FIFO" (result.exitCode == 0)
     withFixtureChild (heldSourceWriter fifo writerReady releaseWriter) fun _ writer => do
@@ -469,8 +462,6 @@ private def checkDocumentAdmissionBeforeRead : IO Unit := withScratchDir fun bas
         cleanupFixtureChild writer
         let some _ ← Beam.waitTaskWithTimeout task 5000
           | throw <| IO.userError "document admission fixture left a source read running"
-  finally
-    runtime.close
 
 private inductive RefreshRace where
   | retargetAlias

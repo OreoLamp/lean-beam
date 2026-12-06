@@ -46,15 +46,15 @@ private def runGoalsSuccess (row : GoalsSuccessRow) : ScenarioM Unit := do
   checkGoalsTargets doc row
   closeDoc doc
 
-private def goalsPrevRow (label := "goals prev") : GoalsSuccessRow := {
-  label
+private def goalsPrevRow : GoalsSuccessRow := {
+  label := "goals prev"
   position := ⟨1, 2⟩
   useAfter := false
   expectedTargets := #["True"]
 }
 
-private def goalsAfterRow (label := "goals after") : GoalsSuccessRow := {
-  label
+private def goalsAfterRow : GoalsSuccessRow := {
+  label := "goals after"
   position := ⟨1, 2⟩
   useAfter := true
   expectedTargets := #[]
@@ -126,7 +126,7 @@ def checkGoalsPrevWithStandardLspInterference : ScenarioM Unit := do
   syncWhitespacePrefixEdit editDoc
 
   let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsPrevReq
-  requireGoalTargets "goals prev with LSP interference" #["True"] goalsPrev
+  requireGoalTargets "goals prev with LSP interference" goalsPrevRow.expectedTargets goalsPrev
 
   closeDoc goalsDoc
   closeDoc editDoc
@@ -140,7 +140,7 @@ def checkGoalsAfterWithStandardLspInterference : ScenarioM Unit := do
   syncWhitespacePrefixEdit editDoc
 
   let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsAfterReq
-  requireGoalTargets "goals after with LSP interference" #[] goalsAfter
+  requireGoalTargets "goals after with LSP interference" goalsAfterRow.expectedTargets goalsAfter
 
   closeDoc goalsDoc
   closeDoc editDoc
@@ -164,10 +164,10 @@ def checkGoalsWithMixedConcurrency : ScenarioM Unit := do
 
   for req in goalsPrevReqs do
     let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    requireGoalTargets "goals prev mixed concurrency" #["True"] goalsPrev
+    requireGoalTargets "goals prev mixed concurrency" goalsPrevRow.expectedTargets goalsPrev
   for req in goalsAfterReqs do
     let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    requireGoalTargets "goals after mixed concurrency" #[] goalsAfter
+    requireGoalTargets "goals after mixed concurrency" goalsAfterRow.expectedTargets goalsAfter
   for req in slowReqs do
     discard <| requireRunAtResponseSuccess "goals mixed concurrency slow runAt" req
   for req in cmdReqs do

@@ -15,15 +15,23 @@ beam_test_configure_env startup
 . tests/lib/install-fixtures.sh
 system_python="$(python3 -c 'import sys; print(sys.executable)')"
 
-outside_root="$(mktemp -d /tmp/defensive-outside-XXXXXX)"
-fixture_root="$(mktemp -d /tmp/beam-overlay-git-XXXXXX)"
-fixture_root="$(cd "$fixture_root" && pwd -P)"
-
+# Under the runner, TMPDIR is its owned scratch. Allocate there so the runner's cleanup also
+# covers these roots after a watchdog kill; standalone runs keep the documented scratch base.
+if [ -n "${BEAM_TEST_ENV_ROOT:-}" ]; then
+  export BEAM_TEST_TMP_ROOT="$TMPDIR"
+fi
+outside_root=""
+fixture_allocation=""
 cleanup() {
-  rm -rf -- "$outside_root"
-  rm -rf -- "$fixture_root"
+  local root
+  for root in "$outside_root" "$fixture_allocation"; do
+    [ -z "$root" ] || beam_test_remove_owned_tmp_tree "$root"
+  done
 }
 trap cleanup EXIT
+beam_test_mktemp_dir outside_root defensive-outside
+beam_test_mktemp_dir fixture_allocation beam-overlay-git
+fixture_root="$(cd "$fixture_allocation" && pwd -P)"
 
 # Frozen paths are emitted as shell source; spaces and a literal dollar must survive generation.
 unset BEAM_GUARD_LITERAL_PATH
@@ -93,12 +101,12 @@ STUB
   esac
   rm -rf "$rewritten_tmp"
 
-  blocked_path="'"$outside_root"'"
+  blocked_path="$1"
   if rm -rf "$blocked_path" > /dev/null 2>&1; then
     echo "expected defensive validation wrapper to block rm outside the validation root" >&2
     exit 1
   fi
-'; then
+' defensive-smoke "$outside_root"; then
   echo "expected defensive validation smoke test to succeed" >&2
   exit 1
 fi

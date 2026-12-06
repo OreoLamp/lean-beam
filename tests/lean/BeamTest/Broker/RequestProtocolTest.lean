@@ -166,11 +166,15 @@ def flatRequestDecoding : Except String Unit := do
     let label := s!"flat request {raw.compress}"
     let decoded : Request ← expectOk label (fromJson? raw)
     require s!"{label} preserves the authored payload" (accepts decoded.payload)
+    -- The authored literal, not the decoder, is the oracle: a renamed or dropped encoder key fails
+    -- here even when the decoder still accepts the literal.
+    requireJsonEq s!"{label} re-encodes to its authored wire form" (toJson decoded) raw
     covered := covered.push decoded.op
     let legacy := raw.setObjVal! "backend" (toJson "lean")
     match fromJson? (α := Request) legacy with
     | .error err =>
-        require s!"{label} rejects the removed backend field: {err}" (err.contains "backend")
+        require s!"{label} rejects the removed backend field: {err}"
+          (err == s!"broker op '{decoded.op.key}' accepts no undeclared or unrelated fields: backend")
     | .ok _ => throw s!"{label} accepts the removed backend field"
   require "decoder table covers every broker operation" (Op.all.all covered.contains)
 

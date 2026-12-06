@@ -61,10 +61,11 @@ private def checkFixtureCleanupRejectsWaitFailure : IO Unit := do
 
 private def checkFixtureChildCleanupOnFailure : IO Unit := do
   let childRef ← IO.mkRef (none : Option BackendProcess)
+  let exitConfirmed ← IO.mkRef false
   try
     let outcome : Except IO.Error Unit ←
       try
-        withFixtureChild {
+        withFixtureChild (exitConfirmed? := some exitConfirmed) {
           toStdioConfig := brokerStdio
           cmd := "python3"
           args := #["-c", "import time\nwhile True: time.sleep(1)\n"]
@@ -77,12 +78,9 @@ private def checkFixtureChildCleanupOnFailure : IO Unit := do
     match outcome with
     | .error (.userError "fixture setup failed") => pure ()
     | _ => throw <| IO.userError "fixture cleanup changed the setup failure"
-    let some child ← childRef.get
-      | throw <| IO.userError "fixture setup did not spawn its child"
-    match ← child.observe with
-    | some (.exited _) => pure ()
-    | some (.waitFailed err) => throw err
-    | none => throw <| IO.userError "failed fixture setup returned before child exit was observed"
+    unless (← childRef.get).isSome do
+      throw <| IO.userError "fixture setup did not spawn its child"
+    require "failed fixture setup confirms its child's exit before returning" (← exitConfirmed.get)
   finally
     if let some child ← childRef.get then
       cleanupFixtureChild child
@@ -115,7 +113,7 @@ private def checkLateWriteFailure (kind : LateWriteFailure) : IO Unit := withScr
     message := "controlled channel failure before write error"
     data? := some <| Json.mkObj [("source", toJson ("reader" : String))]
   }
-  try
+  withFixtureCleanup (cleanup := runtime.close) do
     withShutdownObservedSession workspaceId base (base / "shutdown") .stall fun initial => do
       let writes ← IO.mkRef (0 : Nat)
       let admitted ← IO.mkRef false
@@ -171,7 +169,6 @@ private def checkLateWriteFailure (kind : LateWriteFailure) : IO Unit := withScr
       finally
         PendingRequestStore.close initial.pending failure
         discard <| IO.wait task
-  finally runtime.close
 
 private inductive ShutdownReply where
   | success
@@ -186,7 +183,7 @@ private def checkShutdownReplyCleanup (reply : ShutdownReply) : IO Unit := withS
   let workspaceId := "shutdown-reply"
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } workspaceId
-  try
+  withFixtureCleanup (cleanup := runtime.close) do
     withShutdownObservedSession workspaceId base (base / "shutdown") .stall fun initial => do
       let releaseExit ← IO.Promise.new
       let shutdownWrites ← IO.mkRef (0 : Nat)
@@ -249,7 +246,6 @@ private def checkShutdownReplyCleanup (reply : ShutdownReply) : IO Unit := withS
         -- A broken implementation may be held inside the forbidden notification write.
         releaseExit.resolve ()
         discard <| Beam.waitTaskWithTimeout closeTask 5000
-  finally runtime.close
 
 private inductive CleanupOrder where
   | readerFirst
@@ -261,8 +257,9 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
   let workspaceId := "reader-close"
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } workspaceId
-  try
-    withShutdownObservedSession workspaceId base (base / "shutdown") .stall fun initial => do
+  let exitConfirmed ← IO.mkRef false
+  withFixtureCleanup (cleanup := runtime.close) do
+    withShutdownObservedSession workspaceId base (base / "shutdown") .stall (exitConfirmed? := some exitConfirmed) fun initial => do
       let readerStarted ← IO.Promise.new
       let failReader ← IO.Promise.new
       let shutdownStarted ← IO.Promise.new
@@ -331,10 +328,7 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
             | throw <| IO.userError "overlapping close removed its workspace"
           require "overlapping cleanup detaches its session exactly once"
             (workspace.lean.session?.isNone && workspace.lean.nextEpoch == 3)
-        match ← session.proc.waitForExit 1000 with
-        | some (.exited _) => pure ()
-        | some (.waitFailed err) => throw err
-        | none => throw <| IO.userError "overlapping cleanup did not confirm child exit"
+        require "overlapping cleanup kills and reaps its child before returning" (← exitConfirmed.get)
         let writesBefore ← writes.get
         runtime.close
         require "repeated close after reader cleanup sends no additional messages"
@@ -344,7 +338,6 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
         releaseShutdown.resolve ()
         discard <| Beam.waitTaskWithTimeout readerTask 5000
         discard <| Beam.waitTaskWithTimeout closeTask 5000
-  finally runtime.close
 
 /-- Model an exited worker whose descendant keeps the session pipes open during bounded cleanup. -/
 private def exitedSessionWithInheritedStdio
@@ -799,9 +792,10 @@ private def checkLifecycleCleanupFailureCommits
   let replacement : BrokerConfig := { root := base / "replacement" }
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := oldRoot } workspaceId
-  try
+  let exitConfirmed ← IO.mkRef false
+  withFixtureCleanup (cleanup := runtime.close) do
     let (capture, sourceFailure) ← failedStderrCapture (base / "write-only-source") .write
-    withShutdownObservedSession workspaceId oldRoot (base / "shutdown") behavior fun session => do
+    withShutdownObservedSession workspaceId oldRoot (base / "shutdown") behavior (exitConfirmed? := some exitConfirmed) fun session => do
       runtime.state.atomically do
         let state ← get
         let some workspace := state.workspaces.get? workspaceId
@@ -822,10 +816,7 @@ private def checkLifecycleCleanupFailureCommits
       match behavior with
       | .exit => pure ()
       | .stall =>
-          match ← session.proc.waitForExit 1000 with
-          | some (.exited _) => pure ()
-          | some (.waitFailed err) => throw err
-          | none => throw <| IO.userError "forced cleanup did not confirm exit of the stalled backend"
+          require "forced cleanup kills and reaps a backend that ignores SIGTERM" (← exitConfirmed.get)
       runtime.state.atomically do
         let workspace? := (← get).workspaces.get? workspaceId
         match kind, workspace? with
@@ -837,10 +828,6 @@ private def checkLifecycleCleanupFailureCommits
               (workspace.lean.session?.isNone && workspace.lean.nextEpoch == 1)
         | .drop, none => pure ()
         | _, _ => throw <| IO.userError s!"{kind.label}: cleanup failure rolled back workspace state"
-  finally
-    try
-      runtime.close
-    catch _ => pure ()
 
 private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit := withScratchDir fun scratch => do
   let base := scratch / "close-sessions"
@@ -1009,19 +996,23 @@ private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDi
       if ← path.pathExists then
         IO.FS.removeFile path
 
-/-- Poll the owned child status with a bound, retaining its actual exit result. -/
-private partial def waitForChildExit
-    (process : BackendProcess)
+/-- Observe a zombie without consuming the child's wait status; the owner must remain the first
+observer. `ps` reads process state only and never reaps. -/
+private partial def waitForUnreapedExit
+    {cfg : IO.Process.StdioConfig}
+    (child : IO.Process.Child cfg)
     (tries : Nat := 200) : IO Unit := do
-  match ← process.observe with
-  | some (.exited _) => pure ()
-  | some (.waitFailed err) => throw err
-  | none =>
-      if tries == 0 then
-        throw <| IO.userError "owned fixture process did not exit before cleanup"
-      else
-        IO.sleep 10
-        waitForChildExit process (tries - 1)
+  let status ← IO.Process.output {
+    cmd := "ps"
+    args := #["-p", toString (Beam.processChildPid child), "-o", "stat="]
+  }
+  if status.exitCode == 0 && status.stdout.trimAscii.toString.startsWith "Z" then
+    pure ()
+  else if tries == 0 then
+    throw <| IO.userError "owned fixture process did not exit before cleanup"
+  else
+    IO.sleep 10
+    waitForUnreapedExit child (tries - 1)
 
 private inductive ExitedSessionCleanup where
   | request
@@ -1034,14 +1025,17 @@ private def checkExitedSessionCleanupFailure
   let workspaceId := "exited-cleanup"
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } workspaceId
+  let exitConfirmed ← IO.mkRef false
   try
     let (capture, sourceFailure) ← failedStderrCapture (base / "write-only-source") .write
-    withFixtureChild {
+    withFixtureChild (exitConfirmed? := some exitConfirmed) {
       toStdioConfig := brokerStdio
       cmd := "python3"
       args := #["-c", "import sys; sys.exit(23)"]
     } fun child proc => do
-      waitForChildExit proc
+      waitForUnreapedExit child
+      unless alreadyObserved do
+        require "exited fixture stays unobserved until cleanup observes it" !(← exitConfirmed.get)
       if alreadyObserved then
         let some (.exited 23) ← proc.observe
           | throw <| IO.userError "fixture did not retain its distinct exit status"

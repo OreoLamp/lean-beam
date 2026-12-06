@@ -482,8 +482,12 @@ Broker Lean fixtures allocate scratch with `withScratchDir` or `withScratchProje
 [FixtureUtil.lean](../tests/lean/BeamTest/Broker/FixtureUtil.lean). Each call creates an exclusive
 directory under `TMPDIR`, which the runner places inside its owned scratch, and removes it after
 the check, including after a failed fixture copy or spawn. A cleanup failure is reported together
-with the check's own failure. `withScratchProject` passes a not-yet-created child for a fixture copy
-or a deliberately absent path.
+with the check's own failure; `withFixtureCleanup` applies the same rule to a runtime close or
+permission restore that a check opens itself. `withScratchProject` passes a not-yet-created child
+for a fixture copy or a deliberately absent path. Broker fixture children in
+[FixtureChild.lean](../tests/lean/BeamTest/Broker/FixtureChild.lean) can record the owner's first
+confirmed exit, so a teardown check requires cleanup to settle the child before it returns rather
+than observing the child itself.
 
 The installer and compatibility tests read toolchain registries through
 [tests/lib/toolchain-registry.sh](../tests/lib/toolchain-registry.sh). The reader trims surrounding
@@ -963,7 +967,9 @@ Run `./scripts/beam-test.sh maintainer` for local workflow helpers.
 Its component checks are listed here for focused debugging, not as additional required commands:
 
 - [tests/test-codex-harness.sh](../tests/test-codex-harness.sh)
-- [tests/test-validate-defensive.sh](../tests/test-validate-defensive.sh)
+- [tests/test-validate-defensive.sh](../tests/test-validate-defensive.sh): under the runner, its
+  outside and fixture roots are allocated in the runner-owned `TMPDIR`, so runner cleanup also
+  covers a watchdog kill
 - [tests/test-extended-ci.py](../tests/test-extended-ci.py): offline destination, revision, and CLI
   failure checks for the fork-CI helper
 

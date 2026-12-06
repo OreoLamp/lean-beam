@@ -11,6 +11,10 @@ import BeamTest.Broker.RequestHandleTest
 import BeamTest.Broker.StreamDedupTest
 import BeamTest.LSP.Requests.RunAt.ProfileWireTest
 import BeamTest.LSP.Requests.Todo.ScannerTest
+import BeamTest.Mcp.DiscoveryTest
+import BeamTest.Mcp.OperationInputTest
+import BeamTest.Mcp.OptionsTest
+import BeamTest.Mcp.ProtocolStateTest
 import BeamTest.OutputEnvelopeTest
 import BeamTest.OutputTest
 import BeamTest.SystemTimeTest
@@ -78,6 +82,24 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"broker.references-ordering", fun () => Broker.ReferencesTest.ordering⟩,
   ⟨"lsp.profile-wire-codec", fun () => LSP.Requests.RunAt.ProfileWireTest.codec⟩,
   ⟨"lsp.todo-scanner", fun () => LSP.Requests.Todo.ScannerTest.literals⟩,
+  ⟨"mcp.operation-wrapper", fun () => Mcp.OperationInputTest.operationWrapper⟩,
+  ⟨"mcp.todo-input", fun () => Mcp.OperationInputTest.todoRanges⟩,
+  ⟨"mcp.position-input", fun () => Mcp.OperationInputTest.positions⟩,
+  ⟨"mcp.search-reference-input", fun () => Mcp.OperationInputTest.searchReferences⟩,
+  ⟨"mcp.sync-save-close-input", fun () => Mcp.OperationInputTest.syncSaveClose⟩,
+  ⟨"mcp.workspace-descriptor", fun () => Mcp.OperationInputTest.workspaceDescriptor⟩,
+  ⟨"mcp.tool-names", fun () => Mcp.DiscoveryTest.toolNames⟩,
+  ⟨"mcp.description-budget", fun () => Mcp.DiscoveryTest.descriptionBudget⟩,
+  ⟨"mcp.schema-augmentation", fun () => Mcp.DiscoveryTest.schemaUtility⟩,
+  ⟨"mcp.tools-list", fun () => Mcp.DiscoveryTest.toolsList⟩,
+  ⟨"mcp.protocol-compatibility", fun () => Mcp.ProtocolStateTest.compatibility⟩,
+  ⟨"mcp.protocol-operations", fun () => Mcp.ProtocolStateTest.operations⟩,
+  ⟨"mcp.legacy-lifecycle", fun () => Mcp.ProtocolStateTest.legacyLifecycle⟩,
+  ⟨"mcp.legacy-log-level", fun () => Mcp.ProtocolStateTest.logLevel⟩,
+  ⟨"mcp.admission-classification", fun () => Broker.McpAdmissionTest.classifications⟩,
+  ⟨"mcp.admission-limit-flag", fun () => Mcp.OptionsTest.maxUnfinishedRequests⟩,
+  ⟨"mcp.runtime-selection-flags", fun () => Mcp.OptionsTest.runtimeSelectionRejected⟩,
+  ⟨"mcp.eviction-flags", fun () => Mcp.OptionsTest.evictionFlags⟩,
   ⟨"mcp.admission-pools", fun () => Broker.McpAdmissionTest.checkPoolPrimitives⟩
 ]
 

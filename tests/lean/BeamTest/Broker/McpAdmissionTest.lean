@@ -12,16 +12,22 @@ open BeamTest.Broker.JsonAssert
 
 namespace BeamTest.Broker.McpAdmissionTest
 
-private def checkClassification : IO Unit := do
-  require "drop is workspace control"
-    (classify "tools/call" (some .leanDropWorkspace) == .workspaceControl)
-  require "beam_version is observation" (classify "tools/call" (some .beamVersion) == .observation)
-  require "ping is observation" (classify "ping" none == .observation)
-  require "lean_sync is ordinary" (classify "tools/call" (some (.leanOperation .sync)) == .ordinary)
-  require "an unparsed tool call is ordinary" (classify "tools/call" none == .ordinary)
-  require "tools/list is ordinary" (classify "tools/list" none == .ordinary)
-  require "a drop name outside tools/call is ordinary"
-    (classify "tools/list" (some .leanDropWorkspace) == .ordinary)
+/-- Admission class dispatch is pure policy. Each receipt names the method/tool combination. -/
+def classifications : Except String Unit := do
+  for (label, method, tool?, expected) in [
+      ("drop tool call", "tools/call", some ToolName.leanDropWorkspace,
+        RequestClass.workspaceControl),
+      ("version tool call", "tools/call", some ToolName.beamVersion,
+        RequestClass.observation),
+      ("ping", "ping", none, RequestClass.observation),
+      ("sync tool call", "tools/call", some (ToolName.leanOperation .sync),
+        RequestClass.ordinary),
+      ("unparsed tool call", "tools/call", none, RequestClass.ordinary),
+      ("tool discovery", "tools/list", none, RequestClass.ordinary),
+      ("drop name on another method", "tools/list", some ToolName.leanDropWorkspace,
+        RequestClass.ordinary)
+    ] do
+    Pure.require s!"{label}: request class receipt" (classify method tool? == expected)
 
 /-- Small asymmetric capacities, so charging or reading the wrong pool changes the receipt. -/
 private def limits : Limits := { ordinary := 3, controlReserve := 1, observationReserve := 2 }
@@ -65,26 +71,5 @@ def checkPoolPrimitives : Except String Unit := do
       (.controlReserve, { ordinary := 3, observationReserve := 2 }),
       (.observationReserve, { ordinary := 3, controlReserve := 1, observationReserve := 1 })] do
     Pure.require s!"release {repr pool} returns only that pool's charge" (full.release pool == released)
-
-private def checkLimitParsing : IO Unit := do
-  require "default limit" ((parseOptions {} []).toOption.map (·.maxUnfinishedRequests) == some 32)
-  for (text, value) in [("1", 1), ("2", 2), ("32", 32), ("1024", 1024), ("0007", 7)] do
-    require s!"accepts {text}"
-      ((parseOptions {} ["--max-unfinished-requests", text]).toOption.map
-        (·.maxUnfinishedRequests) == some value)
-  for text in ["0", "-1", "+3", "1025", "18446744073709551617", "3.5", "", " 4", "four"] do
-    require s!"rejects {text.quote}"
-      (!(parseOptions {} ["--max-unfinished-requests", text]).isOk)
-  require "rejects a missing value" (!(parseOptions {} ["--max-unfinished-requests"]).isOk)
-  require "rejects the equals spelling" (!(parseOptions {} ["--max-unfinished-requests=4"]).isOk)
-  match parseOptions {} ["--max-unfinished-requests", "0"] with
-  | .error message =>
-      require "rejection names the flag and range"
-        ((message.splitOn "--max-unfinished-requests expects an integer from 1 to 1024").length > 1)
-  | .ok _ => throw <| IO.userError "zero limit was accepted"
-
-def run : IO Unit := do
-  checkClassification
-  checkLimitParsing
 
 end BeamTest.Broker.McpAdmissionTest

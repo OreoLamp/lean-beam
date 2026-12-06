@@ -38,7 +38,6 @@ BUILD_TARGETS = (
     "beam-cli-daemon-test",
     "beam-feedback-test",
     "beam-mcp-render-test",
-    "beam-mcp-projection-test",
     "beam-installation-construction-test",
     "beam-installation-manifest-test",
     "beam-installation-lookup-test",
@@ -149,7 +148,6 @@ def fast_steps(ctx) -> list[Step]:
     )
     add("fast.feedback", lambda: run_binary("beam-feedback-test"), "fast.build")
     add("fast.mcp-render", lambda: run_binary("beam-mcp-render-test"), "fast.build")
-    add("fast.mcp-projection", lambda: run_binary("beam-mcp-projection-test"), "fast.build")
     add(
         "fast.installation-manifest",
         lambda: run_python("tests/test-installation-manifest.py", quiet=True),

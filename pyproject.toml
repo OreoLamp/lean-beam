@@ -39,6 +39,6 @@ markers = [
 line-length = 120
 extend-exclude = [".venvs", ".pixi"]
 fix-only = true
-target-version = "py314"
+target-version = "py315"
 format.skip-magic-trailing-comma = true
 lint.dummy-variable-rgx = "^_$"

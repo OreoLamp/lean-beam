@@ -118,12 +118,6 @@ def leanOperationDecode
   let (req, presentation) ← operation.decode operationInput
   pure ({ req with workspaceId? := some workspaceId }, presentation)
 
-def leanOperationToBrokerRequest
-    (operation : Beam.Lean.Operation)
-    (workspaceId : Beam.Workspace.WorkspaceId)
-    (input : Json) : Except String Beam.Broker.Request :=
-  (·.1) <$> leanOperationDecode operation workspaceId input
-
 def beamVersionDescription : String :=
   "Return the running Lean Beam MCP server identity for bug reports and refresh checks."
 
@@ -196,16 +190,6 @@ def toolDescriptors : Array ToolDescriptor :=
 /-- Reject fields outside the closed schema advertised for one MCP tool. -/
 def ToolName.validateInputFields (tool : ToolName) (input : Json) : Except String Unit :=
   Beam.JsonSchema.validateInputFields tool.key tool.descriptor.inputSchema input
-
-abbrev RunAtInput := Beam.Lean.RunAtInput
-abbrev PositionInput := Beam.Lean.PositionInput
-abbrev ReferencesInput := Beam.Lean.ReferencesInput
-abbrev GoalsInput := Beam.Lean.GoalsInput
-abbrev TodoInput := Beam.Lean.TodoInput
-abbrev SearchInput := Beam.Lean.SearchInput
-abbrev PathInput := Beam.Lean.PathInput
-abbrev SyncInput := Beam.Lean.SyncInput
-abbrev SaveInput := Beam.Lean.SaveInput
 
 /-- Project a broker response using the dispatched broker operation. -/
 def normalizeBrokerResponseForRequest

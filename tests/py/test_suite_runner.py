@@ -143,6 +143,8 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "python.unit",
         "lean.pure",
         "lean.runtime",
+        "fast.mcp-application",
+        "fast.mcp-protocol",
         "markdown",
         "extended-ci",
         "compat-owner",
@@ -156,6 +158,7 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "lsp.build",
     } <= declared
     assert "unit.build" not in declared
+    assert "fast.mcp-projection" not in declared
     assert {"slow.install-lock", "slow.install-publication"}.isdisjoint(declared)
     # `lsp.inventory` ties the registered cases to the fixture files; here each one is declared once.
     for kind, cases in (

@@ -88,7 +88,7 @@ See the [current caller contract](docs/STATUS.md#soft-cancellation).
 Keep `skills/lean-beam/SKILL.md` and MCP discovery text concise, moving optional workflow details
 to `skills/lean-beam/references/` and shared MCP guidance to server instructions. Each tool
 description must still make its effects and important limits clear on its own. Stay within the
-budgets enforced by `tests/test-skill-budget.py` and `BeamTest.Broker.McpProjectionTest`.
+budgets enforced by `tests/test-skill-budget.py` and `BeamTest.Mcp.DiscoveryTest`.
 
 The skill owns agent workflow, decisions, and stop conditions; `docs/` owns contracts. Link to the
 owning doc instead of restating it, except for core edit-loop and recovery steps that an offline or

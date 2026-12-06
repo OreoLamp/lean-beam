@@ -23,6 +23,8 @@ Typed MCP request handling independent of the stdio transport.
 
 `Beam.Mcp.StdioServer` owns concurrent request coordination, cancellation, lifecycle barriers, and
 transport I/O. The declarations under `Internal` are the narrow bridge used by that coordinator.
+The protocol transitions there decide lifecycle changes from validated input. The handlers apply
+those decisions under the protocol mutex.
 -/
 
 namespace Beam.Mcp.Server
@@ -931,10 +933,6 @@ private def protocolFamilyConflict (active requested : String) : RpcError :=
   RpcError.invalidRequest
     s!"MCP transport already selected the {active} protocol family; {requested} traffic is not allowed"
 
-private inductive ProtocolAdmissionMode : Type → Type where
-  | compatible : ProtocolAdmissionMode RequestEra
-  | operation : ProtocolAdmissionMode AdmittedRequestContext
-
 private def missingModernRequestMetadata : RpcError :=
   RpcError.invalidParams
     "modern MCP requests require _meta.io.modelcontextprotocol/protocolVersion and _meta.io.modelcontextprotocol/clientCapabilities"
@@ -950,7 +948,7 @@ private def requestEraForState
       | .modern => .error missingModernRequestMetadata
       | .undecided | .legacy _ => .ok .legacy
 
-private def compatibleProtocolRequest
+def Internal.compatibleProtocolRequest
     (current : ProtocolState)
     (evidence : RequestProtocolEvidence) : Except RpcError (ProtocolState × RequestEra) := do
   let era ← requestEraForState current evidence
@@ -961,39 +959,29 @@ private def compatibleProtocolRequest
       .error <| protocolFamilyConflict "modern" "legacy"
   | _, _ => .ok (current, era)
 
-private def protocolAdmissionTransition
-    {Result : Type}
-    (mode : ProtocolAdmissionMode Result)
+def Internal.operationProtocolRequest
     (current : ProtocolState)
-    (evidence : RequestProtocolEvidence) : Except RpcError (ProtocolState × Result) :=
-  match mode with
-  | .compatible => compatibleProtocolRequest current evidence
-  | .operation => do
-      let (_, era) ← compatibleProtocolRequest current evidence
-      match current, era with
-      | .undecided, .modern context => .ok (.modern, .modern context)
-      | .modern, .modern context => .ok (.modern, .modern context)
-      | .undecided, .legacy =>
+    (evidence : RequestProtocolEvidence) : Except RpcError (ProtocolState × AdmittedRequestContext) := do
+  let (_, era) ← compatibleProtocolRequest current evidence
+  match current, era with
+  | .undecided, .modern context => .ok (.modern, .modern context)
+  | .modern, .modern context => .ok (.modern, .modern context)
+  | .undecided, .legacy =>
+      .error <| RpcError.invalidRequest "initialize must complete before MCP operation requests"
+  | .legacy legacy, .legacy =>
+      match legacy.phase with
+      | .awaitingInitialized =>
           .error <| RpcError.invalidRequest
-            "initialize must complete before MCP operation requests"
-      | .legacy legacy, .legacy =>
-          match legacy.phase with
-          | .awaitingInitialized =>
-              .error <| RpcError.invalidRequest
-                "notifications/initialized is required before MCP operation requests"
-          | .ready => .ok (.legacy legacy, .legacy)
-      | .legacy _, .modern _ =>
-          .error <| protocolFamilyConflict "legacy" "modern"
-      | .modern, .legacy =>
-          .error <| protocolFamilyConflict "modern" "legacy"
+            "notifications/initialized is required before MCP operation requests"
+      | .ready => .ok (.legacy legacy, .legacy)
+  | .legacy _, .modern _ => .error <| protocolFamilyConflict "legacy" "modern"
+  | .modern, .legacy => .error <| protocolFamilyConflict "modern" "legacy"
 
-private def admitProtocolRequest
+private def applyProtocolTransition
     (state : ServerState)
-    (mode : ProtocolAdmissionMode Result)
-    (evidence : RequestProtocolEvidence) : IO (Except RpcError Result) :=
+    (transition : ProtocolState → Except RpcError (ProtocolState × α)) : IO (Except RpcError α) :=
   state.protocol.atomically do
-    let current ← get
-    match protocolAdmissionTransition mode current evidence with
+    match transition (← get) with
     | .error err => pure <| .error err
     | .ok (next, result) =>
         set next
@@ -1002,23 +990,28 @@ private def admitProtocolRequest
 def Internal.admitCompatibleRequest
     (state : ServerState)
     (evidence : RequestProtocolEvidence) : IO (Except RpcError RequestEra) :=
-  admitProtocolRequest state .compatible evidence
+  applyProtocolTransition state (Internal.compatibleProtocolRequest · evidence)
 
 def Internal.admitOperationRequest
     (state : ServerState)
     (evidence : RequestProtocolEvidence) : IO (Except RpcError AdmittedRequestContext) :=
-  admitProtocolRequest state .operation evidence
+  applyProtocolTransition state (Internal.operationProtocolRequest · evidence)
 
-private def initializeLegacyProtocol (state : ServerState) : IO (Except RpcError Unit) :=
-  state.protocol.atomically do
-    match ← get with
-    | .undecided =>
-        set <| ProtocolState.legacy {}
-        pure <| .ok ()
-    | .legacy _ =>
-        pure <| .error <| RpcError.invalidRequest "initialize has already completed"
-    | .modern =>
-        pure <| .error <| protocolFamilyConflict "modern" "legacy"
+def Internal.initializeLegacyProtocol : ProtocolState → Except RpcError (ProtocolState × Unit)
+  | .undecided => .ok (.legacy {}, ())
+  | .legacy _ => .error <| RpcError.invalidRequest "initialize has already completed"
+  | .modern => .error <| protocolFamilyConflict "modern" "legacy"
+
+def Internal.markLegacyInitialized : ProtocolState → ProtocolState
+  | .legacy legacy => .legacy { legacy with phase := .ready }
+  | current => current
+
+def Internal.setLegacyLogLevel (level : LogLevel) :
+    ProtocolState → Except RpcError (ProtocolState × Unit)
+  | .legacy legacy => .ok (.legacy { legacy with logLevel := level }, ())
+  | .undecided =>
+      .error <| RpcError.invalidRequest "initialize must complete before MCP logging requests"
+  | .modern => .error <| protocolFamilyConflict "modern" "legacy"
 
 private def legacyProtocolState? (state : ServerState) : IO (Option LegacyProtocolState) :=
   state.protocol.atomically do
@@ -1031,16 +1024,7 @@ private def handleSetLogLevel
     (req : Request) : IO Json := do
   match parseSetLogLevelParams req.params? with
   | .ok level =>
-      let updated : Except RpcError Unit ← state.protocol.atomically do
-        match ← get with
-        | .legacy legacy =>
-            set <| ProtocolState.legacy { legacy with logLevel := level }
-            pure <| Except.ok ()
-        | .undecided =>
-            pure <| Except.error <|
-              RpcError.invalidRequest "initialize must complete before MCP logging requests"
-        | .modern =>
-            pure <| Except.error <| protocolFamilyConflict "modern" "legacy"
+      let updated ← applyProtocolTransition state (Internal.setLegacyLogLevel level)
       match updated with
       | .ok () => pure <| successResponse req.id (Json.mkObj [])
       | .error err => pure <| errorResponse req.id err
@@ -1067,7 +1051,7 @@ def Internal.handleRequestForProtocol
           match parseLegacyInitializeParams req.params? with
           | .error err => pure <| errorResponse req.id (RpcError.invalidParams err)
           | .ok _ =>
-              match ← initializeLegacyProtocol state with
+              match ← applyProtocolTransition state Internal.initializeLegacyProtocol with
               | .ok () => pure <| successResponse req.id initializeResult
               | .error err => pure <| errorResponse req.id err
   | "server/discover" =>
@@ -1125,10 +1109,7 @@ def handleNotification
       match validateInitializedParams notification.params? with
       | .error err => Internal.traceMcp s!"ignoring invalid notifications/initialized: {err}"
       | .ok () =>
-          state.protocol.atomically do
-            match ← get with
-            | .legacy legacy => set <| ProtocolState.legacy { legacy with phase := .ready }
-            | .undecided | .modern => pure ()
+          state.protocol.atomically (modify Internal.markLegacyInitialized)
   | _ => pure ()
 
 def handleJson

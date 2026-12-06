@@ -265,9 +265,15 @@ clock I/O. The `output.` cases in [OutputTest.lean](../tests/lean/BeamTest/Outpu
 own the shared structured response. The CLI and MCP envelope cases check adapter placement and
 format. [RenderTest.lean](../tests/lean/BeamTest/Mcp/RenderTest.lean) checks literal MCP text from
 typed results and errors. `lsp.todo-scanner` pins the lexical `sorry` fallback and
-`mcp.admission-pools` the MCP admission ledger; the coordinator's use of that ledger stays in
-`fast.mcp-protocol`. Model proofs and negative elaboration checks run at build time through
-their existing targets and dependencies.
+`mcp.admission-pools` pins the MCP admission ledger. Pure MCP cases cover
+[tool input](../tests/lean/BeamTest/Mcp/OperationInputTest.lean),
+[discovery](../tests/lean/BeamTest/Mcp/DiscoveryTest.lean),
+[protocol state](../tests/lean/BeamTest/Mcp/ProtocolStateTest.lean),
+[admission classes](../tests/lean/BeamTest/Broker/McpAdmissionTest.lean), and
+[startup options](../tests/lean/BeamTest/Mcp/OptionsTest.lean). `fast.mcp-protocol` runs
+request dispatch, runtime admission, diagnostics, and eviction against the stateful server.
+Model proofs and negative elaboration checks run at build time through their existing targets
+and dependencies.
 
 Additional Beam lanes:
 
@@ -914,9 +920,9 @@ or the selected SDK has no executable Lake.
 For a focused run, use `lake build beam-installation-construction-test`, then
 `python3 tests/test-installation-construction.py`.
 `python3 tests/test-skill-budget.py` keeps `skills/lean-beam/SKILL.md` under 10,500 bytes and
-rejects removed MCP tool names throughout the skill files. `McpProjectionTest` enforces character
-and serialized `tools/list` JSON byte budgets for both the `full` and `core` MCP toolsets. Both
-checks run in the fast suite.
+rejects removed MCP tool names throughout the skill files. The pure MCP discovery checks cap the
+sum of the tool descriptions at 3,000 characters. Fast runs both checks, and Unit runs the pure
+MCP check as well.
 `python3 tests/test-mcp-application.py` runs discovery from independent frontend payloads copied
 from fresh and simulated cache-linked inputs. It retains the frontend's shared libraries but removes
 the installation manifest and target runtimes, and points `BEAM_HOME` at a missing directory.

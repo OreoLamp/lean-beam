@@ -417,8 +417,9 @@ Custom metaprograms that inspect tracing options or suppress command information
 behavior under instrumentation; profiling is not a semantic-equivalence guarantee for arbitrary
 metaprograms.
 
-`lean_todo` inspects the whole file unless all four range fields are given; code actions need a
-range (see below), and a whole-file request omits them. It reports one item per
+`lean_todo` inspects the whole file when all range fields are omitted. Supply both line fields
+for a whole-line range or all four fields for a character range. Code actions need a range
+(see below). The tool reports one item per
 problem. For a goal-bearing item with a `run_at` position (shown as `(run_at L:C)`, or implicit when
 it is the range start), running text at that position starts from those goals. Diagnostics and code actions can carry a position
 without a proof state. The goal of a `sorry` or hole term comes from

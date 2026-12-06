@@ -47,5 +47,8 @@ def mcp : Except String Unit := do
   requireJsonEq "MCP failure wraps one text block"
     (Beam.Mcp.callToolErrorResult {code := "internalError", message := "operation rejected"}) <|
     json% {isError: true, content: [{type: "text", text: "error: internalError\nmessage: operation rejected"}]}
+  let result := Beam.Mcp.modernResult <| json% {_meta: {"example.test/value": "preserved"}}
+  let metadata ← requireObjVal "modern result" "_meta" result
+  requireJsonString "modern result metadata" "example.test/value" "preserved" metadata
 
 end BeamTest.OutputEnvelopeTest

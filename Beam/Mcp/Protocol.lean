@@ -254,13 +254,14 @@ instance : FromJson LogLevel where
 structure ImplementationInfo where
   name : String
   version : String
-  deriving FromJson
+  deriving FromJson, BEq
 
 structure ModernRequestContext where
   protocolVersion : String
   clientCapabilities : Json
   clientInfo? : Option ImplementationInfo := none
   logLevel? : Option LogLevel := none
+  deriving BEq
 
 structure LegacyInitializeParams where
   protocolVersion : String
@@ -270,6 +271,7 @@ structure LegacyInitializeParams where
 inductive RequestEra where
   | legacy
   | modern (context : ModernRequestContext)
+  deriving BEq
 
 /-- Wire evidence used to select a request's protocol era against the transport lifecycle state. -/
 inductive RequestProtocolEvidence where
@@ -281,6 +283,7 @@ inductive RequestProtocolEvidence where
 inductive AdmittedRequestContext where
   | legacy
   | modern (context : ModernRequestContext)
+  deriving BEq
 
 def AdmittedRequestContext.era : AdmittedRequestContext → RequestEra
   | .legacy => .legacy
@@ -650,13 +653,13 @@ inductive LegacyProtocolPhase where
 structure LegacyProtocolState where
   phase : LegacyProtocolPhase := .awaitingInitialized
   logLevel : LogLevel := .debug
-  deriving Repr
+  deriving BEq, Repr
 
 inductive ProtocolState where
   | undecided
   | legacy (state : LegacyProtocolState)
   | modern
-  deriving Repr
+  deriving BEq, Repr
 
 
 end Beam.Mcp.Server

@@ -237,7 +237,9 @@ def positions : Except String Unit := do
   let noVersion ← parse "run_at missing version" "{\"path\":\"A.lean\",\"line\":1,\"character\":0,\"text\":\"#check Nat\"}"
   let (missingVersionReq, _) ← (Beam.Lean.Operation.decode .runAt noVersion).mapError fun err => s!"run_at absent version: {err}"
   match missingVersionReq.payload with
-  | .runAt args => require "run_at omitted version stays absent" args.version?.isNone
+  | .runAt args =>
+      require "run_at omitted version stays absent" args.version?.isNone
+      require "run_at omitted profile stays absent" args.profile?.isNone
   | _ => throw "run_at omitted version: wrong operation"
   let runVersion ← parse "run_at non-first version" "{\"path\":\"A.lean\",\"version\":7,\"line\":4,\"character\":9,\"text\":\"exact h\"}"
   let (versionReq, _) ← (Beam.Lean.Operation.decode .runAt runVersion).mapError fun err => s!"run_at forwards version: {err}"

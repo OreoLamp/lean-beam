@@ -956,7 +956,7 @@ private def requirePosition (label : String) (request : Beam.Broker.RequestPosit
     (request.path == "Demo.lean" && request.version? == some version &&
       request.line == line && request.character == character)
 
-/-- Typed builder decisions only. Wire names belong to `ProtocolTest.checkRequestEncoderLiterals`. -/
+/-- Typed builder decisions only. Wire names belong to `RequestProtocolTest.flatRequestEncoding`. -/
 private def checkLeanOperationRequests : IO Unit := do
   let path := "Demo.lean"
 

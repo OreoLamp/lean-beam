@@ -5,7 +5,6 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Broker.BackendProcess
-import Beam.ProcessJob
 import Beam.StderrCapture
 import Beam.Broker.Protocol
 import Beam.Daemon.Protocol
@@ -50,8 +49,7 @@ private def withBrokerFailureEvidence
     -- Children here use `setsid`; signal the group and its leader, which covers a child that has
     -- not yet established its session.
     (adopt : IO.Process.Child capturedBrokerStdio → BaseIO Beam.Broker.BackendProcess :=
-      fun child => Beam.Broker.BackendProcess.create child.pid child.tryWait
-        (Beam.ProcessJob.Internal.requestTermination child))
+      adoptLeanBroker)
     (startCapture : String → IO.FS.Handle → IO Capture := fun _ source => startCapturedStream source) :
     IO α := do
   let child ← spawn
@@ -194,14 +192,14 @@ private def sendShutdownAndResetConnection (port : UInt16) : IO Unit := do
   if out.exitCode != 0 then
     throw <| IO.userError s!"failed to reset shutdown connection\n{out.stderr}"
 
-private def checkShutdownResponseBeforeExit (root : System.FilePath) : IO Unit := do
-  let port ← freshTcpPort
-  let endpoint : Beam.Broker.Endpoint := .tcp port
-  withBrokerFailureEvidence
-      (spawnLeanBroker endpoint root (stdio := capturedBrokerStdio)) fun broker => do
-    waitForBrokerReadyForRoot endpoint root
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
-    requireGracefulExit "shutdown after its acknowledgement" broker
+private def checkShutdownResponseBeforeExit (root : System.FilePath) : IO Unit :=
+  withScratchDir fun scratch => do
+    let portFile := scratch / "bound-port"
+    withBrokerFailureEvidence
+        (spawnLeanBroker portFile root (stdio := capturedBrokerStdio)) fun broker => do
+      let endpoint ← waitForBoundBroker portFile broker
+      discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
+      requireGracefulExit "shutdown after its acknowledgement" broker
 
 private def checkInitialRequestErrors (endpoint : Beam.Broker.Endpoint) : IO Unit := do
   for (header?, expected) in #[(some "16777217\n", "exceeds 16777216 bytes"),
@@ -380,7 +378,7 @@ private def checkStartupFailureEvidence : IO Unit := withScratchDir fun root => 
           attempts := attempts - 1
         unless ← marker.pathExists do
           throw <| IO.userError "startup evidence fake child was not ready"
-        waitForBrokerReadyForRoot (← freshTcpEndpoint) root (tries := 0)
+        discard <| waitForBoundBroker (root / "unpublished-port") owner (timeoutMs := 0)
       pure none
     catch error => pure (some error)
     let some error := error?
@@ -499,15 +497,15 @@ def main : IO Unit := do
   checkCaptureStartupFailureEvidence
   checkUnconfirmedCleanupEvidence
   withScratchProject "daemon-stream-contract" fun root => do
-    let port ← freshTcpPort
-    let endpoint : Beam.Broker.Endpoint := .tcp port
     copySaveProjectFixture root
+    let portFile := root / "bound-port"
     let identity : Beam.Broker.DaemonIdentity := {
       daemonId := "stream-contract-generation"
       configHash := "stream-contract-config"
     }
     let action := fun (broker : Beam.Broker.BackendProcess) => do
-      waitForBrokerReadyForRoot endpoint root
+      let endpoint ← waitForBoundBroker portFile broker
+      let .tcp port := endpoint
       checkInitialRequestErrors endpoint
       checkOversizedValidationError endpoint
       match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root identity with
@@ -703,7 +701,7 @@ def main : IO Unit := do
           throw <| IO.userError s!"stopped daemon was classified as {repr status}"
       checkShutdownResponseBeforeExit root
     withBrokerFailureEvidence
-      (spawnLeanBroker endpoint root (identity? := some identity)
+      (spawnLeanBroker portFile root (identity? := some identity)
         (stdio := capturedBrokerStdio)) action
 
 end BeamTest.Broker.StreamContractTest

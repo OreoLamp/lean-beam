@@ -4,7 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import Beam.Path
 import BeamTest.Broker.ProcessUtil
+import BeamTest.Broker.FixtureUtil
 import BeamTest.Broker.SmokeUtil
 
 open Lean
@@ -18,27 +20,6 @@ private abbrev tracedBrokerStdio : IO.Process.StdioConfig where
   stdin := .null
   stdout := .null
   stderr := .piped
-
-private def spawnTracedLeanBrokerWithPlugin
-    (endpoint : Beam.Broker.Endpoint)
-    (root leanPlugin : System.FilePath)
-    (leanCmd : String := "lean") : IO (IO.Process.Child tracedBrokerStdio) := do
-  let port :=
-    match endpoint with
-    | .tcp port => port
-  IO.Process.spawn {
-    toStdioConfig := tracedBrokerStdio
-    cmd := (← daemonExe).toString
-    args := #[
-      "--port", toString port.toNat,
-      "--root", root.toString,
-      "--workspace-id", testWorkspaceId,
-      "--lean-cmd", leanCmd,
-      "--lean-plugin", leanPlugin.toString
-    ]
-    env := #[("LEAN_BEAM_BROKER_TRACE", some "1")]
-    setsid := true
-  }
 
 private def writeConcurrencySlowSyncFile (root : System.FilePath) : IO System.FilePath := do
   let dir := root / ".tmp" / s!"beam-sync-concurrency-probe-{← IO.monoNanosNow}"
@@ -335,20 +316,21 @@ private def checkOptionalOverlapTrace (trace : String) : IO Unit := do
   discard <| requireLineIndex lines "sync_file await barrier clientRequestId=probe-slow"
   discard <| requireLineIndex lines "sync_file barrier completed clientRequestId=probe-slow"
 
-def main : IO Unit := do
-  let endpoint ← freshTcpEndpoint
+def main : IO Unit := withScratchDir fun scratch => do
+  let portFile := scratch / "bound-port"
   let root ← BeamTest.Broker.SmokeTest.repoRoot
   let traceRef ← IO.mkRef ""
-  let broker ← spawnTracedLeanBrokerWithPlugin endpoint root
-    (← BeamTest.Broker.SmokeTest.pluginPath)
-    (← BeamTest.Broker.SmokeTest.leanCmd)
+  let child ← spawnLeanBrokerWithPlugin portFile root
+    (← BeamTest.Broker.SmokeTest.pluginPath) (← BeamTest.Broker.SmokeTest.leanCmd)
+    (stdio := tracedBrokerStdio) (env := #[("LEAN_BEAM_BROKER_TRACE", some "1")])
+  let broker ← adoptLeanBroker child
   let traceTask ← IO.asTask (prio := Task.Priority.dedicated) do
     try
-      drainTrace (IO.FS.Stream.ofHandle broker.stderr) traceRef
+      drainTrace (IO.FS.Stream.ofHandle child.stderr) traceRef
     catch _ =>
       pure ()
-  try
-    waitForBrokerReadyForRoot endpoint root
+  withFixtureCleanup (do
+    let endpoint ← waitForBoundBroker portFile broker
     discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
     let fastPath := "tests/scenario/docs/CommandA.lean"
     requireSyncOk "warm fast sync" <| ← runClient endpoint (syncRequest fastPath "probe-warm")
@@ -369,13 +351,10 @@ def main : IO Unit := do
     let shutdownResp ← runClient endpoint Beam.Broker.Request.shutdown
     discard <| expectOk shutdownResp
     IO.sleep 100
-    checkOptionalOverlapTrace (← traceRef.get)
-  finally
-    try
-      broker.kill
-    catch _ =>
-      pure ()
-    discard <| IO.wait traceTask
+    checkOptionalOverlapTrace (← traceRef.get)) do
+    cleanupLeanBroker broker
+    let some _ ← Beam.waitTaskWithTimeout traceTask 5000
+      | throw <| IO.userError "sync concurrency daemon trace pipe did not drain"
 
 end BeamTest.Broker.SyncConcurrencyProbe
 

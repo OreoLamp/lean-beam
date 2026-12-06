@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import Beam.Path
 import Beam.Broker.Errors
 import BeamTest.Broker.SmokeUtil
 import BeamTest.Broker.JsonAssert
@@ -711,7 +712,7 @@ private def runCancelSmoke
 
 private def runWorkerExitSmoke
     (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
+    (root : System.FilePath) (brokerPid : UInt32) : IO Unit := do
   let branchPath := "tests/scenario/docs/BranchProof.lean"
   let branchVersion ← updateVersion endpoint branchPath
   let handleSeed ← expectOk <| ← runClient endpoint {
@@ -759,7 +760,7 @@ private def runWorkerExitSmoke
             IO.sleep 10
             waitStarted n
     waitStarted 1500
-    killLeanServerForEndpoint endpoint root
+    killLeanServerForBroker brokerPid
   finally
     if ← startedPath.pathExists then
       IO.FS.removeFile startedPath
@@ -1218,14 +1219,11 @@ private def runInitialWorkspaceDropDebugPayloadSmoke (endpoint : Beam.Broker.End
   discard <| requireObjVal "open_docs after initial workspace drop" "workspaces" openDocs
 
 def smokeMain : IO Unit := do
-  let endpoint ← freshTcpEndpoint
   let root ← repoRoot
   let otherRoot ← IO.FS.realPath <| root / "tests" / "save_olean_project"
   let plugin ← pluginPath
   let leanCmd ← leanCmd
-  let broker ← spawnLeanBrokerWithPlugin endpoint root plugin leanCmd
-  try
-    waitForBrokerReadyForRoot endpoint root
+  withLeanBroker root (leanCmd := leanCmd) (plugin? := some plugin) fun endpoint broker => do
     discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
     runWorkspaceLifecycleSmoke endpoint otherRoot plugin leanCmd
     runUpdateSmoke endpoint root
@@ -1240,7 +1238,7 @@ def smokeMain : IO Unit := do
     runFreshReferencesSmoke endpoint root
     runRequestAndGoalsSmoke endpoint
     runCancelSmoke endpoint
-    runWorkerExitSmoke endpoint root
+    runWorkerExitSmoke endpoint root broker.pid
     runHandleSmoke endpoint
     runSaveAndStatsSmoke endpoint
     runPhase2FeaturesSmoke endpoint root
@@ -1248,10 +1246,5 @@ def smokeMain : IO Unit := do
 
     let shutdownResp ← runClient endpoint Beam.Broker.Request.shutdown
     discard <| expectOk shutdownResp
-  finally
-    try
-      broker.kill
-    catch _ =>
-      pure ()
 
 end BeamTest.Broker.SmokeTest

@@ -22,4 +22,24 @@ def accepted (snapshot : Beam.Broker.DocumentState.FileSnapshot) (version : Nat 
     docs := (Beam.Broker.DocumentState.syncFileDecision docs uri next).docs
   Beam.Broker.DocumentState.requireDocState docs uri
 
+/-- Capture one real regular-file read, then hold only its return; later reads remain independent. -/
+def heldSourceRead (path : System.FilePath) :
+    IO ((System.FilePath → IO ByteArray) × Task (Option Unit) × IO Unit) := do
+  let path ← Beam.resolveExistingPath path
+  let armed ← Std.Mutex.new true
+  let entered ← IO.Promise.new
+  let released ← IO.Promise.new
+  let readSource := fun selected => do
+    let bytes ← IO.FS.readBinFile selected
+    let hold ← armed.atomically do
+      let active ← get
+      let hold := active && Beam.sameCanonicalPath selected path
+      if hold then set false
+      pure hold
+    if hold then
+      entered.resolve ()
+      discard <| IO.wait released.result?
+    pure bytes
+  pure (readSource, entered.result?, do released.resolve ())
+
 end BeamTest.Broker.DocumentFixture

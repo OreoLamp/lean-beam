@@ -20,88 +20,102 @@ private def invalidParamsJson : Json :=
 private def goalFixture : String :=
   "tests/save_olean_project/GoalSmoke.lean"
 
-private def requireGoalsPrevState (label : String) (goals : Beam.LSP.Lib.ProofState) :
-    ScenarioM Unit := do
-  if goals.goals.size != 1 then
-    throw <| IO.userError s!"{label}: expected one goal, got {goals.goals.size}"
-  requireSingleGoalTarget label "True" goals
+private structure GoalsSuccessRow where
+  label : String
+  position : Lean.Lsp.Position
+  useAfter : Bool
+  expectedTargets : Array String
 
-private def requireGoalsAfterSolved (label : String) (goals : Beam.LSP.Lib.ProofState) :
-    ScenarioM Unit := do
-  if goals.goals.size != 0 then
-    throw <| IO.userError s!"{label}: expected solved proof state, got {goals.goals.size} goals"
+private def requireGoalTargets (label : String) (expected : Array String)
+    (goals : Beam.LSP.Lib.ProofState) : ScenarioM Unit := do
+  let actual := goals.goals.map (·.target)
+  unless actual == expected do
+    throw <| IO.userError s!"{label}: expected targets {expected}, got {(toJson goals).compress}"
 
-def checkGoalsPrev : ScenarioM Unit := do
+private def checkGoalsTargets (doc : DocHandle) (row : GoalsSuccessRow) : ScenarioM Unit := do
+  let req ← sendGoals doc {
+    line := row.position.line
+    character := row.position.character
+    useAfter := row.useAfter
+  }
+  let goals : Beam.LSP.Lib.ProofState ← awaitResponseAs req
+  requireGoalTargets row.label row.expectedTargets goals
+
+private def runGoalsSuccess (row : GoalsSuccessRow) : ScenarioM Unit := do
   let doc ← openDoc goalFixture
-
-  let goalsPrevReq ← sendGoals doc { line := 1, character := 2, useAfter := false }
-  let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsPrevReq
-  requireGoalsPrevState "goals prev" goalsPrev
-
+  checkGoalsTargets doc row
   closeDoc doc
 
-def checkGoalsAfter : ScenarioM Unit := do
+private def goalsPrevRow (label := "goals prev") : GoalsSuccessRow := {
+  label
+  position := ⟨1, 2⟩
+  useAfter := false
+  expectedTargets := #["True"]
+}
+
+private def goalsAfterRow (label := "goals after") : GoalsSuccessRow := {
+  label
+  position := ⟨1, 2⟩
+  useAfter := true
+  expectedTargets := #[]
+}
+
+def checkGoalsPrev : ScenarioM Unit := runGoalsSuccess goalsPrevRow
+
+def checkGoalsAfter : ScenarioM Unit := runGoalsSuccess goalsAfterRow
+
+private structure InvalidRequestRow where
+  position : Lean.Lsp.Position
+  useAfter : Bool
+
+private def runInvalidRequest (row : InvalidRequestRow) : ScenarioM Unit := do
   let doc ← openDoc goalFixture
-
-  let goalsAfterReq ← sendGoals doc { line := 1, character := 2, useAfter := true }
-  let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsAfterReq
-  requireGoalsAfterSolved "goals after" goalsAfter
-
+  let req ← sendGoals doc {
+    line := row.position.line
+    character := row.position.character
+    useAfter := row.useAfter
+  }
+  expectErrorContains req invalidParamsJson
   closeDoc doc
 
-def checkGoalsPrevInvalidPosition : ScenarioM Unit := do
+private def invalidPositionRow (useAfter : Bool) : InvalidRequestRow := {
+  position := ⟨99, 0⟩
+  useAfter
+}
+
+private def invalidCharacterRow (useAfter : Bool) : InvalidRequestRow := {
+  position := ⟨1, 200⟩
+  useAfter
+}
+
+def checkGoalsPrevInvalidPosition : ScenarioM Unit :=
+  runInvalidRequest (invalidPositionRow false)
+
+def checkGoalsPrevInvalidCharacter : ScenarioM Unit :=
+  runInvalidRequest (invalidCharacterRow false)
+
+def checkGoalsAfterInvalidPosition : ScenarioM Unit :=
+  runInvalidRequest (invalidPositionRow true)
+
+def checkGoalsAfterInvalidCharacter : ScenarioM Unit :=
+  runInvalidRequest (invalidCharacterRow true)
+
+private def runStaleVersion (useAfter : Bool) : ScenarioM Unit := do
   let doc ← openDoc goalFixture
-
-  let goalsPrevReq ← sendGoals doc { line := 99, character := 0, useAfter := false }
-
-  expectErrorContains goalsPrevReq invalidParamsJson
-
+  let req ← sendGoals doc {
+    version? := some 0
+    line := 1
+    character := 2
+    useAfter
+  }
+  expectContentModified req
   closeDoc doc
 
-def checkGoalsPrevInvalidCharacter : ScenarioM Unit := do
-  let doc ← openDoc goalFixture
+def checkGoalsPrevStaleVersion : ScenarioM Unit :=
+  runStaleVersion false
 
-  let goalsPrevReq ← sendGoals doc { line := 1, character := 200, useAfter := false }
-
-  expectErrorContains goalsPrevReq invalidParamsJson
-
-  closeDoc doc
-
-def checkGoalsAfterInvalidPosition : ScenarioM Unit := do
-  let doc ← openDoc goalFixture
-
-  let goalsAfterReq ← sendGoals doc { line := 99, character := 0, useAfter := true }
-
-  expectErrorContains goalsAfterReq invalidParamsJson
-
-  closeDoc doc
-
-def checkGoalsAfterInvalidCharacter : ScenarioM Unit := do
-  let doc ← openDoc goalFixture
-
-  let goalsAfterReq ← sendGoals doc { line := 1, character := 200, useAfter := true }
-
-  expectErrorContains goalsAfterReq invalidParamsJson
-
-  closeDoc doc
-
-def checkGoalsPrevStaleVersion : ScenarioM Unit := do
-  let doc ← openDoc goalFixture
-
-  let goalsPrevReq ← sendGoals doc { version? := some 0, line := 1, character := 2, useAfter := false }
-
-  expectContentModified goalsPrevReq
-
-  closeDoc doc
-
-def checkGoalsAfterStaleVersion : ScenarioM Unit := do
-  let doc ← openDoc goalFixture
-
-  let goalsAfterReq ← sendGoals doc { version? := some 0, line := 1, character := 2, useAfter := true }
-
-  expectContentModified goalsAfterReq
-
-  closeDoc doc
+def checkGoalsAfterStaleVersion : ScenarioM Unit :=
+  runStaleVersion true
 
 def checkGoalsPrevWithStandardLspInterference : ScenarioM Unit := do
   let goalsDoc ← openDoc goalFixture
@@ -112,7 +126,7 @@ def checkGoalsPrevWithStandardLspInterference : ScenarioM Unit := do
   syncWhitespacePrefixEdit editDoc
 
   let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsPrevReq
-  requireGoalsPrevState "goals prev with LSP interference" goalsPrev
+  requireGoalTargets "goals prev with LSP interference" #["True"] goalsPrev
 
   closeDoc goalsDoc
   closeDoc editDoc
@@ -126,7 +140,7 @@ def checkGoalsAfterWithStandardLspInterference : ScenarioM Unit := do
   syncWhitespacePrefixEdit editDoc
 
   let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsAfterReq
-  requireGoalsAfterSolved "goals after with LSP interference" goalsAfter
+  requireGoalTargets "goals after with LSP interference" #[] goalsAfter
 
   closeDoc goalsDoc
   closeDoc editDoc
@@ -150,10 +164,10 @@ def checkGoalsWithMixedConcurrency : ScenarioM Unit := do
 
   for req in goalsPrevReqs do
     let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    requireGoalsPrevState "goals prev mixed concurrency" goalsPrev
+    requireGoalTargets "goals prev mixed concurrency" #["True"] goalsPrev
   for req in goalsAfterReqs do
     let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    requireGoalsAfterSolved "goals after mixed concurrency" goalsAfter
+    requireGoalTargets "goals after mixed concurrency" #[] goalsAfter
   for req in slowReqs do
     discard <| requireRunAtResponseSuccess "goals mixed concurrency slow runAt" req
   for req in cmdReqs do
@@ -168,24 +182,14 @@ def checkGoalsTermPlaceholdersAndLineHint : ScenarioM Unit := do
   let doc ← openDoc "tests/scenario/docs/RunAtPlaceholders.lean"
   syncDoc doc
 
-  for useAfter in [false, true] do
-    let sorryState : Beam.LSP.Lib.ProofState ← awaitResponseAs
-      (← sendGoals doc { line := 0, character := 65, useAfter })
-    if sorryState.goals.size != 1 then
-      throw <| IO.userError s!"goals term sorry (useAfter={useAfter}): expected 1 goal, got {sorryState.goals.size}"
-    requireSingleGoalTarget s!"goals term sorry (useAfter={useAfter})" "q" sorryState
-
-  let holeState : Beam.LSP.Lib.ProofState ← awaitResponseAs
-    (← sendGoals doc { line := 2, character := 50, useAfter := false })
-  if holeState.goals.size != 1 then
-    throw <| IO.userError s!"goals term hole: expected 1 goal, got {holeState.goals.size}"
-  requireSingleGoalTarget "goals term hole" "Nat" holeState
-
-  let nestedSorryState : Beam.LSP.Lib.ProofState ← awaitResponseAs
-    (← sendGoals doc { line := 7, character := 31, useAfter := false })
-  if nestedSorryState.goals.size != 1 then
-    throw <| IO.userError s!"goals nested sorry: expected 1 goal, got {nestedSorryState.goals.size}"
-  requireSingleGoalTarget "goals nested sorry" "0 < n" nestedSorryState
+  let rows : Array GoalsSuccessRow := #[
+    ⟨"goals term sorry before", ⟨0, 65⟩, false, #["q"]⟩,
+    ⟨"goals term sorry after", ⟨0, 65⟩, true, #["q"]⟩,
+    ⟨"goals term hole", ⟨2, 50⟩, false, #["Nat"]⟩,
+    ⟨"goals nested sorry", ⟨7, 31⟩, false, #["0 < n"]⟩
+  ]
+  for row in rows do
+    checkGoalsTargets doc row
 
   let noGoalOutcome ← awaitReq (← sendGoals doc { line := 0, character := 0, useAfter := false })
   unless noGoalOutcome.errorCode? == some "invalidParams" &&

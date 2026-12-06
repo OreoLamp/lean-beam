@@ -164,6 +164,9 @@ def toolsList : Except String Unit := do
     requireJsonBool s!"{name} schema" "additionalProperties" false schema
     let properties ← requireObjVal s!"{name} schema" "properties" schema
     requireExactKeys s!"{name} properties" properties propertyNames
+    if name == "lean_run_at" then
+      let profile ← requireObjVal name "profile" properties
+      requireJsonString "lean_run_at profile schema" "type" "boolean" profile
     let actualRequired ← expectOk s!"{name} required" (schema.getObjValAs? (Array String) "required")
     require s!"{name} requires exactly {required}, got {actualRequired}"
       (actualRequired.size == required.size && required.all actualRequired.contains)

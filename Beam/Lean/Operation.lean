@@ -593,8 +593,4 @@ def Operation.decode
   | .save => request (← fromJson? (α := SaveInput) input).toSaveBrokerRequest
   | .close => request (← fromJson? (α := PathInput) input).toCloseBrokerRequest
 
-/-- The broker request of a public operation input. -/
-def Operation.toBrokerRequest (op : Operation) (input : Json) : Except String Beam.Broker.Request :=
-  (·.1) <$> op.decode input
-
 end Beam.Lean

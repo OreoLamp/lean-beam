@@ -21,6 +21,14 @@ def finishWithIssues (outcome : Except IO.Error α) (issues : Array String) : IO
       | .error err => #[err.toString] ++ issues
     throw <| IO.userError (String.intercalate "\n" failures.toList)
 
+/-- Report a failed cleanup alongside the primary fixture error. -/
+def withFixtureCleanup (check : IO α) (cleanup : IO Unit) : IO α := do
+  let outcome ← check.toBaseIO
+  let issues ← match ← cleanup.toBaseIO with
+    | .ok () => pure #[]
+    | .error err => pure #[err.toString]
+  finishWithIssues outcome issues
+
 /-- Run `check` in an exclusive, canonical directory created under `TMPDIR`, then remove it.
 Under the test runner `TMPDIR` lies inside the runner's owned scratch, which also covers a killed
 test. A cleanup failure is reported with the check's failure, never instead of it. `check` must

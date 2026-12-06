@@ -316,23 +316,17 @@ def checkRunAtTheoremTacticFailure : ScenarioM Unit := do
     "runAt custom tactic failure"
   closeDoc doc
 
-def checkRunAtInvalidPositionLine : ScenarioM Unit := do
+private def checkRunAtInvalidPosition (position : Lean.Lsp.Position) : ScenarioM Unit := do
   let doc ← openDoc "tests/scenario/docs/CommandA.lean"
-
-  let req ← sendRunAt doc { line := 99, character := 0, text := "#check Nat" }
-
+  let req ← sendRunAt doc { line := position.line, character := position.character, text := "#check Nat" }
   expectErrorContains req invalidParamsJson
-
   closeDoc doc
 
-def checkRunAtInvalidPositionCharacter : ScenarioM Unit := do
-  let doc ← openDoc "tests/scenario/docs/CommandA.lean"
+def checkRunAtInvalidPositionLine : ScenarioM Unit :=
+  checkRunAtInvalidPosition ⟨99, 0⟩
 
-  let req ← sendRunAt doc { line := 0, character := 200, text := "#check Nat" }
-
-  expectErrorContains req invalidParamsJson
-
-  closeDoc doc
+def checkRunAtInvalidPositionCharacter : ScenarioM Unit :=
+  checkRunAtInvalidPosition ⟨0, 200⟩
 
 def checkRunAtStaleEdit : ScenarioM Unit := do
   let doc ← openDoc "tests/scenario/docs/SimpleProof.lean"

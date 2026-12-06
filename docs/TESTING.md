@@ -251,6 +251,11 @@ show suite names and case IDs, or `--filter PREFIX` to run matching IDs across b
 Invoke it with no arguments to run both suites. It prints `start <suite> <id>` and
 `pass <suite> <id>` receipts and reports failed case IDs together.
 
+The pure selection owns broker wire codecs, request routing, and readiness policy.
+`fast.broker-protocol` runs the separate broker runtime checks for workspaces, document
+admission and refresh, publication claims, teardown, and wrapper authorization. Standalone
+broker fixtures bind port zero and publish their actual endpoint from the daemon process.
+
 For focused execution from the repository root, use the fixture-owned scratch paths described in
 [Test Environments](#test-environments) and set `LEAN_ABORT_ON_PANIC=1` for the binary after
 applying the environment policy. Listing works with the variable unset.

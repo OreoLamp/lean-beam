@@ -5,6 +5,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import Init.System.IO
 import Std.Data.HashSet.Basic
+import BeamTest.Broker.PureProtocolTest
+import BeamTest.Broker.RequestProtocolTest
+import BeamTest.Broker.RequestValidationTest
+import BeamTest.Broker.WorkspaceResultTest
 import BeamTest.Broker.McpAdmissionTest
 import BeamTest.Broker.ReferencesTest
 import BeamTest.Broker.RequestHandleTest
@@ -85,6 +89,30 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"mcp.tool-status-notification", fun () => OutputEnvelopeTest.mcpToolStatus⟩,
   ⟨"mcp.setup-diagnostic-routing", fun () => OutputEnvelopeTest.mcpSetupDiagnostic⟩,
   ⟨"version.identity-json", fun () => VersionTest.identityJson⟩,
+  ⟨"assert.error-code", fun () => Broker.PureProtocolTest.exactErrorAssertions⟩,
+  ⟨"broker.daemon-readiness-wire", fun () => Broker.PureProtocolTest.daemonReadiness⟩,
+  ⟨"broker.server-hello-wire", fun () => Broker.PureProtocolTest.serverHello⟩,
+  ⟨"broker.response-wire", fun () => Broker.PureProtocolTest.responseShapeAndDecode⟩,
+  ⟨"broker.stream-message-wire", fun () => Broker.PureProtocolTest.streamMessageCodec⟩,
+  ⟨"broker.save-result-wire", fun () => Broker.PureProtocolTest.saveResultCodec⟩,
+  ⟨"json.ordered-pretty", fun () => Broker.PureProtocolTest.orderedJsonPretty⟩,
+  ⟨"broker.sync-file-result-wire", fun () => Broker.PureProtocolTest.syncFileResultCodec⟩,
+  ⟨"broker.failure-conversions", fun () => Broker.PureProtocolTest.failureResponseConversions⟩,
+  ⟨"broker.lake-helper-output-wire", fun () => Broker.PureProtocolTest.lakeHelperOutputCodec⟩,
+  ⟨"broker.version-mismatch-data", fun () => Broker.PureProtocolTest.versionMismatchErrorData⟩,
+  ⟨"broker.sync-readiness", fun () => Broker.PureProtocolTest.readinessBoundary⟩,
+  ⟨"broker.recovery-step-wire", fun () => Broker.PureProtocolTest.recoveryStepCodec⟩,
+  ⟨"broker.stale-direct-dependency-hints", fun () => Broker.PureProtocolTest.staleDirectDepHints⟩,
+  ⟨"broker.request-encoding", fun () => Broker.RequestProtocolTest.flatRequestEncoding⟩,
+  ⟨"broker.request-decoding", fun () => Broker.RequestProtocolTest.flatRequestDecoding⟩,
+  ⟨"broker.request-profile-wire", fun () => Broker.RequestProtocolTest.profileCodec⟩,
+  ⟨"broker.operation-routing", fun () => Broker.RequestProtocolTest.workspaceRouting⟩,
+  ⟨"broker.runtime-config-binding", fun () => Broker.RequestProtocolTest.brokerConfigBoundary⟩,
+  ⟨"broker.request-boundary", fun () => Broker.RequestValidationTest.requestBoundary⟩,
+  ⟨"broker.request-routing-validation", fun () => Broker.RequestValidationTest.requestRoutingValidation⟩,
+  ⟨"broker.workspace-init-result-wire", fun () => Broker.WorkspaceResultTest.checkInitResult⟩,
+  ⟨"broker.workspace-list-result-wire", fun () => Broker.WorkspaceResultTest.checkListResult⟩,
+  ⟨"broker.workspace-drop-result-wire", fun () => Broker.WorkspaceResultTest.checkDropResult⟩,
   ⟨"broker.references-ordering", fun () => Broker.ReferencesTest.ordering⟩,
   ⟨"lsp.profile-wire-codec", fun () => LSP.Requests.RunAt.ProfileWireTest.codec⟩,
   ⟨"lsp.todo-scanner", fun () => LSP.Requests.Todo.ScannerTest.literals⟩,

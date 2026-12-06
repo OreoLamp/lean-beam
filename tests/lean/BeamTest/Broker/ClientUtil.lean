@@ -9,6 +9,7 @@ import Beam.Broker.Client
 import Beam.Broker.Protocol
 import Beam.Broker.Transport
 import Beam.System
+import BeamTest.Broker.JsonAssert
 
 open Lean
 
@@ -264,12 +265,7 @@ def expectOk (resp : Beam.Broker.Response) : IO Json := do
       throw <| IO.userError s!"unexpected Beam daemon error: {(toJson resp).compress}"
 
 def expectErrCode (resp : Beam.Broker.Response) (code : String) : IO Unit := do
-  match resp with
-  | .successResult .. =>
-      throw <| IO.userError s!"expected error {code}, got success {(toJson resp).compress}"
-  | .errorResult failure =>
-      if failure.error.code != code then
-        throw <| IO.userError s!"expected error {code}, got {(toJson resp).compress}"
+  discard <| IO.ofExcept (BeamTest.Broker.JsonAssert.Pure.requireErrorCode "broker response" code resp)
 
 def expectOpCountAtLeast (payload : Json) (op : String) (minCount : Nat) : IO Unit := do
   let metrics ← IO.ofExcept <| payload.getObjVal? "metrics"

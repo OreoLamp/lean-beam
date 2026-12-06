@@ -140,10 +140,7 @@ private def checkStartupFailure
     (checkPidGone := false)
     (forbidden? : Option String := none)
     (maxMessageLength? : Option Nat := none) : IO Unit := do
-  let endpoint ← freshTcpEndpoint
-  let broker ← spawnLeanBrokerWithPlugin endpoint root plugin fakeServer.toString
-  try
-    waitForBrokerReadyForRoot endpoint root
+  withLeanBroker root (leanCmd := fakeServer.toString) (plugin? := some plugin) fun endpoint _ => do
     let resp ← runClient endpoint Beam.Broker.Request.ensure
     if resp.ok then
       throw <| IO.userError s!"expected backend startup failure, got success {(toJson resp).compress}"
@@ -169,12 +166,6 @@ private def checkStartupFailure
       let some pid := pidText.trimAscii.toString.toNat?
         | throw <| IO.userError s!"invalid fake backend pid '{pidText}'"
       waitForProcessGone pid
-  finally
-    try
-      broker.kill
-    catch _ =>
-      pure ()
-    discard <| broker.tryWait
 
 def main : IO Unit := withScratchDir fun root => do
   let plugin ← BeamTest.TestHarness.pluginPath

@@ -5,13 +5,14 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Lean
-import Beam.Path
-import Beam.Broker.Client
-import Beam.Broker.Protocol
+import Beam.Broker.BackendProcess
 import Beam.Broker.Transport
+import Beam.ProcessJob
 import BeamTest.Broker.ClientUtil
+import BeamTest.Broker.FixtureUtil
 import BeamTest.TestHarness
 
+/-! Own standalone daemon fixture startup and process observation for broker tests. -/
 namespace BeamTest.Broker.TestUtil
 
 abbrev nullBrokerStdio : IO.Process.StdioConfig where
@@ -21,48 +22,6 @@ abbrev nullBrokerStdio : IO.Process.StdioConfig where
 
 def daemonExe : IO System.FilePath := do
   pure <| (← IO.appPath).parent.getD (System.FilePath.mk ".") / (if System.Platform.isWindows then "beam-daemon-fixture.exe" else "beam-daemon-fixture")
-
-private def testPortBase : Nat :=
-  49152
-
-private def testPortSpan : Nat :=
-  UInt16.size - testPortBase
-
-private def testPortStride : Nat :=
-  7919
-
-private def testPortCandidate (seed attempt : Nat) : UInt16 :=
-  (testPortBase + ((seed + attempt * testPortStride) % testPortSpan)).toUInt16
-
-private def endpointAcceptsConnection (endpoint : Beam.Broker.Endpoint) : IO Bool := do
-  try
-    let conn ← Beam.Broker.Transport.connect endpoint
-    Beam.Broker.Transport.closeConnection conn
-    pure true
-  catch _ =>
-    pure false
-
-/--
-Pick a test TCP port that is not accepting connections right now.
-
-This is still subject to the usual close-before-spawn race, but it avoids the timestamp-derived
-ports colliding with long-running local Beam daemons.
--/
-partial def freshTcpPort (tries : Nat := 200) : IO UInt16 := do
-  let seed ← IO.monoNanosNow
-  let rec loop (attempt remaining : Nat) : IO UInt16 := do
-    if remaining == 0 then
-      throw <| IO.userError s!"could not find an unused local TCP port after {tries} attempts"
-    let port := testPortCandidate seed attempt
-    let endpoint : Beam.Broker.Endpoint := .tcp port
-    if ← endpointAcceptsConnection endpoint then
-      loop (attempt + 1) (remaining - 1)
-    else
-      pure port
-  loop 0 tries
-
-def freshTcpEndpoint : IO Beam.Broker.Endpoint := do
-  pure (.tcp (← freshTcpPort))
 
 private structure ProcessInfo where
   pid : Nat
@@ -121,19 +80,10 @@ private partial def waitForPidGone (pid : Nat) (tries : Nat := 40) : IO Unit := 
   else
     pure ()
 
-def killLeanServerForEndpoint
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) : IO Unit := do
-  let port ←
-    match endpoint with
-    | .tcp port => pure port
+def killLeanServerForBroker (brokerPid : UInt32) : IO Unit := do
   let procs ← listProcesses
-  let brokerPid ← requireUniquePid "broker daemon" <| procs.filter fun proc =>
-    proc.cmd.contains "beam-daemon" &&
-      proc.cmd.contains s!"--port {port.toNat}" &&
-      proc.cmd.contains s!"--root {root.toString}"
   let serverPid ← requireUniquePid "Lean server" <| procs.filter fun proc =>
-    proc.ppid == brokerPid && proc.cmd.contains "--server"
+    proc.ppid == brokerPid.toNat && proc.cmd.contains "--server"
   let out ← IO.Process.output {
     cmd := "kill"
     args := #["-9", toString serverPid]
@@ -143,19 +93,17 @@ def killLeanServerForEndpoint
   waitForPidGone serverPid
 
 def spawnLeanBrokerWithPlugin
-    (endpoint : Beam.Broker.Endpoint)
-    (root leanPlugin : System.FilePath)
+    (portFile root leanPlugin : System.FilePath)
     (leanCmd : String := "lean")
     (identity? : Option Beam.Broker.DaemonIdentity := none)
-    (stdio : IO.Process.StdioConfig := nullBrokerStdio) : IO (IO.Process.Child stdio) := do
-  let port :=
-    match endpoint with
-    | .tcp port => port
+    (stdio : IO.Process.StdioConfig := nullBrokerStdio)
+    (env : Array (String × Option String) := #[]) : IO (IO.Process.Child stdio) := do
   IO.Process.spawn {
     toStdioConfig := stdio
     cmd := (← daemonExe).toString
     args := #[
-      "--port", toString port.toNat,
+      "--port", "0",
+      "--bound-port-file", portFile.toString,
       "--root", root.toString,
       "--workspace-id", testWorkspaceId,
       "--lean-cmd", leanCmd,
@@ -166,62 +114,64 @@ def spawnLeanBrokerWithPlugin
           "--config-hash", identity.configHash
         ]
       | none => #[]
+    env
     setsid := true
   }
 
 def spawnLeanBroker
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath)
+    (portFile root : System.FilePath)
     (leanCmd : String := "lean")
     (identity? : Option Beam.Broker.DaemonIdentity := none)
     (stdio : IO.Process.StdioConfig := nullBrokerStdio) : IO (IO.Process.Child stdio) := do
-  spawnLeanBrokerWithPlugin endpoint root (← BeamTest.TestHarness.pluginPath) leanCmd identity? stdio
+  spawnLeanBrokerWithPlugin portFile root (← BeamTest.TestHarness.pluginPath) leanCmd identity? stdio
 
-partial def waitForBrokerReady
-    (endpoint : Beam.Broker.Endpoint)
-    (tries : Nat := 50) : IO Unit := do
-  try
-    let conn ← Beam.Broker.Transport.connect endpoint
-    Beam.Broker.Transport.closeConnection conn
-  catch _ =>
-    if tries == 0 then
-      throw <| IO.userError s!"timed out waiting for Beam daemon at {Beam.Broker.Transport.endpointDescription endpoint}"
-    IO.sleep 100
-    waitForBrokerReady endpoint (tries - 1)
+def adoptLeanBroker {stdio : IO.Process.StdioConfig}
+    (child : IO.Process.Child stdio) : BaseIO Beam.Broker.BackendProcess :=
+  Beam.Broker.BackendProcess.create child.pid child.tryWait
+    (Beam.ProcessJob.Internal.requestTermination child)
 
-private def statsRoot? (resp : Beam.Broker.Response) : Option String := do
-  let result ← resp.result?
-  result.getObjValAs? String "root" |>.toOption
+/-- The fixture publishes the actual port atomically after acquiring its listener. -/
+def waitForBoundBroker (portFile : System.FilePath) (broker : Beam.Broker.BackendProcess)
+    (timeoutMs : Nat := 5000) : IO Beam.Broker.Endpoint := do
+  let deadline := (← IO.monoMsNow) + timeoutMs
+  let rec awaitPort : Nat → IO Beam.Broker.Endpoint := fun attempts => do
+    if ← portFile.pathExists then
+      let text ← IO.FS.readFile portFile
+      let port := text.trimAscii.toString.toNat?.getD 0
+      unless port > 0 && port < UInt16.size do
+        throw <| IO.userError s!"invalid bound port from Beam daemon {broker.pid}: {repr text}"
+      return .tcp port.toUInt16
+    match ← broker.observe with
+    | some (.exited code) =>
+        throw <| IO.userError s!"Beam daemon {broker.pid} exited with code {code} before publishing its bound port"
+    | some (.waitFailed err) => throw err
+    | none => pure ()
+    let timedOut := IO.userError s!"timed out waiting for Beam daemon {broker.pid} to publish its bound port at {portFile}"
+    match attempts with
+    | 0 => throw timedOut
+    | remaining + 1 =>
+        if (← IO.monoMsNow) >= deadline then throw timedOut
+        IO.sleep 10
+        awaitPort remaining
+  awaitPort ((timeoutMs + 9) / 10)
 
-private def brokerRoot? (endpoint : Beam.Broker.Endpoint) : IO (Option String) := do
-  try
-    let result ← Beam.Broker.sendRequestWithCallbacksTimeoutResult endpoint {
-      Beam.Broker.Request.stats with
-      workspaceId? := some testWorkspaceId
-    } testBrokerRequestTimeoutMs (server := .standalone)
-    match result with
-    | .ok resp =>
-        if resp.ok then pure (statsRoot? resp) else pure none
-    | .error _ => pure none
-  catch _ =>
-    pure none
+def cleanupLeanBroker (broker : Beam.Broker.BackendProcess) : IO Unit := do
+  match ← broker.terminate 5000 with
+  | .exited _ => pure ()
+  | .unconfirmed waitError? signalError? =>
+      let details := (waitError?.toList ++ signalError?.toList).map (fun err => s!": {err}")
+      throw <| IO.userError s!"could not confirm exit of Beam daemon {broker.pid}{String.join details}"
 
-partial def waitForBrokerReadyForRoot
-    (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath)
-    (tries : Nat := 50) : IO Unit := do
-  match ← brokerRoot? endpoint with
-  | some daemonRoot =>
-      if ← Beam.sameFilePath (System.FilePath.mk daemonRoot) root then
-        pure ()
-      else
-        throw <| IO.userError
-          s!"test endpoint {Beam.Broker.Transport.endpointDescription endpoint} already serves Beam root {daemonRoot}, not {root}"
-  | none =>
-      if tries == 0 then
-        throw <| IO.userError
-          s!"timed out waiting for Beam daemon at {Beam.Broker.Transport.endpointDescription endpoint}"
-      IO.sleep 100
-      waitForBrokerReadyForRoot endpoint root (tries - 1)
+def withLeanBroker (root : System.FilePath)
+    (act : Beam.Broker.Endpoint → Beam.Broker.BackendProcess → IO α)
+    (leanCmd : String := "lean") (plugin? : Option System.FilePath := none) :
+    IO α := withScratchDir fun scratch => do
+  let plugin ← match plugin? with
+    | some plugin => pure plugin
+    | none => BeamTest.TestHarness.pluginPath
+  let portFile := scratch / "bound-port"
+  let child ← spawnLeanBrokerWithPlugin portFile root plugin leanCmd
+  let broker ← adoptLeanBroker child
+  withFixtureCleanup (do act (← waitForBoundBroker portFile broker) broker) (cleanupLeanBroker broker)
 
 end BeamTest.Broker.TestUtil

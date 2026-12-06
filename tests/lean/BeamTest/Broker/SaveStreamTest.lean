@@ -14,15 +14,6 @@ namespace BeamTest.Broker.SaveStreamTest
 
 open BeamTest.Broker.TestUtil
 
-private def waitForSaveStreamBroker (label : String) (endpoint : Beam.Broker.Endpoint)
-    (root : System.FilePath) (broker : IO.Process.Child nullBrokerStdio) : IO Unit := do
-  try
-    waitForBrokerReadyForRoot endpoint root
-  catch error =>
-    -- Failure reporting must not reap the child before the existing cleanup scope does.
-    throw <| IO.userError
-      s!"save-stream {label} startup failed (root={root}, daemonPid={broker.pid}): {error}"
-
 private def expectNoTrackedLeanDoc (payload : Json) (path : String) : IO Unit := do
   let session ← IO.ofExcept <| payload.getObjVal? "session"
   let files ← IO.ofExcept <| session.getObjVal? "files"
@@ -62,14 +53,11 @@ private def expectErrorSyncVerdict
   pure sync
 
 private def checkCrlfSyncSaveReplay : IO Unit := withScratchProject "crlf-save-replay" fun root => do
-  let endpoint ← freshTcpEndpoint
   copySaveProjectFixture root
   let source := root / "SaveSmoke" / "B.lean"
   let crlf := "def bVal : Nat := 42\r\n"
   IO.FS.writeFile source crlf
-  let broker ← spawnLeanBroker endpoint root
-  try
-    waitForSaveStreamBroker "CRLF replay" endpoint root broker
+  withLeanBroker root fun endpoint _ => do
     discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
     let synced ← runClient endpoint { payload := .syncFile { path := "SaveSmoke/B.lean" } }
     let result ← requireSyncFileResult "CRLF sync" (← expectOk synced)
@@ -99,12 +87,8 @@ private def checkCrlfSyncSaveReplay : IO Unit := withScratchProject "crlf-save-r
     unless (← IO.FS.readBinFile source) == crlf.toUTF8 do
       throw <| IO.userError "Lake replay rewrote CRLF source bytes"
     discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
-  finally
-    try broker.kill catch _ => pure ()
-    discard <| broker.tryWait
 
 private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "unsupported-save-setup" fun root => do
-  let endpoint ← freshTcpEndpoint
   copySaveProjectFixture root
   IO.FS.writeFile (root / "lakefile.toml") <| String.intercalate "\n" [
     "name = \"SaveSmoke\"",
@@ -114,9 +98,7 @@ private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "un
     ""
   ]
   writeSaveWarningFile root "-- unsupported setup"
-  let broker ← spawnLeanBroker endpoint root
-  try
-    waitForSaveStreamBroker "unsupported setup" endpoint root broker
+  withLeanBroker root fun endpoint _ => do
     let requests : Array Beam.Broker.RequestPayload := #[
       .saveOlean { path := "SaveSmoke/B.lean", diagnosticScope? := some .all },
       .close {
@@ -152,19 +134,13 @@ private def checkUnsupportedSetupSyncVerdict : IO Unit := withScratchProject "un
           | .error _ => false) do
         throw <| IO.userError "unsupported save closed its document"
     discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
-  finally
-    try broker.kill catch _ => pure ()
-    discard <| broker.tryWait
 
 def main : IO Unit := do
   checkUnsupportedSetupSyncVerdict
   checkCrlfSyncSaveReplay
   withScratchProject "daemon-save-stream" fun root => do
-    let endpoint ← freshTcpEndpoint
     copySaveProjectFixture root
-    let broker ← spawnLeanBroker endpoint root
-    try
-      waitForSaveStreamBroker "save and close" endpoint root broker
+    withLeanBroker root fun endpoint _ => do
       discard <| expectOk (← runClient endpoint Beam.Broker.Request.ensure)
 
       writeSaveWarningFile root "-- default warning-only save"
@@ -322,11 +298,5 @@ def main : IO Unit := do
       expectNoTrackedLeanDoc openDocsPayload "SaveSmoke/B.lean"
 
       discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
-    finally
-      try
-        broker.kill
-      catch _ =>
-        pure ()
-      discard <| broker.tryWait
 
 end BeamTest.Broker.SaveStreamTest

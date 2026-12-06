@@ -108,6 +108,11 @@ def diagnostic_log_notifications(client):
 
 
 def wait_for_progress_notification(client, request_id, token, timeout, label):
+    """Wait for the first progress event of a request the caller holds open with a gate.
+
+    A ready response fails the wait even if its progress was already buffered, because the server
+    may discard unsent progress once the terminal reply is accepted. Ungated callers would race.
+    """
     label = f"{label} (progress token={token!r})"
 
     def first_progress():

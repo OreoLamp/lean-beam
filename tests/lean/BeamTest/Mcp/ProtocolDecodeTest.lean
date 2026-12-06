@@ -7,7 +7,8 @@ import Beam.Mcp.Protocol
 import Beam.Mcp.Stdio
 import BeamTest.Broker.JsonAssert
 
-/-! Literal-input receipts for MCP JSON-RPC envelopes and method decoders. -/
+/-! Literal-input receipts for MCP JSON-RPC envelopes and method decoders. Errors Beam writes are
+compared whole; errors that come from Lean's derived decoders are matched by their decisive part. -/
 
 open Lean Lean.Json
 open BeamTest.Broker.JsonAssert.Pure
@@ -49,7 +50,7 @@ def jsonHelpers : Except String Unit := do
   let absent ← (Beam.Mcp.optionalField? (α := String) object "missing")
   require "missing optional string field returns none" absent.isNone
   rejected "optional string field rejects number" (Beam.Mcp.optionalField? (α := String)
-    (← parse "wrong-type fixture" r#"{"name":1}"#) "name") "name"
+    (← parse "wrong-type fixture" r#"{"name":1}"#) "name") "invalid 'name': "
   discard <| (Beam.Mcp.requireOnlyFields "fixture" #["name"] object)
   rejectedExactly "closed object rejects undeclared field" (Beam.Mcp.requireOnlyFields "fixture" #["name"]
     (← parse "extra-field fixture" r#"{"name":"fixture","extra":true}"#))
@@ -99,27 +100,32 @@ def incomingAndIds : Except String Unit := do
   let adjacentB ← (Beam.Mcp.RequestId.fromJson? (← parse "large adjacent ID B" "9007199254740993"))
   require "adjacent large request IDs remain distinct" (adjacentA != adjacentB)
 
-  for (label, source, fault) in [
-      ("fractional request ID", "1.5", "integer"),
-      ("boolean request ID", "true", "string or integer"),
-      ("null request ID", "null", "string or integer"),
-      ("array request ID", "[]", "string or integer"),
-      ("object request ID", "{}", "string or integer")] do
-    rejected label (Beam.Mcp.RequestId.fromJson? (← parse label source)) fault
+  for (label, source) in [
+      ("fractional request ID", "1.5"), ("boolean request ID", "true"), ("null request ID", "null"),
+      ("array request ID", "[]"), ("object request ID", "{}")] do
+    rejectedExactly label (Beam.Mcp.RequestId.fromJson? (← parse label source))
+      "request id must be a string or integer"
 
-  for (label, source, fault) in [
-      ("wrong JSON-RPC version", r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#, "jsonrpc=\"2.0\""),
-      ("missing JSON-RPC version", r#"{"id":1,"method":"ping"}"#, "String expected"),
-      ("wrong method type", r#"{"jsonrpc":"2.0","id":1,"method":3}"#, "String expected"),
-      ("missing method", r#"{"jsonrpc":"2.0","id":1}"#, "request or notification"),
-      ("top-level scalar", "1", "String expected"),
-      ("batch array", r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#, "String expected"),
-      ("foreign response", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, "request or notification"),
-      ("request with undeclared field", r#"{"jsonrpc":"2.0","id":1,"method":"ping","unexpected":true}"#, "unexpected"),
-      ("request with response-only result", r#"{"jsonrpc":"2.0","id":1,"method":"ping","result":{}}"#, "result"),
-      ("notification with response-only error", r#"{"jsonrpc":"2.0","method":"ping","error":{}}"#, "error"),
-      ("null request ID", r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, "string or integer")] do
-    rejected label (Beam.Mcp.Incoming.fromJson? (← parse label source)) fault
+  -- Lean's field decoder owns these messages; the envelope decoder adds no text of its own.
+  for (label, source) in [
+      ("missing JSON-RPC version", r#"{"id":1,"method":"ping"}"#),
+      ("wrong method type", r#"{"jsonrpc":"2.0","id":1,"method":3}"#),
+      ("top-level scalar", "1"),
+      ("batch array", r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#)] do
+    rejected label (Beam.Mcp.Incoming.fromJson? (← parse label source)) "String expected"
+  for (label, source, expected) in [
+      ("wrong JSON-RPC version", r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#, "expected jsonrpc=\"2.0\""),
+      ("missing method", r#"{"jsonrpc":"2.0","id":1}"#, "client message must be a JSON-RPC request or notification"),
+      ("foreign response", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+        "client message must be a JSON-RPC request or notification"),
+      ("request with undeclared field", r#"{"jsonrpc":"2.0","id":1,"method":"ping","unexpected":true}"#,
+        "JSON-RPC request accepts no undeclared fields: unexpected"),
+      ("request with response-only result", r#"{"jsonrpc":"2.0","id":1,"method":"ping","result":{}}"#,
+        "JSON-RPC request accepts no undeclared fields: result"),
+      ("notification with response-only error", r#"{"jsonrpc":"2.0","method":"ping","error":{}}"#,
+        "JSON-RPC notification accepts no undeclared fields: error"),
+      ("null request ID", r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, "request id must be a string or integer")] do
+    rejectedExactly label (Beam.Mcp.Incoming.fromJson? (← parse label source)) expected
 
   let malformedWithId ← parse "recoverable malformed envelope"
     r#"{"jsonrpc":"1.0","id":"recover","method":"ping","extra":true}"#
@@ -152,41 +158,53 @@ def legacyMethods : Except String Unit := do
   require "legacy initialize keeps requested version" (decoded.protocolVersion == "fixture-version")
   require "legacy initialize keeps capabilities" (decoded.capabilities == json% {sampling: {}})
   require "legacy initialize decodes client identity" (decoded.clientInfo == { name := "client", version := "1" })
-  for (label, source?, fault) in [
+  -- Lean's derived decoders own these messages, including the structure-qualified client fields.
+  for (label, source, fault) in [
+      ("legacy initialize missing version", r#"{"capabilities":{},"clientInfo":{"name":"client","version":"1"}}"#, "String expected"),
+      ("legacy initialize non-string version", r#"{"protocolVersion":1,"capabilities":{},"clientInfo":{"name":"client","version":"1"}}"#, "String expected"),
+      ("legacy initialize missing client identity", r#"{"protocolVersion":"x","capabilities":{}}"#, "Beam.Mcp.ImplementationInfo.name: String expected"),
+      ("legacy initialize client missing version", r#"{"protocolVersion":"x","capabilities":{},"clientInfo":{"name":"client"}}"#, "version")] do
+    rejected label (Beam.Mcp.parseLegacyInitializeParams (some (← parse label source))) fault
+  for (label, source?, expected) in [
       ("legacy initialize missing params", none, "initialize params are required"),
-      ("legacy initialize params null", some "null", "initialize params must be an object"),
-      ("legacy initialize missing version", some r#"{"capabilities":{},"clientInfo":{"name":"client","version":"1"}}"#, "String expected"),
-      ("legacy initialize non-string version", some r#"{"protocolVersion":1,"capabilities":{},"clientInfo":{"name":"client","version":"1"}}"#, "String expected"),
-      ("legacy initialize null capabilities", some r#"{"protocolVersion":"x","capabilities":null,"clientInfo":{"name":"client","version":"1"}}"#, "object"),
-      ("legacy initialize missing client identity", some r#"{"protocolVersion":"x","capabilities":{}}"#, "Beam.Mcp.ImplementationInfo.name: String expected"),
-      ("legacy initialize client missing version", some r#"{"protocolVersion":"x","capabilities":{},"clientInfo":{"name":"client"}}"#, "version"),
-      ("legacy initialize undeclared workspace", some r#"{"protocolVersion":"x","capabilities":{},"clientInfo":{"name":"client","version":"1"},"workspace":{}}"#, "workspace"),
-      ("legacy initialize non-object metadata", some r#"{"protocolVersion":"x","capabilities":{},"clientInfo":{"name":"client","version":"1"},"_meta":null}"#, "_meta")] do
+      ("legacy initialize params null", some "null", "initialize params must be an object, got null"),
+      ("legacy initialize null capabilities", some r#"{"protocolVersion":"x","capabilities":null,"clientInfo":{"name":"client","version":"1"}}"#,
+        "initialize client capabilities must be an object, got null"),
+      ("legacy initialize undeclared workspace", some r#"{"protocolVersion":"x","capabilities":{},"clientInfo":{"name":"client","version":"1"},"workspace":{}}"#,
+        "initialize params accepts no undeclared fields: workspace"),
+      ("legacy initialize non-object metadata", some r#"{"protocolVersion":"x","capabilities":{},"clientInfo":{"name":"client","version":"1"},"_meta":null}"#,
+        "initialize params _meta must be an object, got null")] do
     let params? ← source?.mapM (parse label)
-    rejected label (Beam.Mcp.parseLegacyInitializeParams params?) fault
+    rejectedExactly label (Beam.Mcp.parseLegacyInitializeParams params?) expected
 
   discard <| (Beam.Mcp.validateLegacyToolsListParams none)
   discard <| (Beam.Mcp.validateLegacyPingParams none)
   discard <| (Beam.Mcp.validateInitializedParams none)
-  for (label, validator) in [
-      ("ping explicit null params", Beam.Mcp.validateLegacyPingParams (some Json.null)),
-      ("initialized explicit null params", Beam.Mcp.validateInitializedParams (some Json.null)),
-      ("legacy tools/list explicit null params", Beam.Mcp.validateLegacyToolsListParams (some Json.null))] do
-    rejected label validator "object"
+  for (label, validator, expected) in [
+      ("ping explicit null params", Beam.Mcp.validateLegacyPingParams (some Json.null),
+        "ping params must be an object, got null"),
+      ("initialized explicit null params", Beam.Mcp.validateInitializedParams (some Json.null),
+        "notifications/initialized params must be an object, got null"),
+      ("legacy tools/list explicit null params", Beam.Mcp.validateLegacyToolsListParams (some Json.null),
+        "tools/list params must be an object, got null")] do
+    rejectedExactly label validator expected
   let pingMeta ← parse "ping metadata" r#"{"_meta":{"trace":"id"}}"#
   discard <| (Beam.Mcp.validateLegacyPingParams (some pingMeta))
   let pingExtra ← parse "ping extra field" r#"{"cursor":"next"}"#
-  rejected "ping rejects cursor" (Beam.Mcp.validateLegacyPingParams (some pingExtra)) "cursor"
+  rejectedExactly "ping rejects cursor" (Beam.Mcp.validateLegacyPingParams (some pingExtra))
+    "ping params accepts no undeclared fields: cursor"
   rejectedExactly "ping rejects non-object metadata"
     (Beam.Mcp.validateLegacyPingParams (some (← parse "ping malformed metadata" r#"{"_meta":null}"#)))
     "ping params _meta must be an object, got null"
   let initializedExtra ← parse "initialized extra field" r#"{"extra":true}"#
-  rejected "initialized rejects extra field" (Beam.Mcp.validateInitializedParams (some initializedExtra)) "extra"
+  rejectedExactly "initialized rejects extra field" (Beam.Mcp.validateInitializedParams (some initializedExtra))
+    "notifications/initialized params accepts no undeclared fields: extra"
   rejectedExactly "initialized rejects non-object metadata"
     (Beam.Mcp.validateInitializedParams (some (← parse "initialized malformed metadata" r#"{"_meta":[]}"#)))
     "notifications/initialized params _meta must be an object, got []"
   let legacyCursor ← parse "legacy tools list cursor" r#"{"cursor":"next"}"#
-  rejected "legacy tools/list rejects explicit cursor" (Beam.Mcp.validateLegacyToolsListParams (some legacyCursor)) "cursor"
+  rejectedExactly "legacy tools/list rejects explicit cursor" (Beam.Mcp.validateLegacyToolsListParams (some legacyCursor))
+    "tools/list cursor is invalid because this server does not paginate its tool list"
   let toolsMeta ← parse "tools/list metadata" r#"{"_meta":{}}"#
   discard <| (Beam.Mcp.validateLegacyToolsListParams (some toolsMeta))
   rejectedExactly "legacy tools/list rejects non-object metadata"
@@ -197,28 +215,41 @@ def legacyMethods : Except String Unit := do
     let params ← parse s!"logging level {level}" (r#"{"level":""# ++ level ++ r#""}"#)
     let decoded ← (Beam.Mcp.parseSetLogLevelParams (some params))
     require s!"logging level {level} decodes" (decoded.key == level)
-  for (label, source?, fault) in [
-      ("logging missing params", none, "required"),
-      ("logging explicit null params", some "null", "object"),
-      ("logging missing level", some "{}", "level"),
-      ("logging unknown level", some r#"{"level":"trace"}"#, "level"),
-      ("logging wrong level type", some r#"{"level":7}"#, "level"),
-      ("logging null level", some r#"{"level":null}"#, "level"),
-      ("logging non-object metadata", some r#"{"level":"info","_meta":[]}"#, "_meta"),
-      ("logging extra field", some r#"{"level":"info","extra":true}"#, "extra")] do
+  -- The derived level decoder owns these messages.
+  for (label, source) in [
+      ("logging missing level", "{}"), ("logging unknown level", r#"{"level":"trace"}"#),
+      ("logging wrong level type", r#"{"level":7}"#), ("logging null level", r#"{"level":null}"#)] do
+    rejected label (Beam.Mcp.parseSetLogLevelParams (some (← parse label source))) "level"
+  for (label, source?, expected) in [
+      ("logging missing params", none, "logging/setLevel params are required"),
+      ("logging explicit null params", some "null", "logging/setLevel params must be an object, got null"),
+      ("logging non-object metadata", some r#"{"level":"info","_meta":[]}"#,
+        "logging/setLevel params _meta must be an object, got []"),
+      ("logging extra field", some r#"{"level":"info","extra":true}"#,
+        "logging/setLevel params accepts no undeclared fields: extra")] do
     let params? ← source?.mapM (parse label)
-    rejected label (Beam.Mcp.parseSetLogLevelParams params?) fault
+    rejectedExactly label (Beam.Mcp.parseSetLogLevelParams params?) expected
 
 def modernMethods : Except String Unit := do
   discard <| (Beam.Mcp.validateDiscoverParams (some (← parse "discover metadata" r#"{"_meta":{}}"#)))
-  rejected "discover requires params" (Beam.Mcp.validateDiscoverParams none) "required"
-  rejected "discover explicit null params" (Beam.Mcp.validateDiscoverParams (some Json.null)) "object"
-  rejected "discover rejects cursor" (Beam.Mcp.validateDiscoverParams (some (← parse "discover cursor" r#"{"cursor":"x"}"#))) "cursor"
+  rejectedExactly "discover requires params" (Beam.Mcp.validateDiscoverParams none)
+    "server/discover params are required"
+  rejectedExactly "discover explicit null params" (Beam.Mcp.validateDiscoverParams (some Json.null))
+    "server/discover params must be an object, got null"
+  rejectedExactly "discover rejects cursor"
+    (Beam.Mcp.validateDiscoverParams (some (← parse "discover cursor" r#"{"cursor":"x"}"#)))
+    "server/discover params accepts no undeclared fields: cursor"
   discard <| (Beam.Mcp.validateToolsListParams (some (← parse "modern tools/list metadata" r#"{"_meta":{}}"#)))
-  rejected "modern tools/list requires params" (Beam.Mcp.validateToolsListParams none) "required"
-  rejected "modern tools/list explicit null params" (Beam.Mcp.validateToolsListParams (some Json.null)) "object"
-  rejected "modern tools/list rejects cursor" (Beam.Mcp.validateToolsListParams (some (← parse "modern tools/list cursor" r#"{"cursor":"next"}"#))) "cursor"
-  rejected "modern tools/list rejects non-object metadata" (Beam.Mcp.validateToolsListParams (some (← parse "modern tools/list malformed metadata" r#"{"_meta":null}"#))) "_meta"
+  rejectedExactly "modern tools/list requires params" (Beam.Mcp.validateToolsListParams none)
+    "tools/list params are required"
+  rejectedExactly "modern tools/list explicit null params" (Beam.Mcp.validateToolsListParams (some Json.null))
+    "tools/list params must be an object, got null"
+  rejectedExactly "modern tools/list rejects cursor"
+    (Beam.Mcp.validateToolsListParams (some (← parse "modern tools/list cursor" r#"{"cursor":"next"}"#)))
+    "tools/list cursor is invalid because this server does not paginate its tool list"
+  rejectedExactly "modern tools/list rejects non-object metadata"
+    (Beam.Mcp.validateToolsListParams (some (← parse "modern tools/list malformed metadata" r#"{"_meta":null}"#)))
+    "tools/list params _meta must be an object, got null"
 
   let legacy ← request "legacy initialize request" r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"old","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
   match legacy.protocolEvidence with
@@ -274,17 +305,21 @@ def toolCallParams : Except String Unit := do
   let toolParams ← parse "tool arguments and workspace wrapper" r#"{"name":"lean_sync","arguments":{"path":"A.lean"}}"#
   let toolWithArgs ← (Beam.Mcp.parseCallToolParams (some toolParams))
   require "tool call retains arguments" (toolWithArgs.arguments == json% {path: "A.lean"})
-  for (label, source?, fault) in [
-      ("tool call missing params", none, "required"),
-      ("tool call null params", some "null", "object"),
-      ("tool call missing name", some "{}", "name"),
-      ("tool call unknown name", some r#"{"name":"unknown_tool"}"#, "unknown_tool"),
-      ("tool call arguments null", some r#"{"name":"lean_sync","arguments":null}"#, "object"),
-      ("tool call misplaced workspace", some r#"{"name":"lean_sync","workspace":{}}"#, "workspace"),
-      ("tool call continuation inputResponses", some r#"{"name":"lean_sync","inputResponses":[]}"#, "input_required"),
-      ("tool call continuation requestState", some r#"{"name":"lean_sync","requestState":{}}"#, "input_required")] do
+  rejected "tool call missing name" (Beam.Mcp.parseCallToolParams (some (json% {}))) "name"
+  let continuation :=
+    "tools/call MRTR continuation fields are invalid because lean-beam-mcp did not issue an input_required result"
+  for (label, source?, expected) in [
+      ("tool call missing params", none, "tools/call params are required"),
+      ("tool call null params", some "null", "tools/call params must be an object, got null"),
+      ("tool call unknown name", some r#"{"name":"unknown_tool"}"#, "expected Lean MCP tool name, got \"unknown_tool\""),
+      ("tool call arguments null", some r#"{"name":"lean_sync","arguments":null}"#,
+        "tools/call arguments must be an object, got null"),
+      ("tool call misplaced workspace", some r#"{"name":"lean_sync","workspace":{}}"#,
+        "tools/call params accepts no undeclared fields: workspace"),
+      ("tool call continuation inputResponses", some r#"{"name":"lean_sync","inputResponses":[]}"#, continuation),
+      ("tool call continuation requestState", some r#"{"name":"lean_sync","requestState":{}}"#, continuation)] do
     let params? ← source?.mapM (parse label)
-    rejected label (Beam.Mcp.parseCallToolParams params?) fault
+    rejectedExactly label (Beam.Mcp.parseCallToolParams params?) expected
 
   for (label, tokenSource, expectedToken) in [
       ("string progress token", r#""progress-1""#, Json.str "progress-1"),
@@ -303,12 +338,15 @@ def toolCallParams : Except String Unit := do
       ("object progress token", "{}") ] do
     let params ← parse s!"{label} call"
       (r#"{"name":"lean_sync","_meta":{"progressToken":"# ++ tokenSource ++ "}}")
-    rejected label (Beam.Mcp.parseCallToolParams (some params)) "progressToken"
+    rejectedExactly label (Beam.Mcp.parseCallToolParams (some params))
+      "tools/call params _meta.progressToken must be a string or number"
 
   rejectedExactly "tool call rejects null metadata object"
     (Beam.Mcp.parseCallToolParams (some (← parse "null metadata" r#"{"name":"lean_sync","_meta":null}"#)))
     "tools/call params _meta must be an object, got null"
-  rejected "tool call metadata array" (Beam.Mcp.parseCallToolParams (some (← parse "bad metadata" r#"{"name":"lean_sync","_meta":[]}"#))) "_meta"
+  rejectedExactly "tool call metadata array"
+    (Beam.Mcp.parseCallToolParams (some (← parse "bad metadata" r#"{"name":"lean_sync","_meta":[]}"#)))
+    "tools/call params _meta must be an object, got []"
 
 def cancellationParams : Except String Unit := do
   let expectedNumericId := Beam.Mcp.RequestId.number { mantissa := 10, exponent := 1 } 1

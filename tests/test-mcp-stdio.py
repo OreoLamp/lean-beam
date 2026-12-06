@@ -24,7 +24,6 @@ from beam_test.mcp_protocol import (
 from beam_test.mcp_scenarios import (
     call_tool,
     expect_error_code,
-    expect_null_id_error,
     expect_result,
     fail,
     initialize,
@@ -108,13 +107,15 @@ def diagnostic_log_notifications(client):
     return rows
 
 
-def wait_for_progress_notification(client, token, timeout, label):
-    def first_progress():
-        return next(iter(progress_notifications(client, token)), None)
+def wait_for_progress_notification(client, request_id, token, timeout, label):
+    label = f"{label} (progress token={token!r})"
 
-    return client.wait_for(
-        first_progress, deadline=time.monotonic() + timeout, label=f"{label} (progress token={token!r})"
-    )
+    def first_progress():
+        progress = next(iter(progress_notifications(client, token)), None)
+        require(not client.response_ready(request_id), f"{label}: request {request_id!r} already completed")
+        return progress
+
+    return client.wait_for(first_progress, deadline=time.monotonic() + timeout, label=label)
 
 
 def expect_status_log(client, *, request_id, tool, state, timeout, label):
@@ -768,28 +769,6 @@ def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_tra
         with client:
             initialize(client)
 
-            invalid_token = client.request(
-                "tools/call",
-                {
-                    "name": "lean_sync",
-                    "arguments": workspace_arguments(project_root, {"path": "PositionEmptyLine.lean"}),
-                    "_meta": {"progressToken": True},
-                },
-            )
-            expect_error_message_contains(invalid_token, -32602, "_meta.progressToken must be a string or number")
-            decimal_token = client.request(
-                "tools/call",
-                {
-                    "name": "lean_sync",
-                    "arguments": workspace_arguments(project_root, {"path": "PositionEmptyLine.lean"}),
-                    "_meta": {"progressToken": 1.5},
-                },
-            )
-            decimal_result = expect_result(decimal_token)
-            extract_tool_text(decimal_result, "lean_sync with decimal progress token")
-            decimal_notifications = progress_notifications(client, 1.5)
-            require_progress_sequence(decimal_notifications, 1.5, "lean_sync decimal progress token")
-
             before_no_token = len(client.notifications)
             no_token = client.request(
                 "tools/call",
@@ -1071,7 +1050,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 {"name": "lean_drop_workspace", "arguments": {"workspace": workspace_descriptor(project_root)}},
                 request_id="drop-fence-control",
             )
-            queued_drop_token = "drop-fence-tokened-progress"
+            queued_drop_token = 1.5
             queued_drop_id = client.send_request(
                 "tools/call",
                 {
@@ -1107,7 +1086,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 label="delayed workspace drop status",
             )
             queued_progress = wait_for_progress_notification(
-                client, queued_drop_token, min(timeout, 5.0), "queued workspace drop progress"
+                client, queued_drop_id, queued_drop_token, min(timeout, 5.0), "queued workspace drop progress"
             )
             require_progress_message_contains(
                 [queued_progress], "queued workspace drop progress", "lean_drop_workspace: preparing workspace eviction"
@@ -1120,7 +1099,11 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
             dropped = tool_payload(drop_response, "workspace drop fence")
             require(dropped.flag("dropped") is True, f"workspace drop fence did not evict the runtime: {drop_response}")
             queued_drop_response = expect_result(client.read_response(queued_drop_id))
-            extract_tool_text(queued_drop_response, "second workspace drop")
+            queued_drop = tool_payload(queued_drop_response, "second workspace drop")
+            require(
+                queued_drop.flag("dropped") is False,
+                f"second workspace drop should observe the already-dropped workspace: {queued_drop}",
+            )
             queued_notifications = progress_notifications(client, queued_drop_token)
             require_progress_sequence(queued_notifications, queued_drop_token, "queued workspace drop progress")
             require(
@@ -1194,7 +1177,9 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
                 },
                 request_id="eof-workspace-drop",
             )
-            wait_for_progress_notification(client, eof_drop_token, min(timeout, 5.0), "EOF workspace drop admission")
+            wait_for_progress_notification(
+                client, eof_drop_id, eof_drop_token, min(timeout, 5.0), "EOF workspace drop admission"
+            )
             client.finish(timeout=timeout, unanswered=(cancel_id, unresponsive_id, eof_request_id, eof_drop_id))
 
         # Modern MCP uses the same coordinator and broker admission path, but keep an explicit
@@ -2086,38 +2071,6 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
                 client.finish(timeout=timeout)
 
 
-def run_blank_line_regression(repo_root, fixture_root, timeout):
-    with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-blank-line-") as tmp:
-        project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
-        client = start_client(repo_root, project_root, timeout, label="blank-line-regression", drain_stdout=False)
-        with client:
-            client.send_raw(b"\n")
-            parse_error = client.read_raw_message("blank input did not produce a JSON-RPC parse error", timeout=timeout)
-            expect_null_id_error(parse_error, -32700)
-
-            discover_request = {
-                "jsonrpc": "2.0",
-                "id": 1.5,
-                "method": "server/discover",
-                "params": {
-                    "_meta": {
-                        "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION,
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                    }
-                },
-            }
-            client.send_message(discover_request)
-            invalid_id = client.read_raw_message(
-                "fractional request id did not produce a JSON-RPC error", timeout=timeout
-            )
-            expect_null_id_error(invalid_id, -32600)
-
-            discover = client.request("server/discover", discover_request["params"], request_id="after-blank-line")
-            require_modern_result_envelope(expect_result(discover), "discover after blank line")
-            client.finish(timeout=timeout)
-
-
 def run_legacy_eof_teardown(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-legacy-eof-") as tmp:
         project_root = Path(tmp) / "project"
@@ -2838,7 +2791,6 @@ def main():
     run_stateless_workspace_matrix(repo_root, fixture_root, args.timeout)
     run_workspace_pipe_cleanup(repo_root, fixture_root, args.timeout)
     run_lifecycle_matrix(repo_root, fixture_root, args.timeout)
-    run_blank_line_regression(repo_root, fixture_root, args.timeout)
     run_legacy_eof_teardown(repo_root, fixture_root, args.timeout)
     run_output_limit_isolation(repo_root, fixture_root, args.timeout)
     run_admission_overload(repo_root, fixture_root, args.timeout)

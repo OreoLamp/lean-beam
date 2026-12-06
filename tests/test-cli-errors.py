@@ -634,7 +634,7 @@ class CliErrorsTest(unittest.TestCase):
             )
             self.assertEqual(error["data"]["generation"], entry["daemonId"])
             self.assertIn("does not match recorded generation", error["message"])
-            self.assertNotIn("remedyCommand", error["data"])
+            self.assertNotIn("remedy_command", error["data"])
             self.assertEqual(self.session_snapshot(control), before)
 
             requested = entry["daemonId"]

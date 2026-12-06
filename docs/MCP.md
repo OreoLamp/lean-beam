@@ -539,11 +539,11 @@ For exact request-ID lifecycle, handle binding, fence ordering, and delivery inv
 
 ## Progress And Diagnostic Logs
 
-For `tools/call`, clients may pass `params._meta.progressToken` as a string or integer. Progress
-updates for one request are monotonic and precede that request's final response. Because MCP
-places this metadata outside each tool's `arguments`, the server instructions (returned by both
-`initialize` and `server/discover`) advertise it once instead of repeating it in every tool
-description. The instructions also state the transport-wide workspace-descriptor and source-edit
+For `tools/call`, clients may pass `params._meta.progressToken` as a string or JSON number, including
+decimal and exponent forms. Progress updates for one request are monotonic and precede that request's
+final response. MCP places this metadata outside each tool's `arguments`, so the instructions from
+`initialize` and `server/discover` advertise it once instead of repeating it in every tool
+description. Those instructions also state the transport-wide workspace-descriptor and source-edit
 rules.
 
 When a broker-backed Lean operation or `lean_drop_workspace` has no

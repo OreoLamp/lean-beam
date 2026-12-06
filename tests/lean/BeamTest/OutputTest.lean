@@ -866,81 +866,112 @@ def checkBrokerFailureCodes : Except String Unit := do
     requireJsonEq publicCode output.json <| json% {code: $(publicCode), message: "bad position"}
 
 def checkControlProjectionCatalog : Except String Unit := do
-  let status := json% {executable: "lean-beam", arguments: ["status"]}
+  let serve := json% {executable: "lean-beam",
+    arguments: ["--root", "/repo", "--session-dir", "/session", "serve"]}
+  let status := json% {executable: "/owning installation/bin/lean-beam",
+    arguments: ["--root", "/repo", "--session-dir", "/session", "status"]}
   let recover := json% {
     executable: "/owning installation/bin/lean-beam",
-    arguments: ["--root", "/repo", "recover", "--generation", "generation-7"]
+    arguments: ["--root", "/repo", "--session-dir", "/session",
+      "recover", "--generation", "generation-7"]
+  }
+  let stop := json% {
+    executable: "/owner/bin/lean-beam",
+    arguments: ["--root", "/repo", "--session-dir", "/session", "stop"]
   }
   let argument := json% {field: "text", preview: "short", omittedChars: 5}
   let publicArgument := json% {field: "text", preview: "short", omitted_chars: 5}
-  let observed := json% {result: {backendCamel: true}}
-  let cases : Array (String × Json × Json) := #[
-    ("invalidParams", json% {argument: $(argument)}, json% {argument: $(publicArgument)}),
-    ("internalError", json% {argument: $(argument), operationMayHaveCompleted: true,
-      operationResponse: $(observed)}, json% {argument: $(publicArgument),
-      operation_may_have_completed: true, operation_response: $(observed)}),
-    ("setupError", json% {
-      remedyCommand: $(recover), installationRoot: "/installation", sessionDir: "/session",
-      descriptorPath: "/session/descriptor.json", selectorPath: "/repo/lean-toolchain",
-      selectorText: "leanprover/lean4:v4.35.0", leanCommand: "/sdk/bin/lean",
-      retainedTargets: ["kept-alias", "leanprover/lean4:v4.34.1"],
-      recoveryPrecondition: "verify owner stopped", recordedConfigHash: "old", requestedConfigHash: "new"
+  let observed := json% {ok: true, result: {version: 7, backendCamel: true}}
+  let cases : Array (String × String × Json × Json) := #[
+    -- recoverProjectDaemon emits the user's preview as well as the recorded generation.
+    ("recover generation mismatch", "invalidParams", json% {
+      argument: {field: "generation", preview: "requested ' generation", omittedChars: 0},
+      generation: "recorded ' generation"
+    }, json% {argument: {field: "generation", preview: "requested ' generation", omitted_chars: 0},
+      generation: "recorded ' generation"}),
+    ("input-file internal error", "internalError", json% {argument: $(argument)},
+      json% {argument: $(publicArgument)}),
+    ("response-write internal error", "internalError", json% {operationResponse: $(observed)},
+      json% {operation_response: $(observed)}),
+    -- Installation.installationFailure emits these TargetFailureData fields for unavailable
+    -- targets; optional remedyCommand is absent when the target supplies no command.
+    ("unavailable Lean target", "setupError", json% {
+      selectorPath: "/repo/lean-toolchain", selectorText: "leanprover/lean4:v4.35.0",
+      leanCommand: "/sdk/bin/lean", installationRoot: "/installation",
+      retainedTargets: ["kept-alias", "leanprover/lean4:v4.34.1"]
+    }, json% {selector_path: "/repo/lean-toolchain", selector_text: "leanprover/lean4:v4.35.0",
+      lean_command: "/sdk/bin/lean", installation_root: "/installation",
+      retained_targets: ["kept-alias", "leanprover/lean4:v4.34.1"]}),
+    -- registryReadRecoveryFailure is also returned unchanged as setupError for invalid control
+    -- descriptors. This direct producer has no optional diagnostics argument on its setup path.
+    ("invalid descriptor setup", "setupError", json% {root: "/repo", sessionDir: "/session",
+      descriptorPath: "/session/beam-daemon.json", detail: "invalid descriptor",
+      recoveryPrecondition: "verify original producers stopped"},
+      json% {root: "/repo", session_dir: "/session",
+      descriptor_path: "/session/beam-daemon.json", detail: "invalid descriptor",
+      recovery_precondition: "verify original producers stopped"}),
+    -- RegistryBlocker.cliFailure changes only the code for an invalid descriptor. This path
+    -- cannot receive withBrokerErrorContext's diagnostic because invalid blockers have no
+    -- generation to match; doctor failure context is attached at the CLI output boundary.
+    ("invalid descriptor recovery", "sessionRecoveryRequired", json% {root: "/repo", sessionDir: "/session",
+      descriptorPath: "/session/beam-daemon.json", detail: "invalid descriptor",
+      recoveryPrecondition: "verify original producers stopped"},
+      json% {root: "/repo", session_dir: "/session",
+      descriptor_path: "/session/beam-daemon.json", detail: "invalid descriptor",
+      recovery_precondition: "verify original producers stopped"}),
+    ("configuration mismatch", "setupError", json% {root: "/repo", sessionDir: "/session", generation: "generation-7",
+      remedyCommand: $(stop),
+      installationRoot: "/owner", recordedConfigHash: "old", requestedConfigHash: "new",
+      recoveryPrecondition: "stop original owner"},
+      json% {root: "/repo", session_dir: "/session", generation: "generation-7",
+      remedy_command: $(stop),
+      installation_root: "/owner", recorded_config_hash: "old", requested_config_hash: "new",
+      recovery_precondition: "stop original owner"}),
+    -- RegistryBlocker.cliFailure emits the generation/diagnostic data for the unusable
+    -- generation branch. diagnostics is a string here, supplied conditionally by
+    -- withBrokerErrorContext when a pre-submission connect failure observes the same blocker.
+    ("unusable generation recovery", "sessionRecoveryRequired", json% {generation: "generation-7", detail: "endpoint unavailable",
+      recoveryPrecondition: "verify owner stopped", diagnostics: "daemon status: recovery required",
+      remedyCommand: $(recover)}, json% {generation: "generation-7", detail: "endpoint unavailable",
+      recovery_precondition: "verify owner stopped", diagnostics: "daemon status: recovery required",
+      remedy_command: $(recover)}),
+    -- Direct unresponsive-session callers omit optional diagnostics and do not attach a remedy.
+    ("unresponsive session", "sessionUnresponsive", json% {generation: "generation-7", detail: "probe timed out",
+      root: "/repo", sessionDir: "/session"}, json% {generation: "generation-7",
+      detail: "probe timed out", root: "/repo", session_dir: "/session"}),
+    ("no live session", "noLiveSession", json% {remedyCommand: $(serve)}, json% {remedy_command: $(serve)}),
+    ("shutdown unconfirmed", "sessionShutdownUnconfirmed", json% {
+      root: "/repo", sessionDir: "/session", generation: "generation-7",
+      diagnostics: "shutdown remains unconfirmed", remedyCommand: $(status), recoveryCommand: $(recover),
+      installationRoot: "/owning installation", recoveryPrecondition: "verify owner stopped"
     }, json% {
-      remedy_command: $(recover), installation_root: "/installation", session_dir: "/session",
-      descriptor_path: "/session/descriptor.json", selector_path: "/repo/lean-toolchain",
-      selector_text: "leanprover/lean4:v4.35.0", lean_command: "/sdk/bin/lean",
-      retained_targets: ["kept-alias", "leanprover/lean4:v4.34.1"],
-      recovery_precondition: "verify owner stopped", recorded_config_hash: "old", requested_config_hash: "new"
-    }),
-    ("sessionRecoveryRequired", json% {
-      remedyCommand: $(recover), sessionDir: "/session", descriptorPath: "/session/descriptor.json",
-      recoveryPrecondition: "verify owner stopped", recordedConfigHash: "old", requestedConfigHash: "new",
-      diagnostics: ["project root: /repo", "daemon status: recovery required"]
-    }, json% {
-      remedy_command: $(recover), session_dir: "/session", descriptor_path: "/session/descriptor.json",
-      recovery_precondition: "verify owner stopped", recorded_config_hash: "old", requested_config_hash: "new",
-      diagnostics: ["project root: /repo", "daemon status: recovery required"]
-    }),
-    ("sessionUnresponsive", json% {remedyCommand: $(recover), sessionDir: "/session",
-      recoveryPrecondition: "verify owner stopped", recordedConfigHash: "old", requestedConfigHash: "new"},
-      json% {remedy_command: $(recover), session_dir: "/session",
-      recovery_precondition: "verify owner stopped", recorded_config_hash: "old", requested_config_hash: "new"}),
-    ("noLiveSession", json% {remedyCommand: $(status), sessionDir: "/session",
-      recoveryPrecondition: "verify owner stopped", recordedConfigHash: "old", requestedConfigHash: "new"},
-      json% {remedy_command: $(status), session_dir: "/session",
-      recovery_precondition: "verify owner stopped", recorded_config_hash: "old", requested_config_hash: "new"}),
-    ("sessionShutdownUnconfirmed", json% {
-      root: "/repo", path: "Demo.lean", generation: "generation-7", detail: "still running",
-      diagnostics: "probe output", remedyCommand: $(status), recoveryCommand: $(recover),
-      installationRoot: "/owning installation", sessionDir: "/session",
-      recoveryPrecondition: "verify owner stopped"
-    }, json% {
-      root: "/repo", path: "Demo.lean", generation: "generation-7", detail: "still running",
-      diagnostics: "probe output", remedy_command: $(status), recovery_command: $(recover),
-      installation_root: "/owning installation", session_dir: "/session",
+      root: "/repo", session_dir: "/session", generation: "generation-7",
+      diagnostics: "shutdown remains unconfirmed", remedy_command: $(status), recovery_command: $(recover),
+      installation_root: "/owning installation",
       recovery_precondition: "verify owner stopped"
     }),
-    ("sessionShutdownUnconfirmed", json% {remedyCommand: $(status)}, json% {remedy_command: $(status)}),
-    ("sessionInstallationMismatch", json% {remedyCommand: $(status), installationRoot: "/owning installation",
-      currentInstallationRoot: "/current installation", sessionDir: "/session", recoveryPrecondition: "verify owner stopped"},
-      json% {remedy_command: $(status), installation_root: "/owning installation",
-      current_installation_root: "/current installation", session_dir: "/session", recovery_precondition: "verify owner stopped"}),
-    ("requestCancelled", json% {operationMayHaveCompleted: true, operationResponse: $(observed)},
-      json% {operation_may_have_completed: true, operation_response: $(observed)}),
-    ("brokerUnavailable", json% {operationMayHaveCompleted: true, operationResponse: $(observed)},
-      json% {operation_may_have_completed: true, operation_response: $(observed)})
+    ("installation mismatch", "sessionInstallationMismatch", json% {root: "/repo", sessionDir: "/session",
+      generation: "generation-7", remedyCommand: $(status), installationRoot: "/owning installation",
+      currentInstallationRoot: "/current installation", recoveryPrecondition: "verify owner stopped"},
+      json% {root: "/repo", session_dir: "/session", generation: "generation-7",
+      remedy_command: $(status), installation_root: "/owning installation",
+      current_installation_root: "/current installation", recovery_precondition: "verify owner stopped"}),
+    ("interrupted unconfirmed delivery", "requestCancelled", json% {operationMayHaveCompleted: true},
+      json% {operation_may_have_completed: true}),
+    ("unconfirmed broker delivery", "brokerUnavailable", json% {operationMayHaveCompleted: true},
+      json% {operation_may_have_completed: true})
   ]
   -- Membership only: a new structured control code needs its own literal row above.
-  let covered := cases.map (·.1)
+  let covered := cases.map (·.2.1)
   require "control error fixtures cover every structured control code"
     (Beam.Output.controlErrorDataCodes.all covered.contains &&
       covered.all Beam.Output.controlErrorDataCodes.contains)
-  for (code, raw, expected) in cases do
+  for (label, code, raw, expected) in cases do
     let failure : Beam.Broker.ResponseFailure := {
       error := {code, message := "control failure", data? := some raw}
     }
     let output := Beam.Output.OutputError.fromControlFailure failure
-    requireJsonEq code output.json <| json% {
+    requireJsonEq label output.json <| json% {
       code: $(code), message: "control failure", data: $(expected)
     }
 

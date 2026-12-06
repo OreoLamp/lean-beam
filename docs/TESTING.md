@@ -268,12 +268,17 @@ typed results and errors. `lsp.todo-scanner` pins the lexical `sorry` fallback a
 `mcp.admission-pools` pins the MCP admission ledger. Pure MCP cases cover
 [tool input](../tests/lean/BeamTest/Mcp/OperationInputTest.lean),
 [discovery](../tests/lean/BeamTest/Mcp/DiscoveryTest.lean),
+[JSON-RPC envelopes and method parameters](../tests/lean/BeamTest/Mcp/ProtocolDecodeTest.lean),
 [protocol state](../tests/lean/BeamTest/Mcp/ProtocolStateTest.lean),
 [admission classes](../tests/lean/BeamTest/Broker/McpAdmissionTest.lean), and
 [startup options](../tests/lean/BeamTest/Mcp/OptionsTest.lean). `fast.mcp-protocol` runs
 request dispatch, runtime admission, diagnostics, and eviction against the stateful server.
 Model proofs and negative elaboration checks run at build time through their existing targets
 and dependencies.
+
+`fast.mcp-application` exercises raw stdio framing and reply ID spelling against the checkout
+frontend without an installed runtime. The installed stdio workspace-drop gate holds a request
+pending until the client observes progress with the numeric token `1.5`.
 
 Additional Beam lanes:
 

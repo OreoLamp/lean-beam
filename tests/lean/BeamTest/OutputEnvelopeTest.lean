@@ -4,10 +4,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Cli.Output
-import Beam.Mcp.Protocol
+import Beam.Mcp.Server
 import BeamTest.Broker.JsonAssert
 
-/-! CLI and MCP adapter receipts. The shared payload and text rules have their own tests. -/
+/-! CLI and MCP adapter receipts, including live MCP reporting. Shared payload and text
+rules have their own tests. -/
 
 open Lean Lean.Json
 open BeamTest.Broker.JsonAssert.Pure
@@ -50,5 +51,60 @@ def mcp : Except String Unit := do
   let result := Beam.Mcp.modernResult <| json% {_meta: {"example.test/value": "preserved"}}
   let metadata ← requireObjVal "modern result" "_meta" result
   requireJsonString "modern result metadata" "example.test/value" "preserved" metadata
+
+def mcpProgress : Except String Unit := do
+  requireJsonEq "detailed progress" (Beam.Mcp.progressNotification (.str "sync-token") 3 (some "syncing") (some 8)) <|
+    json% {jsonrpc: "2.0", method: "notifications/progress", params: {
+      progressToken: "sync-token", progress: 3, total: 8, message: "syncing"
+    }}
+  requireJsonEq "progress with absent optional fields" (Beam.Mcp.progressNotification (json% 1.5) 1) <|
+    json% {jsonrpc: "2.0", method: "notifications/progress", params: {progressToken: 1.5, progress: 1}}
+
+def mcpToolStatus : Except String Unit := do
+  let numericId ← expectOk "setup status request ID" <| Beam.Mcp.RequestId.fromJson? (json% 42)
+  let status : Beam.Mcp.ToolStatus := {
+    requestId := numericId
+    tool := "lean_sync"
+    state := .preparingDependencies
+    message := "preparing Lean dependencies"
+    path? := some "Demo.lean"
+    progressHint? := some "Pass tools/call params._meta.progressToken."
+  }
+  requireJsonEq "setup status notification" (Beam.Mcp.toolStatusNotification status) <|
+    json% {jsonrpc: "2.0", method: "notifications/message", params: {level: "notice", logger: "beam.status", data: {
+      requestId: 42, tool: "lean_sync", state: "preparing_dependencies",
+      message: "preparing Lean dependencies", path: "Demo.lean",
+      progressHint: "Pass tools/call params._meta.progressToken."
+    }}}
+  let ids : Array (String × Json) := #[
+    ("\"request-α\"", json% "request-α"), ("42", json% 42), ("42.0", json% 42),
+    ("4.2e1", json% 42), ("-7", json% -7)
+  ]
+  for (source, expected) in ids do
+    let label := s!"running status request ID {source}"
+    let raw ← expectOk label <| Json.parse source
+    let id ← expectOk label <| Beam.Mcp.RequestId.fromJson? raw
+    let running : Beam.Mcp.ToolStatus := {
+      requestId := id, tool := "lean_sync", state := .running, message := "running"
+    }
+    requireJsonEq label (toJson running) <|
+      json% {requestId: $(expected), tool: "lean_sync", state: "running", message: "running"}
+
+def mcpSetupDiagnostic : Except String Unit := do
+  let diagnostic : Beam.Broker.StreamDiagnostic := {
+    path := "Demo.lean"
+    uri := "file:///workspace/Demo.lean"
+    severity? := some .information
+    range := {
+      start := {line := 0, character := 0}
+      «end» := {line := 1, character := 0}
+    }
+    message := "✔ [1/2] Building Demo.Dependency (12s)\n"
+  }
+  let project := Beam.Mcp.Server.Internal.projectStreamDiagnostic (.leanOperation .sync) (some "Demo.lean")
+  require "Lake setup traffic becomes contextualized status" (project diagnostic ==
+    .setupStatus "lean_sync on Demo.lean: preparing Lean dependencies — ✔ [1/2] Building Demo.Dependency (12s)")
+  require "ordinary information stays diagnostic"
+    (project {diagnostic with message := "ordinary Lean information"} == .diagnostic)
 
 end BeamTest.OutputEnvelopeTest

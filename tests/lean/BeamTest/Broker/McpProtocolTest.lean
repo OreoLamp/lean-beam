@@ -6,7 +6,6 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Mcp.Server
 import Beam.Mcp.Options
-import Beam.Mcp.Stdio
 import BeamTest.Broker.McpDropFailureTest
 import BeamTest.Broker.McpOutputTest
 import BeamTest.Broker.McpRuntimeLifetimeTest
@@ -19,195 +18,6 @@ open BeamTest.Broker.JsonAssert
 open BeamTest.Broker.TestUtil
 
 namespace BeamTest.Broker.McpProtocolTest
-
-private def checkJsonHelpers : IO Unit := do
-  require "strip LF" (Beam.Mcp.Stdio.stripLineEnding "json\n" == "json")
-  require "strip CRLF" (Beam.Mcp.Stdio.stripLineEnding "json\r\n" == "json")
-  require "strip CR" (Beam.Mcp.Stdio.stripLineEnding "json\r" == "json")
-  require "leave interior CR" (Beam.Mcp.Stdio.stripLineEnding "j\rson" == "j\rson")
-
-  let withField := Json.mkObj [("name", toJson "fixture")]
-  let decodedName ← expectOk "optional string field" <|
-    Beam.Mcp.optionalField? (α := String) withField "name"
-  require "optional string field decoded" (decodedName == some "fixture")
-
-  let missingName ← expectOk "missing optional string field" <|
-    Beam.Mcp.optionalField? (α := String) withField "missing"
-  require "missing optional string field decodes as none" missingName.isNone
-
-  discard <| expectOk "closed object fields" <|
-    Beam.Mcp.requireOnlyFields "fixture" #["name"] withField
-  match Beam.Mcp.requireOnlyFields "fixture" #["name"] <|
-      Json.mkObj [("name", toJson "fixture"), ("extra", toJson true)] with
-  | .ok _ => throw <| IO.userError "closed object accepted an undeclared field"
-  | .error err =>
-      require "closed object error identifies its undeclared field"
-        (err.contains "undeclared fields" && err.contains "extra")
-
-  match Beam.Mcp.optionalField? (α := String) (Json.mkObj [("name", toJson (1 : Nat))]) "name" with
-  | .ok value =>
-      throw <| IO.userError s!"invalid optional field decoded unexpectedly: {repr value}"
-  | .error err =>
-      require "invalid optional field names the field" (err.contains "name")
-
-private def checkIncoming : IO Unit := do
-  let reqJson := Json.mkObj [
-    ("jsonrpc", toJson "2.0"),
-    ("id", toJson (1 : Nat)),
-    ("method", toJson "tools/list")
-  ]
-  match ← expectOk "decode request" <| Beam.Mcp.Incoming.fromJson? reqJson with
-  | .request req =>
-      require "decoded request method" (req.method == "tools/list")
-  | .notification _ =>
-      throw <| IO.userError "request decoded as notification"
-
-  let notificationJson := Json.mkObj [
-    ("jsonrpc", toJson "2.0"),
-    ("method", toJson "notifications/initialized")
-  ]
-  match ← expectOk "decode notification" <| Beam.Mcp.Incoming.fromJson? notificationJson with
-  | .notification notification =>
-      require "decoded notification method" (notification.method == "notifications/initialized")
-  | .request _ =>
-      throw <| IO.userError "notification decoded as request"
-
-  match Beam.Mcp.Incoming.fromJson? <| Json.mkObj [
-    ("jsonrpc", toJson "2.0"),
-    ("id", Json.null),
-    ("method", toJson "tools/list")
-  ] with
-  | .ok _ =>
-      throw <| IO.userError "null request id decoded successfully"
-  | .error _ =>
-      pure ()
-
-  match Beam.Mcp.Incoming.fromJson? <| Json.mkObj [
-      ("jsonrpc", toJson "2.0"),
-      ("id", toJson "unsolicited-response"),
-      ("result", Json.mkObj [("ok", toJson true)])
-    ] with
-  | .ok _ => throw <| IO.userError "unsolicited client response decoded successfully"
-  | .error err =>
-      require "client response rejection explains the accepted message kinds"
-        (err.contains "request or notification")
-
-  let stringId ← expectOk "decode string request id" <|
-    Beam.Mcp.RequestId.fromJson? (toJson "1")
-  let numberId ← expectOk "decode numeric request id" <|
-    Beam.Mcp.RequestId.fromJson? (toJson (1 : Nat))
-  let wholeDecimalId ← expectOk "decode integral decimal request id" <|
-    Beam.Mcp.RequestId.fromJson? (Json.num { mantissa := 10, exponent := 1 })
-  let zeroId ← expectOk "decode zero request id with a large decimal exponent" <|
-    Beam.Mcp.RequestId.fromJson? (Json.num { mantissa := 0, exponent := 100000 })
-  require "string and numeric request ids are distinct" (stringId != numberId)
-  require "integral numeric request ids are canonical" (wholeDecimalId == numberId)
-  require "integral numeric request ids retain their wire spelling"
-    (wholeDecimalId.json == Json.num { mantissa := 10, exponent := 1 })
-  require "zero request ids are canonical" (zeroId == (← expectOk "decode plain zero request id" <|
-    Beam.Mcp.RequestId.fromJson? (toJson (0 : Nat))))
-  let envelopeId? := Beam.Mcp.RequestId.fromEnvelope? <| Json.mkObj [
-    ("id", Json.num { mantissa := 10, exponent := 1 }),
-    ("unexpected", toJson true)
-  ]
-  require "request ids can be recovered from otherwise invalid envelopes"
-    (envelopeId?.map Beam.Mcp.RequestId.json ==
-      some (Json.num { mantissa := 10, exponent := 1 }))
-  require "invalid envelope request ids are not recovered"
-    ((Beam.Mcp.RequestId.fromEnvelope? <| Json.mkObj [("id", Json.null)]).isNone)
-  require "missing envelope request ids are not recovered"
-    ((Beam.Mcp.RequestId.fromEnvelope? <| Json.mkObj [("jsonrpc", toJson "2.0")]).isNone)
-  let keyed :=
-    ({} : Std.TreeMap Beam.Mcp.RequestId String)
-      |>.insert stringId "string"
-      |>.insert numberId "number"
-      |>.insert wholeDecimalId "canonical number"
-  require "request id map preserves string key" (keyed.get? stringId == some "string")
-  require "request id map canonicalizes equivalent numeric keys"
-    (keyed.get? numberId == some "canonical number")
-
-  match Beam.Mcp.RequestId.fromJson? (Json.num { mantissa := 15, exponent := 1 }) with
-  | .ok id =>
-      throw <| IO.userError s!"fractional request id decoded unexpectedly: {id.json.compress}"
-  | .error err =>
-      require "fractional request id error should require an integer" (err.contains "integer")
-
-  let cancelled ← expectOk "decode cancellation params" <|
-    Beam.Mcp.parseCancelledParams <| some <| Json.mkObj [
-      ("requestId", toJson "slow-request"),
-      ("reason", toJson "client no longer needs the result"),
-      ("_meta", Json.mkObj [("traceId", toJson "cancel-trace")])
-    ]
-  require "cancellation request id" (cancelled.requestId == .string "slow-request")
-  require "cancellation reason" (cancelled.reason? == some "client no longer needs the result")
-
-  for invalidResponse in #[
-      Json.mkObj [
-        ("jsonrpc", toJson "2.0"),
-        ("id", toJson "invalid-response")
-      ],
-      Json.mkObj [
-        ("jsonrpc", toJson "2.0"),
-        ("id", toJson "invalid-response"),
-        ("result", Json.mkObj []),
-        ("error", Json.mkObj [])
-      ]
-    ] do
-    match Beam.Mcp.Incoming.fromJson? invalidResponse with
-    | .ok _ => throw <| IO.userError s!"invalid response decoded: {invalidResponse.compress}"
-    | .error _ => pure ()
-
-  for (label, ambiguous) in #[
-      ("request with response result", Json.mkObj [
-        ("jsonrpc", toJson "2.0"),
-        ("id", toJson "mixed-request"),
-        ("method", toJson "tools/list"),
-        ("result", Json.mkObj [])
-      ]),
-      ("notification with response error", Json.mkObj [
-        ("jsonrpc", toJson "2.0"),
-        ("method", toJson "notifications/initialized"),
-        ("error", Json.mkObj [])
-      ]),
-      ("response with request method", Json.mkObj [
-        ("jsonrpc", toJson "2.0"),
-        ("id", toJson "mixed-response"),
-        ("method", toJson "tools/list"),
-        ("result", Json.mkObj [])
-      ]),
-      ("request with undeclared envelope field", Json.mkObj [
-        ("jsonrpc", toJson "2.0"),
-        ("id", toJson "extra-request"),
-        ("method", toJson "tools/list"),
-        ("unexpected", toJson true)
-      ])
-    ] do
-    match Beam.Mcp.Incoming.fromJson? ambiguous with
-    | .ok _ => throw <| IO.userError s!"{label} decoded unexpectedly: {ambiguous.compress}"
-    | .error err =>
-        require s!"{label} should report a closed JSON-RPC envelope"
-          (err.contains "undeclared fields")
-
-  match Beam.Mcp.parseCancelledParams <| some <| Json.mkObj [
-      ("requestId", toJson "slow-request"),
-      ("workspace", Json.mkObj [])
-    ] with
-  | .ok _ => throw <| IO.userError "cancellation params accepted an unrelated workspace"
-  | .error err => require "cancellation rejects undeclared fields" (err.contains "workspace")
-
-private def checkVersionIdentityJson : IO Unit := do
-  let current := Beam.Version.Identity.asJson {
-    name := "identity-fixture"
-    runtimeCurrent? := some true
-  }
-  requireJsonBool "runtime identity json" "runtime_current" true current
-  let source := Beam.Version.Identity.asJson { name := "source-fixture" }
-  requireFieldAbsent "source identity json" "runtime_current" source
-  let invalid := Beam.Version.Identity.asJson {
-    name := "invalid-installed-fixture"
-    runtimeError? := some "invalid install manifest"
-  }
-  requireJsonString "invalid runtime identity json" "runtime_error" "invalid install manifest" invalid
 
 private def requireJsonArray (label : String) : Json → IO (Array Json)
   | Json.arr values => pure values
@@ -276,120 +86,6 @@ private def toolCallParams (name : String) (arguments : Json := Json.mkObj []) :
     ("name", toJson name),
     ("arguments", arguments)
   ]
-
-private def toolCallParamsWithProgress
-    (name : String)
-    (progressToken : Json)
-    (arguments : Json := Json.mkObj []) : Json :=
-  Json.mkObj [
-    ("name", toJson name),
-    ("arguments", arguments),
-    ("_meta", Json.mkObj [
-      ("progressToken", progressToken)
-    ])
-  ]
-
-private def checkProgressProtocol : IO Unit := do
-  let stringToken := Json.str "sync-token"
-  let stringParams ← expectOk "decode string progressToken" <|
-    Beam.Mcp.parseCallToolParams <| some <|
-      toolCallParamsWithProgress "lean_sync" stringToken <|
-        Json.mkObj [("path", toJson "Demo.lean")]
-  require "string progressToken should decode" (stringParams.progressToken? == some stringToken)
-
-  let numberToken := toJson (7 : Nat)
-  let numberParams ← expectOk "decode numeric progressToken" <|
-    Beam.Mcp.parseCallToolParams <| some <|
-      toolCallParamsWithProgress "lean_sync" numberToken <|
-        Json.mkObj [("path", toJson "Demo.lean")]
-  require "numeric progressToken should decode" (numberParams.progressToken? == some numberToken)
-
-  match Beam.Mcp.parseCallToolParams <| some <| Json.mkObj [
-      ("name", toJson "lean_sync"),
-      ("arguments", Json.mkObj [("path", toJson "Demo.lean")]),
-      ("workspace", Json.mkObj [])
-    ] with
-  | .ok _ => throw <| IO.userError "tools/call accepted an undeclared outer workspace field"
-  | .error err =>
-      require "tools/call rejects undeclared outer fields"
-        (err.contains "undeclared fields" && err.contains "workspace")
-
-  match Beam.Mcp.parseCallToolParams <| some <|
-      toolCallParamsWithProgress "lean_sync" (toJson true) <|
-        Json.mkObj [("path", toJson "Demo.lean")] with
-  | .ok params =>
-      throw <| IO.userError s!"invalid progressToken decoded unexpectedly: {(toJson params.progressToken?).compress}"
-  | .error err =>
-      require "invalid progressToken error should name progressToken" (err.contains "progressToken")
-
-  let decimalToken := Json.num { mantissa := 15, exponent := 1 }
-  let decimalParams ← expectOk "decode decimal progressToken" <|
-    Beam.Mcp.parseCallToolParams <| some <|
-      toolCallParamsWithProgress "lean_sync" decimalToken <|
-        Json.mkObj [("path", toJson "Demo.lean")]
-  require "decimal progressToken is preserved" (decimalParams.progressToken? == some decimalToken)
-
-  let notification := Beam.Mcp.progressNotification stringToken 3 (some "syncing") (some 8)
-  requireJsonString "progress notification" "method" "notifications/progress" notification
-  let params ← requireObjVal "progress notification" "params" notification
-  requireJsonString "progress notification params" "progressToken" "sync-token" params
-  requireJsonInt "progress notification params" "progress" 3 params
-  requireJsonInt "progress notification params" "total" 8 params
-  requireJsonString "progress notification params" "message" "syncing" params
-
-  let setupDiagnostic : Beam.Broker.StreamDiagnostic := {
-    path := "Demo.lean"
-    uri := "file:///workspace/Demo.lean"
-    severity? := some .information
-    range := {
-      start := { line := 0, character := 0 }
-      «end» := { line := 1, character := 0 }
-    }
-    message := "✔ [1/2] Building Demo.Dependency (12s)\n"
-  }
-  let setupMessage ←
-    match Beam.Mcp.Server.Internal.projectStreamDiagnostic
-        (.leanOperation .sync) (some "Demo.lean") setupDiagnostic with
-    | .setupStatus message => pure message
-    | .diagnostic =>
-        throw <| IO.userError "Lake setup diagnostic projected as an ordinary MCP diagnostic"
-  require "setup status message is normalized and contextual"
-    (setupMessage ==
-      "lean_sync on Demo.lean: preparing Lean dependencies — ✔ [1/2] Building Demo.Dependency (12s)")
-  require "ordinary information diagnostic stays diagnostic" <|
-    Beam.Mcp.Server.Internal.projectStreamDiagnostic
-      (.leanOperation .sync) (some "Demo.lean")
-        { setupDiagnostic with message := "ordinary Lean information" } ==
-        .diagnostic
-
-  let statusNotification := Beam.Mcp.toolStatusNotification {
-    requestId := ← IO.ofExcept <| Beam.Mcp.RequestId.fromJson? (toJson (42 : Nat))
-    tool := "lean_sync"
-    state := .preparingDependencies
-    message := setupMessage
-    path? := some "Demo.lean"
-    progressHint? := some "Pass tools/call params._meta.progressToken."
-  }
-  requireJsonString "status notification" "method" "notifications/message" statusNotification
-  let statusParams ← requireObjVal "status notification" "params" statusNotification
-  requireJsonString "status notification params" "level" "notice" statusParams
-  requireJsonString "status notification params" "logger" "beam.status" statusParams
-  let statusData ← requireObjVal "status notification params" "data" statusParams
-  requireJsonInt "status notification data" "requestId" 42 statusData
-  for source in ["\"request-α\"", "42", "42.0", "4.2e1", "-7"] do
-    let wire ← IO.ofExcept <| Json.parse source
-    let id ← IO.ofExcept <| Beam.Mcp.RequestId.fromJson? wire
-    let status : Beam.Mcp.ToolStatus := {
-      requestId := id, tool := "lean_sync", state := .running, message := "running" }
-    let actual ← requireObjVal "typed status id" "requestId" (toJson status)
-    require s!"status preserves original request id {source}" (actual.compress == wire.compress)
-  requireJsonString "status notification data" "tool" "lean_sync" statusData
-  requireJsonString "status notification data" "state" "preparing_dependencies" statusData
-  requireJsonString "status notification data" "message"
-    setupMessage statusData
-  requireJsonString "status notification data" "path" "Demo.lean" statusData
-  requireJsonString "status notification data" "progressHint"
-    "Pass tools/call params._meta.progressToken." statusData
 
 private def handleRpcRequest
     (state : Beam.Mcp.Server.ServerState)
@@ -500,16 +196,6 @@ private def requireModernResultEnvelope (label : String) (result : Json) : IO Un
   let resultMeta ← requireObjVal label "_meta" result
   let serverInfo ← requireObjVal label "io.modelcontextprotocol/serverInfo" resultMeta
   requireJsonString label "name" Beam.Mcp.serverName serverInfo
-
-private def checkLegacyInitializeArguments : Except String Unit := do
-  for (label, params) in #[
-      ("missing client info", json% {protocolVersion: "2025-11-25", capabilities: {}}),
-      ("missing client version",
-        json% {protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {name: "fixture"}}),
-      ("undeclared field", json% {protocolVersion: "2025-11-25", capabilities: {},
-        clientInfo: {name: "fixture", version: "1"}, workspace: {}})] do
-    BeamTest.Broker.JsonAssert.Pure.require s!"{label}: initialize arguments unexpectedly accepted"
-      (!(Beam.Mcp.parseLegacyInitializeParams (some params)).isOk)
 
 private def checkModernProtocol : IO Unit := do
   let state ← Beam.Mcp.Server.ServerState.create
@@ -1182,12 +868,7 @@ def main (args : List String) : IO Unit := do
     throw <| IO.userError s!"beam-mcp-protocol-test takes no arguments, got {repr args}"
   BeamTest.Broker.McpOutputTest.run
   BeamTest.Broker.McpRuntimeLifetimeTest.run
-  checkJsonHelpers
-  checkIncoming
-  checkVersionIdentityJson
   checkWorkspaceRootValidation
-  checkProgressProtocol
-  IO.ofExcept checkLegacyInitializeArguments
   checkModernProtocol
   checkServerBasics
   checkRuntimeAdmissionPolicy

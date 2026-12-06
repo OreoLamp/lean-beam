@@ -14,10 +14,12 @@ import BeamTest.LSP.Requests.Todo.ScannerTest
 import BeamTest.Mcp.DiscoveryTest
 import BeamTest.Mcp.OperationInputTest
 import BeamTest.Mcp.OptionsTest
+import BeamTest.Mcp.ProtocolDecodeTest
 import BeamTest.Mcp.ProtocolStateTest
 import BeamTest.OutputEnvelopeTest
 import BeamTest.OutputTest
 import BeamTest.SystemTimeTest
+import BeamTest.VersionTest
 
 /-!
 The fast runner validates case IDs and owns selection and reporting.
@@ -79,6 +81,10 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"output.tenths", fun () => OutputTest.checkTenthsFormatting⟩,
   ⟨"cli.output-envelope", fun () => OutputEnvelopeTest.cli⟩,
   ⟨"mcp.output-envelope", fun () => OutputEnvelopeTest.mcp⟩,
+  ⟨"mcp.progress-notification", fun () => OutputEnvelopeTest.mcpProgress⟩,
+  ⟨"mcp.tool-status-notification", fun () => OutputEnvelopeTest.mcpToolStatus⟩,
+  ⟨"mcp.setup-diagnostic-routing", fun () => OutputEnvelopeTest.mcpSetupDiagnostic⟩,
+  ⟨"version.identity-json", fun () => VersionTest.identityJson⟩,
   ⟨"broker.references-ordering", fun () => Broker.ReferencesTest.ordering⟩,
   ⟨"lsp.profile-wire-codec", fun () => LSP.Requests.RunAt.ProfileWireTest.codec⟩,
   ⟨"lsp.todo-scanner", fun () => LSP.Requests.Todo.ScannerTest.literals⟩,
@@ -92,6 +98,12 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"mcp.description-budget", fun () => Mcp.DiscoveryTest.descriptionBudget⟩,
   ⟨"mcp.schema-augmentation", fun () => Mcp.DiscoveryTest.schemaUtility⟩,
   ⟨"mcp.tools-list", fun () => Mcp.DiscoveryTest.toolsList⟩,
+  ⟨"mcp.json-helpers", fun () => Mcp.ProtocolDecodeTest.jsonHelpers⟩,
+  ⟨"mcp.incoming-and-ids", fun () => Mcp.ProtocolDecodeTest.incomingAndIds⟩,
+  ⟨"mcp.legacy-method-params", fun () => Mcp.ProtocolDecodeTest.legacyMethods⟩,
+  ⟨"mcp.modern-method-params", fun () => Mcp.ProtocolDecodeTest.modernMethods⟩,
+  ⟨"mcp.tool-call-params", fun () => Mcp.ProtocolDecodeTest.toolCallParams⟩,
+  ⟨"mcp.cancellation-params", fun () => Mcp.ProtocolDecodeTest.cancellationParams⟩,
   ⟨"mcp.protocol-compatibility", fun () => Mcp.ProtocolStateTest.compatibility⟩,
   ⟨"mcp.protocol-operations", fun () => Mcp.ProtocolStateTest.operations⟩,
   ⟨"mcp.legacy-lifecycle", fun () => Mcp.ProtocolStateTest.legacyLifecycle⟩,

@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.Server
 import Beam.Broker.LakeHelperMain
+import Beam.WorkspaceOutput
 import BeamTest.TestHarness
 import BeamTest.Broker.SaveOwnerTest
 
@@ -47,8 +48,35 @@ private def gateHelper (args : List String) : IO Unit := do
       throw <| IO.userError "save-finalization helper gate timed out"
     IO.sleep 10
 
+/-- Owned output producer for workspace output capture: short unterminated fragments on both
+streams, a stdin release gate, then output beyond pipe capacity and the pending budget, ending in
+malformed UTF-8. `flood` keeps emitting after release until the parent revokes output. -/
+private def produceOutput (flood : Bool) : IO Unit := do
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  stdout.putStr "α"
+  stdout.flush
+  stderr.putStr "warning"
+  stderr.flush
+  unless (← (← IO.getStdin).getLine) == "release\n" do
+    throw <| IO.userError "output producer was not released"
+  let fragment := String.ofList (List.replicate Beam.WorkspaceOutput.chunkLimit 'x')
+  while flood do
+    stdout.putStr fragment
+    stdout.flush
+  -- The parent stops consuming while this exceeds both pipe capacity and its pending budget.
+  stdout.putStr (String.ofList (List.replicate (2 * Beam.WorkspaceOutput.byteLimit) 'x'))
+  -- Exercise malformed and incomplete UTF-8 independently of typed result transport.
+  stdout.write (ByteArray.mk #[255, 226])
+  stdout.flush
+
 /-- Explicit component fixtures are confined to this non-shipped test executable. -/
 def main (args : List String) : IO Unit := do
+  -- Output producers need neither a runtime description nor the checkout's plugin.
+  match args with
+  | ["workspace-output-producer"] => return ← produceOutput false
+  | ["workspace-output-flood"] => return ← produceOutput true
+  | _ => pure ()
   let fixture ← IO.ofExcept <| (extract {} args).mapError IO.userError
   let plugin ← fixture.plugin?.mapM Beam.resolveExistingPath
   let plugin ← match plugin with

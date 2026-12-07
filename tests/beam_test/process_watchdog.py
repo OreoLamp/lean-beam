@@ -277,11 +277,19 @@ def run_with_watchdog(
         return result
 
 
+class InvalidJsonOutput(ValueError):
+    """A command's stdout was not exactly one strict JSON value; `result` keeps its receipt."""
+
+    def __init__(self, result):
+        super().__init__(f"invalid JSON stdout: {result!r}")
+        self.result = result
+
+
 def run_json_command(command, *, timeout, **options):
     """Run `command` under the watchdog and decode its complete stdout bytes as one strict JSON value.
 
     Returned tails are bounded and lossy, so decoding reads the observer's exact bytes. Raises
-    `ValueError` carrying the receipt when stdout is not exactly one valid JSON value.
+    `InvalidJsonOutput` carrying the receipt when stdout is not exactly one valid JSON value.
     """
     stdout = b""
 
@@ -293,7 +301,7 @@ def run_json_command(command, *, timeout, **options):
     try:
         return result, decode_json(stdout)
     except ValueError as error:
-        raise ValueError(f"invalid JSON stdout: {result!r}") from error
+        raise InvalidJsonOutput(result) from error
 
 
 def main():

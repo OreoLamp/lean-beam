@@ -436,6 +436,8 @@ blocked. Cancellation must reject pending and late optional output. Required dia
 must fail delivery explicitly.
 The portable `broker.workspace-output.*` cases check raw pipe capture, short flushed UTF-8
 fragments, bounded overflow and omission markers, and cancellation of an active output flood.
+Their producer is `beam-daemon-fixture workspace-output-producer` or `workspace-output-flood`,
+so no separate fixture executable is linked.
 The `broker.backend-process.*` cases check wait and termination outcomes. The fast suite and
 native toolchain jobs run both groups.
 The MCP output fixture checks repeated empty-buffer wakeups, a completion tail behind a blocked
@@ -602,8 +604,8 @@ suite-owned pytest temporary base.
 Staged pytest cases can request `installed_runtime` or `multi_toolchain_runtime` from
 [conftest.py](../tests/py/conftest.py). These fixtures admit an existing staged installation and
 give each case its own CLI project and MCP client. A missing or incomplete installation fails
-the requesting case with the admission's recovery message. Rebuilt suites run JSON-producing
-commands through `run_json_command` in
+the requesting case with the admission's recovery message. Rebuilt suites and the native driver
+run JSON-producing commands through `run_json_command` in
 [process_watchdog.py](../tests/beam_test/process_watchdog.py). It decodes the complete stdout bytes
 strictly, before the bounded tails, and rejects anything other than one JSON value.
 

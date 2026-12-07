@@ -237,10 +237,6 @@ lean_exe "beam-cli-fixture" where
   srcDir := "tests/lean"
   root := `BeamTest.Broker.CliFixture
 
-lean_exe "beam-process-fixture" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Broker.ProcessFixture
-
 lean_exe "beam-daemon-fixture" where
   srcDir := "tests/lean"
   root := `BeamTest.Broker.DaemonFixture

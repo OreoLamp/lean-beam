@@ -12,7 +12,6 @@ from .runner import Step
 BUILD_TARGETS = (
     "beam-cli",
     "beam-cli-fixture",
-    "beam-process-fixture",
     "beam-daemon",
     "beam-daemon-fixture",
     "beam-lake-helper-client-fixture",

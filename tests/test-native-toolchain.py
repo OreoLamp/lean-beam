@@ -47,6 +47,27 @@ def run(args, *, cwd=REPO, env=None, ok=True, timeout=600):
     return result
 
 
+def run_json(args, *, cwd=REPO, env=None, ok=True, timeout=600, keep_invalid=False):
+    """Run a JSON-producing command and decode its complete stdout bytes strictly.
+
+    Returns `(receipt, value)`. With `keep_invalid`, invalid stdout yields `(receipt, None)` so the
+    caller can record the raw evidence before failing.
+    """
+    print("+", shlex.join(str(a) for a in args), flush=True)
+    try:
+        result, value = watchdog.run_json_command([str(a) for a in args], cwd=cwd, env=env, timeout=timeout)
+    except watchdog.InvalidJsonOutput as error:
+        if not keep_invalid:
+            raise AssertionError(f"{args}: {error}") from error
+        result, value = error.result, None
+    if ok and result.returncode:
+        raise AssertionError(f"{args}: {result.returncode}\n{result.stdout}\n{result.stderr}")
+    for line in result.stderr.splitlines():
+        if line.startswith("host skip "):
+            print(line, file=sys.stderr)
+    return result, value
+
+
 def _cleanup_owner(owner, command, *, env):
     """Bound owner shutdown without replacing an active scenario failure."""
     if owner.poll() is not None:
@@ -78,9 +99,8 @@ def _cleanup_owner(owner, command, *, env):
 def check_native_cli_usage(beam, env, management_commands):
     help_result = run([beam, "--help"], env=env)
     assert "lean-beam [--pretty] [--root PATH] run-at " in help_result.stdout, help_result
-    invalid_command = run([beam, "unknown-command"], env=env, ok=False)
+    invalid_command, response = run_json([beam, "unknown-command"], env=env, ok=False)
     assert invalid_command.returncode == 2, invalid_command
-    response = json.loads(invalid_command.stdout)
     assert response["ok"] is False, response
     assert response["error"]["code"] == "invalidParams", response
     assert "unknown-command" in response["error"]["message"], response
@@ -95,7 +115,8 @@ def check_native_cli_usage(beam, env, management_commands):
     return help_result, invalid_command
 
 
-def record_document_rejection(result, cases, evidence_path):
+def record_document_rejection(outcome, cases, evidence_path):
+    result, response = outcome
     observation = {
         "command": [str(argument) for argument in result.args],
         "returncode": result.returncode,
@@ -105,10 +126,7 @@ def record_document_rejection(result, cases, evidence_path):
     cases.append(observation)
     write_report(evidence_path, {"cases": cases})
     assert result.returncode != 0, observation
-    try:
-        response = json.loads(result.stdout)
-    except json.JSONDecodeError as error:
-        raise AssertionError(f"native document rejection returned invalid JSON: {observation!r}") from error
+    assert response is not None, f"native document rejection returned invalid JSON: {observation!r}"
     return response["error"]
 
 
@@ -118,11 +136,13 @@ def mcp_smoke(mcp, source, *, cwd, env, trace=False):
         command.append("--server-trace")
     timeout = float(os.environ.get("BEAM_MCP_SMOKE_WATCHDOG_SECONDS", "600"))
     try:
-        result = watchdog.run_with_watchdog(command, timeout=timeout, cwd=cwd, env=env)
+        result, summary = watchdog.run_json_command(command, timeout=timeout, cwd=cwd, env=env)
     except subprocess.TimeoutExpired as error:
         raise AssertionError(f"{command}: external watchdog expired\n{error.stdout}\n{error.stderr}") from error
+    except watchdog.InvalidJsonOutput as error:
+        raise AssertionError(f"{command}: {error}") from error
     assert result.returncode == 0, result
-    assert json.loads(result.stdout)["ok"] is True, result
+    assert summary["ok"] is True, result
     return result
 
 
@@ -275,7 +295,7 @@ def qualify(args, lean_prefix, scratch):
                 "build",
                 "beam-cli",
                 "beam-fast-test",
-                "beam-process-fixture",
+                "beam-daemon-fixture",
                 "beam-lake-helper-client-fixture",
                 "beam-installation-lookup-test",
                 "beam-installation-construction-test",
@@ -285,8 +305,8 @@ def qualify(args, lean_prefix, scratch):
             env=build_env,
         )
         run_ordinary_source_checks(lean_prefix, build_env)
-        runtime_files = json.loads(
-            run([lean_prefix / "bin" / f"lake{EXE}", "script", "run", "beamSharedRuntimeFiles"], env=build_env).stdout
+        _, runtime_files = run_json(
+            [lean_prefix / "bin" / f"lake{EXE}", "script", "run", "beamSharedRuntimeFiles"], env=build_env
         )
         runtime_paths = [REPO / ".lake/build" / path for path in runtime_files]
         (stub,) = [path for path in runtime_paths if path.name.startswith("libInit_shared.")]
@@ -505,6 +525,13 @@ def qualify(args, lean_prefix, scratch):
     def call(*args, ok=True, timeout=600):
         return run([beam, "--root", project, *args], env=env, ok=ok, timeout=timeout)
 
+    def call_json(*args, ok=True, timeout=600, keep_invalid=False):
+        command = [beam, "--root", project, *args]
+        return run_json(command, env=env, ok=ok, timeout=timeout, keep_invalid=keep_invalid)
+
+    def result_of(*args):
+        return call_json(*args)[1]["result"]
+
     owner_log = scratch / "owner.log"
     with owner_log.open("w") as log:
         owner = subprocess.Popen(
@@ -520,7 +547,7 @@ def qualify(args, lean_prefix, scratch):
                 raise AssertionError(owner_log.read_text())
             # Document rejection must precede worker creation in the installed CLI too.
             # serve deliberately ensures a backend session before accepting requests.
-            before = json.loads(call("stats").stdout)["result"]
+            before = result_of("stats")
             assert before["session"]["open_doc_count"] == 0, before
             external = project.with_name(project.name + "-other")
             external.mkdir()
@@ -535,16 +562,15 @@ def qualify(args, lean_prefix, scratch):
             rejection_evidence = project / ".beam" / "document-path-rejections.json"
             for path in [str(outside), "../" + external.name + "/Other.lean", "outside-link/Other.lean"]:
                 for operation in [("sync", path), ("refresh", path), ("run-at", path, "1", "1", "0", "#check Nat")]:
-                    rejected = call(*operation, ok=False)
+                    rejected = call_json(*operation, ok=False, keep_invalid=True)
                     failure = record_document_rejection(rejected, rejection_cases, rejection_evidence)
                     assert failure["code"] == "invalidParams", failure
                     assert "resolves outside workspace root" in failure["message"], failure
                     assert "select a workspace containing the document" in failure["message"], failure
-            stats = json.loads(call("stats").stdout)["result"]
+            stats = result_of("stats")
             assert stats["session"] == before["session"], (before, stats)
             assert stats["metrics"]["session_starts"] == before["metrics"]["session_starts"], (before, stats)
-            updated = json.loads(call("update", "Demo.lean").stdout)
-            version = updated["result"]["version"]
+            version = result_of("update", "Demo.lean")["version"]
             # Observe the actual volume rather than assuming that macOS folds path case.
             case_root = project.with_name(project.name.swapcase())
             case_probe = {
@@ -557,36 +583,34 @@ def qualify(args, lean_prefix, scratch):
             case_evidence = project / ".beam" / "document-path-case.json"
             case_evidence.parent.mkdir(exist_ok=True)
             if case_probe["case_insensitive"]:
-                alias_update = call("update", str(case_root / source.name), ok=False)
+                alias_update, alias_response = call_json(
+                    "update", str(case_root / source.name), ok=False, keep_invalid=True
+                )
                 case_probe.update(
                     returncode=alias_update.returncode, stdout=alias_update.stdout, stderr=alias_update.stderr
                 )
                 write_report(case_evidence, case_probe)
-                assert alias_update.returncode == 0, case_probe
-                assert json.loads(alias_update.stdout)["result"]["version"] == version, case_probe
-                alias_stats = json.loads(call("stats").stdout)["result"]
+                assert alias_update.returncode == 0 and alias_response is not None, case_probe
+                assert alias_response["result"]["version"] == version, case_probe
+                alias_stats = result_of("stats")
                 case_probe["open_document_count"] = alias_stats["session"]["open_doc_count"]
                 write_report(case_evidence, case_probe)
                 assert case_probe["open_document_count"] == 1, case_probe
             else:
                 write_report(case_evidence, case_probe)
-            probe = json.loads(call("run-at", "Demo.lean", str(version), tactic_line, "2", "trivial").stdout)
+            _, probe = call_json("run-at", "Demo.lean", str(version), tactic_line, "2", "trivial")
             assert probe["ok"], probe
             # Close before applying a source edit, then update the broker to the new saved text.
             call("close", "Demo.lean")
             source.write_text(text.replace(":= 1", ":= 2"), encoding="utf-8", newline="")
-            edited = json.loads(call("update", "Demo.lean").stdout)
-            stale = call(
-                "run-at", "Demo.lean", str(edited["result"]["version"] + 1), tactic_line, "2", "trivial", ok=False
-            )
+            edited_version = result_of("update", "Demo.lean")["version"]
+            stale = call("run-at", "Demo.lean", str(edited_version + 1), tactic_line, "2", "trivial", ok=False)
             assert stale.returncode != 0, stale
-            probe = json.loads(
-                call("run-at", "Demo.lean", str(edited["result"]["version"]), tactic_line, "2", "trivial").stdout
-            )
+            _, probe = call_json("run-at", "Demo.lean", str(edited_version), tactic_line, "2", "trivial")
             assert probe["ok"], probe
-            synced = json.loads(call("sync", "Demo.lean").stdout)
+            _, synced = call_json("sync", "Demo.lean")
             assert synced["ok"], synced
-            saved = json.loads(call("save", "Demo.lean").stdout)
+            _, saved = call_json("save", "Demo.lean")
             assert saved["ok"], saved
             arts = project / ".lake" / "build"
             trace = json.loads((arts / "lib" / "lean" / "Demo.trace").read_text())
@@ -630,7 +654,7 @@ def qualify(args, lean_prefix, scratch):
     # Exercise the relocated executable over real stdio in both supported protocol families.
     mcp_smoke(mcp, source, cwd=project, env=env)
     mcp_smoke(mcp, source, cwd=project, env=env, trace=True)
-    build_info = json.loads(run([beam, "toolchain-build-info"], cwd=scratch, env=env).stdout)
+    _, build_info = run_json([beam, "toolchain-build-info"], cwd=scratch, env=env)
     assert (
         build_info["compiledLeanRevision"]
         == metadata["components"]["frontends"]["compilerRevision"]
@@ -676,9 +700,9 @@ def qualify(args, lean_prefix, scratch):
                         time.sleep(0.1)
                     else:
                         raise AssertionError(postponed_log.read_text())
-                    response = call("sync", "Demo.lean")
-                    assert json.loads(response.stdout)["ok"]
-                    unsupported = call("save", "Demo.lean", ok=False)
+                    _, response = call_json("sync", "Demo.lean")
+                    assert response["ok"], response
+                    unsupported, unsupported_response = call_json("save", "Demo.lean", ok=False, keep_invalid=True)
                     # Retain the actual subprocess failure before JSON decoding can obscure it.
                     evidence = {
                         "variant": variant,
@@ -691,10 +715,10 @@ def qualify(args, lean_prefix, scratch):
                     receipt.parent.mkdir(parents=True, exist_ok=True)
                     write_report(receipt, evidence)
                     assert unsupported.returncode != 0, unsupported
-                    try:
-                        failure = json.loads(unsupported.stdout)["error"]
-                    except json.JSONDecodeError as error:
-                        raise AssertionError(f"deferred-compilation save returned invalid JSON: {evidence}") from error
+                    assert unsupported_response is not None, (
+                        f"deferred-compilation save returned invalid JSON: {evidence}"
+                    )
+                    failure = unsupported_response["error"]
                     assert failure["code"] == "saveUnsupportedSetup", failure
                     assert failure["data"]["sync"]["readiness"]["reason"] == "deferredCompilation", failure
                     assert "compiler.postponeCompile" in failure["message"] and "lake build" in failure["message"], (
@@ -763,9 +787,9 @@ def qualify(args, lean_prefix, scratch):
         assert "target membership: present" in response.stdout
     run([real_elan, "toolchain", "link", "native-other", lean_prefix], env=link_env)
     (project / "lean-toolchain").write_text("native-other\n")
-    mismatch = call("serve", ok=False)
+    mismatch, mismatch_response = call_json("serve", ok=False)
     assert mismatch.returncode == 1, mismatch
-    assert json.loads(mismatch.stdout)["error"]["code"] == "setupError", mismatch
+    assert mismatch_response["error"]["code"] == "setupError", mismatch
     assert "has no runtime for" in mismatch.stderr and "compiler was found" in mismatch.stderr, mismatch
     assert "native-other" in mismatch.stderr and "lean-toolchain" in mismatch.stderr, mismatch
     assert "bundled Beam serves only its containing Lean installation" in mismatch.stderr, mismatch

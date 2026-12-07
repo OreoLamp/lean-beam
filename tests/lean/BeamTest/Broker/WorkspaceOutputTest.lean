@@ -139,10 +139,10 @@ private def checkPromptCapture (cancel : Bool) : IO Unit := do
   let publisher ← borrow buffer
   let suffix := if System.Platform.isWindows then ".exe" else ""
   let fixture := (← IO.appPath).parent.getD (System.FilePath.mk ".") /
-    ("beam-process-fixture" ++ suffix)
+    ("beam-daemon-fixture" ++ suffix)
   let child ← IO.Process.spawn {
     cmd := fixture.toString
-    args := #[if cancel then "--workspace-output-flood" else "--workspace-output-producer"]
+    args := #[if cancel then "workspace-output-flood" else "workspace-output-producer"]
     stdin := .piped, stdout := .piped, stderr := .piped
     setsid := true
   }

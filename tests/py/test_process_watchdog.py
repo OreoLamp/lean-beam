@@ -309,8 +309,10 @@ def test_json_command_decodes_exact_stdout_beyond_the_returned_tail(run_json, st
     ],
 )
 def test_json_command_rejects_stdout_that_is_not_one_strict_value(run_json, stdout):
-    with pytest.raises(ValueError, match="invalid JSON stdout"):
-        run_json([*_writes(stdout), "0"])
+    with pytest.raises(watchdog.InvalidJsonOutput, match="invalid JSON stdout") as raised:
+        run_json([*_writes(stdout), "7"])
+    # Callers that record evidence before decoding still receive the receipt.
+    assert raised.value.result.returncode == 7
 
 
 @linux_only

@@ -203,6 +203,14 @@ def check_relative_native_sdk_paths(lake, scratch, env, includes):
         print(f"native SDK relative {label}: both object traces passed A -> B -> A", flush=True)
 
 
+# Component modules over the providing SDK's ordinary build.
+NATIVE_COMPONENT_MODULES = (
+    "test_installation_manifest.py",
+    "test_installation_construction.py",
+    "test_installation_lookup_remedy.py",
+)
+
+
 def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> None:
     """Portable checks against the providing SDK's ordinary build, before native installation."""
     for prefix in [
@@ -216,6 +224,7 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
         "installation.lookup.",
         "installation.manifest.",
         "system.exact-leaf.",
+        "cli.client-doctor.",
     ]:
         run(
             [
@@ -230,14 +239,27 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
             ],
             env={**build_env, "LEAN_ABORT_ON_PANIC": "1"},
         )
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-client-doctor-native.py"], env=build_env)
     run(
         [sys.executable, "-X", "utf8", REPO / "tests/test-save-trace-format.py", "--lean-prefix", lean_prefix],
         env=build_env,
     )
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-manifest.py"], env=build_env)
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-construction.py"], env=build_env)
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-lookup.py"], env=build_env)
+    run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            "-m",
+            "pytest",
+            "-c",
+            REPO / "pyproject.toml",
+            "-p",
+            "no:cacheprovider",
+            "-m",
+            "component",
+            *(REPO / "tests/py" / module for module in NATIVE_COMPONENT_MODULES),
+        ],
+        env=build_env,
+    )
 
 
 def qualify(args, lean_prefix, scratch):

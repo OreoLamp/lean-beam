@@ -23,7 +23,7 @@ import BeamTest.PathBoundaryTest
 
 open Lean
 open BeamTest.Broker.JsonAssert (require requireJsonNull requireJsonString requireFieldAbsent)
-open BeamTest.Broker.TestUtil (failureMessage makeSymlink withScratchDir)
+open BeamTest.Broker.TestUtil (failureMessage makeSymlink snapshot withScratchDir)
 
 namespace BeamTest.Broker.CliDaemonTest
 
@@ -1423,6 +1423,51 @@ private def checkSessionDecisions : Except String Unit := do
   pureRequire "attach requires the current target's configuration"
     (failureCode (Beam.Cli.attachConfig root dir entry "another-config") != "ok" &&
       failureCode (Beam.Cli.attachConfig root dir entry entry.configHash) == "ok")
+  -- A configuration mismatch stops the recorded owner through its own installation.
+  let owned := { entry with installationRoot := "/beam-fixture/old installation" }
+  let .error mismatch := Beam.Cli.attachConfig root dir owned "another-config"
+    | throw "attached with another configuration"
+  pureRequire "configuration mismatch names the owning installation's stop"
+    (mismatch.failure.error.code == "setupError" && mismatch.remedyCommand? == some {
+      executable := "/beam-fixture/old installation/bin/lean-beam"
+      arguments := #["--root", "/beam-fixture/root", "--session-dir", "/beam-fixture/session", "stop"] })
+  let some data := mismatch.failure.error.data? | throw "configuration mismatch lost its data"
+  for (field, value) in [("root", "/beam-fixture/root"), ("sessionDir", "/beam-fixture/session"),
+      ("generation", "daemon-test"), ("installationRoot", "/beam-fixture/old installation"),
+      ("recordedConfigHash", "config-test"), ("requestedConfigHash", "another-config")] do
+    pureRequire s!"configuration mismatch keeps {field}" ((data.getObjValAs? String field).toOption == some value)
+  pureRequire "configuration mismatch waits for every producer before serve"
+    ((data.getObjValAs? String "recoveryPrecondition").toOption == some
+      ("Use the original Beam installation at /beam-fixture/old installation to stop its foreground owner. " ++
+        "Wait until that owner, its daemon, and all other producers have stopped before starting " ++
+        "serve with the desired configuration."))
+  pureRequireSubstring "configuration mismatch has a fallback without the owning executable"
+    "If the owning installation's executable no longer exists, interrupt the original foreground owner or use its supervisor."
+    mismatch.failure.error.message
+  -- An unusable descriptor has unknown ownership: it names the exact file and offers no command.
+  let .error invalid := Beam.Cli.attachTarget root dir (.invalid (.unsupportedSchema 999))
+    | throw "attached to an unusable descriptor"
+  pureRequire "an unusable descriptor offers no command"
+    (invalid.failure.error.code == "sessionRecoveryRequired" && invalid.remedyCommand?.isNone)
+  let some data := invalid.failure.error.data? | throw "an unusable descriptor lost its data"
+  for (field, value) in [("root", "/beam-fixture/root"), ("sessionDir", "/beam-fixture/session"),
+      ("descriptorPath", "/beam-fixture/session/beam-daemon.json"),
+      ("recoveryPrecondition",
+        "Independently establish that the original owner, daemon, and all other producers have stopped.")] do
+    pureRequire s!"an unusable descriptor keeps {field}" ((data.getObjValAs? String field).toOption == some value)
+  pureRequire "an unusable descriptor has no generation" (data.getObjVal? "generation").toOption.isNone
+  pureRequireSubstring "an unusable descriptor is archived only by the operator"
+    "Only then archive this exact descriptor to a distinct, unused path; otherwise leave it in place."
+    invalid.failure.error.message
+  -- A mismatched recovery generation names the recorded one and offers no command.
+  let .error generation := Beam.Cli.recoveryGeneration "requested ' generation" entry
+    | throw "recovered another generation"
+  pureRequire "a mismatched generation is a usage error without a command"
+    (generation.exitCode == 2 && generation.remedyCommand?.isNone &&
+      ((generation.failure.error.data?.getD Json.null).getObjValAs? String "generation").toOption == some "daemon-test")
+  pureRequireSubstring "a mismatched generation names the recorded one"
+    "recovery generation 'requested ' generation' does not match recorded generation 'daemon-test'"
+    generation.failure.error.message
 
 /-- With no owner, attaching, stopping, recovering and observing write nothing; an exact session
 path that is not private, or is a symbolic link, is refused without writing through it. -/
@@ -1465,6 +1510,81 @@ private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch =
     (cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection)
   requireSubstring "a symlinked session path explains the exact-path boundary" "symbolic links are not accepted" message
   require "a refused symlinked session path writes nothing through it" (← target.readDir).isEmpty
+
+/-- Every session command over a descriptor it cannot act on fails with that descriptor's typed
+failure and changes nothing in the exact session directory: unusable leaves (undecodable,
+directory, symbolic link), a configuration mismatch, an unconfirmed shutdown, and a recovery
+generation mismatch, which is refused before ownership admission. -/
+private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "project ' with spaces"
+  IO.FS.createDirAll root
+  let control := scratch / "session ' with spaces"
+  let registry := control / "beam-daemon.json"
+  let selection := some control
+  let linked := scratch / "linked-descriptor"
+  let admitted ← IO.mkRef 0
+  let admit := fun (_ : Beam.Cli.WrapperSessionCommand) (_ _ : System.FilePath) (_ : Beam.Daemon.SessionDescriptor) =>
+    (do admitted.modify (· + 1); throw <| Beam.Cli.CliFailure.make "fixtureAdmission" "fixture admission" : Beam.Cli.CliM Unit)
+  let desired : Beam.Cli.DesiredConfig := { root, runtime := {
+    command := "/missing/lean", plugin := "/missing/plugin", toolchain := "test"
+    identity := ⟨"/missing/installation", "test-bundle"⟩, daemonBin := "/missing/beam-daemon" } }
+  let attach := Beam.Cli.withProjectDaemon (fun _ => pure "requested-config") root (fun _ => pure ()) selection
+  let serve := Beam.Cli.withProjectDaemonOwner (fun _ => pure desired) root selection (fun _ => pure ())
+  let stop := discard <| Beam.Cli.shutdownRegisteredProjectDaemon admit root selection
+  let recover (generation : String) := discard <| Beam.Cli.recoverProjectDaemon admit root generation selection
+  let doctor := Beam.Cli.doctor "." (fun root => attach.map fun _ => [])
+    { explicitRoot? := some root, explicitControlDir? := selection }
+  -- Each scenario starts from a fresh private directory holding a lock sentinel and one leaf.
+  let prepare (leaf : IO Unit) : IO (Array (String × ByteArray)) := do
+    if ← control.pathExists then IO.FS.removeDirAll control
+    IO.FS.createDirAll control
+    IO.setAccessRights control { user := { read := true, write := true, execution := true } }
+    IO.FS.writeFile (control / "lock") "fixture lock sentinel"
+    leaf
+    snapshot control
+  let expect (label code : String) (before : Array (String × ByteArray)) (command : Beam.Cli.CliM Unit) :
+      IO Beam.Cli.CliFailure := do
+    let .error failure ← command.run | throw <| IO.userError s!"{label} succeeded"
+    require s!"{label} is {code}, not {failure.failure.error.code}" (failure.failure.error.code == code)
+    require s!"{label} changed the session directory" ((← snapshot control) == before)
+    pure failure
+  let entry := testDescriptor root
+  let unusable : List (String × IO Unit) := [
+    ("unsupported schema", IO.FS.writeFile registry "{\"schemaVersion\":999}"),
+    ("malformed", IO.FS.writeFile registry "{"),
+    ("schema-less", IO.FS.writeFile registry "{}"),
+    ("directory", do IO.FS.createDirAll registry; IO.FS.writeFile (registry / "keep") "evidence"),
+    ("symbolic link", do IO.FS.writeFile linked "do not follow"; makeSymlink linked registry)]
+  for (leaf, write) in unusable do
+    let before ← prepare write
+    for (command, code, action) in [("attach", "sessionRecoveryRequired", attach),
+        ("serve", "sessionRecoveryRequired", serve), ("stop", "sessionRecoveryRequired", stop),
+        ("recover", "setupError", recover "daemon-test"), ("doctor", "sessionRecoveryRequired", doctor)] do
+      let failure ← expect s!"{command} over a {leaf} descriptor" code before action
+      let some data := failure.failure.error.data? | throw <| IO.userError s!"{command} lost descriptor data"
+      requireJsonString s!"{command} names the exact {leaf} descriptor" "descriptorPath" registry.toString data
+      if command == "doctor" then
+        require "doctor keeps the registry line" (failure.contextLines.contains s!"registry: {registry}")
+  require "no unusable descriptor reached ownership admission" ((← admitted.get) == 0)
+  require "a linked descriptor is never written through" ((← IO.FS.readFile linked) == "do not follow")
+  -- Attachment and doctor refuse another configuration without touching the recorded session.
+  let before ← prepare (IO.FS.writeFile registry ((toJson entry).pretty ++ "\n"))
+  let stopOwner : Beam.CommandInvocation := {
+    executable := (root / "bin" / "lean-beam").toString
+    arguments := #["--root", root.toString, "--session-dir", control.toString, "stop"] }
+  for (command, action) in [("attach", attach), ("doctor", doctor)] do
+    let failure ← expect s!"{command} with another configuration" "setupError" before action
+    require s!"{command} with another configuration stops the recorded owner"
+      (failure.remedyCommand? == some stopOwner)
+  -- Recovery validates the generation before ownership admission, then admits before acting.
+  let failure ← expect "recovery of another generation" "invalidParams" before (recover "other-generation")
+  require "recovery of another generation offers no command" failure.remedyCommand?.isNone
+  require "a mismatched generation never reaches admission" ((← admitted.get) == 0)
+  discard <| expect "recovery of the recorded generation" "fixtureAdmission" before (recover entry.daemonId)
+  require "the recorded generation reaches admission once" ((← admitted.get) == 1)
+  -- Serve never replaces an unconfirmed shutdown fence.
+  let before ← prepare (IO.FS.writeFile registry ((toJson { entry with lifecycle := .draining }).pretty ++ "\n"))
+  discard <| expect "serve over an unconfirmed shutdown" "sessionShutdownUnconfirmed" before serve
 
 private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "recovery-generation-test"
@@ -2169,6 +2289,7 @@ def casePresentationRecoveryHints : Except String Unit := checkCliRecoveryHints
 def caseDaemonControlConfigLowering : Except String Unit := checkLeanConfigLowering
 def caseDaemonControlSessionDecisions : Except String Unit := checkSessionDecisions
 def caseDaemonControlAbsentSessionCommands : IO Unit := checkAbsentSessionCommands
+def caseDaemonControlDescriptorRemedies : IO Unit := checkDescriptorRemedies
 def caseDaemonControlFailureContext : IO Unit := checkDaemonFailureContext
 def caseDaemonControlUnreadableStartupLog : IO Unit := checkDaemonFailureUnreadableStartupLog
 def caseDaemonControlTypedFailureClassification : IO Unit := checkTypedDaemonFailureClassification

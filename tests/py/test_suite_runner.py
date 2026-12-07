@@ -166,7 +166,7 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "lean.runtime",
         "lean.loopback",
         "lean.worker",
-        "fast.mcp-application",
+        "python.component",
         "markdown",
         "maintainer.macos-profile",
         "maintainer.macos-platform-driver",
@@ -240,7 +240,7 @@ def test_unit_options_keep_their_defaults_when_omitted():
     ("fault", "blocked", "independent"),
     [
         ("sdk", "fast.build", "fast.daemon-safety"),
-        ("stage", "fast.installed-root-discovery", "fast.save-finalization"),
+        ("stage", "fast.installed-root-discovery", "python.component"),
         ("loopback", "lean.loopback", "lean.worker"),
         ("plugin", "lean.worker", "lean.runtime"),
     ],
@@ -370,11 +370,11 @@ def test_failed_git_status_is_failure_even_if_stdout_is_empty(tmp_path, monkeypa
     assert runner.outcomes["codex-harness"].skips == ()
 
 
-def test_fast_retains_save_failure_and_runs_later_native_cases(tmp_path, monkeypatch, capsys):
+def test_fast_retains_component_failure_and_runs_later_steps(tmp_path, monkeypatch, capsys):
     def run(ctx, *command, **kwargs):
-        if command[1:2] == ("tests/test-save-finalization.py",):
+        if command[1:3] == ("-m", "pytest") and "component" in command:
             (ctx.work / "save-receipt").write_text("failing owner settled", encoding="utf-8")
-            raise CommandFailed("save-finalization exited 73")
+            raise CommandFailed("pytest exited 1")
 
     monkeypatch.setattr(cli, "admit_pinned_sdk", lambda *args: tmp_path / "sdk")
     monkeypatch.setattr(cli, "require_loopback", lambda: None)
@@ -384,7 +384,7 @@ def test_fast_retains_save_failure_and_runs_later_native_cases(tmp_path, monkeyp
     assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     (receipt,) = tmp_path.glob("beam-fast-*/save-receipt")
     assert receipt.read_text(encoding="utf-8") == "failing owner settled"
-    assert "[beam-test] passed fast.mcp-application in " in capsys.readouterr().out
+    assert "[beam-test] passed fast.installed-contracts in " in capsys.readouterr().out
 
 
 def test_installer_failure_retains_the_installers_owned_evidence(tmp_path, monkeypatch, capsys):

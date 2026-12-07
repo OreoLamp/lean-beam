@@ -238,7 +238,7 @@ class SuiteContext:
         if work is None:
             return
         if self._retain:
-            print(f"retained {self.name} workspace with save-finalization evidence: {work}", file=sys.stderr)
+            print(f"retained {self.name} workspace with failure evidence: {work}", file=sys.stderr)
             return
         try:
             info = work.lstat()

@@ -281,6 +281,7 @@ private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"cli.daemon-control.doctor-incident-lines", Broker.CliDaemonTest.caseDaemonControlDoctorIncidentLines⟩,
   ⟨"cli.daemon-control.project-doctor-report", Broker.CliDaemonTest.caseDaemonControlProjectDoctorReport⟩,
   ⟨"cli.daemon-control.absent-session-commands", Broker.CliDaemonTest.caseDaemonControlAbsentSessionCommands⟩,
+  ⟨"cli.daemon-control.descriptor-remedies", Broker.CliDaemonTest.caseDaemonControlDescriptorRemedies⟩,
   ⟨"cli.daemon-control.incident-does-not-recreate-root", Broker.CliDaemonTest.caseDaemonControlIncidentDoesNotRecreateRoot⟩,
   ⟨"cli.daemon-control.path-canonicalization", Broker.CliDaemonTest.caseDaemonControlPathCanonicalization⟩,
   ⟨"cli.daemon-control.lock-lifecycle", Broker.CliDaemonTest.caseDaemonControlLockLifecycle⟩,

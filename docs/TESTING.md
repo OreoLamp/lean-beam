@@ -299,32 +299,54 @@ save-import refusal matrix (`broker.save-import.`) and stale-dependency recovery
 Model proofs and negative elaboration checks run at build time through their existing targets
 and dependencies.
 
-`fast.mcp-application` exercises raw stdio framing and reply ID spelling against the checkout
-frontend without an installed runtime. The installed stdio workspace-drop gate holds a request
-pending until the client observes progress with the numeric token `1.5`.
+`python.component` runs `pytest -m component` against checkout build products, without Fast's
+staged installation. Cases that need the installed layout stage the checkout themselves (the
+session `checkout_installation` fixture, or their own installations), and cases that need TCP
+request the `loopback` fixture. The autouse `settled_resources` fixture fails a case that leaves a
+running child, an open descriptor, a thread or a temporary file; adopted descendants that already
+exited are reaped. On failure Fast retains its workspace, including each case's `tmp_path`. The
+modules own process-boundary contracts only:
+
+- [test_cli_process.py](../tests/py/test_cli_process.py): exit status and stream bytes per
+  format, named-input admission (directories, missing and unreadable files, FIFOs and devices
+  before any read, loops, admitted symlinks, stdin), argument errors before project selection,
+  escaped stderr, and `Cli.run` failure classification on `beam-cli-fixture`.
+- [test_cli_signals.py](../tests/py/test_cli_signals.py): interrupt-watcher signal disposition,
+  pending-input SIGINT, and stdout and stderr writer faults on `beam-cli-fixture`.
+- [test_cli_doctor.py](../tests/py/test_cli_doctor.py): project doctor streams and exit status
+  (`cli.daemon-control.project-doctor-report` owns the report), and client doctor exit severity,
+  formats and usage over real files that it must not change (`cli.client-doctor.` owns
+  inspection). The installer suite still runs
+  [tests/test-client-doctor-installed.py](../tests/test-client-doctor-installed.py) against real
+  installer output.
+- [test_installation_entrypoints.py](../tests/py/test_installation_entrypoints.py): shipped entry
+  points never select foreign components or attach across installations; control stays with the
+  owning installation; the ELF search-path row records a host skip where the host linker adds a
+  fallback `RUNPATH` (T0A-09).
+- [test_mcp_application.py](../tests/py/test_mcp_application.py): discovery without a runtime,
+  raw stdio framing, and reply ID spelling against the checkout frontend.
+- The installation modules ([construction](../tests/py/test_installation_construction.py),
+  [nonstandard layout](../tests/py/test_installation_nonstandard_layout.py),
+  [lookup remedy](../tests/py/test_installation_lookup_remedy.py),
+  [manifest](../tests/py/test_installation_manifest.py)): the Lake environment, installer
+  frontend and target-SDK selection on `beam-installation-construction-fixture`, the nonstandard
+  SDK adapter, execution of the emitted lookup remedy, and the native CMake manifest writer and
+  installer validator against the corpus that `installation.manifest.corpus` reads.
+
+The installed stdio workspace-drop gate holds a request pending until the client observes
+progress with the numeric token `1.5`.
 
 Additional Beam lanes:
-
-- [tests/test-beam-doctor.py](../tests/test-beam-doctor.py): project doctor streams and exit
-  status through the CLI process (one text report on failure, format-respecting argument errors,
-  no JSON after failed output). `cli.daemon-control.project-doctor-report` owns the report.
-- [tests/test-client-doctor.py](../tests/test-client-doctor.py): the client doctor process
-  boundary (explicit root, usage exit, option-like relative config paths, output formats and a
-  failed report write). `cli.client-doctor.` owns inspection.
-  The fast suite runs these checks. [tests/test-client-doctor-native.py](../tests/test-client-doctor-native.py)
-  also runs in native SDK jobs, including Windows `.exe` aliases and home discovery. Existing
-  system-contract tests execute POSIX execute-bit observation and explicitly unsupported Windows
-  permission checks. The installer suite uses
-  [tests/test-client-doctor-installed.py](../tests/test-client-doctor-installed.py) against real
-  installer output, including OpenCode XDG location parity.
 
 - [tests/test-beam-toolchain-compat.sh](../tests/test-beam-toolchain-compat.sh) `<toolchain>`: exact
   validated or release-line-compatible bundle qualification, admission diagnostics, module save/replay
   (including the required `.ir.sig` companion), and stale-import diagnostic wording compatibility
 - [tests/test-save-trace-format.py](../tests/test-save-trace-format.py): independent target-Lake
-  decoding and artifact-hash verification of a broker-written trace, plus a POSIX file-size-limit
-  regression for buffered write failure. Fast and native qualification run it. Repeat
-  `--lean-prefix <SDK>` to check the same trace against several SDKs without rebuilding them.
+  decoding and artifact-hash verification of a broker-written trace, per toolchain for
+  toolchain compatibility and native qualification. Repeat `--lean-prefix <SDK>` to check the
+  same trace against several SDKs without rebuilding them.
+  [test_save_trace.py](../tests/py/test_save_trace.py) runs the same reader check on the
+  repository SDK, and a POSIX file-size-limit case for buffered write failure.
 - [tests/test-native-toolchain.py](../tests/test-native-toolchain.py) `<SDK-prefix>`: native
   build/install, relocation, installed-runtime, and save/replay qualification for any supplied SDK
 
@@ -417,14 +439,14 @@ For focused same-compiler checks, `python3 tests/installation_fixture.py <DIR>` 
 built repository SDK artifacts. The Fast suite uses this staging helper for its installed transport
 tests.
 
-The fast suite runs [tests/test-lake-save-preflight.py](../tests/test-lake-save-preflight.py) against
-the target-built Lake helper. Package and library `moreLeanArgs` must fail before a dependency-fetch
+[test_lake_save_preflight.py](../tests/py/test_lake_save_preflight.py) runs the checkout Lake
+helper. Package and library `moreLeanArgs` must fail before a dependency-fetch
 marker is written, even with a stale source hash. A structured `leanOptions` control must reach
 that marker. The broker save-stream test checks that these setup errors retain the completed sync
 verdict and progress through both save and close-save.
 
-The fast suite runs [tests/test-save-finalization.py](../tests/test-save-finalization.py) against
-the non-shipped daemon fixture and the real Lean plugin. Explicit helper readiness/release gates
+[test_save_finalization.py](../tests/py/test_save_finalization.py) runs the non-shipped daemon
+fixture and the real Lean plugin. Explicit helper readiness/release gates
 cover changed and identical-text replacements after artifacts commit, exact and unchanged
 closures, retained replacement handles, historical saves, absent documents, and workspace loss.
 A prepare-helper gate also verifies that a stale basis preserves the preceding trace and
@@ -433,8 +455,8 @@ handshake, wait at most 25 seconds for explicit release, and use no production t
 The prepare gate precedes real preparation; the identical-text replacement retains the source
 bytes and modification time. Pure document-state tests cover ordered acceptance identity and
 refused late progress; protocol and MCP projection tests retain committed failure evidence.
-The save-finalization daemon must acknowledge shutdown and exit with status zero. If this
-slice fails, the fast suite prints and retains its scratch path for diagnosis.
+The save-finalization daemon must acknowledge shutdown and exit with status zero. If a
+component case fails, Fast prints and retains its workspace, including each case's `tmp_path`.
 
 The fast suite also runs [tests/test-lake-helper-lifetime.py](../tests/test-lake-helper-lifetime.py)
 against the actual staged daemon and a non-shipped helper client. A fresh public `lean-beam serve`
@@ -932,8 +954,8 @@ an explicit null reach the server differently. Use the builders in
 [mcp_scenarios.py](../tests/beam_test/mcp_scenarios.py) to add workspace or modern metadata when
 the case calls for it. Read rendered headers and bounded sections through
 [mcp_text.py](../tests/beam_test/mcp_text.py).
-When changing a shared MCP scenario helper's return type, run
-`python3 -E tests/test-installation-entrypoints.py` to verify its installed callers.
+When changing a shared MCP scenario helper's return type, run its component callers with
+`uv run pytest -m component tests/py/test_installation_entrypoints.py tests/py/test_mcp_application.py`.
 
 `BEAM_MCP_SMOKE_TIMEOUT` sets each smoke request's response timeout (60 seconds by default), and
 `BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` sets the completion deadline (30 seconds by default). The suites run the
@@ -960,25 +982,23 @@ SDK discovery, managed bundle resolution, or application startup. The fast suite
 input through `Construction.stageOutput`. It checks that the staged file has matching bytes and
 that writing it leaves the build output and its hard-linked cache alias intact. The
 installation staging fixture also uses this production helper to copy its already-built outputs.
-`python3 tests/test-installation-construction.py` drives
-`beam-installation-construction-fixture`. Its environment-policy check compares construction with a clean invocation of the selected
-SDK's Lake. The native driver supplies its build compiler for this baseline. POSIX stand-ins
-verify that the installer frontend resolves its pinned selector through Elan and invokes the
-selected Lake, and that target construction fingerprints the selected SDK before handing it to
-Lake. Invalid selector results and failed selected commands must stop without an ambient
-compiler or Lake fallback. The installer names the toolchain when Elan selects no SDK directory
-or the selected SDK has no executable Lake.
-For a focused run, use `lake build beam-installation-construction-fixture`, then
-`python3 tests/test-installation-construction.py`.
+[test_installation_construction.py](../tests/py/test_installation_construction.py) drives
+`beam-installation-construction-fixture`. Its environment-policy case compares construction with a
+clean invocation of the repository SDK's Lake. POSIX stand-ins verify that the installer frontend
+resolves its pinned selector through Elan and invokes the selected Lake, and that target
+construction fingerprints the selected SDK before handing it to Lake. Invalid selector results and
+failed selected commands must stop without an ambient compiler or Lake fallback. The installer
+names the toolchain when Elan selects no SDK directory or the selected SDK has no executable Lake.
+For a focused run, build the fixture with `lake build beam-installation-construction-fixture`, then run
+`uv run pytest -m component tests/py/test_installation_construction.py`.
 `./scripts/beam-test.sh unit -k skill_budget` keeps `skills/lean-beam/SKILL.md` under 10,500 bytes and
 rejects removed MCP tool names throughout the skill files. The pure MCP discovery checks cap the
 sum of the tool descriptions at 3,000 characters. Fast and Unit run both checks.
-`python3 tests/test-mcp-application.py` runs discovery from independent frontend payloads copied
-from fresh and simulated cache-linked inputs. It retains the frontend's shared libraries but removes
-the installation manifest and target runtimes, and points `BEAM_HOME` at a missing directory.
-Discovery must succeed without recreating those paths. The simulated case models the hardlink
-layout. Discovery requires one reply, a clean exit, and empty stderr. The test also checks
-rejection of the removed `--lean-cmd`, `--lean-plugin`, and `--beam-cli` flags.
+[test_mcp_application.py](../tests/py/test_mcp_application.py) runs the checkout frontend,
+which has no installation manifest or runtime, with `BEAM_HOME` pointing at a missing
+directory. Discovery must reply once, exit cleanly with empty stderr, and leave that directory
+absent. The installed-layout module checks rejection of the removed `--lean-cmd`,
+`--lean-plugin`, and `--beam-cli` flags.
 The CLI daemon test also exercises pure SDK admission: selector aliases, exact installation identity,
 compiler/provenance mismatches, and payload changes. The native installation regression checks that
 an existing owner remains stoppable with malformed provenance.

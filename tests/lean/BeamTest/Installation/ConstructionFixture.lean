@@ -44,7 +44,6 @@ def main (args : List String) : IO Unit := do
         Construction.stageOutput path (staging / name)
       built.qualify (staging / built.plugin.fileName.get!)
       IO.println (Lean.toJson fingerprint).compress
-  | ["discard-build", buildDir] => Construction.discardBuildDirectory buildDir
   | ["target-sdk", selector, workspace] =>
       let fingerprint ← toolchainFingerprint selector
       let paths ← buildSharedRuntimePaths (System.FilePath.mk workspace / "construction") workspace fingerprint
@@ -56,4 +55,4 @@ def main (args : List String) : IO Unit := do
       let fingerprint ← fingerprintLeanInstallation sdk
       discard <| buildSharedRuntimePaths (System.FilePath.mk workspace / "construction") workspace fingerprint
   | _ => throw <| IO.userError <|
-      "usage: beam-installation-construction-fixture nonstandard-target SDK SOURCE BUILD STAGING | discard-build BUILD | target-sdk SELECTOR WORKSPACE | lake-environment SDK WORKSPACE | lookup-remedy DIRECTORY"
+      "usage: beam-installation-construction-fixture nonstandard-target SDK SOURCE BUILD STAGING | target-sdk SELECTOR WORKSPACE | lake-environment SDK WORKSPACE | lookup-remedy DIRECTORY"

@@ -107,17 +107,6 @@ def withFailedStdout (stream : String) (action : Beam.Cli.CliM Unit)
   IO.eprintln s!"fixture response write attempts: {← attempts.get}"
   pure code
 
-def clientReport (severity : String) : Beam.Cli.ClientDoctor.Report := {
-  workspace := "fixture"
-  clients := #[{
-    client := .codex
-    findings := match severity with
-      | "0" => #[]
-      | "1" => #[{ code := "fixture.error", status := .error, message := "fixture" }]
-      | _ => #[{ code := "fixture.incomplete", status := .unknown, message := "fixture" }]
-  }]
-}
-
 def main (args : List String) : IO UInt32 :=
   match args with
   | ["--session-commands", installation, root, control, generation] => do
@@ -155,27 +144,10 @@ def main (args : List String) : IO UInt32 :=
         (Beam.Cli.doctor "." (fun _ => pure ["fixture inspection complete"])
           { explicitRoot? := some "." } (json := mode == "json"))
         (output := if mode == "json" then .json else .text)
-  | ["--client-report-output", severity, stream, format] => do
-      let format ← match format with
-        | "compact" => pure Beam.Cli.JsonOutputFormat.compact
-        | "pretty" => pure Beam.Cli.JsonOutputFormat.pretty
-        | _ => throw <| IO.userError "invalid report fixture format"
-      withFailedStdout stream do
-        discard <| Beam.Cli.ClientDoctor.emitReport
-          (clientReport severity) { json := true } format
   | ["--cli-error", "internal"] => Beam.Cli.run do
       let action : IO Unit := throw <| IO.userError "fixture unexpected fault"
       action
       pure 0
-  | ["--cli-error", "doctor-lookup", root, control] =>
-      let root := System.FilePath.mk root
-      let control := System.FilePath.mk control
-      Beam.Cli.run do
-        Beam.Cli.doctor "."
-          (fun root => Beam.Cli.withProjectDaemon
-            (fun _ => pure "fixture-requested-config") root (fun _ => pure []) (some control))
-          { explicitRoot? := some root, explicitControlDir? := some control }
-        pure 0
   | ["--cli-error", "pre-input", kind] => do
       IO.eprintln "fixture-input-ready"
       (← IO.getStderr).flush

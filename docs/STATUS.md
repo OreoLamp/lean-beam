@@ -342,7 +342,7 @@ targets. Next opportunities are:
 Signal watcher teardown is an independent cleanup: `Signal.stop` already releases its pending
 promise on 4.34–4.35, despite their stale API documentation. See the
 [compatibility notes](DEVELOPMENT.md#active-leanlake-workarounds-and-shims) and the watcher lifecycle regression
-in `tests/test-interrupt-watcher.py`. The process I/O APIs do not provide cancellable synchronous
+in [`tests/py/test_cli_signals.py`](../tests/py/test_cli_signals.py). The process I/O APIs do not provide cancellable synchronous
 pipe reads, so bounded stderr draining and process cleanup remain necessary.
 
 ## Release Priorities

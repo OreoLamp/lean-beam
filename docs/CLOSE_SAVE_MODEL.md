@@ -199,7 +199,7 @@ The runtime maps the abstract boundaries as follows:
 | Cleanup | Compare the lease against current owner state; no captured-state restoration |
 | Owner replacement | Allow drop and teardown to supersede preparation; settle claimed publication before owner changes |
 
-[test-save-finalization.py](../tests/test-save-finalization.py) gates Lake-helper preparation and
+[test_save_finalization.py](../tests/py/test_save_finalization.py) gates Lake-helper preparation and
 worker artifact completion to check prompt conflict rejection, another document's admission, and
 release after preparation failure or cancellation. The native
 [SaveOwnerTest](../tests/lean/BeamTest/Broker/SaveOwnerTest.lean) pauses an admitted request before

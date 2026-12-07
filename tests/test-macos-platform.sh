@@ -28,7 +28,7 @@ for prefix in cli.args. cli.presentation. cli.daemon-control. cli.broker-client.
   run_step "Lean ${prefix%.}" python3 tests/lib/process_watchdog.py \
     --timeout 90 -- .lake/build/bin/beam-fast-test --filter "$prefix"
 done
-run_step "installed entrypoints" python3 tests/test-installation-entrypoints.py
+run_step "installed entrypoints" python3 -m pytest -c pyproject.toml -p no:cacheprovider -m component tests/py/test_installation_entrypoints.py
 # Slow already runs the focused shell installation publication checks. Prune is otherwise
 # owned by the exhaustive installer suite, so keep its complete guard cases in this PR profile.
 run_step "installed prune guards" bash tests/test-beam-prune.sh

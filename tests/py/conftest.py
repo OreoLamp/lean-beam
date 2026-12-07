@@ -7,13 +7,16 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
-from beam_test.host_skips import host_skip
+from beam_test.host_skips import host_skip, require_loopback
+from beam_test.installation_fixture import EXE, stage
 from beam_test.installed_project import StagedInstallation
 from beam_test.mcp_client import McpClient
-from beam_test.test_env import require_unoptimized_python, startup_environment
+from beam_test.preflight import admit_pinned_sdk
+from beam_test.test_env import prepare_execution_environment, require_unoptimized_python, startup_environment
 
 
 def pytest_configure():
@@ -43,17 +46,50 @@ def adopt_fixture_descendants():
             raise OSError(ctypes.get_errno(), "could not restore child subreaper status")
 
 
-def _process_resources():
-    if sys.platform != "linux":
-        return set(), set()
-    # Query only this process and its children. The directory used to enumerate FDs
-    # has already closed by the time its transient entry is read.
+def _children():
     children = set()
     for path in Path("/proc/self/task").glob("*/children"):
         try:
             children.update(map(int, path.read_text().split()))
         except FileNotFoundError:
             continue
+    return children
+
+
+def _running_children(baseline, settle=5.0):
+    """Reap exited descendants this subreaper adopted; return new children still running after a bounded settle.
+
+    An owner's helpers can outlive it briefly and are reparented here, and a fixture killed by its own
+    signal cannot reap its signalling child. A zombie has settled; only a running process is a leak.
+    """
+    if sys.platform != "linux":
+        return []
+    deadline = time.monotonic() + settle
+    while True:
+        running = []
+        for pid in _children() - baseline:
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
+            except FileNotFoundError:
+                continue
+            if state == "Z":
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    pass
+            else:
+                running.append(pid)
+        if not running or time.monotonic() >= deadline:
+            return sorted(running)
+        time.sleep(0.05)
+
+
+def _process_resources():
+    if sys.platform != "linux":
+        return set(), set()
+    # Query only this process and its children. The directory used to enumerate FDs
+    # has already closed by the time its transient entry is read.
+    children = _children()
     descriptors = set()
     for name in os.listdir("/proc/self/fd"):
         try:
@@ -64,9 +100,9 @@ def _process_resources():
 
 
 @pytest.fixture(autouse=True)
-def settled_unit_resources(request, tmp_path, tmp_path_factory, monkeypatch):
-    """Detect unit test leaks after dependent fixture teardown."""
-    if request.node.get_closest_marker("unit") is None:
+def settled_resources(request, tmp_path, tmp_path_factory, monkeypatch):
+    """Detect unit and component test leaks after dependent fixture teardown."""
+    if not any(request.node.get_closest_marker(marker) for marker in ("unit", "component")):
         yield
         return
     request.getfixturevalue("adopt_fixture_descendants")
@@ -77,11 +113,12 @@ def settled_unit_resources(request, tmp_path, tmp_path_factory, monkeypatch):
     children_before, fds_before = _process_resources()
     threads_before = set(threading.enumerate())
     yield
-    children, fds = _process_resources()
+    remaining = _running_children(children_before)
+    _, fds = _process_resources()
     threads = set(threading.enumerate()) - threads_before
     problems = []
-    if remaining := sorted(children - children_before):
-        problems.append(f"fixture children still present: {remaining}")
+    if remaining:
+        problems.append(f"fixture children still running: {remaining}")
     if remaining := sorted(fds - fds_before):
         problems.append(f"file descriptors still open: {remaining}")
     if threads:
@@ -104,6 +141,53 @@ def require_host_tool(capsys):
             pytest.skip(reason)
 
     return require
+
+
+@pytest.fixture(scope="session")
+def checkout_binary(pytestconfig):
+    """Return a checkout build product; a missing one names the Lake target that builds it."""
+
+    def binary(name):
+        path = pytestconfig.rootpath / ".lake/build/bin" / (name + EXE)
+        if not path.is_file() or not os.access(path, os.X_OK):
+            pytest.fail(f"missing checkout build product {path}; run `lake build {name}`", pytrace=False)
+        return path
+
+    return binary
+
+
+@pytest.fixture(scope="session")
+def repo_sdk(pytestconfig):
+    """The admitted SDK pinned by the checkout's `lean-toolchain`."""
+    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
+    try:
+        return admit_pinned_sdk(selector)
+    except SystemExit as error:
+        pytest.fail(str(error), pytrace=False)
+
+
+@pytest.fixture
+def execution_env(tmp_path):
+    """An owned execution environment for child processes; cases copy it before adding overrides."""
+    return prepare_execution_environment(tmp_path / "env")
+
+
+@pytest.fixture
+def loopback():
+    """Fail, not skip, without IPv4 loopback: Fast treats it as a host prerequisite."""
+    try:
+        require_loopback()
+    except SystemExit as error:
+        pytest.fail(str(error), pytrace=False)
+
+
+@pytest.fixture(scope="session")
+def checkout_installation(pytestconfig, tmp_path_factory, repo_sdk):
+    """Stage the checkout build once, for component cases whose contract is the installed layout."""
+    root = tmp_path_factory.mktemp("checkout-installation") / "installation"
+    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
+    stage(root, repo=pytestconfig.rootpath, admitted=(selector, repo_sdk))
+    return root
 
 
 @pytest.fixture(scope="session")

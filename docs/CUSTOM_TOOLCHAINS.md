@@ -104,11 +104,14 @@ admission remains local and exact; displaying a remedy never executes it or chan
 
 ## Layout qualification
 
-The POSIX fast suite runs `tests/test-nonstandard-toolchain.py` with the selected installed SDK.
+The POSIX fast suite runs
+[`tests/py/test_installation_nonstandard_layout.py`](../tests/py/test_installation_nonstandard_layout.py)
+with the repository SDK.
 It puts Lake modules in a distinct library directory, requires the ordinary Lake invocation to
 fail, then builds a small target through the production construction adapter, stages its outputs,
-and qualifies the staged plugin. It also checks that discarding the build directory leaves the SDK's
-linked modules untouched. This regression qualifies
+and qualifies the staged plugin. `beam-fast-test --filter
+installation.construction.discard-keeps-linked-toolchain` checks that discarding the build
+directory leaves the SDK's linked modules untouched. This regression qualifies
 the layout adapter; a complete stage0 compiler build still needs the smoke below. Nonstandard
 standalone SDK layouts remain unsupported on Windows. The POSIX adapter needs a native
 `bin/lake` that can be copied into the private Lake home. Launcher scripts that depend on

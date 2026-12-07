@@ -38,6 +38,17 @@ def fast_steps(ctx) -> list[Step]:
     add("lean.loopback", lambda: ctx.lean_cases("loopback"), "fast.build", "loopback", "fast.plugin")
     add("lean.worker", lambda: ctx.lean_cases("worker"), "fast.build", "fast.plugin")
 
+    # Component cases run checkout build products; cases needing TCP request the `loopback` fixture.
+    def component() -> None:
+        try:
+            ctx.pytest("component", "-q", "--durations", "5")
+        except BaseException:
+            # Each failed case's tmp_path holds its evidence (save finalization keeps its gates there).
+            ctx.retain()
+            raise
+
+    add("python.component", component, "fast.build", "fast.plugin", "fast.save-gate")
+
     def stage_installation() -> None:
         work = ctx.work
         installation = work / "installation"
@@ -73,77 +84,13 @@ def fast_steps(ctx) -> list[Step]:
         lambda: installed_contract("root-discovery", ctx.work / "installation"),
         "fast.stage",
     )
-    add("fast.cli-errors", lambda: run_python("tests/test-cli-errors.py", overrides=staged(), quiet=True), "fast.stage")
-    add(
-        "fast.partial-setup-doctor",
-        lambda: run_python("tests/test-beam-doctor.py", overrides=staged(), quiet=True),
-        "fast.stage",
-    )
-    add(
-        "fast.client-doctor",
-        lambda: run_python("tests/test-client-doctor.py", overrides=staged(), quiet=True),
-        "fast.stage",
-    )
-    add("fast.client-doctor-native", lambda: run_python("tests/test-client-doctor-native.py", quiet=True), "fast.build")
 
-    # Native/broker leaves require the one repository build, but not staging.
-    add(
-        "fast.interrupt-watcher",
-        lambda: run_python("tests/test-interrupt-watcher.py", quiet=True),
-        "fast.build",
-        "loopback",
-    )
-    add(
-        "fast.installation-manifest",
-        lambda: run_python("tests/test-installation-manifest.py", quiet=True),
-        "fast.build",
-    )
-    add(
-        "fast.installation-construction",
-        lambda: run_python("tests/test-installation-construction.py", quiet=True),
-        "fast.build",
-    )
-    add(
-        "fast.nonstandard-toolchain",
-        lambda: run_python("tests/test-nonstandard-toolchain.py", timeout=180, quiet=True),
-        "fast.build",
-    )
-    add("fast.installation-lookup", lambda: run_python("tests/test-installation-lookup.py", quiet=True), "fast.build")
-    add(
-        "fast.installation-entrypoints",
-        lambda: run_python("tests/test-installation-entrypoints.py", quiet=True),
-        "fast.build",
-        "fast.plugin",
-        "loopback",
-    )
     add(
         "fast.lake-helper-lifetime",
         lambda: run_python("tests/test-lake-helper-lifetime.py", overrides=staged(), timeout=180, quiet=True),
         "fast.build",
         "fast.stage",
         "loopback",
-    )
-    add(
-        "fast.lake-save-preflight",
-        lambda: run_python("tests/test-lake-save-preflight.py", overrides=staged(), quiet=True),
-        "fast.build",
-        "fast.stage",
-    )
-    add("fast.save-trace-format", lambda: run_python("tests/test-save-trace-format.py", quiet=True), "fast.build")
-
-    def save_finalization() -> None:
-        try:
-            run_python("tests/test-save-finalization.py", timeout=240, quiet=True)
-        except BaseException:
-            ctx.retain()
-            raise
-
-    add("fast.save-finalization", save_finalization, "fast.build", "fast.save-gate", "loopback")
-    add(
-        "fast.mcp-application",
-        lambda: run_python("tests/test-mcp-application.py", quiet=True),
-        "fast.build",
-        "fast.plugin",
     )
 
     add(

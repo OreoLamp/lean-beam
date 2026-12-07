@@ -99,7 +99,23 @@ class PlatformDriverTest(unittest.TestCase):
         for target in ["beam-fast-test", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
             self.assertIn(target, build["args"])
         commands = [(r["command"], r["args"]) for r in records]
-        self.assertIn(("python3", ["tests/test-installation-entrypoints.py"]), commands)
+        self.assertIn(
+            (
+                "python3",
+                [
+                    "-m",
+                    "pytest",
+                    "-c",
+                    "pyproject.toml",
+                    "-p",
+                    "no:cacheprovider",
+                    "-m",
+                    "component",
+                    "tests/py/test_installation_entrypoints.py",
+                ],
+            ),
+            commands,
+        )
         platform_filters = [
             "cli.args.",
             "cli.presentation.",
@@ -138,13 +154,16 @@ class PlatformDriverTest(unittest.TestCase):
                 leaves.append("test-beam-prune.sh")
             else:
                 arguments = record["args"]
-                leaves.append(arguments[-1] if "--filter" in arguments else Path(arguments[0]).name)
+                leaves.append(Path(arguments[-1]).name if "--filter" not in arguments else arguments[-1])
         for call in run.call_args_list:
             arguments = list(map(str, call.args[0]))
             if arguments[1] == "-X":
                 self.assertIs(call.kwargs["env"], env)
                 self.assertEqual(arguments[2], "utf8")
-                leaves.append(Path(arguments[3]).name)
+                if arguments[3:5] == ["-m", "pytest"]:
+                    leaves.extend(Path(argument).name for argument in arguments[arguments.index("component") + 1 :])
+                else:
+                    leaves.append(Path(arguments[3]).name)
             else:
                 self.assertEqual(arguments[1:5], [str(ROOT / "tests/lib/process_watchdog.py"), "--timeout", "30", "--"])
                 self.assertEqual(Path(arguments[5]).name.removesuffix(".exe"), "beam-fast-test")
@@ -156,7 +175,7 @@ class PlatformDriverTest(unittest.TestCase):
             Counter(
                 [
                     *platform_filters,
-                    "test-installation-entrypoints.py",
+                    "test_installation_entrypoints.py",
                     "test-beam-prune.sh",
                     "broker.backend-process.",
                     "broker.workspace-output.",
@@ -164,12 +183,15 @@ class PlatformDriverTest(unittest.TestCase):
                     "installation.transaction.",
                     "broker.publication.",
                     "installation.prune-lock.",
+                    "installation.construction.",
+                    "installation.lookup.",
+                    "installation.manifest.",
                     "system.exact-leaf.",
-                    "test-client-doctor-native.py",
+                    "cli.client-doctor.",
                     "test-save-trace-format.py",
-                    "test-installation-manifest.py",
-                    "test-installation-construction.py",
-                    "test-installation-lookup.py",
+                    "test_installation_manifest.py",
+                    "test_installation_construction.py",
+                    "test_installation_lookup_remedy.py",
                 ]
             ),
         )
@@ -182,7 +204,7 @@ class PlatformDriverTest(unittest.TestCase):
         self.assertEqual(trace_call.args[0][-2:], ["--lean-prefix", sdk])
 
     def test_failure_stops_and_preserves_status(self):
-        for failure in [".lake/build/bin/beam-fast-test", "tests/test-installation-entrypoints.py"]:
+        for failure in [".lake/build/bin/beam-fast-test", "tests/py/test_installation_entrypoints.py"]:
             with self.subTest(failure=failure):
                 result, records = self.run_driver(failure)
                 self.assertEqual(result.returncode, 73, result)

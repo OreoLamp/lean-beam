@@ -38,7 +38,8 @@ private structure TargetFailureData where
   remedyCommand? : Option Beam.CommandInvocation
   deriving ToJson
 
-private def installationFailure (failure : Beam.Installation.Failure) : CliFailure :=
+/-- The CLI failure for a lookup failure; an unavailable target carries its copyable remedy. -/
+def installationFailure (failure : Beam.Installation.Failure) : CliFailure :=
   match failure with
   | .io error => .internal error
   | .unavailable target =>

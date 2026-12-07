@@ -81,7 +81,7 @@ to Lake as the `BeamTest` library. The rest of [tests](../tests) contains shell 
 entrypoints, scenario scripts, interactive golden inputs, fixture projects, and shared test helper
 scripts.
 
-Python staging, MCP stdio, and deferred-save tests copy the [declared project inputs](../tests/beam_test/project_inputs.py)
+Python staging and MCP stdio tests copy the [declared project inputs](../tests/beam_test/project_inputs.py)
 from `tests/save_olean_project`. The snapshot admits regular files and rejects symlinks in declared
 paths. A case that needs warm artifacts builds them in its own project. A unit check requires
 the declared list to match the fixture's files, excluding Lake's and Beam's generated state.
@@ -278,6 +278,24 @@ typed results and errors. `lsp.todo-scanner` pins the lexical `sorry` fallback a
 [admission classes](../tests/lean/BeamTest/Broker/McpAdmissionTest.lean), and
 [startup options](../tests/lean/BeamTest/Mcp/OptionsTest.lean). The runtime and worker selections also run
 request dispatch, runtime admission, diagnostics, and eviction against the stateful server.
+
+CLI decisions run in process. `cli.args.` covers argument parsing, request lowering, the global
+option split, output-format selection and bounded argument echo as pure cases, and root
+resolution on scratch trees (`cli.args.root-parsing`). `cli.daemon-control.session-decisions`
+covers registry selection, probe observation, the stop fence and delivery, recovery and attachment
+decisions as pure functions. The other `cli.daemon-control.` cases use explicit scratch session
+directories, never the default control directory: absent-owner commands write nothing, a
+non-private or symlinked session path is refused, and `project-doctor-report` runs the project
+doctor with a stand-in Lean inspection. `cli.client-doctor.` runs `ClientDoctor.inspect` on
+scratch client homes. Each case asserts that inspection leaves the tree unchanged, never runs a
+configured command and never echoes a secret. The installation groups cover construction rules
+(`installation.construction.`), one lookup state per case (`installation.lookup.`, including one
+real `elan toolchain link` with a recorded host skip), the manifest reader against
+[the checked-in corpus](../tests/fixtures/installation-manifest-corpus.json)
+(`installation.manifest.`), and `runPrune` over scratch install trees (`installation.prune.`).
+`worker` owns the save verdicts (`broker.save-verdict.`, including deferred compilation), the
+save-import refusal matrix (`broker.save-import.`) and stale-dependency recovery plans
+(`broker.recovery-plan.`).
 Model proofs and negative elaboration checks run at build time through their existing targets
 and dependencies.
 
@@ -287,11 +305,12 @@ pending until the client observes progress with the numeric token `1.5`.
 
 Additional Beam lanes:
 
-- [tests/test-beam-doctor.py](../tests/test-beam-doctor.py): missing-toolchain and missing-project-marker
-  inspection, session output before toolchain probing, selected-session incident reporting,
-  preserved recovery evidence, failure exit status, and absence of setup writes
-- [tests/test-client-doctor.py](../tests/test-client-doctor.py): isolated client homes, read-only
-  snapshots, executable sentinels, typed report/usage distinction and partial-output failure.
+- [tests/test-beam-doctor.py](../tests/test-beam-doctor.py): project doctor streams and exit
+  status through the CLI process (one text report on failure, format-respecting argument errors,
+  no JSON after failed output). `cli.daemon-control.project-doctor-report` owns the report.
+- [tests/test-client-doctor.py](../tests/test-client-doctor.py): the client doctor process
+  boundary (explicit root, usage exit, option-like relative config paths, output formats and a
+  failed report write). `cli.client-doctor.` owns inspection.
   The fast suite runs these checks. [tests/test-client-doctor-native.py](../tests/test-client-doctor-native.py)
   also runs in native SDK jobs, including Windows `.exe` aliases and home discovery. Existing
   system-contract tests execute POSIX execute-bit observation and explicitly unsupported Windows
@@ -357,8 +376,9 @@ Current Beam coverage includes:
   shell/Lean owned-root marker parity, required artifact and executable-mode validation,
   complete immutable installation reuse, incomplete-manifest rejection,
   `doctor`, installed-state pruning, and installed MCP wrapper coverage
-  in [tests/test-beam-install.sh](../tests/test-beam-install.sh), with focused prune safety and
-  invalid-runtime identity cases in [tests/test-beam-prune.sh](../tests/test-beam-prune.sh).
+  in [tests/test-beam-install.sh](../tests/test-beam-install.sh). Its prune step still runs
+  [tests/test-beam-prune.sh](../tests/test-beam-prune.sh); prune planning, refusal and lock timeout
+  are owned by `beam-fast-test --filter installation.prune.`.
   Fast and native SDK qualification also run `beam-fast-test --filter installation.prune-lock.` for cleanup before and after
   PID initialization, immediate reacquisition, untouched contending locks, and preservation of
   typed operation and cleanup failures without recursively deleting unexpected contents.
@@ -523,12 +543,10 @@ beam_test_read_registry_entries validated-lean-toolchains |
 bash tests/test-beam-install.sh
 ```
 
-The save suite also runs [tests/test-beam-deferred-save.py](../tests/test-beam-deferred-save.py).
-It uses the oldest supported Lean release pinned by `tests/save_olean_project/lean-toolchain`.
-Deferred compilation is required on all supported releases; both the wrapper and LSP tests run
-without a feature-availability skip. The wrapper test checks both Lake options and declaration-scoped
-`compiler.postponeCompile`: sync must report the unsupported readiness reason, both save commands
-must reject the checkpoint, and every prior artifact and the Lake trace must remain unchanged.
+`beam-fast-test --filter broker.save-verdict.deferred` checks deferred compilation on the
+repository SDK, for both the Lake option and declaration-scoped `compiler.postponeCompile`: sync
+must report the unsupported readiness reason, both save commands must reject the checkpoint, and
+every prior artifact and the Lake trace must remain unchanged.
 
 The slow suite runs [tests/test-beam-checkpoint-hashes.py](../tests/test-beam-checkpoint-hashes.py)
 against its constructed installation. It covers `save`, `close-save`, both commands with module
@@ -540,27 +558,29 @@ before owner shutdown. Hash-removal errors must preserve canonical bytes and lea
 For a focused run, supply `--installation PATH --toolchain TOOLCHAIN`, optionally `--case CASE`;
 `--keep NEW-DIRECTORY` retains the evidence and requires a directory that does not yet exist.
 
-The slow suite also runs [tests/test-save-import-basis.py](../tests/test-save-import-basis.py),
-which rebuilds imports outside Beam after a file worker loaded them and requires `save` or
-`close-save` to refuse with `saveImportsChanged` while Lake keeps treating the importer as out of
-date. Cases cover a direct import, a transitive change behind an unchanged direct `.olean`, a
+`beam-fast-test --filter broker.save-import.` rebuilds imports outside Beam after a file worker
+loaded them and requires `save` or `close-save` to refuse with `saveImportsChanged` while Lake
+keeps treating the importer as out of date. Cases cover a direct import, a transitive change behind an unchanged direct `.olean`, a
 non-`module` importer of a module-system dependency's private body, a root namespace split across
 two packages, a rejected `close-save` that keeps the document, its handle and the previous
-checkpoint, a dependency saved through Beam, repeated saves with unchanged imports, an owner
-whose inherited `LEAN_PATH` already names the project's library directory, and an unchanged
-dependency re-saved under a Lake `srcDir`, which only the publication record of its Lake module
-name can refuse. The `$/beam/importBasis/capture` and `$/beam/importBasis/check` LSP tests cover the Beam-save fence, a later capture of
+checkpoint, a dependency saved through Beam, repeated saves with unchanged imports, and an
+unchanged dependency re-saved under a Lake `srcDir`, which only the publication record of its Lake
+module name can refuse. The slow suite runs
+[tests/test-save-import-basis.py](../tests/test-save-import-basis.py) for the one process
+environment case: an owner whose inherited `LEAN_PATH` already names the project's library
+directory. The `$/beam/importBasis/capture` and `$/beam/importBasis/check` LSP tests cover the Beam-save fence, a later capture of
 a reused header environment, and a failed capture that must stay unknown after a body edit;
 `tests/lean/BeamTest/LSP/ImportBasisStateTest.lean`, run by the LSP suite, injects a capture
 whose collection throws and requires a later capture of the same environment to stay unknown; the
 broker's `PublicationClaimTest` checks that a promotion stays
-recorded after its document closes. For a focused run, supply
+recorded after its document closes. For a focused run of the slow case, supply
 `--installation PATH --toolchain TOOLCHAIN`.
 
-The installed [recovery-plan driver](../tests/test-recovery-plan.py) and import-basis
-driver share the [project and CLI session fixture](../tests/beam_test/installed_project.py).
-Recovery runs through CLI and MCP and requires the old session to settle before
-rebuilding a dependency externally.
+`beam-fast-test --filter broker.recovery-plan.` owns the broker's recovery-plan matrix. The
+installed [recovery-plan driver](../tests/test-recovery-plan.py) follows one plan per surface
+(CLI and MCP) and shares the [project and CLI session fixture](../tests/beam_test/installed_project.py)
+with the import-basis driver. It requires the old session to settle before rebuilding a
+dependency externally.
 
 `beam-fast-test --filter installation.transaction.` checks reverse recovery order, typed original and recovery errors,
 and commit-cleanup failures. Fast and native-toolchain suites run it. The broker's
@@ -936,18 +956,19 @@ driver also runs `tests/test-native-pid-sharing.py` for live Windows PID receipt
 `./scripts/beam-test.sh unit -k runtime_boundary` checks the transitive imports of shared identity,
 configuration, session, and MCP execution modules. It rejects dependencies on installation layout,
 SDK discovery, managed bundle resolution, or application startup. The fast suite runs this guard.
-`python3 tests/test-installation-construction.py` passes an owned cache-linked input through
-`Construction.stageOutput`. It checks that the staged file has an independent inode and matching
-bytes, and that changing it leaves the build output and cache alias intact. The installation staging
-fixture also uses this production helper to copy its already-built outputs.
-Its environment-policy check compares construction with a clean invocation of the selected
+`beam-fast-test --filter installation.construction.stage-output` passes an owned cache-linked
+input through `Construction.stageOutput`. It checks that the staged file has matching bytes and
+that writing it leaves the build output and its hard-linked cache alias intact. The
+installation staging fixture also uses this production helper to copy its already-built outputs.
+`python3 tests/test-installation-construction.py` drives
+`beam-installation-construction-fixture`. Its environment-policy check compares construction with a clean invocation of the selected
 SDK's Lake. The native driver supplies its build compiler for this baseline. POSIX stand-ins
 verify that the installer frontend resolves its pinned selector through Elan and invokes the
 selected Lake, and that target construction fingerprints the selected SDK before handing it to
 Lake. Invalid selector results and failed selected commands must stop without an ambient
 compiler or Lake fallback. The installer names the toolchain when Elan selects no SDK directory
 or the selected SDK has no executable Lake.
-For a focused run, use `lake build beam-installation-construction-test`, then
+For a focused run, use `lake build beam-installation-construction-fixture`, then
 `python3 tests/test-installation-construction.py`.
 `./scripts/beam-test.sh unit -k skill_budget` keeps `skills/lean-beam/SKILL.md` under 10,500 bytes and
 rejects removed MCP tool names throughout the skill files. The pure MCP discovery checks cap the

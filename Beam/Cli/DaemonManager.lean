@@ -278,46 +278,64 @@ inductive RegistryObservation where
 /-- Descriptor selection without a separate endpoint probe. Ordinary project calls use this
 read-only boundary, verify the generation through the request connection's greeting, and then send
 their capability-bound operation on that same connection. -/
-private inductive RegistrySelection where
+inductive RegistrySelection where
   | absent
   | selected (entry : SessionDescriptor)
   | draining (entry : SessionDescriptor)
   | selectorMismatch (entry : SessionDescriptor)
   | invalid (problem : RegistryProblem)
 
-private def selectProjectRegistryAt
-    (root registry : System.FilePath) : IO RegistrySelection := do
-  match ← readRegistryAt registry with
-  | .absent => pure .absent
-  | .invalid problem => pure <| .invalid problem
-  | .current entry =>
-      unless ← entry.matchesRoot root do
-        return .selectorMismatch entry
-      if entry.lifecycle == .draining then
-        return .draining entry
-      pure <| .selected entry
+/-! Session decisions are pure functions of what was read or probed. The I/O callers below read
+the registry, probe endpoints and write fences; they do not decide. -/
 
-private def observeRegistrySelection
-    (root : System.FilePath) (selection : RegistrySelection) : IO RegistryObservation := do
+/-- Select the descriptor for this root. `rootMatches` is whether a current descriptor's
+workspace is this root. -/
+def selectRegistry (read : RegistryRead) (rootMatches : Bool) : RegistrySelection :=
+  match read with
+  | .absent => .absent
+  | .invalid problem => .invalid problem
+  | .current entry =>
+      if !rootMatches then .selectorMismatch entry
+      else if entry.lifecycle == .draining then .draining entry
+      else .selected entry
+
+/-- What a selected descriptor's authenticated generation status establishes. -/
+def observeGeneration (entry : SessionDescriptor) : DaemonGenerationStatus → RegistryObservation
+  | .exact => .live entry
+  | .probeFailed failure =>
+      match probeFailureDisposition failure with
+      | .manualRecoveryRequired => .recoveryRequired (.unusable entry (.endpointProbeFailed failure))
+      | .unresponsive => .unresponsive entry failure
+  | .wrongRoot daemonRoot => .recoveryRequired (.unusable entry (.wrongEndpointRoot daemonRoot))
+  | .wrongGeneration daemonRoot => .recoveryRequired (.unusable entry (.wrongGeneration daemonRoot))
+
+/-- Observe a selection; only a selected descriptor is probed. -/
+def RegistrySelection.observe [Monad m] (selection : RegistrySelection)
+    (probe : SessionDescriptor → m DaemonGenerationStatus) : m RegistryObservation :=
   match selection with
   | .absent => pure .absent
   | .invalid problem => pure <| .recoveryRequired (.invalid problem)
-  | .draining entry =>
-      pure <| .recoveryRequired (.unusable entry .shutdownUnconfirmed)
+  | .draining entry => pure <| .recoveryRequired (.unusable entry .shutdownUnconfirmed)
   | .selectorMismatch entry => pure <| .selectorMismatch entry
-  | .selected entry =>
-      let endpoint := registryEndpoint entry
-      match ← daemonGenerationStatus endpoint entry.workspace.workspaceId root
-          entry.identity entry.capability with
-      | .exact => pure <| .live entry
-      | .probeFailed failure =>
-          pure <| match probeFailureDisposition failure with
-          | .manualRecoveryRequired => .recoveryRequired (.unusable entry (.endpointProbeFailed failure))
-          | .unresponsive => .unresponsive entry failure
-      | .wrongRoot daemonRoot =>
-          pure <| .recoveryRequired (.unusable entry (.wrongEndpointRoot daemonRoot))
-      | .wrongGeneration daemonRoot =>
-          pure <| .recoveryRequired (.unusable entry (.wrongGeneration daemonRoot))
+  | .selected entry => observeGeneration entry <$> probe entry
+
+private def selectProjectRegistryAt
+    (root registry : System.FilePath) : IO RegistrySelection := do
+  let read ← readRegistryAt registry
+  let rootMatches ← match read with
+    | .current entry => entry.matchesRoot root
+    | _ => pure false
+  pure <| selectRegistry read rootMatches
+
+private def registeredGenerationStatus
+    (root : System.FilePath)
+    (entry : SessionDescriptor) : IO DaemonGenerationStatus := do
+  let endpoint := registryEndpoint entry
+  daemonGenerationStatus endpoint entry.workspace.workspaceId root entry.identity entry.capability
+
+private def observeRegistrySelection
+    (root : System.FilePath) (selection : RegistrySelection) : IO RegistryObservation :=
+  selection.observe (registeredGenerationStatus root)
 
 private def observeProjectRegistryAt
     (root registry : System.FilePath) : IO RegistryObservation := do
@@ -901,24 +919,28 @@ private def configMismatchFailure (root sessionDir : System.FilePath)
       ("recordedConfigHash", toJson entry.configHash), ("requestedConfigHash", toJson expected),
       ("recoveryPrecondition", toJson precondition)]
 
-private inductive RegistryDrainTransition where
-  | committed
-  | alreadyDraining
-  | changedUnderfoot
+/-- The live generation that `stop` may fence, or why it may not. -/
+def stopTarget (root sessionDir : System.FilePath) :
+    RegistryObservation → Except CliFailure (Option SessionDescriptor)
+  | .absent => pure none
+  | .live entry => pure (some entry)
+  | .selectorMismatch entry => throw <| selectorMismatchFailure root sessionDir entry
+  | .recoveryRequired blocker => throw <| blocker.cliFailure root sessionDir
+  | .unresponsive entry failure => throw <| unresponsiveSessionFailure root sessionDir entry failure
 
-private def markRegistryDraining
-    (control : ProjectControl)
-    (entry : SessionDescriptor) : IO RegistryDrainTransition := do
-  match ← readRegistryAt control.registry with
+/-- The draining descriptor to write for `entry`, given the registry as re-read under the lock.
+A fence that is already draining, or a descriptor that changed, sends no shutdown request. -/
+def drainFence (root sessionDir : System.FilePath) (entry : SessionDescriptor) :
+    RegistryRead → Except CliFailure SessionDescriptor
   | .current current =>
-      if !sameRegistryGeneration current entry then
-        pure .changedUnderfoot
+      if !sameRegistryGeneration current entry then throw changed
       else if current.lifecycle == .draining then
-        pure .alreadyDraining
-      else
-        writeExistingRegistry control { current with lifecycle := .draining }
-        pure .committed
-  | .absent | .invalid _ => pure .changedUnderfoot
+        throw <| (RegistryBlocker.unusable entry .shutdownUnconfirmed).cliFailure root sessionDir
+      else pure { current with lifecycle := .draining }
+  | .absent | .invalid _ => throw changed
+where
+  changed := CliFailure.setup <|
+    "Beam session descriptor changed while committing its draining fence; the shutdown request was not sent"
 
 private inductive ShutdownPlan where
   | none
@@ -929,6 +951,12 @@ inductive ProjectDaemonStopDelivery where
   | acknowledged
   | rejected (failure : ResponseFailure)
   | failed (failure : BrokerClientFailure)
+
+/-- After the fence commits, every delivery outcome is a typed stop transition. -/
+def ProjectDaemonStopDelivery.ofReply : Except BrokerClientFailure Response → ProjectDaemonStopDelivery
+  | .ok (.successResult ..) => .acknowledged
+  | .ok (.errorResult failure) => .rejected failure
+  | .error failure => .failed failure
 
 /-- An explicit shutdown request result; acknowledgement does not establish cleanup completion. -/
 inductive ProjectDaemonStopResult where
@@ -950,33 +978,53 @@ def shutdownRegisteredProjectDaemon
     match selection with
     | .selected entry | .draining entry => admitControl .stop root control.dir entry
     | _ => pure ()
-    match ← observeRegistrySelection root selection with
-    | .absent => pure ShutdownPlan.none
-    | .live entry =>
-        match ← markRegistryDraining control entry with
-        | .committed => pure <| ShutdownPlan.committed entry
-        | .alreadyDraining =>
-            throw <| (RegistryBlocker.unusable entry .shutdownUnconfirmed).cliFailure root control.dir
-        | .changedUnderfoot =>
-            throw <| CliFailure.setup <|
-              "Beam session descriptor changed while committing its draining fence; " ++
-                "the shutdown request was not sent"
-    | .selectorMismatch entry =>
-        throw <| selectorMismatchFailure root control.dir entry
-    | .recoveryRequired blocker =>
-        throw <| blocker.cliFailure root control.dir
-    | .unresponsive entry failure =>
-        throw <| unresponsiveSessionFailure root control.dir entry failure
+    let some entry ← stopTarget root control.dir (← observeRegistrySelection root selection)
+      | pure ShutdownPlan.none
+    writeExistingRegistry control (← drainFence root control.dir entry (← readRegistryAt control.registry))
+    pure <| ShutdownPlan.committed entry
     : CliM ShutdownPlan).run
   match plan with
   | .none => pure .absent
   | .committed entry =>
-      let delivery ←
-        match ← requestDaemonShutdown (registryEndpoint entry) entry.identity entry.capability with
-        | .ok (.successResult ..) => pure .acknowledged
-        | .ok (.errorResult failure) => pure <| .rejected failure
-        | .error failure => pure <| .failed failure
-      pure <| .stopping delivery
+      let reply ← requestDaemonShutdown (registryEndpoint entry) entry.identity entry.capability
+      pure <| .stopping (.ofReply reply)
+
+/-- Recovery names the exact recorded generation. -/
+def recoveryGeneration (generation : String) (entry : SessionDescriptor) : Except CliFailure Unit :=
+  unless generation == entry.daemonId do
+    throw <| CliFailure.argument "generation" generation
+      (fun preview => s!"recovery generation '{preview}' does not match recorded generation '{entry.daemonId}'")
+      (data := [("generation", toJson entry.daemonId)])
+
+/-- Recovery acts only on the selected root's own session. -/
+def recoveryRoot (root : System.FilePath) (entry : SessionDescriptor) (rootMatches : Bool) :
+    Except CliFailure Unit :=
+  unless rootMatches do
+    throw <| CliFailure.setup <|
+      s!"selected root {root} is not the workspace in session {entry.daemonId}; " ++
+      s!"recorded workspace root: {entry.workspace.root}"
+
+/-- Whether an admitted descriptor may be quarantined. Only a connection that was never established
+leaves operator recovery; any authenticated or uncertain endpoint preserves the descriptor. -/
+def recoveryDecision (root sessionDir : System.FilePath) (entry : SessionDescriptor)
+    (status : DaemonGenerationStatus) : Except CliFailure Unit := do
+  match status with
+  | .exact =>
+      throw <| CliFailure.setup <|
+        s!"Beam session {entry.daemonId} still responds. Let its original owner finish cleanup, " ++
+          "or use its supervisor to stop the original generation. Independently verify that " ++
+          "the owner, daemon, and all other producers have stopped before manual recovery"
+  | .wrongRoot daemonRoot =>
+      throw <| CliFailure.setup <|
+        s!"Beam session {entry.daemonId} has an authenticated endpoint that serves another root " ++
+        s!"({daemonRoot}); recovery preserved the descriptor"
+  | .wrongGeneration daemonRoot =>
+      throw <| CliFailure.setup <|
+        s!"Beam session {entry.daemonId} has an authenticated endpoint that serves another " ++
+        s!"generation for {daemonRoot}; recovery preserved the descriptor"
+  | .probeFailed failure =>
+      if probeFailureDisposition failure == .unresponsive then
+        throw <| unresponsiveSessionFailure root sessionDir entry failure
 
 inductive RecoveryResult where
   | absent
@@ -992,12 +1040,6 @@ private def quarantineRegistry (control : ProjectControl)
   let quarantine := control.dir / s!"beam-daemon.recovered-{nonce}.json"
   IO.FS.rename control.registry quarantine
   pure quarantine
-
-private def registeredGenerationStatus
-    (root : System.FilePath)
-    (entry : SessionDescriptor) : IO DaemonGenerationStatus := do
-  let endpoint := registryEndpoint entry
-  daemonGenerationStatus endpoint entry.workspace.workspaceId root entry.identity entry.capability
 
 /--
 Explicitly quarantine one unusable session descriptor without treating persisted PIDs as signal
@@ -1016,35 +1058,13 @@ def recoverProjectDaemon
     | .absent =>
         pure .absent
     | .current entry =>
-        unless generation == entry.daemonId do
-          throw <| CliFailure.argument "generation" generation
-            (fun preview => s!"recovery generation '{preview}' does not match recorded generation '{entry.daemonId}'")
-            (data := [("generation", toJson entry.daemonId)])
+        recoveryGeneration generation entry
         admitControl (.recoverGeneration generation) root control.dir entry
-        unless ← entry.matchesRoot root do
-          throw <| CliFailure.setup <|
-            s!"selected root {root} is not the workspace in session {entry.daemonId}; " ++
-            s!"recorded workspace root: {entry.workspace.root}"
-        match ← registeredGenerationStatus root entry with
-        | .exact =>
-            throw <| CliFailure.setup <|
-              s!"Beam session {entry.daemonId} still responds. Let its original owner finish cleanup, " ++
-                "or use its supervisor to stop the original generation. Independently verify that " ++
-                "the owner, daemon, and all other producers have stopped before manual recovery"
-        | .wrongRoot daemonRoot =>
-            throw <| CliFailure.setup <|
-              s!"Beam session {entry.daemonId} has an authenticated endpoint that serves another root " ++
-              s!"({daemonRoot}); recovery preserved the descriptor"
-        | .wrongGeneration daemonRoot =>
-            throw <| CliFailure.setup <|
-              s!"Beam session {entry.daemonId} has an authenticated endpoint that serves another " ++
-              s!"generation for {daemonRoot}; recovery preserved the descriptor"
-        | .probeFailed failure =>
-            if probeFailureDisposition failure == .unresponsive then
-              throw <| unresponsiveSessionFailure root control.dir entry failure
-            -- This is still explicit operator recovery, not a proof that producers have stopped.
-            let quarantine ← quarantineRegistry control entry
-            pure <| .recoveredGeneration entry.daemonId quarantine
+        recoveryRoot root entry (← entry.matchesRoot root)
+        recoveryDecision root control.dir entry (← registeredGenerationStatus root entry)
+        -- This is still explicit operator recovery, not a proof that producers have stopped.
+        let quarantine ← quarantineRegistry control entry
+        pure <| .recoveredGeneration entry.daemonId quarantine
     | .invalid problem =>
         throw <| registryReadRecoveryFailure root control.dir control.registry problem
     : CliM RecoveryResult).run
@@ -1207,8 +1227,9 @@ private def markOwnedRegistryDraining
     (root controlDir : System.FilePath)
     (entry : SessionDescriptor) : IO Unit := do
   try
-    withExistingProjectControl root (explicitControlDir? := some controlDir) fun control =>
-      discard <| markRegistryDraining control entry
+    withExistingProjectControl root (explicitControlDir? := some controlDir) fun control => do
+      if let .ok fenced := drainFence root controlDir entry (← readRegistryAt control.registry) then
+        writeExistingRegistry control fenced
   catch _ =>
     pure ()
 
@@ -1288,26 +1309,30 @@ def withProjectDaemonOwner
   finally
     finishOwnedProjectDaemon root controlDir owned exitCodeRef
 
+/-- The descriptor an attaching command uses, or why it cannot attach. -/
+def attachTarget (root sessionDir : System.FilePath) : RegistrySelection → Except CliFailure SessionDescriptor
+  | .selected entry => pure entry
+  | .absent =>
+      throw <| (CliFailure.make "noLiveSession" (missingOwnerMessage root sessionDir) 3).withRemedy
+        (wrapperSessionCommand root sessionDir .serve)
+  | .draining entry => throw <| (RegistryBlocker.unusable entry .shutdownUnconfirmed).cliFailure root sessionDir
+  | .selectorMismatch entry => throw <| selectorMismatchFailure root sessionDir entry
+  | .invalid problem => throw <| (RegistryBlocker.invalid problem).cliFailure root sessionDir
+
+/-- An attaching command uses only a generation built for its current target. -/
+def attachConfig (root sessionDir : System.FilePath) (entry : SessionDescriptor) (expected : String) :
+    Except CliFailure Unit :=
+  unless entry.configHash == expected do
+    throw <| configMismatchFailure root sessionDir entry expected
+
 private def lookupProjectDaemon
     (requirement : System.FilePath → CliM String)
     (root : System.FilePath)
     (explicitControlDir? : Option System.FilePath := none) : CliM ProjectDaemonClient := do
   let control ← projectControl root explicitControlDir?
-  match ← selectProjectControl root control with
-  | .selected entry =>
-      let expected ← requirement root
-      unless entry.configHash == expected do
-        throw <| configMismatchFailure root control.dir entry expected
-      pure <| .ofSessionDescriptor entry control.dir
-  | .absent =>
-      throw <| (CliFailure.make "noLiveSession" (missingOwnerMessage root control.dir) 3).withRemedy
-        (wrapperSessionCommand root control.dir .serve)
-  | .draining entry =>
-      throw <| (RegistryBlocker.unusable entry .shutdownUnconfirmed).cliFailure root control.dir
-  | .selectorMismatch entry =>
-      throw <| selectorMismatchFailure root control.dir entry
-  | .invalid problem =>
-      throw <| (RegistryBlocker.invalid problem).cliFailure root control.dir
+  let entry ← attachTarget root control.dir (← selectProjectControl root control)
+  attachConfig root control.dir entry (← requirement root)
+  pure <| .ofSessionDescriptor entry control.dir
 
 def withProjectDaemon
     (requirement : System.FilePath → CliM String)

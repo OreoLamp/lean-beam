@@ -11,16 +11,17 @@ open Lean
 /- Construction-only byte hashing. Runtime selection never depends on checksum subprocesses. -/
 namespace Beam.Install.Checksum
 
-private def require (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw <| IO.userError message
-
-private def digestOutput (output : IO.Process.Output) : IO String := do
-  require (output.exitCode == 0) s!"SHA-256 command failed ({output.exitCode}): {output.stderr}"
-  let token := (output.stdout.splitOn " ").headD ""
-  -- Both checksum tools prefix the line with one backslash when escaping the filename.
+/-- Read the digest from one checksum tool run. Both tools prefix the line with one backslash
+when they escape the filename. -/
+def parseDigest (exitCode : UInt32) (stdout stderr : String) : Except String String := do
+  unless exitCode == 0 do throw s!"SHA-256 command failed ({exitCode}): {stderr}"
+  let token := (stdout.splitOn " ").headD ""
   let hash := if token.startsWith "\\" then (token.drop 1).toString else token
-  require (Beam.Installation.hexDigest 64 hash) s!"invalid SHA-256 digest: {repr token}"
+  unless Beam.Installation.hexDigest 64 hash do throw s!"invalid SHA-256 digest: {repr token}"
   pure hash
+
+private def digestOutput (output : IO.Process.Output) : IO String :=
+  IO.ofExcept <| (parseDigest output.exitCode output.stdout output.stderr).mapError IO.userError
 
 /-- One checksum tool choice for a construction operation and its verified staging results. -/
 structure Context where
@@ -28,16 +29,23 @@ structure Context where
   private command : String
   private arguments : Array String
 
+/-- Supported checksum commands, in preference order. -/
+def tools : Array (String × Array String) := #[
+  ("sha256sum", #["--binary"]), ("shasum", #["-a", "256", "--binary"])
+]
+
+/-- The tool as a context when its `--version` probe succeeds. -/
+def probe (tool : String × Array String) : IO (Option Context) := do
+  let (cmd, args) := tool
+  let usable ← try
+    let output ← IO.Process.output { cmd, args := #["--version"] }
+    pure (output.exitCode == 0)
+  catch _ => pure false
+  pure <| if usable then some ⟨cmd, args⟩ else none
+
 def select : IO Context := do
-  let commands : Array (String × Array String) := #[
-    ("sha256sum", #["--binary"]), ("shasum", #["-a", "256", "--binary"])
-  ]
-  for (cmd, args) in commands do
-    let usable ← try
-      let output ← IO.Process.output { cmd, args := #["--version"] }
-      pure (output.exitCode == 0)
-    catch _ => pure false
-    if usable then return ⟨cmd, args⟩
+  for tool in tools do
+    if let some context ← probe tool then return context
   throw <| IO.userError "installation construction requires sha256sum or shasum"
 
 def Context.fileHash (context : Context) (path : System.FilePath) : IO String := do

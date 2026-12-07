@@ -45,6 +45,12 @@ def callWithStream (server : ServerRuntime) (request : Request) :
     (some fun event => diagnostics.modify (·.push event))
   pure (response, ← progress.get, ← diagnostics.get)
 
+/-- One broker runtime over `root` with a real Lean worker, closed when `check` returns. -/
+def withRuntime (root : System.FilePath) (check : ServerRuntime → IO α) : IO α := do
+  let description ← runtimeDescription root
+  let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
+  BeamTest.Broker.TestUtil.withFixtureCleanup (check server) server.close
+
 /-- Run one broker case in an owned project with a real Lean worker and no daemon transport. -/
 def withWorkerRuntime (stem : String) (prepare : System.FilePath → IO Unit)
     (check : System.FilePath → ServerRuntime → IO α) : IO α :=
@@ -54,8 +60,24 @@ def withWorkerRuntime (stem : String) (prepare : System.FilePath → IO Unit)
     unless ← (root / "lakefile.toml").pathExists do
       IO.FS.writeFile (root / "lakefile.toml")
         "name = \"WorkerTest\"\n[[lean_lib]]\nname = \"WorkerTest\"\n"
-    let description ← runtimeDescription root
-    let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    BeamTest.Broker.TestUtil.withFixtureCleanup (check root server) server.close
+    withRuntime root (check root)
+
+/-- The broker compiler's own Lake; a copied fixture may declare an older release. -/
+def brokerLake : IO System.FilePath := do
+  let selected ← IO.Process.output {
+    cmd := "lean", args := #["--print-prefix"], cwd := (← BeamTest.Broker.TestUtil.repoRoot).toString }
+  unless selected.exitCode == 0 do
+    throw <| IO.userError s!"failed to locate the test compiler: {selected.stderr}"
+  pure <| System.FilePath.mk selected.stdout.trimAscii.toString / "bin" / "lake"
+
+/-- Run the broker compiler's Lake in `root`. -/
+def runLake (root : System.FilePath) (args : Array String) : IO IO.Process.Output := do
+  IO.Process.output { cmd := (← brokerLake).toString, args, cwd := root.toString }
+
+/-- Run the broker compiler's Lake in `root` and require success. -/
+def lake (root : System.FilePath) (args : Array String) : IO Unit := do
+  let out ← runLake root args
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"lake {args} failed in {root}:\n{out.stdout}{out.stderr}"
 
 end BeamTest.Broker.WorkerFixture

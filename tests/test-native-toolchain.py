@@ -212,6 +212,9 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
         "installation.transaction.",
         "broker.publication.",
         "installation.prune-lock.",
+        "installation.construction.",
+        "installation.lookup.",
+        "installation.manifest.",
         "system.exact-leaf.",
     ]:
         run(
@@ -234,8 +237,6 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
     )
     run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-manifest.py"], env=build_env)
     run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-construction.py"], env=build_env)
-    # Native platform jobs also qualify real Elan links, including Windows junctions,
-    # and ordinary-directory impostors with the selected SDK's native filesystem helper.
     run([sys.executable, "-X", "utf8", REPO / "tests/test-installation-lookup.py"], env=build_env)
 
 
@@ -297,9 +298,7 @@ def qualify(args, lean_prefix, scratch):
                 "beam-fast-test",
                 "beam-daemon-fixture",
                 "beam-lake-helper-client-fixture",
-                "beam-installation-lookup-test",
-                "beam-installation-construction-test",
-                "beam-installation-manifest-test",
+                "beam-installation-construction-fixture",
                 "BeamTest.PathBoundaryTest",
             ],
             env=build_env,

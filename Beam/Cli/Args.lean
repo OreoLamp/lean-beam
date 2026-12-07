@@ -25,17 +25,20 @@ structure CliOptions where
   jsonOutputFormat : JsonOutputFormat := .compact
   args : List String := []
 
+/-- A pure argument parse. Path resolution and input reads stay in `CliM`, which lifts it. -/
+abbrev CliParse := Except CliFailure
+
 structure ParsedTextArg where
   text : String
   source : String := "argv"
 
-def parseNatArg (name value : String) : CliM Nat := do
+def parseNatArg (name value : String) : CliParse Nat := do
   let some n := value.toNat?
     | throw <| CliFailure.argument name value (fun preview => s!"invalid {name} '{preview}'")
   pure n
 
 /-- Parse a 1-based CLI line number and convert it to a 0-based internal LSP line. -/
-def parseLineArg (name value : String) : CliM Nat := do
+def parseLineArg (name value : String) : CliParse Nat := do
   let n ← parseNatArg name value
   let some line := Beam.LSP.Lib.PublicPosition.lineToLsp? n
     | throw <| CliFailure.argument name value (fun preview => s!"{name} must be a 1-based positive integer, got '{preview}'")
@@ -57,28 +60,39 @@ def textArgReadsStdin (args : List String) : Bool :=
   | ["--stdin"] => true
   | _ => false
 
-def parseTextArg (cmdHead : String) (args : List String) : CliM ParsedTextArg := do
+/-- Where command text comes from, selected before anything is read. -/
+inductive TextArgInput where
+  | stdin
+  | file (path : String)
+  | argv (text : String)
+  deriving BEq, Repr
+
+def parseTextArgInput (cmdHead : String) (args : List String) : CliParse TextArgInput := do
   let invalid := fun (_ : Unit) =>
     CliFailure.argument "text arguments" (String.intercalate " " args)
       (fun preview => s!"missing or invalid text arguments for {cmdHead}: {preview}") (some (textArgUsage cmdHead))
   match args with
   | [] => throw <| invalid ()
-  | ["--stdin"] =>
-      pure { text := ← (← IO.getStdin).readToEnd, source := "stdin" }
-  | ["--text-file", path] =>
-      pure { text := ← readCliFile "--text-file" path, source := s!"text-file:{path}" }
+  | ["--stdin"] => pure .stdin
+  | ["--text-file", path] => pure (.file path)
   | "--" :: rest => do
       let some text := joinTextArgs rest | throw <| invalid ()
-      pure { text, source := "argv" }
+      pure (.argv text)
   | "--stdin" :: _ | "--text-file" :: _ => throw <| invalid ()
   | _ => do
       let some text := joinTextArgs args | throw <| invalid ()
-      pure { text, source := "argv" }
+      pure (.argv text)
+
+def parseTextArg (cmdHead : String) (args : List String) : CliM ParsedTextArg := do
+  match ← parseTextArgInput cmdHead args with
+  | .stdin => pure { text := ← (← IO.getStdin).readToEnd, source := "stdin" }
+  | .file path => pure { text := ← readCliFile "--text-file" path, source := s!"text-file:{path}" }
+  | .argv text => pure { text }
 
 /-- Consume the optional profiling selector before a text input selector.
 Reject a misplaced standalone argv flag rather than silently executing it as a Lean comment.
 Do not inspect complete text arguments, file contents, or stdin. -/
-def parseProfileArg (args : List String) : CliM (Bool × List String) := do
+def parseProfileArg (args : List String) : CliParse (Bool × List String) := do
   match args with
   | "--profile" :: "--profile" :: _ =>
       throw <| CliFailure.usage "duplicate --profile" none
@@ -91,7 +105,7 @@ def parseProfileArg (args : List String) : CliM (Bool × List String) := do
           none
       pure (false, args)
 
-def parseJsonText (label text : String) : CliM Json := do
+def parseJsonText (label text : String) : CliParse Json := do
   match Json.parse text with
   | .ok json => pure json
   | .error err => throw <| CliFailure.argument label text (fun preview =>
@@ -116,7 +130,7 @@ private def extractHandleJson (json : Json) : Json :=
           | .error _ => json
       | .error _ => json
 
-def parseHandleText (raw : String) : CliM Handle := do
+def parseHandleText (raw : String) : CliParse Handle := do
   let json ← parseJsonText "handle json" raw
   match fromJson? (extractHandleJson json) with
   | .ok handle => pure handle
@@ -145,7 +159,7 @@ def parseHandleInput (cmdHead : String) (args : List String) : CliM (Handle × L
 
 private def parseLeanDiagnosticScopeArgs
     (command : String)
-    (args : List String) : CliM Beam.Broker.DiagnosticScope :=
+    (args : List String) : CliParse Beam.Broker.DiagnosticScope :=
   let usage := s!"usage: lean-beam [--pretty] [--root PATH] {command} <path> [+all-diagnostics]"
   match args with
   | [] => pure Beam.Broker.DiagnosticScope.errors
@@ -153,22 +167,22 @@ private def parseLeanDiagnosticScopeArgs
   | _ => throw <| CliFailure.argument s!"{command} arguments" (String.intercalate " " args)
       (fun preview => s!"invalid {command} arguments: {preview}") (some usage)
 
-def parseLeanSyncArgs (args : List String) : CliM Beam.Broker.DiagnosticScope :=
+def parseLeanSyncArgs (args : List String) : CliParse Beam.Broker.DiagnosticScope :=
   parseLeanDiagnosticScopeArgs "sync" args
 
-def parseLeanRefreshArgs (args : List String) : CliM Beam.Broker.DiagnosticScope :=
+def parseLeanRefreshArgs (args : List String) : CliParse Beam.Broker.DiagnosticScope :=
   parseLeanDiagnosticScopeArgs "refresh" args
 
-def parseLeanSaveArgs (args : List String) : CliM Beam.Broker.DiagnosticScope :=
+def parseLeanSaveArgs (args : List String) : CliParse Beam.Broker.DiagnosticScope :=
   parseLeanDiagnosticScopeArgs "save" args
 
-def parseLeanCloseSaveArgs (args : List String) : CliM Beam.Broker.DiagnosticScope :=
+def parseLeanCloseSaveArgs (args : List String) : CliParse Beam.Broker.DiagnosticScope :=
   parseLeanDiagnosticScopeArgs "close-save" args
 
 def leanReferencesUsage : String :=
   "usage: lean-beam [--pretty] [--root PATH] references <path> <version> <line> <character> [--include-declaration|--exclude-declaration]"
 
-def parseLeanReferencesArgs (args : List String) : CliM Bool := do
+def parseLeanReferencesArgs (args : List String) : CliParse Bool := do
   match args with
   | [] => pure true
   | ["--include-declaration"] => pure true
@@ -180,13 +194,13 @@ def parseLeanReferencesArgs (args : List String) : CliM Bool := do
 def leanGoalsUsage : String :=
   "usage: lean-beam [--pretty] [--root PATH] goals before|after <path> <version> <line> <character>"
 
-def parseLeanGoalsModeArg (mode : String) : CliM GoalMode := do
+def parseLeanGoalsModeArg (mode : String) : CliParse GoalMode := do
   match mode with
   | "before" => pure .before
   | "after" => pure .after
   | _ => throw <| CliFailure.argument "goals mode" mode (fun preview => s!"invalid goals mode '{preview}'") (some leanGoalsUsage)
 
-private def parseTodoKindArg (value : String) : CliM Beam.LSP.Todo.TodoKind := do
+private def parseTodoKindArg (value : String) : CliParse Beam.LSP.Todo.TodoKind := do
   match fromJson? (α := Beam.LSP.Todo.TodoKind) (Json.str value) with
   | .ok kind => pure kind
   | .error err =>
@@ -197,9 +211,9 @@ private def parseTodoKindArg (value : String) : CliM Beam.LSP.Todo.TodoKind := d
 def leanTodoUsage : String :=
   "usage: lean-beam [--pretty] [--root PATH] todo <path> <version> [<startLine> <startCharacter> <endLine> <endCharacter>] [--kind <kind> ...]"
 
-def parseLeanTodoArgs (args : List String) : CliM (Option (Array Beam.LSP.Todo.TodoKind)) := do
+def parseLeanTodoArgs (args : List String) : CliParse (Option (Array Beam.LSP.Todo.TodoKind)) := do
   let rec loop (args : List String) (kinds : Array Beam.LSP.Todo.TodoKind) :
-      CliM (Option (Array Beam.LSP.Todo.TodoKind)) := do
+      CliParse (Option (Array Beam.LSP.Todo.TodoKind)) := do
     match args with
     | [] =>
         pure (if kinds.isEmpty then none else some kinds)
@@ -277,8 +291,6 @@ private def resolveExplicitRootArg (root : String) : CliM System.FilePath := do
 
 private def resolveSessionDirArg (dir : String) : CliM System.FilePath := do
   let path := System.FilePath.mk dir
-  unless path.isAbsolute do
-    throw <| .argument "--session-dir" dir (fun preview => s!"--session-dir requires an absolute path, got '{preview}'")
   match ← (Beam.observeEntry path).toBaseIO with
   | .ok .absent => Beam.resolvePathForCreation path
   | .ok kind =>
@@ -303,34 +315,56 @@ private def misplacedPrettyCommand? : List String → Option String
       else
         none
 
-partial def parseCliOptions (opts : CliOptions) : List String → CliM CliOptions
-  | args => do
-      try
-        match args with
-        | "--pretty" :: rest =>
-            parseCliOptions { opts with jsonOutputFormat := .pretty } rest
-        | "--root" :: root :: rest => do
-            let root ← resolveExplicitRootArg root
-            parseCliOptions { opts with explicitRoot? := some root } rest
-        | ["--root"] => throw <| .usage "--root requires PATH" (some "usage: lean-beam [--pretty] --root PATH <command> ...")
-        | "--session-dir" :: dir :: rest => do
-            let dir ← resolveSessionDirArg dir
-            parseCliOptions { opts with explicitControlDir? := some dir } rest
-        | ["--session-dir"] => throw <| .usage "--session-dir requires DIR" (some "usage: lean-beam [--pretty] [--root PATH] --session-dir DIR <command> ...")
-        | rest =>
-            -- Global selectors are prefixes; command-level Lean text remains opaque here.
-            match misplacedPrettyCommand? rest with
-            | some command =>
-              throw <| CliFailure.argument "--pretty" "--pretty"
+/-- Global selectors as written, before any path is resolved. -/
+structure GlobalArgs where
+  root? : Option String := none
+  sessionDir? : Option String := none
+  jsonOutputFormat : JsonOutputFormat := .compact
+  args : List String := []
+  deriving BEq, Repr
+
+/-- A failure after `--pretty` keeps the pretty format it selected. -/
+private def CliFailure.inFormat (failure : CliFailure) (format : JsonOutputFormat) : CliFailure :=
+  if format == .pretty then { failure with jsonOutputFormat := .pretty } else failure
+
+/-- Parse the global selector prefix. Command-level text stays opaque. -/
+partial def parseGlobalArgs (parsed : GlobalArgs := {}) : List String → CliParse GlobalArgs
+  | args =>
+      let fail (failure : CliFailure) : CliParse GlobalArgs := throw (failure.inFormat parsed.jsonOutputFormat)
+      match args with
+      | "--pretty" :: rest => parseGlobalArgs { parsed with jsonOutputFormat := .pretty } rest
+      | "--root" :: root :: rest =>
+          if parsed.root?.isSome then
+            fail <| .usage "--root was specified more than once" (some "usage: lean-beam [--pretty] --root PATH <command> ...")
+          else parseGlobalArgs { parsed with root? := some root } rest
+      | ["--root"] => fail <| .usage "--root requires PATH" (some "usage: lean-beam [--pretty] --root PATH <command> ...")
+      | "--session-dir" :: dir :: rest =>
+          if parsed.sessionDir?.isSome then
+            fail <| .usage "--session-dir was specified more than once"
+              (some "usage: lean-beam [--pretty] [--root PATH] --session-dir DIR <command> ...")
+          else if !(System.FilePath.mk dir).isAbsolute then
+            fail <| .argument "--session-dir" dir (fun preview => s!"--session-dir requires an absolute path, got '{preview}'")
+          else parseGlobalArgs { parsed with sessionDir? := some dir } rest
+      | ["--session-dir"] => fail <| .usage "--session-dir requires DIR" (some "usage: lean-beam [--pretty] [--root PATH] --session-dir DIR <command> ...")
+      | rest =>
+          match misplacedPrettyCommand? rest with
+          | some command =>
+              fail <| CliFailure.argument "--pretty" "--pretty"
                 (fun _ => "--pretty is a global JSON formatting option; place it before the command, for example: lean-beam --pretty " ++ command ++ " ...")
                 (commandUsage? command)
-            | none => pure { opts with args := rest }
-      catch failure =>
-        let selectedFormat :=
-          if opts.jsonOutputFormat == .pretty || failure.jsonOutputFormat == .pretty then
-            .pretty
-          else
-            .compact
-        throw { failure with jsonOutputFormat := selectedFormat }
+          | none => pure { parsed with args := rest }
+
+/-- Resolve the selected root and session directory on the filesystem. -/
+def GlobalArgs.resolve (parsed : GlobalArgs) : CliM CliOptions := do
+  try
+    return {
+      explicitRoot? := ← parsed.root?.mapM resolveExplicitRootArg
+      explicitControlDir? := ← parsed.sessionDir?.mapM resolveSessionDirArg
+      jsonOutputFormat := parsed.jsonOutputFormat
+      args := parsed.args }
+  catch failure => throw (failure.inFormat parsed.jsonOutputFormat)
+
+def parseCliOptions (args : List String) : CliM CliOptions := do
+  (← parseGlobalArgs {} args).resolve
 
 end Beam.Cli

@@ -143,35 +143,6 @@ class CliErrorsTest(unittest.TestCase):
         self.assertGreater(pretty.stdout.count("\n"), 1, pretty.stdout)
         self.assertEqual(compact_error, pretty_error)
 
-    def test_pretty_format_survives_global_option_parse_failures(self):
-        cases = [
-            (("--pretty", "--root"), ("--root",), "--root requires PATH"),
-            (
-                ("--root", self.root, "--pretty", "--session-dir", "relative-session"),
-                ("--root", self.root, "--session-dir", "relative-session"),
-                "--session-dir requires an absolute path",
-            ),
-        ]
-        for pretty_args, compact_args, detail in cases:
-            with self.subTest(args=pretty_args):
-                pretty = self.invoke(*pretty_args)
-                compact = self.invoke(*compact_args)
-                pretty_error = self.failure(pretty, "invalidParams", 2)
-                compact_error = self.failure(compact, "invalidParams", 2)
-                self.assertIn(detail, pretty_error["message"])
-                self.assertEqual(pretty_error, compact_error)
-                self.assertGreater(pretty.stdout.count("\n"), 1, pretty.stdout)
-                self.assertEqual(compact.stdout.count("\n"), 1, compact.stdout)
-
-    def test_misplaced_pretty_explains_global_option_placement(self):
-        for args in [("sync", "Main.lean", "--pretty"), ("sync", "--pretty")]:
-            with self.subTest(args=args):
-                result = self.invoke(*args)
-                error = self.failure(result, "invalidParams", 2)
-                self.assertIn("global JSON formatting option", error["message"])
-                self.assertIn("place it before the command", error["message"])
-                self.assertIn("lean-beam --pretty sync ...", error["message"])
-
     def test_usage_is_short_and_names_command(self):
         for args, detail in [
             ((), "a command is required"),
@@ -205,13 +176,7 @@ class CliErrorsTest(unittest.TestCase):
                 self.assertIn(detail, self.failure(result, "invalidParams", 2)["message"])
                 self.assertIn("usage:", result.stderr)
 
-    def test_root_file_and_text_file_have_input_context(self):
-        root_file = self.root / "root-file"
-        root_file.write_text("not a workspace")
-        result = self.invoke("--root", root_file, "status")
-        error = self.failure(result, "invalidParams", 2)
-        self.assertIn("workspace root is not a directory", error["message"])
-        self.assertIn(str(root_file), error["message"])
+    def test_text_file_has_input_context(self):
         missing = self.root / "missing-text"
         result = self.invoke("run-at", "Main.lean", "1", "1", "0", "--text-file", missing)
         error = self.failure(result, "invalidParams", 2)
@@ -224,37 +189,6 @@ class CliErrorsTest(unittest.TestCase):
         error = self.failure(result, "invalidParams", 2)
         self.assertEqual(error["message"], f"workspace root does not exist: {missing}")
         self.assertEqual(result.stderr.splitlines(), [f"beam: {error['message']}"])
-
-    @unittest.skipIf(os.name == "nt", "POSIX symbolic link fixture")
-    def test_root_loop_is_not_reported_as_missing(self):
-        loop = self.root / "root-loop"
-        loop.symlink_to(loop)
-        self.addCleanup(loop.unlink)
-        result = self.invoke("--root", loop, "status")
-        self.assertEqual(
-            self.failure(result, "invalidParams", 2)["message"], f"workspace root cannot be resolved: {loop}"
-        )
-
-    @unittest.skipUnless(os.name == "posix", "POSIX mode fixture")
-    def test_unreadable_root_ancestor_is_not_reported_as_missing(self):
-        ancestor = self.root / "unreadable-root-ancestor"
-        ancestor.mkdir()
-        self.addCleanup(ancestor.rmdir)
-        requested = ancestor / "workspace"
-        requested.mkdir()
-        self.addCleanup(requested.rmdir)
-        # Cleanup order restores access before removing the child.
-        self.addCleanup(ancestor.chmod, 0o700)
-        ancestor.chmod(0)
-        if os.access(requested, os.F_OK):
-            reason = "run as a POSIX user whose process cannot traverse a mode-000 directory"
-            host_skip("cli-unreadable-root-ancestor", reason)
-            self.skipTest(reason)
-        result = self.invoke("--root", requested, "status")
-        self.assertEqual(
-            self.failure(result, "invalidParams", 2)["message"],
-            f"permission denied while resolving workspace root: {requested}",
-        )
 
     def test_named_input_directories_are_usage_errors(self):
         for option, args in self.named_input_commands(self.root):
@@ -325,21 +259,6 @@ class CliErrorsTest(unittest.TestCase):
         handle = self.invoke("run-with", "Main.lean", "-", "simp", input="{}")
         self.assertIn("invalid handle payload", self.failure(handle, "invalidParams", 2)["message"])
 
-    def test_large_local_argument_echo_is_bounded_with_field_and_omitted_length(self):
-        for character, preview in [("x", "x" * 128), ("\x1b", r"\u001b" * 128)]:
-            with self.subTest(character=repr(character)):
-                value = character * 100000
-                result = self.invoke("hover", "Main.lean", value, "1", "0")
-                error = self.failure(result, "invalidParams", 2)
-                self.assertEqual(
-                    error["data"]["argument"],
-                    {"field": "version", "preview": preview, "omitted_chars": len(value) - 128},
-                )
-                self.assertIn("99872 characters omitted", error["message"])
-                self.assertIn("99872 characters omitted", result.stderr)
-                self.assertLess(len(result.stdout), 4096)
-                self.assertLess(len(result.stderr), 2048)
-
     @unittest.skipUnless(os.name == "posix", "POSIX signal fixture")
     def test_pending_input_sigint_uses_inherited_disposition_before_dispatch(self):
         if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
@@ -381,13 +300,10 @@ class CliErrorsTest(unittest.TestCase):
     def test_local_argument_control_characters_are_visible_escapes(self):
         value = "Ω-bad\n\r\t\x1b[31m\x7f\u0085"
         result = self.invoke("hover", "Main.lean", value, "0", "0")
-        error = self.failure(result, "invalidParams", 2)
-        for control in ("\n", "\r", "\t", "\x1b", "\x7f", "\u0085"):
-            self.assertNotIn(control, error["message"])
-            if control != "\n":
-                self.assertNotIn(control, result.stderr)
+        self.failure(result, "invalidParams", 2)
+        for control in ("\r", "\t", "\x1b", "\x7f", "\u0085"):
+            self.assertNotIn(control, result.stderr)
         self.assertIn(r"\u001b", result.stderr)
-        self.assertIn("Ω-bad", error["message"])
         self.assertEqual(len(result.stderr.splitlines()), 2)
 
     @unittest.skipIf(os.name == "nt", "POSIX unusual path and shell syntax fixture")

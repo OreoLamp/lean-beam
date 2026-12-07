@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Project doctor keeps session evidence visible when Lean setup cannot be inspected."""
+"""Project doctor streams and exit status through the CLI process.
+
+The report contract is owned by `beam-fast-test --filter cli.daemon-control.project-doctor-report`."""
 
 import json
 import os
@@ -70,70 +72,6 @@ class PartialSetupDoctorTest(unittest.TestCase):
             check=False,
         )
 
-    def test_unavailable_target_preserves_session_report_without_probe(self):
-        (self.project / "lakefile.toml").write_text('name = "doctor_fixture"\n')
-        toolchain = (REPO_ROOT / "lean-toolchain").read_text()
-        (self.project / "lean-toolchain").write_text(toolchain)
-        output_path = self.root / "doctor.stdout"
-        with output_path.open("w") as output:
-            result = self.doctor(stdout=output, json_output=True)
-        report = "\n".join(json.loads(output_path.read_text())["error"]["data"]["diagnostics"])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("unavailable locally", json.loads(output_path.read_text())["error"]["message"])
-        self.assertEqual(result.stderr, "")
-        self.assertIn("daemon status: absent", report)
-        self.assertIn("daemon incidents: none", report)
-        self.assertFalse(self.elan_log.exists(), "doctor must never invoke elan")
-        self.assertFalse((self.project / ".beam").exists())
-        self.assertEqual((self.project / "lean-toolchain").read_text(), toolchain)
-
-    def test_missing_project_markers_preserves_recovery_report(self):
-        control = self.project / ".beam"
-        control.mkdir(mode=0o700)
-        descriptor = control / "beam-daemon.json"
-        contents = json.dumps({"schemaVersion": 999})
-        descriptor.write_text(contents)
-        descriptor.chmod(0o600)
-        result = self.doctor(json_output=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("could not resolve Lean project", json.loads(result.stdout)["error"]["message"])
-        self.assertEqual(result.stderr, "")
-        report = "\n".join(json.loads(result.stdout)["error"]["data"]["diagnostics"])
-        self.assertIn("daemon status: recovery required", report)
-        self.assertIn("unsupported session descriptor schemaVersion 999", report)
-        self.assertIn("daemon incidents: none", report)
-        self.assertEqual(descriptor.read_text(), contents)
-        self.assertEqual(sorted(path.name for path in control.iterdir()), ["beam-daemon.json"])
-        self.assertFalse(self.elan_log.exists())
-
-    def test_missing_markers_reports_selected_incident_without_writes(self):
-        control = self.root / "selected-session"
-        control.mkdir(mode=0o700)
-        descriptor = control / "beam-daemon.json"
-        contents = json.dumps({"schemaVersion": 999})
-        descriptor.write_text(contents)
-        descriptor.chmod(0o600)
-        incidents = control / "daemon-failures"
-        incidents.mkdir(mode=0o700)
-        incident = incidents / "20261016-fixture.json"
-        incident.write_text("{}\n")
-        before = {path.relative_to(control): path.read_bytes() for path in control.rglob("*") if path.is_file()}
-        before_paths = {path.relative_to(control) for path in control.rglob("*")}
-        result = self.doctor("--session-dir", str(control), json_output=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("could not resolve Lean project", json.loads(result.stdout)["error"]["message"])
-        self.assertEqual(result.stderr, "")
-        report = "\n".join(json.loads(result.stdout)["error"]["data"]["diagnostics"])
-        self.assertIn(f"registry: {descriptor}", report)
-        report = "\n".join(json.loads(result.stdout)["error"]["data"]["diagnostics"])
-        self.assertIn("daemon status: recovery required", report)
-        self.assertIn(f"daemon incident: {incident}", report)
-        after = {path.relative_to(control): path.read_bytes() for path in control.rglob("*") if path.is_file()}
-        self.assertEqual(before, after)
-        self.assertEqual(before_paths, {path.relative_to(control) for path in control.rglob("*")})
-        self.assertFalse((self.project / ".beam").exists())
-        self.assertFalse(self.elan_log.exists())
-
     def test_default_failure_is_one_text_report(self):
         (self.project / "lean-toolchain").write_text("missing-doctor-compiler\n")
         result = self.doctor()
@@ -143,26 +81,6 @@ class PartialSetupDoctorTest(unittest.TestCase):
         self.assertIn("daemon status: absent", result.stderr)
         self.assertIn("daemon incidents: none", result.stderr)
         self.assertNotIn('"ok"', result.stderr)
-        self.assertFalse((self.project / ".beam").exists())
-        self.assertFalse(self.elan_log.exists())
-
-    def test_success_text_and_json_have_the_same_diagnostics(self):
-        record = json.loads((self.cli.parent.parent / "manifest.json").read_text())
-        compiler = Path(record["components"]["targets"][0]["lean"]).parent.parent
-        (self.project / "lean-toolchain").write_text(str(compiler) + "\n")
-        text = self.doctor()
-        self.assertEqual(text.returncode, 0, text.stderr)
-        self.assertEqual(text.stderr, "")
-        self.assertIn("target membership: present", text.stdout)
-        for pretty in [False, True]:
-            result = self.doctor(json_output=True, pretty=pretty)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stderr, "")
-            value = json.loads(result.stdout)
-            self.assertTrue(value["ok"])
-            self.assertEqual(value["result"]["diagnostics"], text.stdout.splitlines())
-            self.assertEqual(result.stdout.count("\n") > 1, pretty)
-        self.assertEqual(self.doctor(pretty=True).stdout, text.stdout)
         self.assertFalse((self.project / ".beam").exists())
         self.assertFalse(self.elan_log.exists())
 

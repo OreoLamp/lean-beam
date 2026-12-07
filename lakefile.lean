@@ -221,17 +221,9 @@ lean_exe "beam-cli" where
 lean_exe "beam-install-runtime" where
   root := `Beam.Install.Main
 
-lean_exe "beam-installation-construction-test" where
+lean_exe "beam-installation-construction-fixture" where
   srcDir := "tests/lean"
-  root := `BeamTest.Installation.ConstructionTest
-
-lean_exe "beam-installation-manifest-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Installation.ManifestTest
-
-lean_exe "beam-installation-lookup-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.Installation.LookupTest
+  root := `BeamTest.Installation.ConstructionFixture
 
 lean_exe "beam-cli-fixture" where
   srcDir := "tests/lean"

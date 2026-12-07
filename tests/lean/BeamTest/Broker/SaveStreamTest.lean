@@ -66,26 +66,80 @@ def crlfSyncSaveReplay : IO Unit := WorkerFixture.withWorkerRuntime "crlf-save-r
     discard <| expectOk (← WorkerFixture.call server (.saveOlean { path := "SaveSmoke/B.lean" }))
     unless (← IO.FS.readBinFile source) == crlf.toUTF8 do
       throw <| IO.userError "CRLF sync/save rewrote source bytes"
-    let selected ← IO.Process.output {
-      cmd := "lean"
-      args := #["--print-prefix"]
-      cwd := (← repoRoot).toString
-    }
-    unless selected.exitCode == 0 do
-      throw <| IO.userError s!"failed to locate the test compiler: {selected.stderr}"
-    let leanPrefix := System.FilePath.mk selected.stdout.trimAscii.toString
-    let replay ← IO.Process.output {
-      -- The copied fixture may declare an older release; replay must use the broker's compiler.
-      cmd := (leanPrefix / "bin" / "lake").toString
-      args := #["--no-cache", "-v", "build", "SaveSmoke.B"]
-      cwd := root.toString
-    }
+    -- The copied fixture may declare an older release; replay must use the broker's compiler.
+    let replay ← WorkerFixture.runLake root #["--no-cache", "-v", "build", "SaveSmoke.B"]
     let output := replay.stdout ++ replay.stderr
     unless replay.exitCode == 0 && output.contains "Replayed SaveSmoke.B" &&
         !output.contains "Built SaveSmoke.B" do
       throw <| IO.userError s!"Lake did not replay the CRLF checkpoint:\n{output}"
     unless (← IO.FS.readBinFile source) == crlf.toUTF8 do
       throw <| IO.userError "Lake replay rewrote CRLF source bytes"
+
+/-- Bytes of every `SaveSmoke/ModuleB.*` artifact Lake wrote, including its trace. -/
+private def moduleBArtifacts (root : System.FilePath) : IO (Array (String × ByteArray)) := do
+  let mut family := #[]
+  for directory in [root / ".lake/build/lib/lean/SaveSmoke", root / ".lake/build/ir/SaveSmoke"] do
+    if ← directory.pathExists then
+      for entry in (← directory.readDir).qsort (fun a b => a.fileName < b.fileName) do
+        if entry.fileName.startsWith "ModuleB." then
+          family := family.push (entry.path.toString, ← IO.FS.readBinFile entry.path)
+  pure family
+
+/-- A build offered by a deferred-compilation verdict must come after session cleanup. -/
+private def requireBuildAfterCleanup (label : String) (readiness : Beam.Broker.SyncResultReadiness) : IO Unit := do
+  let messages := readiness.blockingMessages.map (·.message)
+  unless messages.any (·.contains "compiler.postponeCompile") do
+    throw <| IO.userError s!"{label}: no blocking message names compiler.postponeCompile: {messages}"
+  for message in messages do
+    if (message.contains "Lake" || message.contains "lake build") &&
+        !(message.contains "drop the MCP workspace and confirm cleanup" &&
+          message.contains "rebuild only after cleanup completes") then
+      throw <| IO.userError s!"{label}: a build is offered before session cleanup: {message}"
+
+/-- Deferred compilation refuses save and close-save without replacing the prior artifacts. -/
+private def deferredSaveRefused (stem : String) (deferral : System.FilePath → IO String) : IO Unit := do
+  let family ← IO.mkRef #[]
+  WorkerFixture.withWorkerRuntime stem (fun root => do
+      copySaveProjectFixture root
+      -- A complete prior artifact family from ordinary compilation, before any document opens.
+      WorkerFixture.lake root #["--no-cache", "build", "SaveSmoke/ModuleB.lean"]
+      let artifacts ← moduleBArtifacts root
+      unless artifacts.any (·.1.endsWith ".trace") do
+        throw <| IO.userError s!"prior ModuleB build left no trace: {artifacts.map (·.1)}"
+      family.set artifacts
+      IO.FS.writeFile (root / "SaveSmoke/ModuleB.lean")
+        ((← deferral root) ++ "@[noinline] public def moduleBVal : Nat := 2\n"))
+    fun root server => do
+  let synced ← expectOk (← WorkerFixture.call server (.syncFile { path := "SaveSmoke/ModuleB.lean" }))
+  let sync ← requireSyncFileResult s!"{stem} sync" synced
+  unless !sync.readiness.saveReady && sync.readiness.reason == "deferredCompilation" &&
+      sync.diagnostics.counts.error == 0 do
+    throw <| IO.userError s!"{stem}: sync did not report deferred compilation: {(toJson sync).compress}"
+  requireBuildAfterCleanup s!"{stem} sync" sync.readiness
+  for payload in #[Beam.Broker.RequestPayload.saveOlean { path := "SaveSmoke/ModuleB.lean" },
+      .close { path := "SaveSmoke/ModuleB.lean", saveArtifacts? := some true }] do
+    let response ← WorkerFixture.call server payload
+    expectErrCode response "saveUnsupportedSetup"
+    let some error := response.error? | throw <| IO.userError s!"{stem}: expected a save refusal"
+    unless error.message.contains "compiler.postponeCompile" &&
+        error.message.contains "rebuild only after cleanup completes" do
+      throw <| IO.userError s!"{stem}: refusal lost its deferred-compilation procedure: {error.message}"
+    let verdict ← expectErrorSyncVerdict s!"{stem} refusal" error false
+    requireBuildAfterCleanup s!"{stem} refusal" verdict.readiness
+    unless (← moduleBArtifacts root) == (← family.get) do
+      throw <| IO.userError s!"{stem}: a refused save replaced the prior ModuleB artifacts or trace"
+
+def deferredSaveLakeOption : IO Unit :=
+  deferredSaveRefused "deferred-save-lake-option" fun root => do
+    -- A Lake option configures the server as well as the pending declarations.
+    IO.FS.writeFile (root / "lakefile.toml") <|
+      (← IO.FS.readFile (root / "lakefile.toml")).replace "[[lean_lib]]"
+        "[leanOptions]\ncompiler.postponeCompile = true\n\n[[lean_lib]]"
+    pure "module\n\n"
+
+def deferredSaveScopedOption : IO Unit :=
+  deferredSaveRefused "deferred-save-scoped-option" fun _ =>
+    pure "module\n\nset_option compiler.postponeCompile true in\n"
 
 def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "unsupported-save-setup"
     (fun root => copySaveProjectFixture root) fun root server => do

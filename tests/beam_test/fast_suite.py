@@ -17,9 +17,7 @@ BUILD_TARGETS = (
     "beam-lake-helper-client-fixture",
     "lean-beam-mcp",
     "beam-fast-test",
-    "beam-installation-construction-test",
-    "beam-installation-manifest-test",
-    "beam-installation-lookup-test",
+    "beam-installation-construction-fixture",
     "beam-installation-stage-fixture",
 )
 

@@ -7,395 +7,510 @@ Author: Emilio J. Gallego Arias
 import Beam.Install.Construction
 import Beam.Cli.Installation
 import Beam.Cli.Output
+import BeamTest.Broker.FixtureUtil
+import BeamTest.Broker.JsonAssert
+import BeamTest.Case
 
-open Beam Beam.Cli Beam.Installation
+/-!
+Local lookup over Elan and selector layouts. Each case builds its own scratch tree with an owned
+Elan home. Every candidate compiler records an invocation, which must never happen.
+-/
 
-private def require (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw <| IO.userError message
+open Beam Beam.Cli Beam.Installation BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
 
-private def write (root : System.FilePath) (relative text : String) : IO Unit := do
-  let path := root / relative
-  if let some parent := path.parent then IO.FS.createDirAll parent
-  IO.FS.writeFile path text
+namespace BeamTest.Installation.LookupTest
 
-private def accepted (installation : Installation) (project : System.FilePath) : IO Beam.Runtime.Description := do
-  match ← installation.lookup project with
+private structure Tree where
+  dir : System.FilePath
+  elan : System.FilePath
+  project : System.FilePath
+
+private def Tree.compiler (tree : Tree) (sdk : String) : System.FilePath := tree.dir / sdk / "bin/lean"
+private def Tree.invocations (tree : Tree) : System.FilePath := tree.dir / "candidate-invocations"
+
+/-- An executable candidate compiler that records any invocation. -/
+private def Tree.writeCompiler (tree : Tree) (sdk : String) : IO Unit := do
+  writeFixtureFile tree.dir s!"{sdk}/bin/lean"
+    s!"#!/bin/sh\nprintf invoked >> '{tree.invocations}'\nexit 99\n"
+  let rwx : IO.AccessRight := { read := true, write := true, execution := true }
+  IO.setAccessRights (tree.compiler sdk) ⟨rwx, {}, {}⟩
+
+/-- Link an Elan toolchain name as `elan toolchain link` does: one symbolic link. -/
+private def Tree.link (tree : Tree) (name : String) (target : System.FilePath) : IO Unit :=
+  makeSymlink target (tree.elan / "toolchains" / name)
+
+private def Tree.select (tree : Tree) (text : String) : IO Unit :=
+  IO.FS.writeFile (tree.project / "lean-toolchain") (text ++ "\n")
+
+private def Tree.lookup (tree : Tree) (installation : Installation) : IO (Except Failure RuntimeRef) :=
+  installation.lookupIn (some tree.elan) tree.project
+
+private def Tree.accepted (tree : Tree) (installation : Installation) : IO Beam.Runtime.Description := do
+  match ← tree.lookup installation with
   | .ok reference => pure reference.description
   | .error error => throw <| IO.userError error.message
 
-private def rejected (installation : Installation) (project : System.FilePath) : IO Unit := do
-  match ← installation.lookup project with
-  | .error _ => pure ()
-  | .ok _ => throw <| IO.userError "unavailable or invalid installation unexpectedly admitted a runtime"
+private def Tree.rejected (tree : Tree) (label : String) (installation : Installation) : IO Unit := do
+  if let .ok _ ← tree.lookup installation then
+    throw <| IO.userError s!"{label}: lookup admitted a runtime"
 
-private def checkUnavailableContext (installation : Installation) (project : System.FilePath)
-    (context : TargetInstallContext := .unrecognized) : IO Unit := do
-  IO.FS.writeFile (project / "lean-toolchain") "foreign-alias\n"
-  let .error (.unavailable target) ← installation.lookup project
-    | throw <| IO.userError "expected a typed unavailable target"
-  require (target.selected.path == project / "lean-toolchain" && target.selected.text == "foreign-alias")
-    "lookup lost its selected file or text"
-  require (target.retainedTargets == #["fixture-0", "fixture-1"])
-    "lookup lost part of the installation's target set"
-  require (target.installContext == context) "lookup guessed or lost its installation context"
-  let .error failure ← (installation.runtime.resolve project).run
-    | throw <| IO.userError "CLI admitted an unavailable target"
-  require (failure.failure.error.code == "setupError") "target failure changed its CLI code"
-  let publicJson := (prepareFailureResponse failure).json
-  let data ← IO.ofExcept <| publicJson.getObjVal? "error" >>= (·.getObjVal? "data")
-  require ((data.getObjValAs? String "selector_path").toOption == some (project / "lean-toolchain").toString)
-    "public failure omitted the selecting path"
-  require ((data.getObjValAs? String "selector_text").toOption == some "foreign-alias")
-    "public failure omitted the requested selector"
-  require ((data.getObjValAs? (Array String) "retained_targets").toOption == some target.retainedTargets)
-    "public failure lost retained targets"
-  require ((data.getObjVal? "projection_error").toOption.isNone) "target data failed its public schema"
-  match target.remedy with
-  | .install command _ =>
-      let invocation : Beam.CommandInvocation := { executable := "bash", arguments := #["-c", command] }
-      require (failure.remedyCommand? == some invocation &&
-        (data.getObjValAs? Beam.CommandInvocation "remedy_command").toOption == some invocation)
-        "CLI lost the copyable installer command"
-      require (!failure.failure.error.message.endsWith ("\n" ++ command))
-        "CLI embedded the separately rendered remedy in its explanation"
-  | .manual _ =>
-      require (failure.remedyCommand?.isNone && (data.getObjVal? "remedy_command").toOption.isNone)
-        "CLI invented an installer command without a supported context"
-
-private structure RemedyFixtureOutput where
-  command : String
-  installRoot : String
-  deriving Lean.ToJson
-
-private def checkUnsupportedOfficialGuidance (detail : String) : IO Unit := do
-  require ((detail.splitOn "does not support official target").length > 1)
-    "unsupported official target lost its explanation"
-  require ((detail.splitOn "supports the project's existing Lean toolchain").length > 1 &&
-    (detail.splitOn "leave the project's lean-toolchain and dependency pins unchanged").length > 1)
-    "unsupported target guidance invited changing the project's toolchain or dependency pins"
-  require ((detail.splitOn "select a supported exact target").length == 1)
-    "unsupported target guidance suggested selecting another project toolchain"
-
-private def remedyExample (directory : System.FilePath) : IO Unit := do
-  let root := directory / "install root's"
-  let target : UnavailableTarget := {
-    selected := {
-      path := directory / "project's/lean-toolchain"
-      text := "requested'alias"
-      command := directory / "sdk/bin/lean"
-      installerToolchain? := some "requested'alias" }
-    installationRoot := root / "versions" / String.ofList (List.replicate 64 'a')
-    installContext := .current root
-    retainedTargets := #["leanprover/lean4:v4.35.0", "retained'alias"]
-    sourceCommit? := some (String.ofList (List.replicate 40 'b')) }
-  let .install command precondition := target.remedy
-    | throw <| IO.userError "named targets did not produce an installer remedy"
-  require ((precondition.splitOn "source checkout").length > 1) "remedy omitted its checkout precondition"
-  for unsupported in ["leanprover/lean4:v4.33.1", "leanprover/lean4:stable", "alias with spaces"] do
-    let bad := { target with selected.installerToolchain? := some unsupported }
-    match bad.remedy with
-    | .manual detail =>
-        if unsupported.startsWith "leanprover/lean4:" then checkUnsupportedOfficialGuidance detail
-    | .install .. => throw <| IO.userError "unsupported selector received an installer command"
-  let unsupportedBundle := { target with
-    installContext := .bundled
-    selected.installerToolchain? := some "leanprover/lean4:v4.33.1" }
-  match unsupportedBundle.remedy with
-  | .manual detail => checkUnsupportedOfficialGuidance detail
-  | .install .. => throw <| IO.userError "unsupported bundled target received an installer command"
-  for manual in [{ target with installContext := .bundled },
-      { target with installContext := .unrecognized },
-      { target with installContext := .unconfirmed root },
-      { target with selected.installerToolchain? := none },
-      { target with retainedTargets := #["/unregistered-sdk"] },
-      { target with retainedTargets := #["leanprover/lean4:v4.33.1"] }] do
-    match manual.remedy with
-    | .manual _ => pure ()
-    | .install .. => throw <| IO.userError "unestablished installer context received a command"
-  let output : RemedyFixtureOutput := { command, installRoot := root.toString }
-  IO.println (Lean.toJson output).compress
-
-private def admitsControl (installation : Installation) (owner daemon : System.FilePath) : IO Bool := do
-  let entry : Beam.Daemon.SessionDescriptor := {
-    schemaVersion := Beam.Daemon.registrySchemaVersion
-    lifecycle := .live, daemonId := "fixture", capability := "fixture"
-    pid := 1, ownerPid := 1, port := 1
-    workspace := {
-      workspaceId := "fixture", root := owner.toString
-      leanCmd := "unused", plugin := "unused", toolchain := "fixture", bundleId := "fixture"
-    }
-    configHash := "fixture", daemonBin := daemon.toString
-    installationRoot := owner.toString, startedAt := "fixture"
-  }
-  match ← (installation.runtime.control .stop owner (owner / ".beam") entry).run with
-  | .ok () => pure true
-  | .error failure =>
-      require (failure.failure.error.code == "sessionInstallationMismatch")
-        "ownership admission must preserve the typed installation mismatch"
-      pure false
-
-private def stage (directory root : System.FilePath) (extraTarget := false) : IO InstallManifest := do
-  let suffix := if System.Platform.isWindows then ".exe" else ""
+/-- Stage an installation whose targets are `sdk-0`, `sdk-1`, and with `extraTarget`, `foreign`. -/
+private def Tree.stage (tree : Tree) (root : System.FilePath) (extraTarget := false) : IO InstallManifest := do
   let mut targets := #[]
-  for i in [:if extraTarget then 3 else 2] do
-    let daemon := s!"runtimes/{i}/bin/daemon{suffix}"
+  for (sdk, i) in (["sdk-0", "sdk-1"] ++ if extraTarget then ["foreign"] else []).zipIdx do
+    let daemon := s!"runtimes/{i}/bin/daemon"
     let plugin := s!"runtimes/{i}/plugin"
-    write root daemon "fixture daemon must never be invoked during lookup"
-    write root plugin "fixture plugin must never be loaded during lookup"
-    let sdk := if i < 2 then s!"sdk-{i}" else "foreign"
+    writeFixtureFile root daemon "fixture daemon must never be invoked during lookup"
+    writeFixtureFile root plugin "fixture plugin must never be loaded during lookup"
     targets := targets.push {
-      lean := (← Beam.resolveExistingPath (directory / sdk / "bin" / ("lean" ++ suffix))).toString
+      lean := (← Beam.resolveExistingPath (tree.compiler sdk)).toString
       daemon, plugin, toolchain := s!"fixture-{i}"
       compilerRevision := Lean.githash, leanVersion := "Lean fixture", lakeVersion := "Lake fixture"
     }
-  let cli := "libexec/beam-cli" ++ suffix
-  let mcp := "libexec/lean-beam-mcp" ++ suffix
-  for path in [cli, mcp, "LICENSE"] do write root path s!"fixed bytes for {path}"
+  for path in ["libexec/beam-cli", "libexec/lean-beam-mcp", "LICENSE"] do
+    writeFixtureFile root path s!"fixed bytes for {path}"
   Beam.Install.Construction.finalize root none {
-    frontends := { cli, mcp, compilerRevision := Lean.githash }
+    frontends := { cli := "libexec/beam-cli", mcp := "libexec/lean-beam-mcp", compilerRevision := Lean.githash }
     license := "LICENSE", targets
   }
 
-private def linkCurrent (home current : System.FilePath) : IO Unit := do
-  let out ← if System.Platform.isWindows then do
-    let some python ← IO.getEnv "BEAM_TEST_PYTHON"
-      | throw <| IO.userError "lookup fixture requires its driver's Python interpreter"
-    -- Lean quotes every Windows argument, including cmd's builtin name. Python's
-    -- command-line encoder preserves the mklink syntax already used by this fixture's driver.
-    IO.Process.output {
-      cmd := python
-      args := #["-c", "import subprocess,sys; subprocess.run(['cmd','/d','/c','mklink','/J',*sys.argv[1:]],check=True)",
-        current.toString, home.toString] }
-  else IO.Process.output { cmd := "ln", args := #["-s", home.toString, current.toString] }
-  unless out.exitCode == 0 do throw <| IO.userError s!"cannot create current fixture: {out.stderr}"
+private def Tree.open (root : System.FilePath) : IO Installation :=
+  Installation.openExecutable (root / "libexec/beam-cli") .cli false
 
-private def unlinkCurrent (current : System.FilePath) : IO Unit :=
-  if System.Platform.isWindows then IO.FS.removeDir current else IO.FS.removeFile current
+/-- Three SDKs, an owned Elan home with the links Elan would create, and an empty project. -/
+private def withTree (check : Tree → IO Unit) : IO Unit := withScratchDir fun dir => do
+  let tree : Tree := { dir, elan := dir / "elan", project := dir / "project" }
+  IO.FS.createDirAll (tree.elan / "toolchains")
+  IO.FS.createDirAll tree.project
+  for sdk in ["sdk-0", "sdk-1", "foreign"] do tree.writeCompiler sdk
+  for (name, sdk) in [("fixture-alias", "sdk-0"), ("fixture-second", "sdk-1"), ("foreign-alias", "foreign"),
+      ("leanprover--lean4---v4.34.1", "sdk-0")] do
+    tree.link name (dir / sdk)
+  check tree
+  require "lookup invoked a candidate compiler" (!(← tree.invocations.pathExists))
 
-private def checkShadowedAlias (directory : System.FilePath) (phase : String) : IO Unit := do
-  let suffix := if System.Platform.isWindows then ".exe" else ""
-  let home := directory / s!"shadowed-alias-{phase}"
-  discard <| stage directory home
-  let installation ← Beam.Installation.openExecutable (home / ("libexec/beam-cli" ++ suffix)) .cli false
-  let project := directory / "project"
-  IO.FS.writeFile (project / "lean-toolchain") "leanprover/lean4:v4.34.1\n"
-  match phase, ← installation.lookup project with
-  | "absent", .ok reference | "removed", .ok reference =>
-      let exact ← Beam.resolveExistingPath (directory / "sdk-0/bin" / ("lean" ++ suffix))
-      require (Beam.sameCanonicalPath exact reference.description.command)
-        "removing the alias did not restore the exact installed release"
-  | "healthy", .error (.unavailable target) =>
-      let foreign ← Beam.resolveExistingPath (directory / "foreign/bin" / ("lean" ++ suffix))
-      require (Beam.sameCanonicalPath target.selected.command foreign) "healthy alias did not shadow the exact release"
-      require (target.selected.path == project / "lean-toolchain" &&
-        target.selected.text == "leanprover/lean4:v4.34.1" &&
-        target.selected.installerToolchain? == some "v4.34.1")
-        "unavailable shadowing alias lost the selecting file, text, or local link"
-  | "missing-compiler", .error (.selection (.io _))
-    | "nonfile-compiler", .error (.selection (.io _))
-    | "dangling", .error (.selection (.io _)) => pure ()
-  | "observation-error", .error (.selection (.io error)) =>
-      match error with
-      | .userError _ => throw <| IO.userError "alias observation error lost its typed I/O failure"
-      | _ => pure ()
-  | _, .ok _ => throw <| IO.userError s!"shadowing alias {phase} admitted the exact installed release"
-  | _, .error error => throw <| IO.userError s!"unexpected shadowing alias {phase} failure: {error.message}"
-  IO.println s!"shadowing alias transition passed: {phase}"
+private def requireUnavailable (tree : Tree) (installation : Installation) (context : TargetInstallContext) :
+    IO Unit := do
+  tree.select "foreign-alias"
+  let .error (.unavailable target) ← tree.lookup installation
+    | throw <| IO.userError "expected a typed unavailable target"
+  require "lookup lost its selected file or text"
+    (target.selected.path == tree.project / "lean-toolchain" && target.selected.text == "foreign-alias")
+  require "lookup lost part of the installation's target set" (target.retainedTargets == #["fixture-0", "fixture-1"])
+  require "lookup guessed or lost its installation context" (target.installContext == context)
 
-private def runFullFixture (directory : System.FilePath) : IO Unit := do
-  let directory ← Beam.resolveExistingPath directory
-  let suffix := if System.Platform.isWindows then ".exe" else ""
-  let project := directory / "project"
-  let g := directory / "installation-G"
-  let h := directory / "installation-H"
-  let record ← stage directory g
-  let [first, secondTarget] := record.components.targets.toList
-    | throw <| IO.userError "expected two fixture targets"
-  let foreignRecord ← stage directory h
-  require (record.payloadHash == foreignRecord.payloadHash) "fixture installations must have identical versions and bytes"
-  let installation ← Beam.Installation.openExecutable (g / ("libexec/beam-cli" ++ suffix)) .cli false
-  let other ← Beam.Installation.openExecutable (h / ("libexec/beam-cli" ++ suffix)) .cli false
-  checkUnavailableContext installation project
-  let installRoot := directory / "owned install's"
-  let ownedHome := installRoot / "versions" / record.payloadHash
-  let ownedRecord ← stage directory ownedHome
-  require (ownedRecord.payloadHash == record.payloadHash) "fixture payload changed with its installation root"
-  write installRoot ".lean-beam-install-root"
-    s!"schema=1\nowner=lean-beam\nroot={installRoot}\n"
-  let owned ← Beam.Installation.openExecutable (ownedHome / ("libexec/beam-cli" ++ suffix)) .cli false
-  let current := installRoot / "current"
-  checkUnavailableContext owned project (.unconfirmed installRoot)
-  linkCurrent ownedHome current
-  checkUnavailableContext owned project (.current installRoot)
-  -- A valid successor adds a third target. An older bound process must not publish a
-  -- recipe based on its two-target snapshot that would remove the successor's addition.
-  let staging := directory / "successor staging"
-  let successorRecord ← stage directory staging true
-  let successor := installRoot / "versions" / successorRecord.payloadHash
-  IO.FS.rename staging successor
-  unlinkCurrent current
-  linkCurrent successor current
-  let successorBytes ← IO.FS.readFile (successor / "manifest.json")
-  checkUnavailableContext owned project (.unconfirmed installRoot)
-  let fresh ← Beam.Installation.openExecutable (successor / ("libexec/beam-cli" ++ suffix)) .cli false
-  discard <| accepted fresh project
-  require (Beam.sameCanonicalPath (← Beam.resolveExistingPath current) successor)
-    "diagnosing the older generation changed current"
-  require ((← IO.FS.readFile (successor / "manifest.json")) == successorBytes)
-    "diagnosing the older generation changed its successor"
-  unlinkCurrent current
-  let missing := installRoot / "missing generation"
-  IO.FS.createDirAll missing
-  linkCurrent missing current
-  IO.FS.removeDir missing
-  checkUnavailableContext owned project (.unconfirmed installRoot)
-  unlinkCurrent current
-  IO.FS.writeFile current "not an installation directory"
-  checkUnavailableContext owned project (.unconfirmed installRoot)
-  IO.FS.removeFile current
-  IO.println "current-generation recipes and superseded, missing, broken, and invalid current checks passed"
-  let selector := fun text => IO.FS.writeFile (project / "lean-toolchain") (text ++ "\n")
-  let selectors := ["absent", "valid-link", "dangling-link", "unreadable"] ++
-    if System.Platform.isWindows then [] else ["fifo", "fifo-link"]
-  for name in selectors do
-    let selected ← Beam.Installation.LocalTarget.resolve (directory / "selectors" / name)
-      (some (directory / "elan"))
-    match name, selected with
-    | "absent", .ok none => pure ()
-    | "valid-link", .ok (some selected) =>
-        require (selected.command.toString == first.lean) "selector symlink chose the wrong target"
-    | "dangling-link", .error (.io _) | "unreadable", .error (.io _)
-      | "fifo", .error (.io _) | "fifo-link", .error (.io _) => pure ()
-    | _, _ => throw <| IO.userError s!"selector absence/error distinction failed: {name}"
+/-- Regular selector files are read; links, dangling links, unreadable files, and FIFOs are distinct. -/
+def selectorFiles : IO Unit := withTree fun tree => do
+  let selectors := tree.dir / "selectors"
+  for name in ["absent", "valid-link", "dangling-link", "unreadable", "fifo", "fifo-link"] do
+    IO.FS.createDirAll (selectors / name)
+  writeFixtureFile selectors "selector-content" "fixture-alias\n"
+  makeSymlink (selectors / "selector-content") (selectors / "valid-link/lean-toolchain")
+  makeSymlink (selectors / "missing-content") (selectors / "dangling-link/lean-toolchain")
+  let fifo ← IO.Process.output { cmd := "mkfifo", args := #[(selectors / "fifo/lean-toolchain").toString] }
+  require s!"cannot create the selector FIFO: {fifo.stderr}" (fifo.exitCode == 0)
+  makeSymlink (selectors / "fifo/lean-toolchain") (selectors / "fifo-link/lean-toolchain")
+  writeFixtureFile selectors "unreadable/lean-toolchain" "fixture-alias\n"
+  let resolve := fun name => LocalTarget.resolve (selectors / name) (some tree.elan)
+  let .ok none ← resolve "absent" | throw <| IO.userError "an absent selector was not reported as absent"
+  let .ok (some selected) ← resolve "valid-link" | throw <| IO.userError "a selector symlink was refused"
+  require "selector symlink chose the wrong target"
+    (selected.command == (← Beam.resolveExistingPath (tree.compiler "sdk-0")))
+  for name in ["dangling-link", "fifo", "fifo-link"] do
+    let .error (.io _) ← resolve name | throw <| IO.userError s!"{name} selector was not an I/O failure"
+  let blocked := selectors / "unreadable"
+  IO.setAccessRights blocked {}
+  try
+    if (← (IO.FS.readFile (blocked / "lean-toolchain")).toBaseIO).isOk then
+      IO.println "host skip installation.lookup.selector-files: host privileges bypass the mode-000 directory"
+    else
+      let .error (.io _) ← resolve "unreadable" | throw <| IO.userError "unreadable selector was not an I/O failure"
+  finally
+    IO.setAccessRights blocked ⟨{ read := true, write := true, execution := true }, {}, {}⟩
 
-  require (← Beam.pathIsLink (directory / "elan/toolchains/fixture-alias"))
-    "real Elan link was not recognized"
-  let nulPath := System.FilePath.mk <|
-    (directory / "elan/toolchains/fixture-alias").toString ++ String.singleton (Char.ofNat 0)
-  let nulRejected ← try Beam.pathIsLink nulPath *> pure false catch _ => pure true
-  require nulRejected "link inspection accepted an embedded NUL"
-  for ordinary in ["ordinary-local", "stable", "beta", "nightly", "lean-toolchain"] do
-    require (!(← Beam.pathIsLink (directory / "elan/toolchains" / ordinary)))
-      "an ordinary directory was mistaken for a local Elan link"
-  selector "fixture-alias"
-  let original ← accepted installation project
-  require (original.command == first.lean) "local alias chose the wrong target"
-  require (!original.sameRuntime (← accepted other project)) "independent installations shared a runtime identity"
-  selector "../sdk-0"
-  require (original.sameRuntime (← accepted installation project)) "project-relative alias changed the retained binding"
-  selector "leanprover/lean4:v4.34.1"
-  require (original.sameRuntime (← accepted installation project)) "exact installed descriptor changed the binding"
-  selector "fixture-second"
-  let second ← accepted installation project
-  require (second.command == secondTarget.lean) "second target did not use its recorded runtime"
-  require (!second.sameRuntime original) "different targets shared execution identity"
+/-- Elan links, path selectors and exact descriptors select recorded targets; others are refused. -/
+def elanLinks : IO Unit := withTree fun tree => do
+  for name in ["ordinary-local", "stable", "beta", "nightly", "lean-toolchain"] do
+    -- A matching compiler behind an inner link must not make an ordinary leaf a custom link.
+    IO.FS.createDirAll (tree.elan / "toolchains" / name)
+    makeSymlink (tree.dir / "sdk-0/bin") (tree.elan / "toolchains" / name / "bin")
+    require s!"ordinary directory {name} was mistaken for a local Elan link"
+      (!(← Beam.pathIsLink (tree.elan / "toolchains" / name)))
+  require "an Elan link was not recognized" (← Beam.pathIsLink (tree.elan / "toolchains/fixture-alias"))
+  let nul := System.FilePath.mk ((tree.elan / "toolchains/fixture-alias").toString ++ String.singleton (Char.ofNat 0))
+  discard <| failureMessage "link inspection with an embedded NUL" (Beam.pathIsLink nul)
+  let g := tree.dir / "installation-G"
+  let h := tree.dir / "installation-H"
+  let record ← tree.stage g
+  let other ← tree.stage h
+  require "fixture installations must have identical bytes" (record.payloadHash == other.payloadHash)
+  let installation ← Tree.open g
+  tree.select "fixture-alias"
+  let #[first, secondTarget] := record.components.targets | throw <| IO.userError "expected two fixture targets"
+  let original ← tree.accepted installation
+  require "local alias chose the wrong target" (original.command == first.lean)
+  require "independent installations shared a runtime identity"
+    (!original.sameRuntime (← tree.accepted (← Tree.open h)))
+  for selector in ["../sdk-0", "leanprover/lean4:v4.34.1"] do
+    tree.select selector
+    require s!"{selector} changed the retained binding" (original.sameRuntime (← tree.accepted installation))
+  tree.select "fixture-second"
+  let second ← tree.accepted installation
+  require "second target did not use its recorded runtime" (second.command == secondTarget.lean)
+  require "different targets shared execution identity" (!second.sameRuntime original)
+  for unavailable in ["foreign-alias", "ordinary-local", "stable", "beta", "nightly", "lean-toolchain",
+      "missing-target"] do
+    tree.select unavailable
+    tree.rejected unavailable installation
+  IO.FS.removeFile (tree.project / "lean-toolchain")
+  let .error .noTarget ← tree.lookup installation
+    | throw <| IO.userError "a project without a selector was not reported as having no target"
 
-  -- The daemon is independently restricted to its own target, even within the same installation.
-  let daemon ← Beam.Installation.openExecutable (g / first.daemon) .daemon false
-  require (← admitsControl installation g (g / first.daemon))
-    "standalone cleanup rejected its owning daemon"
-  for foreign in [h, g / "independent-H", g / "runtimes/0"] do
-    require (!(← admitsControl installation foreign (foreign / "bin/beam-daemon")))
-      "standalone cleanup admitted an independent installation"
-  rejected daemon project
-  selector "fixture-alias"
-  discard <| accepted daemon project
-  let impostor ← Beam.Installation.openExecutable (g / first.daemon) .cli false
-  rejected impostor project
-
-  -- Bundled cleanup has the same exact-root rule without requiring provenance or a plugin.
-  let native := directory / "bundled-G"
-  let cli := "bin/lean-beam" ++ suffix
-  let nativeDaemon := "bin/beam-daemon" ++ suffix
-  write native cli "fixture frontend"
-  let bundled ← Beam.Installation.openExecutable (native / cli) .cli true
-  require (← admitsControl bundled native (native / nativeDaemon))
-    "bundled cleanup required unavailable runtime metadata or artifacts"
-  for foreign in [directory / "bundled-H", native / "independent-H", native / "runtimes/0"] do
-    require (!(← admitsControl bundled foreign (foreign / nativeDaemon)))
-      "bundled cleanup admitted an independent installation"
-
-  for unavailable in ["foreign-alias", "ordinary-local", "stable", "beta", "nightly",
-      "lean-toolchain", "missing-target"] do
-    selector unavailable
-    rejected installation project
-  IO.FS.removeFile (project / "lean-toolchain")
-  rejected installation project
-  selector "fixture-alias"
-  -- Changing a launcher pointer cannot retarget a process bound to concrete G.
-  require (original.sameRuntime (← accepted installation project)) "process changed its concrete installation"
-  let prior ← IO.FS.readFile (g / "manifest.json")
+/-- A process bound to one generation never borrows a target from another installation. -/
+def retainedGeneration : IO Unit := withTree fun tree => do
+  let g := tree.dir / "installation-G"
+  let h := tree.dir / "installation-H"
+  let record ← tree.stage g
+  discard <| tree.stage h
+  let installation ← Tree.open g
+  tree.select "fixture-alias"
+  let original ← tree.accepted installation
   let replacement := { record with sourceCommit := some "replacement" }
+  let prior ← IO.FS.readFile (g / "manifest.json")
   IO.FS.writeFile (g / "manifest.json") ((Lean.toJson replacement).pretty ++ "\n")
-  rejected installation project
+  tree.rejected "replaced record" installation
   IO.FS.writeFile (g / "manifest.json") prior
-  IO.FS.removeFile (g / secondTarget.plugin)
-  rejected installation project
-  -- A plausible target remains available in H; a broken G must never borrow it.
-  discard <| accepted other project
-  IO.println "exact lookup, aliases, target ownership, retained generation, and independent installation isolation passed"
+  require "restoring the record did not restore the bound runtime" (original.sameRuntime (← tree.accepted installation))
+  let #[_, second] := record.components.targets | throw <| IO.userError "expected two fixture targets"
+  IO.FS.removeFile (g / second.plugin)
+  tree.rejected "missing second plugin" installation
+  discard <| tree.accepted (← Tree.open h)
 
-private def checkRetainedRestoration (installation : Installation)
-    (project compiler : System.FilePath) : IO Unit := do
-  let original ← accepted installation project
-  let parked := compiler.parent.getD compiler / "parked-lean-fixture"
-  let suffix := if System.Platform.isWindows then ".exe" else ""
+/-- Whether cleanup through `installation` admits a session recorded for `owner`. -/
+private def admitsControl (installation : Installation) (owner daemon : System.FilePath) : IO Bool := do
+  let entry : Beam.Daemon.SessionDescriptor := {
+    schemaVersion := Beam.Daemon.registrySchemaVersion
+    lifecycle := .live, daemonId := "fixture", capability := "fixture", pid := 1, ownerPid := 1, port := 1
+    workspace := {
+      workspaceId := "fixture", root := owner.toString
+      leanCmd := "unused", plugin := "unused", toolchain := "fixture", bundleId := "fixture" }
+    configHash := "fixture", daemonBin := daemon.toString, installationRoot := owner.toString
+    startedAt := "fixture" }
+  match ← (installation.runtime.control .stop owner (owner / ".beam") entry).run with
+  | .ok () => pure true
+  | .error failure =>
+      require "ownership admission must preserve the typed installation mismatch"
+        (failure.failure.error.code == "sessionInstallationMismatch")
+      pure false
+
+/-- A daemon is restricted to its own target; cleanup admits only its exact installation root. -/
+def daemonTargetOwnership : IO Unit := withTree fun tree => do
+  let g := tree.dir / "installation-G"
+  let record ← tree.stage g
+  let some first := record.components.targets[0]? | throw <| IO.userError "fixture has no first target"
+  let installation ← Tree.open g
+  require "standalone cleanup rejected its owning daemon" (← admitsControl installation g (g / first.daemon))
+  for foreign in [tree.dir / "installation-H", g / "independent-H", g / "runtimes/0"] do
+    require "standalone cleanup admitted an independent installation"
+      (!(← admitsControl installation foreign (foreign / "bin/beam-daemon")))
+  let daemon ← Installation.openExecutable (g / first.daemon) .daemon false
+  tree.select "fixture-second"
+  tree.rejected "daemon for another target" daemon
+  tree.select "fixture-alias"
+  discard <| tree.accepted daemon
+  tree.rejected "daemon opened as a CLI" (← Installation.openExecutable (g / first.daemon) .cli false)
+  -- Bundled cleanup has the same exact-root rule without provenance or a plugin.
+  let native := tree.dir / "bundled-G"
+  writeFixtureFile native "bin/lean-beam" "fixture frontend"
+  let bundled ← Installation.openExecutable (native / "bin/lean-beam") .cli true
+  require "bundled cleanup required unavailable runtime metadata or artifacts"
+    (← admitsControl bundled native (native / "bin/beam-daemon"))
+  for foreign in [tree.dir / "bundled-H", native / "independent-H", native / "runtimes/0"] do
+    require "bundled cleanup admitted an independent installation"
+      (!(← admitsControl bundled foreign (foreign / "bin/beam-daemon")))
+
+/-- An owned install root with its marker and one staged generation; `current` is left to the case. -/
+private def ownedInstall (tree : Tree) : IO (System.FilePath × System.FilePath × Installation) := do
+  let installRoot := tree.dir / "owned install's"
+  let staging := tree.dir / "owned staging"
+  let record ← tree.stage staging
+  let home := installRoot / "versions" / record.payloadHash
+  IO.FS.createDirAll (installRoot / "versions")
+  IO.FS.rename staging home
+  writeFixtureFile installRoot ".lean-beam-install-root" s!"schema=1\nowner=lean-beam\nroot={installRoot}\n"
+  pure (installRoot, home, ← Tree.open home)
+
+def contextUnrecognized : IO Unit := withTree fun tree => do
+  let g := tree.dir / "installation-G"
+  discard <| tree.stage g
+  requireUnavailable tree (← Tree.open g) .unrecognized
+
+def contextUnconfirmed : IO Unit := withTree fun tree => do
+  let (installRoot, _, owned) ← ownedInstall tree
+  requireUnavailable tree owned (.unconfirmed installRoot)
+
+def contextCurrent : IO Unit := withTree fun tree => do
+  let (installRoot, home, owned) ← ownedInstall tree
+  makeSymlink home (installRoot / "current")
+  requireUnavailable tree owned (.current installRoot)
+
+/-- A superseded generation must not publish a recipe that would drop its successor's target. -/
+def contextSuperseded : IO Unit := withTree fun tree => do
+  let (installRoot, _, owned) ← ownedInstall tree
+  let staging := tree.dir / "successor staging"
+  let successor := installRoot / "versions" / (← tree.stage staging (extraTarget := true)).payloadHash
+  IO.FS.rename staging successor
+  makeSymlink successor (installRoot / "current")
+  let successorBytes ← IO.FS.readFile (successor / "manifest.json")
+  requireUnavailable tree owned (.unconfirmed installRoot)
+  tree.select "foreign-alias"
+  discard <| tree.accepted (← Tree.open successor)
+  require "diagnosing the older generation changed current"
+    (Beam.sameCanonicalPath (← Beam.resolveExistingPath (installRoot / "current")) successor)
+  require "diagnosing the older generation changed its successor"
+    ((← IO.FS.readFile (successor / "manifest.json")) == successorBytes)
+
+def contextDanglingCurrent : IO Unit := withTree fun tree => do
+  let (installRoot, _, owned) ← ownedInstall tree
+  makeSymlink (installRoot / "missing generation") (installRoot / "current")
+  requireUnavailable tree owned (.unconfirmed installRoot)
+
+def contextFileCurrent : IO Unit := withTree fun tree => do
+  let (installRoot, _, owned) ← ownedInstall tree
+  IO.FS.writeFile (installRoot / "current") "not an installation directory"
+  requireUnavailable tree owned (.unconfirmed installRoot)
+
+/-- The second target's SDK in each state; the surviving first target is unaffected. -/
+private def externalAvailability (state : String) (prepare : Tree → IO Unit)
+    (check : Tree → Installation → IO Unit) : IO Unit := withTree fun tree => do
+  let home := tree.dir / "external-availability"
+  discard <| tree.stage home
+  prepare tree
+  let installation ← Tree.open home
+  let .ok observation ← installation.observe
+    | throw <| IO.userError s!"{state}: an external target blocked installation identity"
+  require s!"{state}: identity lost its bound installation"
+    ((observation.identity { name := "availability-fixture" }).beamHome? == some home.toString)
+  tree.select "fixture-alias"
+  require s!"{state}: the second target changed the surviving runtime"
+    (Beam.sameCanonicalPath (← Beam.resolveExistingPath (tree.compiler "sdk-0")) (← tree.accepted installation).command)
+  tree.select "fixture-second"
+  check tree installation
+
+private def selectionFailure (state : String) (tree : Tree) (installation : Installation) : IO Unit := do
+  let .error (.selection (.io _)) ← tree.lookup installation
+    | throw <| IO.userError s!"{state}: the selected compiler lost its typed selection failure"
+
+def externalHealthy : IO Unit :=
+  externalAvailability "healthy" (fun _ => pure ()) fun tree installation => discard <| tree.accepted installation
+
+def externalMissing : IO Unit :=
+  externalAvailability "missing" (fun tree => IO.FS.removeFile (tree.compiler "sdk-1")) (selectionFailure "missing")
+
+def externalDangling : IO Unit :=
+  externalAvailability "dangling" (fun tree => IO.FS.rename (tree.dir / "sdk-1") (tree.dir / "sdk-1-parked"))
+    (selectionFailure "dangling")
+
+def externalSubstituted : IO Unit :=
+  externalAvailability "substituted"
+    (fun tree => do
+      IO.FS.rename (tree.dir / "sdk-1") (tree.dir / "sdk-1-parked")
+      makeSymlink (tree.dir / "foreign") (tree.dir / "sdk-1"))
+    fun tree installation => do
+      let .error (.unavailable target) ← tree.lookup installation
+        | throw <| IO.userError "a changed external link admitted an unrecorded compiler"
+      require "a changed external link lost its actual selected compiler"
+        (Beam.sameCanonicalPath target.selected.command (← Beam.resolveExistingPath (tree.compiler "foreign")))
+
+/-- A retained process recovers its exact runtime once a briefly missing SDK is restored. -/
+def retainedRestoration : IO Unit := withTree fun tree => do
+  let home := tree.dir / "installation"
+  discard <| tree.stage home
+  let installation ← Tree.open home
+  tree.select "fixture-second"
+  let original ← tree.accepted installation
+  let compiler := tree.compiler "sdk-1"
+  let parked := tree.dir / "parked-lean"
   IO.FS.rename compiler parked
   let during ← try
-    let during ← Installation.openExecutable
-      (installation.home / ("libexec/beam-cli" ++ suffix)) .cli false
+    let during ← Tree.open home
     for retained in [installation, during] do
       discard <| retained.readIdentity { name := "retained-availability-fixture" }
-      let .error (.selection (.io _)) ← retained.lookup project
-        | throw <| IO.userError "retained installation admitted the missing selected compiler"
+      selectionFailure "retained" tree retained
     pure during
   finally
     IO.FS.rename parked compiler
   for retained in [installation, during] do
-    require (original.sameRuntime (← accepted retained project))
-      "restoring the SDK did not recover the retained installation's exact runtime"
-  IO.println "external availability passed: retained restoration"
+    require "restoring the SDK did not recover the retained installation's exact runtime"
+      (original.sameRuntime (← tree.accepted retained))
 
-private def checkExternalAvailability (directory : System.FilePath) (phase : String) : IO Unit := do
-  let suffix := if System.Platform.isWindows then ".exe" else ""
-  let home := directory / "external-availability"
-  if phase == "stage" then discard <| stage directory home
-  let installation ← Installation.openExecutable (home / ("libexec/beam-cli" ++ suffix)) .cli false
-  let .ok observation ← installation.observe
-    | throw <| IO.userError s!"unrelated external target blocked installation identity: {phase}"
-  let identity := observation.identity { name := "availability-fixture" }
-  require (identity.beamHome? == some home.toString) "identity lost its bound installation"
-  let project := directory / "project"
-  IO.FS.writeFile (project / "lean-toolchain") "fixture-alias\n"
-  let healthy ← accepted installation project
-  let expected ← Beam.resolveExistingPath (directory / "sdk-0" / "bin" / ("lean" ++ suffix))
-  require (Beam.sameCanonicalPath expected healthy.command)
-    s!"unavailable second target changed the surviving runtime: expected {expected}, got {healthy.command}"
-  IO.FS.writeFile (project / "lean-toolchain") "fixture-second\n"
-  if phase == "substituted" then
-    let .error (.unavailable target) ← installation.lookup project
-      | throw <| IO.userError "changed external link admitted an unrecorded compiler"
-    require (Beam.sameCanonicalPath target.selected.command
-      (← Beam.resolveExistingPath (directory / "foreign/bin" / ("lean" ++ suffix))))
-      "changed external link lost its actual selected compiler"
-  else if phase == "missing" || phase == "dangling" then
-    let .error (.selection (.io _)) ← installation.lookup project
-      | throw <| IO.userError "missing selected external compiler lost its typed selection failure"
-    let .error failure ← (installation.runtime.resolve project).run
-      | throw <| IO.userError "CLI admitted a missing selected external compiler"
-    require (failure.failure.error.code == "setupError") "selected external failure became an internal error"
-  else
-    discard <| accepted installation project
-    if phase == "restored" then
-      checkRetainedRestoration installation project (directory / "sdk-1" / "bin" / ("lean" ++ suffix))
-  IO.println s!"external availability passed: {phase}"
+/-- A local `v4.34.1` link shadows the exact installed `leanprover/lean4:v4.34.1` release. -/
+private def shadowedAlias (prepare : Tree → IO Unit)
+    (check : Tree → Except Failure RuntimeRef → IO Unit) : IO Unit := withTree fun tree => do
+  let home := tree.dir / "installation"
+  discard <| tree.stage home
+  let installation ← Tree.open home
+  prepare tree
+  tree.select "leanprover/lean4:v4.34.1"
+  check tree (← tree.lookup installation)
 
-def main (args : List String) : IO Unit := do
-  match args with
-  | [directory] => runFullFixture directory
-  | [directory, "remedy"] => remedyExample directory
-  | [directory, "shadowed-alias", phase] =>
-      checkShadowedAlias (← Beam.resolveExistingPath directory) phase
-  | [directory, "external-availability", phase] =>
-      checkExternalAvailability (← Beam.resolveExistingPath directory) phase
-  | _ => throw <| IO.userError "expected owned fixture directory and optional shadowing-alias phase"
+def shadowAbsent : IO Unit := shadowedAlias (fun _ => pure ()) fun tree result => match result with
+  | .ok reference => do
+      require "the exact installed release was not selected"
+        (Beam.sameCanonicalPath (← Beam.resolveExistingPath (tree.compiler "sdk-0")) reference.description.command)
+  | .error error => throw <| IO.userError s!"the exact installed release was refused: {error.message}"
+
+def shadowHealthy : IO Unit := shadowedAlias (fun tree => tree.link "v4.34.1" (tree.dir / "foreign"))
+  fun tree result => match result with
+  | .error (.unavailable target) => do
+      require "a healthy alias did not shadow the exact release"
+        (Beam.sameCanonicalPath target.selected.command (← Beam.resolveExistingPath (tree.compiler "foreign")))
+      require "the shadowing alias lost its selecting file, text, or local link"
+        (target.selected.path == tree.project / "lean-toolchain" &&
+          target.selected.text == "leanprover/lean4:v4.34.1" && target.selected.installerToolchain? == some "v4.34.1")
+  | _ => throw <| IO.userError "a healthy shadowing alias was not an unavailable target"
+
+/-- A broken shadowing alias is a terminal selection failure, never a fallback to the exact release. -/
+private def shadowBroken (state : String) (prepare : Tree → IO Unit) (typed : Bool := false) : IO Unit :=
+  shadowedAlias (fun tree => do tree.link "v4.34.1" (tree.dir / "foreign"); prepare tree) fun _ result =>
+  match result with
+  | .error (.selection (.io (.userError message))) =>
+      if typed then throw <| IO.userError s!"{state}: the observation error lost its typed I/O failure: {message}"
+      else pure ()
+  | .error (.selection (.io _)) => pure ()
+  | .ok _ => throw <| IO.userError s!"{state}: a broken shadowing alias admitted the exact installed release"
+  | .error error => throw <| IO.userError s!"{state}: unexpected failure: {error.message}"
+
+def shadowMissingCompiler : IO Unit :=
+  shadowBroken "missing-compiler" fun tree => IO.FS.removeFile (tree.compiler "foreign")
+
+def shadowNonfileCompiler : IO Unit :=
+  shadowBroken "nonfile-compiler" fun tree => do
+    IO.FS.removeFile (tree.compiler "foreign")
+    IO.FS.createDir (tree.compiler "foreign")
+
+def shadowObservationError : IO Unit :=
+  shadowBroken "observation-error" (typed := true) fun tree => do
+    IO.FS.removeDirAll (tree.dir / "foreign/bin")
+    IO.FS.writeFile (tree.dir / "foreign/bin") "compiler parent must be a directory\n"
+
+def shadowDangling : IO Unit :=
+  shadowBroken "dangling" fun tree => IO.FS.rename (tree.dir / "foreign") (tree.dir / "foreign-moved")
+
+/-- Lookup reads the layout a real `elan toolchain link` produces in an owned Elan home. -/
+def realElanLink : IO Unit := withTree fun tree => do
+  let home := tree.dir / "real-elan"
+  IO.FS.createDirAll home
+  let linked ← (IO.Process.output {
+    cmd := "elan", args := #["toolchain", "link", "real-alias", (tree.dir / "sdk-1").toString]
+    env := #[("ELAN_HOME", some home.toString)] }).toBaseIO
+  match linked with
+  | .error _ => IO.println "host skip installation.lookup.real-elan-link: elan is unavailable"
+  | .ok out =>
+      require s!"elan toolchain link failed: {out.stderr}" (out.exitCode == 0)
+      require "elan did not link a toolchain name" (← Beam.pathIsLink (home / "toolchains/real-alias"))
+      tree.select "real-alias"
+      let .ok (some selected) ← LocalTarget.resolve tree.project (some home)
+        | throw <| IO.userError "a real Elan link was not resolved"
+      require "a real Elan link chose the wrong compiler"
+        (selected.command == (← Beam.resolveExistingPath (tree.compiler "sdk-1")) &&
+          selected.installerToolchain? == some "real-alias")
+
+private def checkUnsupportedOfficialGuidance (detail : String) : Except String Unit := do
+  Pure.require "unsupported official target lost its explanation"
+    ((detail.splitOn "does not support official target").length > 1)
+  Pure.require "unsupported target guidance invited changing the project's toolchain or dependency pins"
+    ((detail.splitOn "supports the project's existing Lean toolchain").length > 1 &&
+      (detail.splitOn "leave the project's lean-toolchain and dependency pins unchanged").length > 1)
+  Pure.require "unsupported target guidance suggested selecting another project toolchain"
+    ((detail.splitOn "select a supported exact target").length == 1)
+
+private def remedyTarget (context : TargetInstallContext) : UnavailableTarget := {
+  selected := {
+    path := "/fixture/project's/lean-toolchain", text := "requested'alias"
+    command := "/fixture/sdk/bin/lean", installerToolchain? := some "requested'alias" }
+  installationRoot := "/fixture/install root's/versions" / String.ofList (List.replicate 64 'a')
+  installContext := context
+  retainedTargets := #["leanprover/lean4:v4.35.0", "retained'alias"]
+  sourceCommit? := some (String.ofList (List.replicate 40 'b')) }
+
+/-- Only an established installer context with exact supported selectors receives a command. -/
+def remedy : Except String Unit := do
+  let target := remedyTarget (.current "/fixture/install root's")
+  let .install _ precondition := target.remedy | throw "named targets did not produce an installer remedy"
+  Pure.require "remedy omitted its checkout precondition" ((precondition.splitOn "source checkout").length > 1)
+  for unsupported in ["leanprover/lean4:v4.33.1", "leanprover/lean4:stable", "alias with spaces"] do
+    match { target with selected.installerToolchain? := some unsupported }.remedy with
+    | .manual detail =>
+        if unsupported.startsWith "leanprover/lean4:" then checkUnsupportedOfficialGuidance detail
+    | .install .. => throw s!"unsupported selector {unsupported} received an installer command"
+  match { target with installContext := .bundled, selected.installerToolchain? := some "leanprover/lean4:v4.33.1" }.remedy with
+  | .manual detail => checkUnsupportedOfficialGuidance detail
+  | .install .. => throw "unsupported bundled target received an installer command"
+  for manual in [{ target with installContext := .bundled }, { target with installContext := .unrecognized },
+      { target with installContext := .unconfirmed "/fixture/install root's" },
+      { target with selected.installerToolchain? := none },
+      { target with retainedTargets := #["/unregistered-sdk"] },
+      { target with retainedTargets := #["leanprover/lean4:v4.33.1"] }] do
+    if let .install .. := manual.remedy then throw "an unestablished installer context received a command"
+
+/-- The CLI carries an unavailable target's selection, retained targets and copyable remedy. -/
+def cliFailureData : Except String Unit := do
+  for (context, installable) in [(TargetInstallContext.current "/fixture/install root's", true),
+      (.unrecognized, false)] do
+    let target := remedyTarget context
+    let failure := installationFailure (.unavailable target)
+    Pure.require "target failure changed its CLI code" (failure.failure.error.code == "setupError")
+    let data ← (prepareFailureResponse failure).json.getObjVal? "error" >>= (·.getObjVal? "data")
+    Pure.require "public failure omitted the selecting path"
+      ((data.getObjValAs? String "selector_path").toOption == some "/fixture/project's/lean-toolchain")
+    Pure.require "public failure omitted the requested selector"
+      ((data.getObjValAs? String "selector_text").toOption == some "requested'alias")
+    Pure.require "public failure lost retained targets"
+      ((data.getObjValAs? (Array String) "retained_targets").toOption == some target.retainedTargets)
+    Pure.require "target data failed its public schema" ((data.getObjVal? "projection_error").toOption.isNone)
+    match target.remedy, installable with
+    | .install command _, true =>
+        let invocation : Beam.CommandInvocation := { executable := "bash", arguments := #["-c", command] }
+        Pure.require "CLI lost the copyable installer command" (failure.remedyCommand? == some invocation &&
+          (data.getObjValAs? Beam.CommandInvocation "remedy_command").toOption == some invocation)
+        Pure.require "CLI embedded the separately rendered remedy in its explanation"
+          (!failure.failure.error.message.endsWith ("\n" ++ command))
+    | .manual _, false =>
+        Pure.require "CLI invented an installer command without a supported context"
+          (failure.remedyCommand?.isNone && (data.getObjVal? "remedy_command").toOption.isNone)
+    | _, _ => throw "the fixture context produced the wrong remedy kind"
+  let selection := installationFailure (.selection (.io (IO.userError "missing compiler")))
+  Pure.require "a selected compiler failure became an internal error" (selection.failure.error.code == "setupError")
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"installation.lookup.remedy", fun () => remedy⟩,
+  ⟨"installation.lookup.cli-failure-data", fun () => cliFailureData⟩
+]
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"installation.lookup.selector-files", selectorFiles⟩,
+  ⟨"installation.lookup.elan-links", elanLinks⟩,
+  ⟨"installation.lookup.real-elan-link", realElanLink⟩,
+  ⟨"installation.lookup.retained-generation", retainedGeneration⟩,
+  ⟨"installation.lookup.daemon-target-ownership", daemonTargetOwnership⟩,
+  ⟨"installation.lookup.context.unrecognized", contextUnrecognized⟩,
+  ⟨"installation.lookup.context.unconfirmed", contextUnconfirmed⟩,
+  ⟨"installation.lookup.context.current", contextCurrent⟩,
+  ⟨"installation.lookup.context.superseded", contextSuperseded⟩,
+  ⟨"installation.lookup.context.dangling-current", contextDanglingCurrent⟩,
+  ⟨"installation.lookup.context.file-current", contextFileCurrent⟩,
+  ⟨"installation.lookup.external.healthy", externalHealthy⟩,
+  ⟨"installation.lookup.external.missing", externalMissing⟩,
+  ⟨"installation.lookup.external.dangling", externalDangling⟩,
+  ⟨"installation.lookup.external.substituted", externalSubstituted⟩,
+  ⟨"installation.lookup.external.retained-restoration", retainedRestoration⟩,
+  ⟨"installation.lookup.shadow.absent", shadowAbsent⟩,
+  ⟨"installation.lookup.shadow.healthy", shadowHealthy⟩,
+  ⟨"installation.lookup.shadow.missing-compiler", shadowMissingCompiler⟩,
+  ⟨"installation.lookup.shadow.nonfile-compiler", shadowNonfileCompiler⟩,
+  ⟨"installation.lookup.shadow.observation-error", shadowObservationError⟩,
+  ⟨"installation.lookup.shadow.dangling", shadowDangling⟩
+]
+
+end BeamTest.Installation.LookupTest

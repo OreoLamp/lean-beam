@@ -13,7 +13,7 @@ namespace Beam.Cli
 /-- Execute the CLI, retaining typed failures until the process boundary. -/
 def execute (args : List String) : CliM UInt32 := do
   let installation ← Installation.current
-  let opts ← parseCliOptions {} args
+  let opts ← parseCliOptions args
   runCommand installation opts
 
 def main (args : List String) : IO UInt32 := run (execute args) (failureOutputForArgs args)

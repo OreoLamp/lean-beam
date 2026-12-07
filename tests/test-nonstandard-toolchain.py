@@ -15,7 +15,7 @@ from beam_test.host_skips import host_skip
 from beam_test.test_env import legacy_python_environment
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURE = ROOT / ".lake/build/bin/beam-installation-construction-test"
+FIXTURE = ROOT / ".lake/build/bin/beam-installation-construction-fixture"
 
 
 def run(arguments, *, cwd, env, timeout=120):

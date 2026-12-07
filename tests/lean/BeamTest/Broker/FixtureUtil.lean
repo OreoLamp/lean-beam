@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import Beam.System
 import Lean
 
 namespace BeamTest.Broker.TestUtil
@@ -45,6 +46,34 @@ def withScratchDir (check : System.FilePath → IO α) : IO α := do
 by copying a fixture, or keeps it deliberately absent. The stem names the case in failures. -/
 def withScratchProject (stem : String) (check : System.FilePath → IO α) : IO α :=
   withScratchDir fun scratch => check (scratch / stem)
+
+/-- Return the failure message of an action that must fail. -/
+def failureMessage (label : String) (action : IO α) : IO String := do
+  match ← action.toBaseIO with
+  | .ok _ => throw <| IO.userError s!"{label}: unexpectedly succeeded"
+  | .error error => pure error.toString
+
+/-- Write `text` at `root / relative`, creating its parent directories. -/
+def writeFixtureFile (root : System.FilePath) (relative text : String) : IO Unit := do
+  let path := root / relative
+  if let some parent := path.parent then IO.FS.createDirAll parent
+  IO.FS.writeFile path text
+
+/-- Every entry under `root` with its kind and file bytes, without following links. -/
+partial def snapshot (root : System.FilePath) : IO (Array (String × ByteArray)) := do
+  let mut entries := #[]
+  for entry in (← root.readDir).qsort (fun a b => a.fileName < b.fileName) do
+    match ← Beam.observeEntry entry.path with
+    | .directory => entries := (entries.push (entry.path.toString, ByteArray.empty)) ++ (← snapshot entry.path)
+    | .file => entries := entries.push (entry.path.toString, ← IO.FS.readBinFile entry.path)
+    | _ => entries := entries.push (entry.path.toString ++ " (link)", ByteArray.empty)
+  pure entries
+
+/-- Create a POSIX symbolic link `link` naming `target` verbatim. -/
+def makeSymlink (target link : System.FilePath) : IO Unit := do
+  let out ← IO.Process.output { cmd := "ln", args := #["-s", target.toString, link.toString] }
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"cannot link {link} to {target}: {out.stderr}"
 
 def copySaveProjectFixture (dest : System.FilePath) : IO Unit := do
   let src := (← repoRoot) / "tests" / "save_olean_project"

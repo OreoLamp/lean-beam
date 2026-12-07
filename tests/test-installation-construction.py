@@ -1,110 +1,22 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
-"""Validate complete construction records through a non-shipped library fixture."""
+"""Construction runs exactly the selected SDK and Lake, with a clean environment."""
 
-import hashlib
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from beam_test.fixture_files import link_for_test
 from beam_test.host_skips import host_skip
 from beam_test.json_wire import decode_json
 from beam_test.test_env import legacy_python_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 suffix = ".exe" if os.name == "nt" else ""
-fixture = ROOT / ".lake/build/bin" / ("beam-installation-construction-test" + suffix)
-
-
-def check_hardlinked_output():
-    with tempfile.TemporaryDirectory(prefix="beam-staging-hardlink-") as temporary:
-        directory = Path(temporary)
-        cache = directory / "cache/artifacts/plugin"
-        cache.parent.mkdir(parents=True)
-        contents = bytes([0, 10, 13, 10, 26, 128, 255])
-        cache.write_bytes(contents)
-        source = directory / "build/plugin"
-        source.parent.mkdir()
-        if not link_for_test(cache, source, "construction-hardlinked-output"):
-            return
-        assert source.samefile(cache), (source, cache)
-        assert source.stat().st_nlink == 2, (source, source.stat())
-        staged = directory / "staged payload/runtimes/0/plugin"
-        subprocess.run([fixture, "stage-output", source, staged], check=True, timeout=15)
-        assert staged.read_bytes() == contents, staged
-        assert not staged.samefile(source), (staged, source)
-        assert staged.stat().st_nlink == 1, (staged, staged.stat())
-        # A write to the staged copy must not change the build output or its cache alias.
-        staged.write_bytes(b"changed staged output")
-        assert source.read_bytes() == contents, source
-        assert cache.read_bytes() == contents, cache
-        assert source.samefile(cache), (source, cache)
-        assert source.stat().st_nlink == 2, (source, source.stat())
-    print("production staging preserves cache-linked inputs and creates an independent copy", flush=True)
-
-
-def check(prefix, environment):
-    with tempfile.TemporaryDirectory(prefix=prefix) as temporary:
-        directory = Path(temporary)
-        linked = directory / "linked-inventory"
-        linked.mkdir()
-        target = directory / "empty-link-target"
-        target.mkdir()
-        if os.name == "nt":
-            subprocess.run(
-                ["cmd", "/d", "/c", "mklink", "/J", linked / "extra", target],
-                check=True,
-                capture_output=True,
-                timeout=15,
-            )
-        else:
-            (linked / "extra").symlink_to(target, target_is_directory=True)
-        (directory / "existing-construction-dir/.construction").mkdir(parents=True)
-        (directory / "existing-construction-dir/.construction/sentinel").write_text("owned elsewhere")
-        (directory / "existing-construction-file").mkdir()
-        (directory / "existing-construction-file/.construction").write_text("not a directory")
-        if os.name != "nt":
-            (directory / "existing-construction-target").mkdir()
-            (directory / "existing-construction-target/sentinel").write_text("link target")
-            (directory / "existing-construction-link").mkdir()
-            (directory / "existing-construction-link/.construction").symlink_to(
-                directory / "existing-construction-target", target_is_directory=True
-            )
-            toolchain_lib = directory / "toolchain/lib/lean/Init"
-            toolchain_lib.mkdir(parents=True)
-            (toolchain_lib / "Prelude.olean").write_text("toolchain bytes")
-            link_parent = directory / "discarded-build/lake-home/.lake/build/lib/lean"
-            link_parent.mkdir(parents=True)
-            (link_parent / "Init").symlink_to(toolchain_lib, target_is_directory=True)
-            (directory / "build-output").mkdir()
-            (directory / "build-output/linked-plugin").symlink_to("plugin")
-        subprocess.run([fixture, directory], env=environment, check=True, timeout=90)
-        if os.name != "nt":
-            assert (toolchain_lib / "Prelude.olean").read_text() == "toolchain bytes"
-        installation = directory / "one-target"
-        assert (installation / "payload.bin").read_bytes() == bytes([0, 10, 13, 10, 26, 128, 255])
-        manifest = json.loads((installation / "manifest.json").read_text(encoding="utf-8"))
-        expected = {
-            "LICENSE",
-            "libexec/beam-cli",
-            "libexec/lean-beam-mcp",
-            "payload.bin",
-            "runtimes/0/daemon",
-            "runtimes/0/plugin",
-            "runtimes/1/daemon",
-            "runtimes/1/plugin",
-        }
-        assert {artifact["destination"] for artifact in manifest["artifacts"]} == expected
-        for artifact in manifest["artifacts"]:
-            assert artifact["source"] == artifact["destination"], artifact
-            actual = hashlib.sha256((installation / artifact["destination"]).read_bytes()).hexdigest()
-            assert actual == artifact["hash"], artifact
+fixture = ROOT / ".lake/build/bin" / ("beam-installation-construction-fixture" + suffix)
 
 
 def sdk_for_lake_environment(environment):
@@ -380,62 +292,12 @@ def check_target_sdk(directory):
 
 
 def main():
-    check_hardlinked_output()
     check_lake_environment(sdk_for_lake_environment(os.environ))
     if os.name == "posix":
         with tempfile.TemporaryDirectory(prefix="beam-sdk-selection-") as temporary:
             directory = Path(temporary).resolve()
             check_installer_environment(directory / "frontend")
             check_target_sdk(directory / "target")
-
-    if os.name == "nt":
-        # Native Windows paths already contain backslashes. Use the real installed hash tool.
-        check("beam construction-", os.environ.copy())
-    else:
-        tools = [(name, shutil.which(name)) for name in ["sha256sum", "shasum"]]
-        assert any(path for _, path in tools), "construction fixture needs a real checksum tool"
-        for name, executable in tools:
-            if executable is None:
-                continue
-            with tempfile.TemporaryDirectory(prefix="beam-checksum-tool-") as temporary:
-                tool = Path(temporary) / name
-                tool.symlink_to(executable)
-                environment = dict(os.environ, PATH=temporary)
-                for prefix in ["beam construction-", "beam construction-back\\slash-", "beam construction-new\nline-"]:
-                    check(prefix, environment)
-                print(f"construction raw-byte hashes and escaped filenames: {name} passed", flush=True)
-
-        valid = "a" * 64
-        for label, token, exit_code in [
-            ("empty", "", 0),
-            ("short", "abc", 0),
-            ("bad-hex", "g" * 64, 0),
-            ("double-marker", "\\\\" + valid, 0),
-            ("nonzero", valid, 7),
-        ]:
-            with tempfile.TemporaryDirectory(prefix="beam-checksum-reject-") as temporary:
-                directory = Path(temporary)
-                tool = directory / "sha256sum"
-                tool.write_text(
-                    '#!/bin/sh\nif [ "${1-}" = --version ]; then exit 0; fi\n'
-                    + "printf '%s\\n' "
-                    + shlex.quote(token + "  -")
-                    + f"\nexit {exit_code}\n",
-                    encoding="utf-8",
-                )
-                tool.chmod(0o755)
-                result = subprocess.run(
-                    [fixture, directory / "construction"],
-                    env=dict(os.environ, PATH=temporary),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    timeout=90,
-                )
-                message = "SHA-256 command failed" if exit_code else "invalid SHA-256 digest"
-                assert result.returncode != 0 and message in result.stderr, (label, result)
-                assert not (directory / "construction/one-target/manifest.json").exists(), label
-        print("construction malformed checksums and failed hash commands rejected", flush=True)
 
 
 if __name__ == "__main__":

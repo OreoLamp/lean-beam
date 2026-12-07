@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
-"""Exercise broker-authored stale dependency recovery through installed CLI and MCP."""
+"""Follow one broker-authored stale dependency recovery plan through installed CLI and MCP.
+
+The recovery-plan matrix lives in `beam-fast-test --filter broker.recovery-plan`; this script owns
+only how each surface renders and parses the plan."""
 
 import argparse
 import os
@@ -46,8 +49,6 @@ class Success:
 class Failure:
     code: str
     message: str
-    reason: str | None
-    save_ready: bool | None
 
 
 @dataclass(frozen=True)
@@ -93,16 +94,13 @@ def cli_observation(response):
     error = response["error"]
     data = error.get("data", {})
     code, message = error["code"], error["message"]
-    reason = data.get("reason")
     assert isinstance(code, str) and isinstance(message, str), error
-    assert "reason" not in data or isinstance(reason, str), error
-    ready = cli_save_ready(data["sync"]) if "sync" in data else None
     if code == "syncBarrierIncomplete":
         deps, plan = data["save_deps"], data["recovery_plan"]
         assert isinstance(deps, list) and all(isinstance(dep, str) for dep in deps), data
         assert isinstance(plan, list) and all(isinstance(step, str) for step in plan), data
-        return StaleDependency(code, message, reason, ready, tuple(deps), tuple(map(cli_action, plan)))
-    return Failure(code, message, reason, ready)
+        return StaleDependency(code, message, tuple(deps), tuple(map(cli_action, plan)))
+    return Failure(code, message)
 
 
 def mcp_tool(client, root, name, args):
@@ -122,33 +120,18 @@ def mcp_observation(is_error, text):
 
     code, message = rendered.field("error"), rendered.field("message")
     assert code and message, text
-    reason = rendered.field("reason")
-    section = rendered.section("sync")
-    ready = parse_tool_text(section).flag("save_ready") if section is not None else None
     if code == "syncBarrierIncomplete":
         deps, plan = rendered.section("save_deps"), rendered.section("recovery_plan")
         assert deps is not None and plan is not None, text
-        return StaleDependency(
-            code, message, reason, ready, tuple(deps.split("\n")), tuple(map(mcp_action, plan.split("\n")))
-        )
-    return Failure(code, message, reason, ready)
+        return StaleDependency(code, message, tuple(deps.split("\n")), tuple(map(mcp_action, plan.split("\n"))))
+    return Failure(code, message)
 
 
-def execute_beam_plan(plan, call):
-    results = []
-    for action in plan:
-        result = call(action.operation, action.path)
-        results.append(result)
-        if isinstance(result, Failure):
-            break
-    return results
-
-
-def establish_changed_dependency(case, call, source, surface):
+def establish_changed_dependency(case, call, surface):
     for path in ("W/A.lean", "W/B.lean"):
         synced = call("sync", path)
         assert isinstance(synced, Success), synced
-    case.write({"W/A.lean": source})
+    case.write({"W/A.lean": "def a : Nat := 2\n"})
     # CLI update submits the edit; MCP sync submits it and observes the new version together.
     update = call("update" if surface == "cli" else "sync", "W/A.lean")
     assert isinstance(update, Success) and update.version is not None, update
@@ -188,44 +171,13 @@ def session(case, installation, surface):
         client.finish(timeout=90)
 
 
-def check_recovery(case, installation, surface, scenario):
-    if scenario == "unsupported_save":
-        case.write(
-            {
-                "lean-toolchain": case.toolchain + "\n",
-                "lakefile.lean": "import Lake\nopen Lake DSL\npackage w\nlean_lib W where\n"
-                '  moreLeanArgs := #["-Dpp.universes=true"]\n',
-                **GOOD_FILES,
-            }
-        )
-        case.lake_run("build", "W.B")
-    else:
-        case.project(GOOD_FILES)
-    source = 'def a : Nat := "bad"\n' if scenario == "upstream_error" else "def a : Nat := 2\n"
+def check_recovery(case, installation, surface):
+    case.project(GOOD_FILES)
     with session(case, installation, surface) as call:
-        stale = establish_changed_dependency(case, call, source, surface)
-        completed = execute_beam_plan(stale.plan, call)
-        if scenario == "regular":
-            assert len(completed) == 2 and isinstance(completed[0], Success), completed
-            refreshed = completed[1]
-            assert isinstance(refreshed, Success) and refreshed.save_ready is True, completed
-        else:
-            assert len(completed) == 1 and isinstance(completed[0], Failure), completed
-            refusal = completed[0]
-            if scenario == "upstream_error":
-                assert refusal.code == "invalidParams" and refusal.save_ready is False, refusal
-            else:
-                assert refusal.code == "saveUnsupportedSetup", refusal
-                assert refusal.reason == "Lake module uses batch-only moreLeanArgs", refusal
-                assert "drop the MCP workspace and confirm cleanup" in refusal.message, refusal
-                assert "rebuild only after cleanup completes" in refusal.message, refusal
-                assert refusal.save_ready is not None, refusal
-    if scenario == "unsupported_save":
-        # The old session has settled. Rebuild before acquiring a new session.
-        case.lake_run("build", "W.A")
-        with session(case, installation, surface) as call:
-            refreshed = call("sync", "W/B.lean")
-            assert isinstance(refreshed, Success) and refreshed.save_ready is True, refreshed
+        stale = establish_changed_dependency(case, call, surface)
+        saved, refreshed = (call(action.operation, action.path) for action in stale.plan)
+        assert isinstance(saved, Success), saved
+        assert isinstance(refreshed, Success) and refreshed.save_ready is True, refreshed
 
 
 def main():
@@ -237,13 +189,10 @@ def main():
     require_loopback()
     base = Path(tempfile.mkdtemp(prefix="beam-recovery-plan-")).resolve()
     try:
-        scenarios = ["regular", "upstream_error", "unsupported_save"]
         for surface in ("cli", "mcp"):
-            for scenario in scenarios:
-                name = f"{surface}-{scenario}"
-                print(f"recovery plan: {name}", flush=True)
-                project = InstalledProject(base / name, installation, installation / target["lean"], args.toolchain)
-                check_recovery(project, installation, surface, scenario)
+            print(f"recovery plan: {surface}", flush=True)
+            project = InstalledProject(base / surface, installation, installation / target["lean"], args.toolchain)
+            check_recovery(project, installation, surface)
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

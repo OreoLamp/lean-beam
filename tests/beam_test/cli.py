@@ -173,8 +173,8 @@ def _slow_steps(ctx, *, include_installer_checks=True):
     for name, script in scripts:
         steps.append(Step(f"slow.{name}", lambda script=script: installed("bash", script), ("slow.stage",)))
     for name, script, timeout in [
-        ("save-import-basis", "tests/test-save-import-basis.py", 900),
-        ("recovery-plans", "tests/test-recovery-plan.py", 600),
+        ("save-import-basis", "tests/test-save-import-basis.py", 120),
+        ("recovery-plans", "tests/test-recovery-plan.py", 120),
         ("checkpoint-hashes", "tests/test-beam-checkpoint-hashes.py", 300),
     ]:
         steps.append(

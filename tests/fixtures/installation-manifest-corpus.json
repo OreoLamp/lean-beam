@@ -1,0 +1,2410 @@
+[
+  {
+    "name": "exact-membership",
+    "valid": true,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/beam-daemon",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "4f7cc1b2183bbc5ebc234c8fca7d9b6e",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/beam-daemon",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "a923302d46d24d0b0d393e7679d898463c08a5c89fa0c8fd4db864992ae2a3b3",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "exact-uppercase-membership",
+    "valid": true,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/BEAM-DAEMON",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "7f02928cc3c7369305d8e8cb16a44f3c",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/BEAM-DAEMON",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "3224e3fe707c1b7e07c58016ff2f87fd2c1dd777d7a7bb7d39539d19f5ac1061",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "unicode-membership",
+    "valid": true,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper-\u03bb",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "098e38860b76b8352e76591fa540babb",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper-\u03bb",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "7dd5fbd64c4d6dc6328169319b7d1225560954263fa5c28c1dd7ea82152b69af",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "reference-case-mismatch",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/beam-daemon",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "f857ef22b1ac326b074025b0fc424994",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/BEAM-DAEMON",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "0b43a1af479fa44bdf9605948e70dee1333bd11a08fa87f2435ede9ca335d439",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-00",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0000name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "b35973ec98de2dd291a0e797cbfb6f51",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0000name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "277c07dbc9fa2c44a87c138eb0d5355e7d3a4efc77d50ef31c9d3ff70472862c",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-01",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0001name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "6e282f1e4f6c74de025d7f84efb3741e",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0001name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "e25b87648cd18c37c2a8fad08994946589040a835509bbc22adbc7f461e37bab",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-02",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0002name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "6eabf3f16e4ef3d4838cab329a17473a",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0002name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "cc2336bc023054b1cc06bdbe3ce0cab1853e84c937d3968a007143360b668648",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-03",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0003name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "4ae48f3900b2b1bb370e2ed7b265f034",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0003name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "9d5e3b01671aeb6be20bcbe3dc1f324d29742fc4506f4cbd4380c68527170487",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-04",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0004name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "49767768f14c24de19bd668fa6fab93f",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0004name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "3764c0faf76b30802329ee0a73bb0044b344524acbc3af70dbca49cde6f5a12f",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-05",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0005name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "9be9a0297d16667a235aea092b751f5a",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0005name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "4e369c6a0150f62d49f975bde847d6ba80ef27d84be8b0b8d4bf91ab9de9d5e9",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-06",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0006name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "04ee286dbcaa2be32b333d5031ef62d7",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0006name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "515f6c5860a1dbaa00cde0a6c798869ef8b1ab82ccee41cf18e73ca41012a852",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-07",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0007name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "4b21b120ea05b05d8bc0aed30f9da3ef",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0007name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "0b1b67f883208d4ff1f05b4a656c3e3085c03ff8ff307dea91ec14e1126dd336",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-08",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\bname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "c7674018d20afcda7ebf6ea3314ff1dc",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\bname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "64001d3d82ff95a99e1a9c9ffb3202a7ec218686697f1f2128f57d2f0ad3db5c",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-09",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\tname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "f089e4f6d71350a707f1db31c1e884c8",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\tname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "638d77c66499e2e7bd9038172496b246c8743eff6051844b1028cf60d3a33fba",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-10",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\nname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "35043e27acedf3a8906d6cc3a0631825",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\nname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "9f0a889e3f4dd596830af88acab59c7be3dff90d393cefc358aa85e910c22a72",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-11",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u000bname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "0e16a3f1562c7cd82d70773f6b772a43",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u000bname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "75bc83bbb80b25f5160b80b0056b33a80b15ebef22cb9ec55c61d08994bad7f0",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-12",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\fname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "1904c5d3377fc3e58e959f3ded712c83",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\fname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "bf8ed3688e0625022046c4b06e443c95a54d0bedf3a258a6aec1dcd095866a8b",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-13",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\rname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "85ebccd6bb9331819a629925df353c1c",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\rname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "9daefa566ab91c0586b29cd46a297d7018cd82b1009524cbca02b7c06f12f5ce",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-14",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u000ename",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "dee9d091f45df6edd5077159219bed8c",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u000ename",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "ec67ce855492345e85a0e4bbdabe40aed2ecc8e9932b2e8f6ed48e7558a1dcd5",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-15",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u000fname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "63b5d2db7e48bdb4efee503d0a47b982",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u000fname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "c0c86ccb549f71da02fe332af30541af92a290cbda3443107eb42a8ea8a2dbb9",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-16",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0010name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "702e28d47e713ddda8cecd9a9fb851cd",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0010name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "e742c88fdfb800f7874874155194a3b555f426a2d39b736894337f7047c6b8ad",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-17",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0011name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "d9e077a7fd375c8f4ee71c3c9455b799",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0011name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "f1cc14e0ec1d9c0531f06c6415bb281a9ef2d2af8a6b13b332a3422e2b9a13c0",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-18",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0012name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "02f4071ff6548ce3ecf79433010c0871",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0012name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "94c6398b8440fe9f04875d0ce96209fba75a87d8c3a830751972a98690eacf6e",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-19",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0013name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "22e7870c3c69d2b1ec8775e38dad3a85",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0013name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "1e619a7756813b8072d3f644f5213675c2521c2a54aea345fe1793018d6a676d",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-20",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0014name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "ecf20bb2836b45eb49ee0139768a8267",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0014name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "d61db38c72a3b74559c1764c03a355946d2ca1e2f5482802b5ba68dea175a8fb",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-21",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0015name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "6404724bf389ce375fa5fb6c7fd59b4f",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0015name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "1e0a5df3e5588a91c8c59bc3a37e6edbdfccae1c1cd40bc73361a4fb43ef9eeb",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-22",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0016name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "030baaf1b5a958d9b9848b60cc5ca60a",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0016name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "39ad4e0a144834be404a37f18312ad6a5cf644739234356a4917e2d2aae8f1fa",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-23",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0017name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "59e0b409bea318fffeb9760033c3e583",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0017name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "b5dcd8c8b1a47c500b1ca9a66ceff70b9ea94b08eb0717b6e316d62961896cb5",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-24",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0018name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "0fab853b74f834e0fdb17ad9b4dac75c",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0018name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "f5f567e71c2101ad683e1189b86a190d2a2531f934e0335a340c1a484be6b87c",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-25",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u0019name",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "3939dc194d81b3d73597f4936f22e9f1",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u0019name",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "3a5e93480a6ebfaeeb35ee6966a29d47f88e6c627626bc8752f7b8f857e81500",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-26",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u001aname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "4555df7d4e0751379c928d473589b3df",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u001aname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "f1704994a76350c00bda0f90b1278c23ccdf5282faf90ef32f1399a8d0db6bb5",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-27",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u001bname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "a04242d6bf284012a05a27329a7354c0",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u001bname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "d6c40ba16a694676f737f7b7fa8ac22eff7fefa28c4141d4f0f51df7b3362ded",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-28",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u001cname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "7d2df9a70f6431af21f321b9f21f7c9e",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u001cname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "6ddf7b38bea2164a6a0632b2b5cb6025bfd305f4538845b9a886fa8b2775c139",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-29",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u001dname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "01925223964f5a776350483f196db87c",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u001dname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "5fcd1b8fc6bb6d63c623135064df19f85da18511ae20710aa3a1b2c0d2aada09",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-30",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u001ename",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "5969ca0feb624b1456b77c9b1ae8bfb0",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u001ename",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "645465ed16881caf2213b75020581c5ab4a3092e15632e01a1697b61933735b8",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "control-31",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper\u001fname",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "49247e28b21a47971510b4309523df62",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper\u001fname",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "2fff146b024605569647b8a88f9e9003f16e6a8385c5eb7cf93202d3c60a8576",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "backslash",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin\\helper",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "8ee2d106cf58ec10627c9c5d7a24c715",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin\\helper",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "dc553539626088d9c420b4bc097a0bdb4a7179512abd1b965aff6ef1f53a9006",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "empty-segment",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin//helper",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "44d6bf505b554d12f92caeb1c001d172",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin//helper",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "afa65d81c8e407d85460917d4c536b4e44d5e524ae9fbb3cd3dc231aa207f97d",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "parent",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/../helper",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "7f2e04bd2308df0df3a3008eb507640d",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/../helper",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "100ebc5e5d6a3ed86bd7db21d42a222c820f181f9ce7f0bf88dd09475acab06e",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "reserved",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/CON.exe",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "db17b39b9fd96bd6a6e3f646c3fcc2fa",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/CON.exe",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "060687d9e58f5d740284f62cfbc8448c6de6bcb102285de29c82f54836a48662",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "trailing-dot",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper.",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "f917bcae46ca50299f3ee02db4c7baca",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper.",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "02046ee699ecdcbb9f69e53e287ca2f71a26cff69e867fe00b326219fdffa835",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "trailing-space",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/helper ",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-daemon"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "84a1e23b3f4d5416c9665610dfe406d9",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/helper ",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "67c63b828292c9a39d32b6580cf81e8729b74361eec2ce66713151d93d5d1a28",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  },
+  {
+    "name": "source-control",
+    "valid": false,
+    "record": {
+      "artifacts": [
+        {
+          "destination": "bin/lean-beam",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/beam-cli"
+        },
+        {
+          "destination": "bin/beam-daemon",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": "source\nartifact"
+        },
+        {
+          "destination": "bin/lean-beam-mcp",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/bin/lean-beam-mcp"
+        },
+        {
+          "destination": "lib/lean-beam/libbeam_Beam_LSP.so",
+          "hash": "0fc7c8c357dfa2cc6116cdf1172b5734908a31644d6a807152023dd63d7f151a",
+          "source": ".lake/toolchain-build/lib/libbeam_Beam_LSP.so"
+        },
+        {
+          "destination": "lib/lean-beam/LICENSE",
+          "hash": "a7c6bf8df7d8fb707af606599f275e0eb192cd28492c95593b0608ca966c8df1",
+          "source": "LICENSE"
+        }
+      ],
+      "buildId": "2846b20bb4139f8ca59fd20bf84aac4d",
+      "components": {
+        "frontends": {
+          "cli": "bin/lean-beam",
+          "compilerRevision": "2222222222222222222222222222222222222222",
+          "mcp": "bin/lean-beam-mcp"
+        },
+        "license": "lib/lean-beam/LICENSE",
+        "targets": [
+          {
+            "compilerRevision": "2222222222222222222222222222222222222222",
+            "daemon": "bin/beam-daemon",
+            "lakeVersion": "Lake \\cache; \u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f end",
+            "lean": "bin/lean",
+            "leanVersion": "Lean fixture \"quoted\" \\stage; \u03bb",
+            "plugin": "lib/lean-beam/libbeam_Beam_LSP.so",
+            "toolchain": "Lean fixture \"quoted\" \\stage; \u03bb"
+          }
+        ]
+      },
+      "payloadHash": "e8bd4ec65d16d0eaf358f3e3d907737e6442cdf1353a711b6522d8a92ca64d97",
+      "schemaVersion": 3,
+      "sourceCommit": "1111111111111111111111111111111111111111"
+    }
+  }
+]

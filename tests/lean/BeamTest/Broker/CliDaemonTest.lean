@@ -23,7 +23,7 @@ import BeamTest.PathBoundaryTest
 
 open Lean
 open BeamTest.Broker.JsonAssert (require requireJsonNull requireJsonString requireFieldAbsent)
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Broker.TestUtil (failureMessage makeSymlink withScratchDir)
 
 namespace BeamTest.Broker.CliDaemonTest
 
@@ -72,6 +72,23 @@ private def expectUsageContains (label needle : String) (action : Beam.Cli.CliM 
       require s!"{label}: missing {needle}"
         ((failure.failure.error.message ++ failure.usage?.getD "").contains needle)
 
+private def parsed (result : Beam.Cli.CliParse α) : Except String α :=
+  result.mapError fun failure =>
+    s!"unexpected CLI failure: {failure.failure.error.code}: {failure.failure.error.message}"
+
+/-- A usage failure whose message or usage names `needle`. -/
+private def refusedWith (label needle : String) (result : Beam.Cli.CliParse α) :
+    Except String Beam.Cli.CliFailure := do
+  match result with
+  | .ok _ => throw s!"{label}: expected usage failure"
+  | .error failure =>
+      pureRequire label (failure.exitCode == 2 && failure.failure.error.code == "invalidParams")
+      pureRequireSubstring label needle (failure.failure.error.message ++ failure.usage?.getD "")
+      pure failure
+
+private def expectRefused (label needle : String) (result : Beam.Cli.CliParse α) : Except String Unit :=
+  discard <| refusedWith label needle result
+
 private def projectDaemonClientForTest
     (endpoint : Beam.Broker.Transport.Endpoint)
     (controlDir : System.FilePath) : Beam.Cli.ProjectDaemonClient := {
@@ -82,34 +99,13 @@ private def projectDaemonClientForTest
   controlDir
 }
 
-private def expectIoErrorMessage (label : String) (act : IO α) : IO String := do
-  let result ←
-    try
-      pure <| Except.ok (← act)
-    catch err =>
-      pure <| Except.error err
-  match result with
-  | .ok _ =>
-      throw <| IO.userError s!"{label}: expected IO error"
-  | .error err =>
-      pure err.toString
-
 private def expectIoErrorContains (label needle : String) (act : IO α) : IO Unit := do
-  let msg ← expectIoErrorMessage label act
+  let msg ← failureMessage label act
   unless msg.contains needle do
     throw <| IO.userError s!"{label}: expected error containing {needle}, got {msg}"
 
 private def requireSubstring (label needle haystack : String) : IO Unit := do
   require s!"{label}: expected '{needle}' in '{haystack}'" (Beam.Cli.hasSubstring haystack needle)
-
-private def createSymlink
-    (label : String) (target link : System.FilePath) : IO Unit := do
-  let out ← IO.Process.output {
-    cmd := "ln"
-    args := #["-s", target.toString, link.toString]
-  }
-  if out.exitCode != 0 then
-    throw <| IO.userError s!"failed to create {label} symlink\n{out.stderr}"
 
 private def brokerTransportFailure (detail : String) : Beam.Broker.BrokerClientFailure :=
   { cause := .transport .receive (IO.userError detail) }
@@ -833,56 +829,93 @@ private def checkSyncWaitSpecs : Except String Unit := do
     "saveReady=false (documentErrors, blockingErrorCount=1)"
     ((Beam.Cli.syncWaitSpec "Demo.lean").completeMsg notReadyResp)
 
+/-- Global selectors parse before any path is resolved; command text stays opaque. -/
+private def checkGlobalArgs : Except String Unit := do
+  let selectors ← parsed <| Beam.Cli.parseGlobalArgs {} [
+    "--root", "relative-root", "--session-dir", "/beam-fixture/session", "stats"]
+  pureRequire "global selectors are kept as written for resolution"
+    (selectors == { root? := some "relative-root", sessionDir? := some "/beam-fixture/session", args := ["stats"] })
+  let literal := [
+    "run-at", "Demo.lean", "1", "0", "0", "--",
+    "--root", "/beam-fixture/literal-root", "--session-dir", "/beam-fixture/literal-session", "--pretty"]
+  pureRequire "command-level text is opaque to global parsing"
+    ((← parsed <| Beam.Cli.parseGlobalArgs {} literal) == { args := literal })
+  for args in [["sync", "Demo.lean", "--pretty"], ["sync", "--pretty"]] do
+    let failure ← refusedWith s!"misplaced --pretty in {args}" "place it before the command"
+      (Beam.Cli.parseGlobalArgs {} args)
+    pureRequireSubstring "placement names the command" "lean-beam --pretty sync ..." failure.failure.error.message
+  expectRefused "relative session directory" "--session-dir requires an absolute path"
+    (Beam.Cli.parseGlobalArgs {} ["--session-dir", "relative-session", "status"])
+  for (option, args) in [("--root", ["--root", "/a", "--root", "/b", "status"]),
+      ("--session-dir", ["--session-dir", "/a", "--session-dir", "/b", "status"])] do
+    expectRefused s!"repeated {option}" s!"{option} was specified more than once" (Beam.Cli.parseGlobalArgs {} args)
+  -- A failure keeps the format selected before it, and only that.
+  for (args, detail, format) in [
+      (["--pretty", "--root"], "--root requires PATH", Beam.Cli.JsonOutputFormat.pretty),
+      (["--root"], "--root requires PATH", .compact),
+      (["--root", "/r", "--pretty", "--session-dir", "relative"], "--session-dir requires an absolute path", .pretty),
+      (["--root", "/r", "--session-dir", "relative", "--pretty"], "--session-dir requires an absolute path", .compact)] do
+    let failure ← refusedWith s!"{args}" detail (Beam.Cli.parseGlobalArgs {} args)
+    pureRequire s!"{args} selects its format" (failure.jsonOutputFormat == format)
+
+/-- Explicit roots and session directories resolve to distinct, typed errors. -/
 private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
-  let missingRoot := scratch / "missing-root"
-  expectUsageContains
-    "missing explicit CLI root should use the workspace error boundary"
-    "workspace root does not exist"
-    (Beam.Cli.parseCliOptions {} ["--root", missingRoot.toString, "serve"])
-  expectUsageContains
-    "relative session directory should be rejected"
-    "--session-dir requires an absolute path"
-    (Beam.Cli.parseCliOptions {} ["--session-dir", "relative-session", "status"])
+  let missing := scratch / "missing-root"
+  require "a missing root has concise wording"
+    ((← expectCliErrorMessage "missing root" (Beam.Cli.parseCliOptions ["--root", missing.toString, "serve"])) ==
+      s!"workspace root does not exist: {missing}")
+  let file := scratch / "root-file"
+  IO.FS.writeFile file "not a workspace"
+  expectUsageContains "a file root" s!"workspace root is not a directory: {file}"
+    (Beam.Cli.parseCliOptions ["--root", file.toString, "status"])
+  let loop := scratch / "root-loop"
+  BeamTest.Broker.TestUtil.makeSymlink loop loop
+  require "a root loop is not reported as missing"
+    ((← expectCliErrorMessage "root loop" (Beam.Cli.parseCliOptions ["--root", loop.toString, "status"])) ==
+      s!"workspace root cannot be resolved: {loop}")
+  let ancestor := scratch / "unreadable-root-ancestor"
+  let requested := ancestor / "workspace"
+  IO.FS.createDirAll requested
+  IO.setAccessRights ancestor {}
+  try
+    if ← requested.pathExists then
+      IO.println "host skip cli.args.root-parsing: host privileges bypass the mode-000 ancestor"
+    else
+      require "an unreadable ancestor is not reported as missing"
+        ((← expectCliErrorMessage "unreadable ancestor"
+          (Beam.Cli.parseCliOptions ["--pretty", "--root", requested.toString, "status"])) ==
+          s!"permission denied while resolving workspace root: {requested}")
+  finally
+    IO.setAccessRights ancestor { user := { read := true, write := true, execution := true } }
+  match ← (Beam.Cli.parseCliOptions ["--pretty", "--root", missing.toString, "status"]).run with
+  | .ok _ => throw <| IO.userError "a missing root resolved"
+  | .error failure => require "a resolution failure keeps the selected format" (failure.jsonOutputFormat == .pretty)
   let root := scratch / "cli-root"
   let control := root / "shared-control"
-  try
-    IO.FS.createDirAll control
-    let expectedRoot ← Beam.resolveExistingPath root
-    let expectedControl ← Beam.resolveExistingPath control
-    let opts ← cliValue <| Beam.Cli.parseCliOptions {} [
-      "--root", root.toString,
-      "--session-dir", control.toString,
-      "stats"
-    ]
-    require "explicit CLI root should be canonicalized" (opts.explicitRoot? == some expectedRoot)
-    require "explicit session directory should remain an exact selection"
-      (opts.explicitControlDir? == some expectedControl)
-    require "global selectors should not leak into command arguments" (opts.args == ["stats"])
-    let literalSelectors ← cliValue <| Beam.Cli.parseCliOptions {} [
-      "run-at", "Demo.lean", "1", "0", "0", "--",
-      "--root", "/beam-fixture/literal-root", "--session-dir", "/beam-fixture/literal-session"
-    ]
-    require "command-level -- should make literal --root text opaque to global parsing"
-      (literalSelectors.explicitRoot?.isNone)
-    require "command-level -- should make literal --session-dir text opaque to global parsing"
-      (literalSelectors.explicitControlDir?.isNone)
-    require "global parsing should preserve the complete command tail after its first argument"
-      (literalSelectors.args == [
-        "run-at", "Demo.lean", "1", "0", "0", "--",
-        "--root", "/beam-fixture/literal-root", "--session-dir", "/beam-fixture/literal-session"
-      ])
-    let literalPretty ← cliValue <| Beam.Cli.parseCliOptions {} [
-      "run-at", "Demo.lean", "1", "0", "0", "--pretty"
-    ]
-    require "global parsing should preserve --pretty in opaque Lean text"
-      (literalPretty.args == ["run-at", "Demo.lean", "1", "0", "0", "--pretty"])
-    expectUsageContains
-      "misplaced --pretty should explain global option placement on structured commands"
-      "place it before the command"
-      (Beam.Cli.parseCliOptions {} ["sync", "Demo.lean", "--pretty"])
-  finally
-    if ← root.pathExists then
-      IO.FS.removeDirAll root
+  IO.FS.createDirAll control
+  let opts ← cliValue <| Beam.Cli.parseCliOptions ["--root", root.toString, "--session-dir", control.toString, "stats"]
+  require "explicit CLI root should be canonicalized" (opts.explicitRoot? == some (← Beam.resolveExistingPath root))
+  require "explicit session directory should remain an exact selection"
+    (opts.explicitControlDir? == some (← Beam.resolveExistingPath control))
+  require "global selectors should not leak into command arguments" (opts.args == ["stats"])
+
+/-- Number and enum errors name the field, and echo a bounded, escaped preview. -/
+private def checkArgumentErrors : Except String Unit := do
+  expectRefused "a negative number" "-1" (Beam.Cli.parseNatArg "character" "-1")
+  expectRefused "a word number" "one" (Beam.Cli.parseNatArg "version" "one")
+  expectRefused "a zero line" "1-based positive integer" (Beam.Cli.parseLineArg "line" "0")
+  expectRefused "an unknown todo kind" "alien" (Beam.Cli.parseLeanTodoArgs ["--kind", "alien"])
+  expectRefused "an unknown goals mode" "unknown" (Beam.Cli.parseLeanGoalsModeArg "unknown")
+  for (character, preview) in [('x', "".pushn 'x' 128), ('\x1b', String.join (List.replicate 128 "\\u001b"))] do
+    let value := "".pushn character 100000
+    let failure ← refusedWith "a large argument" "99872 characters omitted" (Beam.Cli.parseNatArg "version" value)
+    let argument := failure.failure.error.data?.bind (·.getObjVal? "argument" |>.toOption)
+    pureRequire s!"a large argument echo is bounded with its field and omitted length: {argument.map (·.compress)}"
+      (argument == some (json% {field: "version", preview: $(preview), omittedChars: 99872}))
+  let failure ← refusedWith "a control-bearing argument" "Ω-bad"
+    (Beam.Cli.parseNatArg "version" "Ω-bad\n\r\t\x1b[31m\x7f\u0085")
+  for control in ['\n', '\r', '\t', '\x1b', '\x7f', '\u0085'] do
+    pureRequire s!"control {control.toNat} is escaped" !(failure.failure.error.message.contains control)
 
 private def checkProjectRootSelection : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "cli-root-selection"
@@ -908,63 +941,63 @@ private def checkProjectRootSelection : IO Unit := withScratchDir fun scratch =>
     if ← root.pathExists then
       IO.FS.removeDirAll root
 
-private def checkProfileArgumentParsing : IO Unit := do
+private def checkProfileArgumentParsing : Except String Unit := do
   for (selector, args) in [
       ("stdin", ["--stdin"]),
       ("text-file", ["--text-file", "ProfileProof.lean"]),
       ("raw text", ["--", "exact h"]),
       ("argv text", ["exact", "h"])] do
-    let (enabled, remaining) ← cliValue <|
+    let (enabled, remaining) ← parsed <|
       Beam.Cli.parseProfileArg ("--profile" :: args)
-    require s!"--profile before {selector} should enable profiling" enabled
-    require s!"--profile before {selector} should preserve the text selector" (remaining == args)
+    pureRequire s!"--profile before {selector} should enable profiling" enabled
+    pureRequire s!"--profile before {selector} should preserve the text selector" (remaining == args)
 
   for (selector, args) in [
       ("stdin", ["--stdin"]),
       ("text-file", ["--text-file", "ProfileProof.lean"]),
       ("raw text", ["--", "exact h"]),
       ("argv text", ["exact", "h"])] do
-    let (enabled, remaining) ← cliValue <| Beam.Cli.parseProfileArg args
-    require s!"profiling should default off before {selector}" (!enabled)
-    require s!"profiling should leave {selector} unchanged when absent" (remaining == args)
+    let (enabled, remaining) ← parsed <| Beam.Cli.parseProfileArg args
+    pureRequire s!"profiling should default off before {selector}" (!enabled)
+    pureRequire s!"profiling should leave {selector} unchanged when absent" (remaining == args)
 
   for args in [["--", "ring", "--profile"], ["ring", "--profile"],
       ["--", "--profile"], ["--stdin", "--profile"],
       ["--text-file", "Proof.lean", "--profile"]] do
-    expectUsageContains "misplaced profiling flag should explain its position"
+    expectRefused "misplaced profiling flag should explain its position"
       "place it before the Lean text selector" <| Beam.Cli.parseProfileArg args
 
   for text in ["exact h --profile", "--profile\nexact h", "trace \"--profile\""] do
     let args := ["--", text]
-    let (enabled, remaining) ← cliValue <| Beam.Cli.parseProfileArg args
-    require "profiling flag guard must not scan complete Lean text" (!enabled && remaining == args)
-    let literal ← cliValue <| Beam.Cli.parseTextArg "run-at ProfileProof.lean 1 0 0" remaining
-    require "complete Lean text must be preserved" (literal.text == text)
+    let (enabled, remaining) ← parsed <| Beam.Cli.parseProfileArg args
+    pureRequire "profiling flag guard must not scan complete Lean text" (!enabled && remaining == args)
+    let literal ← parsed <| Beam.Cli.parseTextArgInput "run-at ProfileProof.lean 1 0 0" remaining
+    pureRequire "complete Lean text must be preserved" (literal == .argv text)
 
-  let (fileEnabled, fileArgs) ← cliValue <| Beam.Cli.parseProfileArg ["--text-file", "--profile"]
-  require "a profiling-looking file name must not be interpreted as a flag"
+  let (fileEnabled, fileArgs) ← parsed <| Beam.Cli.parseProfileArg ["--text-file", "--profile"]
+  pureRequire "a profiling-looking file name must not be interpreted as a flag"
     (!fileEnabled && fileArgs == ["--text-file", "--profile"])
-  let (enabled, literalArgs) ← cliValue <|
+  let (enabled, literalArgs) ← parsed <|
     Beam.Cli.parseProfileArg ["--profile", "--", "exact h", "--profile"]
-  require "an enabled profile must leave subsequent Lean arguments unchanged"
+  pureRequire "an enabled profile must leave subsequent Lean arguments unchanged"
     (enabled && literalArgs == ["--", "exact h", "--profile"])
 
-  expectUsageContains "duplicate profiling selector should fail" "duplicate --profile" <|
+  expectRefused "duplicate profiling selector should fail" "duplicate --profile" <|
     Beam.Cli.parseProfileArg ["--profile", "--profile", "--stdin"]
 
 /-- The envelope fields that the project-daemon client seals in later. -/
-private def requireUnsealed (label : String) (request : Beam.Broker.Request) : IO Unit :=
-  require s!"{label} leaves routing to the daemon client"
+private def requireUnsealed (label : String) (request : Beam.Broker.Request) : Except String Unit :=
+  pureRequire s!"{label} leaves routing to the daemon client"
     (request.workspaceId?.isNone && request.clientRequestId?.isNone && request.daemonCapability?.isNone)
 
 private def requirePosition (label : String) (request : Beam.Broker.RequestPosition)
-    (version line character : Nat) : IO Unit :=
-  require s!"{label} carries the path, accepted version and position"
+    (version line character : Nat) : Except String Unit :=
+  pureRequire s!"{label} carries the path, accepted version and position"
     (request.path == "Demo.lean" && request.version? == some version &&
       request.line == line && request.character == character)
 
 /-- Typed builder decisions only. Wire names belong to `RequestProtocolTest.flatRequestEncoding`. -/
-private def checkLeanOperationRequests : IO Unit := do
+private def checkLeanOperationRequests : Except String Unit := do
   let path := "Demo.lean"
 
   -- The CLI builds typed broker requests directly; MCP input adapters are not shared with it.
@@ -976,12 +1009,12 @@ private def checkLeanOperationRequests : IO Unit := do
         Beam.Cli.leanRunAtRequest path 12 4 2 "exact h" (storeHandle := true) (profile := true),
         some true, some true)] do
     requireUnsealed label request
-    let .runAt runAt := request.payload | throw <| IO.userError s!"{label} built another operation"
+    let .runAt runAt := request.payload | throw s!"{label} built another operation"
     requirePosition label runAt.toRequestPosition 12 4 2
-    require s!"{label} omits unselected options and sets selected ones"
+    pureRequire s!"{label} omits unselected options and sets selected ones"
       (runAt.text == "exact h" && runAt.storeHandle? == storeHandle? && runAt.profile? == profile?)
-  expectUsageContains "runAt missing text should fail at the CLI boundary"
-    "usage: lean-beam" (Beam.Cli.parseTextArg "run-at Demo.lean 12 4 2" [])
+  expectRefused "runAt missing text should fail at the CLI boundary"
+    "usage: lean-beam" (Beam.Cli.parseTextArgInput "run-at Demo.lean 12 4 2" [])
 
   for (label, request) in [
       ("hover", Beam.Cli.leanHoverRequest path 13 7 3),
@@ -991,27 +1024,27 @@ private def checkLeanOperationRequests : IO Unit := do
     match label, request.payload with
     | "hover", .hover position | "signature help", .signatureHelp position
     | "definition", .definition position => requirePosition label position 13 7 3
-    | _, _ => throw <| IO.userError s!"{label} built another operation"
+    | _, _ => throw s!"{label} built another operation"
   -- The CLI has no reference limit (MCP defaults to 50) and includes the declaration by default.
   for (includeDeclaration, request) in [
       (true, Beam.Cli.leanReferencesRequest path 13 7 3),
       (false, Beam.Cli.leanReferencesRequest path 13 7 3 false)] do
     let label := s!"references includeDeclaration={includeDeclaration}"
     requireUnsealed label request
-    let .references references := request.payload | throw <| IO.userError s!"{label} built another operation"
+    let .references references := request.payload | throw s!"{label} built another operation"
     requirePosition label references.toRequestPosition 13 7 3
-    require s!"{label} sends the explicit choice and no limit"
+    pureRequire s!"{label} sends the explicit choice and no limit"
       (references.includeDeclaration? == some includeDeclaration && references.limit?.isNone)
   let .documentSymbols symbols := (Beam.Cli.leanDocumentSymbolsRequest path 13).payload
-    | throw <| IO.userError "document symbols built another operation"
-  require "document symbols carry the path and version" (symbols.path == path && symbols.version? == some 13)
+    | throw "document symbols built another operation"
+  pureRequire "document symbols carry the path and version" (symbols.path == path && symbols.version? == some 13)
   let .workspaceSymbols query := (Beam.Cli.leanWorkspaceSymbolsRequest "Demo").payload
-    | throw <| IO.userError "workspace symbols built another operation"
-  require "workspace symbols carry the query" (query.query == "Demo")
+    | throw "workspace symbols built another operation"
+  pureRequire "workspace symbols carry the query" (query.query == "Demo")
   let .goals goals := (Beam.Cli.leanGoalsRequest path 13 7 3 .before).payload
-    | throw <| IO.userError "goals built another operation"
+    | throw "goals built another operation"
   requirePosition "goals" goals.toRequestPosition 13 7 3
-  require "goals request carries an explicit mode" (goals.mode? == some .before)
+  pureRequire "goals request carries an explicit mode" (goals.mode? == some .before)
 
   -- CLI run-with always stores a follow-up handle and sends `linear` explicitly.
   for (label, request, linear, profile?) in [
@@ -1022,54 +1055,54 @@ private def checkLeanOperationRequests : IO Unit := do
         Beam.Cli.leanRunWithRequest path sampleBrokerHandle "simp" (linear := true) (profile := true),
         true, some true)] do
     requireUnsealed label request
-    let .runWith runWith := request.payload | throw <| IO.userError s!"{label} built another operation"
-    require s!"{label} carries path, text, handle and selectors"
+    let .runWith runWith := request.payload | throw s!"{label} built another operation"
+    pureRequire s!"{label} carries path, text, handle and selectors"
       (runWith.path == path && runWith.text == "simp" &&
         runWith.handle.session == sampleBrokerHandle.session && runWith.handle.epoch == sampleBrokerHandle.epoch &&
         runWith.storeHandle? == some true && runWith.linear? == some linear && runWith.profile? == profile?)
-  expectUsageContains "runWith missing text should fail at the CLI boundary"
-    "usage: lean-beam" (Beam.Cli.parseTextArg "run-with Demo.lean HANDLE" [])
+  expectRefused "runWith missing text should fail at the CLI boundary"
+    "usage: lean-beam" (Beam.Cli.parseTextArgInput "run-with Demo.lean HANDLE" [])
 
   let .release release := (Beam.Cli.leanReleaseRequest path sampleBrokerHandle).payload
-    | throw <| IO.userError "release built another operation"
-  require "release carries the path and handle"
+    | throw "release built another operation"
+  pureRequire "release carries the path and handle"
     (release.path == path && release.handle.session == sampleBrokerHandle.session)
   let .updateFile update := (Beam.Cli.leanUpdateRequest path).payload
-    | throw <| IO.userError "update built another operation"
-  require "update carries the path" (update.path == path)
+    | throw "update built another operation"
+  pureRequire "update carries the path" (update.path == path)
   let .close close := (Beam.Cli.leanCloseRequest path).payload
-    | throw <| IO.userError "close built another operation"
-  require "close closes without saving or a diagnostic scope"
+    | throw "close built another operation"
+  pureRequire "close closes without saving or a diagnostic scope"
     (close.path == path && close.saveArtifacts?.isNone && close.diagnosticScope?.isNone)
 
   let .syncFile sync := (Beam.Cli.leanSyncRequest path .all).payload
-    | throw <| IO.userError "sync built another operation"
-  require "sync carries diagnosticScope and no replay request"
+    | throw "sync built another operation"
+  pureRequire "sync carries diagnosticScope and no replay request"
     (sync.path == path && sync.diagnosticScope? == some .all && sync.diagnosticsInResult?.isNone)
   let .refreshFile refresh := (Beam.Cli.leanRefreshRequest path .all).payload
-    | throw <| IO.userError "refresh built another operation"
-  require "refresh carries diagnosticScope" (refresh.path == path && refresh.diagnosticScope? == some .all)
+    | throw "refresh built another operation"
+  pureRequire "refresh carries diagnosticScope" (refresh.path == path && refresh.diagnosticScope? == some .all)
   let .saveOlean save := (Beam.Cli.leanSaveRequest path .all).payload
-    | throw <| IO.userError "save built another operation"
-  require "save carries diagnosticScope" (save.path == path && save.diagnosticScope? == some .all)
+    | throw "save built another operation"
+  pureRequire "save carries diagnosticScope" (save.path == path && save.diagnosticScope? == some .all)
   let .close closeSave := (Beam.Cli.leanCloseSaveRequest path .all).payload
-    | throw <| IO.userError "close-save should use the close operation"
-  require "close-save requests artifact save with its diagnostic scope"
+    | throw "close-save should use the close operation"
+  pureRequire "close-save requests artifact save with its diagnostic scope"
     (closeSave.path == path && closeSave.saveArtifacts? == some true && closeSave.diagnosticScope? == some .all)
 
-private def checkDiagnosticScopeArgs : IO Unit := do
-  let parsers : Array (String × (List String → Beam.Cli.CliM Beam.Broker.DiagnosticScope)) := #[
+private def checkDiagnosticScopeArgs : Except String Unit := do
+  let parsers : Array (String × (List String → Beam.Cli.CliParse Beam.Broker.DiagnosticScope)) := #[
     ("sync", Beam.Cli.parseLeanSyncArgs),
     ("refresh", Beam.Cli.parseLeanRefreshArgs),
     ("save", Beam.Cli.parseLeanSaveArgs),
     ("close-save", Beam.Cli.parseLeanCloseSaveArgs)
   ]
   for (label, parse) in parsers do
-    require s!"{label} diagnostic scope should default to errors"
-      ((← cliValue <| parse []) == .errors)
-    require s!"{label} diagnostic scope should accept +all-diagnostics"
-      ((← cliValue <| parse ["+all-diagnostics"]) == .all)
-    expectUsageContains s!"{label} diagnostic scope should reject obsolete +full"
+    pureRequire s!"{label} diagnostic scope should default to errors"
+      ((← parsed <| parse []) == .errors)
+    pureRequire s!"{label} diagnostic scope should accept +all-diagnostics"
+      ((← parsed <| parse ["+all-diagnostics"]) == .all)
+    expectRefused s!"{label} diagnostic scope should reject obsolete +full"
       "+all-diagnostics" (parse ["+full"])
 
 private def checkDaemonFailureContext : IO Unit := withScratchDir fun scratch => do
@@ -1221,12 +1254,8 @@ private def checkTypedDaemonFailureClassification : IO Unit := withScratchDir fu
     catch _ =>
       pure ()
 
-private def writeTestRegistryEntry
-    (root : System.FilePath)
-    (port : UInt16 := 42424) : IO Unit := do
-  let registryPath ← Beam.Daemon.registryPath root
-  discard <| ensureTestControlDir root
-  let entry : Beam.Daemon.SessionDescriptor := {
+private def testDescriptor (root : System.FilePath) (port : UInt16 := 42424) :
+    Beam.Daemon.SessionDescriptor := {
     schemaVersion := Beam.Daemon.registrySchemaVersion
     lifecycle := .live
     daemonId := "daemon-test"
@@ -1247,7 +1276,13 @@ private def writeTestRegistryEntry
     installationRoot := root.toString
     startedAt := "2026-07-05T00:00:00Z"
   }
-  IO.FS.writeFile registryPath ((toJson entry).pretty ++ "\n")
+
+private def writeTestRegistryEntry
+    (root : System.FilePath)
+    (port : UInt16 := 42424) : IO Unit := do
+  let registryPath ← Beam.Daemon.registryPath root
+  discard <| ensureTestControlDir root
+  IO.FS.writeFile registryPath ((toJson (testDescriptor root port)).pretty ++ "\n")
 
 private def checkProbeFailureDispositions
     (root : System.FilePath) (entry : Beam.Daemon.SessionDescriptor) : IO Unit := do
@@ -1291,6 +1326,145 @@ private def checkProbeFailureDispositions
           require "uncertain probes never advertise recovery"
             (cli.failure.error.code == "sessionUnresponsive" && cli.remedyCommand?.isNone &&
               (data.getObjVal? "remedyCommand").toOption.isNone)
+
+private def failureCode (result : Except Beam.Cli.CliFailure α) : String :=
+  match result with
+  | .ok _ => "ok"
+  | .error failure => failure.failure.error.code
+
+private def selectionName : Beam.Cli.RegistrySelection → String
+  | .absent => "absent" | .selected _ => "selected" | .draining _ => "draining"
+  | .selectorMismatch _ => "selectorMismatch" | .invalid _ => "invalid"
+
+private def observationName : Beam.Cli.RegistryObservation → String
+  | .absent => "absent" | .live _ => "live" | .selectorMismatch _ => "selectorMismatch"
+  | .unresponsive .. => "unresponsive"
+  | .recoveryRequired (.invalid _) => "invalid"
+  | .recoveryRequired (.unusable _ (.endpointProbeFailed _)) => "endpointProbeFailed"
+  | .recoveryRequired (.unusable _ (.wrongEndpointRoot _)) => "wrongEndpointRoot"
+  | .recoveryRequired (.unusable _ (.wrongGeneration _)) => "wrongGeneration"
+  | .recoveryRequired (.unusable _ .shutdownUnconfirmed) => "shutdownUnconfirmed"
+
+/-- Session selection, observation, stop, recovery and attachment decide from what was read or
+probed; none of these rows needs a registry file, endpoint or lock. -/
+private def checkSessionDecisions : Except String Unit := do
+  let root : System.FilePath := "/beam-fixture/root"
+  let dir : System.FilePath := "/beam-fixture/session"
+  let entry := testDescriptor root
+  let draining := { entry with lifecycle := .draining }
+  let connect : Beam.Broker.BrokerClientFailure :=
+    { cause := .transport .connect (IO.userError "refused"), delivery := .notSent }
+  let sent : Beam.Broker.BrokerClientFailure :=
+    { cause := .transport .receive (IO.userError "closed"), delivery := .unconfirmed }
+  for (label, read, rootMatches, expected) in [
+      ("absent", Beam.Daemon.RegistryRead.absent, true, "absent"),
+      ("invalid", .invalid (.unsupportedSchema 999), true, "invalid"),
+      ("another root", .current entry, false, "selectorMismatch"),
+      ("another root while draining", .current draining, false, "selectorMismatch"),
+      ("draining", .current draining, true, "draining"),
+      ("live", .current entry, true, "selected")] do
+    let selection := Beam.Cli.selectRegistry read rootMatches
+    pureRequire s!"{label} selects {expected}" (selectionName selection == expected)
+    -- Only a selected descriptor is probed, exactly once.
+    let probe : Beam.Daemon.SessionDescriptor → StateM Nat Beam.Daemon.DaemonGenerationStatus :=
+      fun _ => modify (· + 1) *> pure .exact
+    let (_, probes) := (selection.observe probe).run 0
+    pureRequire s!"{label} probes {probes} times" (probes == if expected == "selected" then 1 else 0)
+  for (status, expected) in [(Beam.Daemon.DaemonGenerationStatus.exact, "live"),
+      (.probeFailed connect, "endpointProbeFailed"), (.probeFailed sent, "unresponsive"),
+      (.wrongRoot "/elsewhere", "wrongEndpointRoot"), (.wrongGeneration "/beam-fixture/root", "wrongGeneration")] do
+    pureRequire s!"probe status observes {expected}" (observationName (Beam.Cli.observeGeneration entry status) == expected)
+  -- Stop fences only a live generation; every other observation is typed.
+  for (observation, expected) in [(Beam.Cli.RegistryObservation.absent, "ok"), (.live entry, "ok"),
+      (.recoveryRequired (.unusable entry .shutdownUnconfirmed), "sessionShutdownUnconfirmed"),
+      (.unresponsive entry sent, "sessionUnresponsive"),
+      (.recoveryRequired (.unusable entry (.endpointProbeFailed connect)), "sessionRecoveryRequired")] do
+    pureRequire s!"stop of {observationName observation} is {expected}"
+      (failureCode (Beam.Cli.stopTarget root dir observation) == expected)
+  pureRequire "stop of an absent session is no transition" ((Beam.Cli.stopTarget root dir .absent).toOption == some none)
+  pureRequire "stop of a live session targets it" ((Beam.Cli.stopTarget root dir (.live entry)).toOption == some (some entry))
+  pureRequire "stop of another root refuses" (failureCode (Beam.Cli.stopTarget root dir (.selectorMismatch entry)) != "ok")
+  -- The fence is written only over the same, still-live generation.
+  pureRequire "the fence drains the exact generation"
+    ((Beam.Cli.drainFence root dir entry (.current entry)).toOption == some draining)
+  pureRequire "an existing fence is unconfirmed shutdown"
+    (failureCode (Beam.Cli.drainFence root dir entry (.current draining)) == "sessionShutdownUnconfirmed")
+  for (label, read) in [("replaced", Beam.Daemon.RegistryRead.current { entry with daemonId := "replacement" }),
+      ("removed", .absent), ("unreadable", .invalid (.malformed "fixture"))] do
+    match Beam.Cli.drainFence root dir entry read with
+    | .ok _ => throw s!"a {label} descriptor was fenced"
+    | .error failure => pureRequireSubstring s!"a {label} descriptor sends no shutdown" "was not sent" failure.failure.error.message
+  -- After the fence commits, delivery is a typed transition, never a failure.
+  pureRequire "acknowledged delivery"
+    (match Beam.Cli.ProjectDaemonStopDelivery.ofReply (.ok (.successResult Json.null)) with | .acknowledged => true | _ => false)
+  pureRequire "failed delivery stays a stop transition"
+    (match Beam.Cli.ProjectDaemonStopDelivery.ofReply (.error sent) with | .failed _ => true | _ => false)
+  -- Recovery quarantines only a descriptor whose endpoint connection was never established.
+  pureRequire "recovery names the recorded generation" (failureCode (Beam.Cli.recoveryGeneration "other" entry) == "invalidParams")
+  pureRequire "recovery accepts the recorded generation" (failureCode (Beam.Cli.recoveryGeneration entry.daemonId entry) == "ok")
+  pureRequire "recovery refuses another root's session" (failureCode (Beam.Cli.recoveryRoot root entry false) != "ok")
+  for (status, expected) in [(Beam.Daemon.DaemonGenerationStatus.probeFailed connect, "ok"),
+      (.probeFailed sent, "sessionUnresponsive"), (.exact, "setupError"),
+      (.wrongRoot "/elsewhere", "setupError"), (.wrongGeneration "/beam-fixture/root", "setupError")] do
+    pureRequire s!"recovery after {repr status} is {expected}"
+      (failureCode (Beam.Cli.recoveryDecision root dir entry status) == expected)
+  -- Attachment uses only a selected generation built for the current target.
+  match Beam.Cli.attachTarget root dir .absent with
+  | .ok _ => throw "attached to an absent session"
+  | .error failure =>
+      pureRequire "an absent owner has its own exit and exact serve remedy"
+        (failure.failure.error.code == "noLiveSession" && failure.exitCode == 3 &&
+          failure.remedyCommand? == some (Beam.Cli.wrapperSessionCommand root dir .serve))
+  for (selection, expected) in [(Beam.Cli.RegistrySelection.selected entry, "ok"),
+      (.draining draining, "sessionShutdownUnconfirmed"), (.invalid (.unsupportedSchema 999), "sessionRecoveryRequired")] do
+    pureRequire s!"attach to {selectionName selection} is {expected}"
+      (failureCode (Beam.Cli.attachTarget root dir selection) == expected)
+  pureRequire "attach to another root refuses" (failureCode (Beam.Cli.attachTarget root dir (.selectorMismatch entry)) != "ok")
+  pureRequire "attach requires the current target's configuration"
+    (failureCode (Beam.Cli.attachConfig root dir entry "another-config") != "ok" &&
+      failureCode (Beam.Cli.attachConfig root dir entry entry.configHash) == "ok")
+
+/-- With no owner, attaching, stopping, recovering and observing write nothing; an exact session
+path that is not private, or is a symbolic link, is refused without writing through it. -/
+private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "absent-session"
+  IO.FS.createDirAll root
+  let control := scratch / "session"
+  let selection := some control
+  let admit := fun (_ : Beam.Cli.WrapperSessionCommand) (_ _ : System.FilePath) (_ : Beam.Daemon.SessionDescriptor) =>
+    (pure () : Beam.Cli.CliM Unit)
+  let commands : IO Unit := do
+    let .error failure ← (Beam.Cli.withProjectDaemon (fun _ => pure "config") root (fun _ => pure ())
+        (explicitControlDir? := selection)).run
+      | throw <| IO.userError "attached without an owner"
+    require "attachment without an owner is noLiveSession" (failure.failure.error.code == "noLiveSession")
+    let .absent ← cliValue <| Beam.Cli.shutdownRegisteredProjectDaemon admit root selection
+      | throw <| IO.userError "stop without an owner changed state"
+    let .absent ← cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection
+      | throw <| IO.userError "recovery without an owner changed state"
+    let .absent ← Beam.Cli.observeProjectRegistry root selection
+      | throw <| IO.userError "status without an owner is not absent"
+  commands
+  require "absent commands create no session directory" !(← control.pathExists)
+  IO.FS.createDirAll control
+  IO.setAccessRights control { user := { read := true, write := true, execution := true } }
+  commands
+  require "absent commands create no lock or descriptor" (← control.readDir).isEmpty
+  IO.setAccessRights control
+    { user := { read := true, write := true, execution := true },
+      group := { read := true, execution := true }, other := { read := true, execution := true } }
+  let message ← failureMessage "a non-private session directory"
+    (cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection)
+  requireSubstring "a non-private session directory names its mode" "existing mode is 0755, expected 0700" message
+  require "a refused non-private session directory stays empty" (← control.readDir).isEmpty
+  IO.FS.removeDir control
+  let target := scratch / "symlink-target"
+  IO.FS.createDirAll target
+  makeSymlink target control
+  let message ← failureMessage "a symlinked session path"
+    (cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection)
+  requireSubstring "a symlinked session path explains the exact-path boundary" "symbolic links are not accepted" message
+  require "a refused symlinked session path writes nothing through it" (← target.readDir).isEmpty
 
 private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "recovery-generation-test"
@@ -1603,7 +1777,7 @@ private def checkTypedRegistryReads : IO Unit := withScratchDir fun scratch => d
     let targetText := validText
     IO.FS.writeFile symlinkTarget targetText
     IO.FS.removeFile registryPath
-    createSymlink "registry fixture" symlinkTarget registryPath
+    makeSymlink symlinkTarget registryPath
     match ← Beam.Daemon.readRegistry root with
     | .invalid (.unsafeLeaf detail) =>
         requireSubstring "symlinked registry detail" "symbolic links are not accepted" detail
@@ -1736,6 +1910,62 @@ private def checkDoctorDaemonFailureIncidentLines : IO Unit := withScratchDir fu
     catch _ =>
       pure ()
 
+/-- Project doctor keeps the session report when Lean setup cannot be inspected, never writes,
+and reports the same diagnostics as text and JSON. -/
+private def checkProjectDoctorReport : IO Unit := withScratchDir fun scratch => do
+  let project := scratch / "project"
+  IO.FS.createDirAll project
+  let opts : Beam.Cli.CliOptions := { explicitRoot? := some project }
+  let doctor (opts : Beam.Cli.CliOptions) (inspect : System.FilePath → Beam.Cli.CliM (List String))
+      (json : Bool) : IO (String × Except Beam.Cli.CliFailure Unit) :=
+    IO.FS.withIsolatedStreams (Beam.Cli.doctor "/beam-home" inspect opts json).run
+  let failed (label : String) (result : Except Beam.Cli.CliFailure Unit) : IO Beam.Cli.CliFailure := do
+    let .error failure := result | throw <| IO.userError s!"{label}: doctor succeeded"
+    pure failure
+  let defaultControl ← Beam.Daemon.controlDirFor project none
+  let (out, result) ← doctor opts (fun _ => throw <| .setup "fixture target is unavailable locally") true
+  let failure ← failed "unavailable target" result
+  require "doctor keeps the inspection failure" (failure.failure.error.message == "fixture target is unavailable locally")
+  require s!"an unavailable target keeps the session report: {failure.contextLines}"
+    (failure.contextLines.contains "daemon status: absent" && failure.contextLines.contains "daemon incidents: none")
+  require "a failed inspection prints nothing itself" (out == "")
+  -- The selected session holds an unsupported descriptor and an incident; Lean markers are missing.
+  let control := scratch / "selected-session"
+  let registry ← Beam.Daemon.registryPathFor project (some control)
+  let incident := control / "daemon-failures" / "20261016-fixture.json"
+  BeamTest.Broker.TestUtil.writeFixtureFile control (registry.fileName.getD "") "{\"schemaVersion\":999}"
+  BeamTest.Broker.TestUtil.writeFixtureFile control "daemon-failures/20261016-fixture.json" "{}\n"
+  for dir in [control, control / "daemon-failures"] do
+    IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
+  IO.setAccessRights registry { user := { read := true, write := true } }
+  let before ← BeamTest.Broker.TestUtil.snapshot control
+  let selected := { opts with explicitControlDir? := some control }
+  let unresolved : System.FilePath → Beam.Cli.CliM (List String) := fun root =>
+    throw <| .setup s!"could not resolve Lean project at {root}"
+  let failure ← failed "missing markers" (← doctor selected unresolved true).2
+  require "doctor keeps the inspection failure"
+    (failure.failure.error.message == s!"could not resolve Lean project at {project}")
+  let lines := failure.contextLines
+  for line in [s!"registry: {registry}", "daemon status: recovery required", s!"daemon incident: {incident}"] do
+    require s!"missing markers keep {line}: {lines}" (lines.contains line)
+  require s!"missing markers keep the descriptor problem: {lines}"
+    (lines.any (·.contains "unsupported session descriptor schemaVersion 999"))
+  -- Text and JSON carry the same diagnostics, in either JSON format.
+  let present : System.FilePath → Beam.Cli.CliM (List String) := fun _ => pure ["target membership: present"]
+  let (text, result) ← doctor selected present false
+  let .ok () := result | throw <| IO.userError "doctor failed with a present target"
+  let textLines := (text.splitOn "\n").filter (!·.isEmpty)
+  require s!"text diagnostics end with the inspection: {textLines}" (textLines.getLast? == some "target membership: present")
+  for format in [Beam.Cli.JsonOutputFormat.compact, .pretty] do
+    let (json, result) ← doctor { selected with jsonOutputFormat := format } present true
+    let .ok () := result | throw <| IO.userError "doctor --json failed with a present target"
+    let diagnostics := (Json.parse json >>= (·.getObjVal? "result") >>=
+      (·.getObjValAs? (List String) "diagnostics")).toOption
+    require s!"JSON diagnostics equal the text report: {json}" (diagnostics == some textLines)
+    require "the JSON format follows the selection" (decide ((json.trimAscii.toString.splitOn "\n").length > 1) == (format == .pretty))
+  require "doctor never writes the selected session" ((← BeamTest.Broker.TestUtil.snapshot control) == before)
+  require "doctor never creates the default session" !(← defaultControl.pathExists)
+
 private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-incident-deleted-root"
   try
@@ -1763,9 +1993,9 @@ private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch =>
   let missingUnderAlias := alias / "missing" / "session"
   try
     IO.FS.createDirAll root
-    createSymlink "path canonicalization fixture" root alias
+    makeSymlink root alias
     IO.FS.createDir (root / "existing")
-    createSymlink "path dotdot canonicalization fixture" (root / "existing") dotdotAlias
+    makeSymlink (root / "existing") dotdotAlias
     require "canonical path equality should treat symlinked workspace roots as the same path"
       (← Beam.sameFilePath root alias)
     require "missing paths should fall back to exact text equality"
@@ -1918,10 +2148,12 @@ private def checkClientReportOutput : IO Unit := do
 prerequisites, including loopback for daemon-control checks that use a TCP endpoint. -/
 
 def caseArgsRootParsing : IO Unit := checkCliRootParsing
+def caseArgsGlobalArgs : Except String Unit := checkGlobalArgs
+def caseArgsArgumentErrors : Except String Unit := checkArgumentErrors
 def caseArgsProjectRootSelection : IO Unit := checkProjectRootSelection
-def caseArgsProfileArgumentParsing : IO Unit := checkProfileArgumentParsing
-def caseArgsLeanOperationRequests : IO Unit := checkLeanOperationRequests
-def caseArgsDiagnosticScope : IO Unit := checkDiagnosticScopeArgs
+def caseArgsProfileArgumentParsing : Except String Unit := checkProfileArgumentParsing
+def caseArgsLeanOperationRequests : Except String Unit := checkLeanOperationRequests
+def caseArgsDiagnosticScope : Except String Unit := checkDiagnosticScopeArgs
 def caseArgsPublicPositions : Except String Unit := checkPublicPositions
 def caseArgsSyncWaitSpecs : Except String Unit := checkSyncWaitSpecs
 def caseArgsRequestSealing : Except String Unit := checkProjectDaemonRequestSealing
@@ -1935,6 +2167,8 @@ def casePresentationWorkspaceOutput : Except String Unit := checkWorkspaceOutput
 def casePresentationRecoveryHints : Except String Unit := checkCliRecoveryHints
 
 def caseDaemonControlConfigLowering : Except String Unit := checkLeanConfigLowering
+def caseDaemonControlSessionDecisions : Except String Unit := checkSessionDecisions
+def caseDaemonControlAbsentSessionCommands : IO Unit := checkAbsentSessionCommands
 def caseDaemonControlFailureContext : IO Unit := checkDaemonFailureContext
 def caseDaemonControlUnreadableStartupLog : IO Unit := checkDaemonFailureUnreadableStartupLog
 def caseDaemonControlTypedFailureClassification : IO Unit := checkTypedDaemonFailureClassification
@@ -1944,6 +2178,7 @@ def caseDaemonControlTypedRegistryReads : IO Unit := checkTypedRegistryReads
 def caseDaemonControlRecoveryGenerationRecheck : IO Unit := checkRecoveryGenerationRecheck
 def caseDaemonControlIncidentRetention : IO Unit := checkDaemonFailureIncidentRetention
 def caseDaemonControlDoctorIncidentLines : IO Unit := checkDoctorDaemonFailureIncidentLines
+def caseDaemonControlProjectDoctorReport : IO Unit := checkProjectDoctorReport
 def caseDaemonControlIncidentDoesNotRecreateRoot : IO Unit := checkDaemonFailureIncidentDoesNotRecreateRoot
 def caseDaemonControlPathCanonicalization : IO Unit := checkPathCanonicalization
 def caseDaemonControlLockLifecycle : IO Unit := checkLockLifecycle

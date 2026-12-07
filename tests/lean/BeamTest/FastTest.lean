@@ -26,6 +26,7 @@ import BeamTest.Broker.RequestHandleTest
 import BeamTest.Broker.RequestProtocolTest
 import BeamTest.Broker.RequestValidationTest
 import BeamTest.Broker.SaveAdmissionTest
+import BeamTest.Broker.SaveImportTest
 import BeamTest.Broker.SaveStreamTest
 import BeamTest.Broker.SmokeTest
 import BeamTest.Broker.StreamContractTest
@@ -41,6 +42,10 @@ import BeamTest.Broker.WorkspaceOutputTest
 import BeamTest.Broker.WorkspaceResultTest
 import BeamTest.Broker.WrapperAuthorizationTest
 import BeamTest.Case
+import BeamTest.Cli.ClientDoctorTest
+import BeamTest.Installation.ConstructionTest
+import BeamTest.Installation.LookupTest
+import BeamTest.Installation.ManifestTest
 import BeamTest.Installation.PruneLockTest
 import BeamTest.LSP.Requests.RunAt.ProfileWireTest
 import BeamTest.LSP.Requests.Todo.ScannerTest
@@ -197,12 +202,19 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"cli.args.public-positions", fun () => Broker.CliDaemonTest.caseArgsPublicPositions⟩,
   ⟨"cli.args.sync-wait-specs", fun () => Broker.CliDaemonTest.caseArgsSyncWaitSpecs⟩,
   ⟨"cli.args.request-sealing", fun () => Broker.CliDaemonTest.caseArgsRequestSealing⟩,
+  ⟨"cli.args.global-args", fun () => Broker.CliDaemonTest.caseArgsGlobalArgs⟩,
+  ⟨"cli.args.argument-errors", fun () => Broker.CliDaemonTest.caseArgsArgumentErrors⟩,
+  ⟨"cli.args.profile-argument-parsing", fun () => Broker.CliDaemonTest.caseArgsProfileArgumentParsing⟩,
+  ⟨"cli.args.lean-operation-requests", fun () => Broker.CliDaemonTest.caseArgsLeanOperationRequests⟩,
+  ⟨"cli.args.diagnostic-scope", fun () => Broker.CliDaemonTest.caseArgsDiagnosticScope⟩,
   ⟨"cli.presentation.sdk-runtime-admission", fun () => Broker.CliDaemonTest.casePresentationSdkRuntimeAdmission⟩,
   ⟨"cli.presentation.client-response", fun () => Broker.CliDaemonTest.casePresentationClientResponse⟩,
   ⟨"cli.presentation.workspace-output", fun () => Broker.CliDaemonTest.casePresentationWorkspaceOutput⟩,
   ⟨"cli.presentation.recovery-hints", fun () => Broker.CliDaemonTest.casePresentationRecoveryHints⟩,
-  ⟨"cli.daemon-control.config-lowering", fun () => Broker.CliDaemonTest.caseDaemonControlConfigLowering⟩
-]
+  ⟨"cli.daemon-control.config-lowering", fun () => Broker.CliDaemonTest.caseDaemonControlConfigLowering⟩,
+  ⟨"cli.daemon-control.session-decisions", fun () => Broker.CliDaemonTest.caseDaemonControlSessionDecisions⟩
+] ++ Installation.ConstructionTest.pureCases ++ Installation.LookupTest.pureCases ++
+  Installation.ManifestTest.pureCases ++ Cli.ClientDoctorTest.pureCases
 
 private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"system-time.wall-clock", SystemTimeTest.wallClock⟩,
@@ -258,9 +270,6 @@ private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"system.exact-leaf.create-race", SystemContractTest.checkConcurrentCreation⟩,
   ⟨"cli.args.root-parsing", Broker.CliDaemonTest.caseArgsRootParsing⟩,
   ⟨"cli.args.project-root-selection", Broker.CliDaemonTest.caseArgsProjectRootSelection⟩,
-  ⟨"cli.args.profile-argument-parsing", Broker.CliDaemonTest.caseArgsProfileArgumentParsing⟩,
-  ⟨"cli.args.lean-operation-requests", Broker.CliDaemonTest.caseArgsLeanOperationRequests⟩,
-  ⟨"cli.args.diagnostic-scope", Broker.CliDaemonTest.caseArgsDiagnosticScope⟩,
   ⟨"cli.presentation.client-doctor-isolation", Broker.CliDaemonTest.casePresentationClientDoctorIsolation⟩,
   ⟨"cli.presentation.client-report-output", Broker.CliDaemonTest.casePresentationClientReportOutput⟩,
   ⟨"cli.presentation.final-response-write", Broker.CliDaemonTest.casePresentationFinalResponseWrite⟩,
@@ -270,6 +279,8 @@ private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"cli.daemon-control.typed-registry-reads", Broker.CliDaemonTest.caseDaemonControlTypedRegistryReads⟩,
   ⟨"cli.daemon-control.incident-retention", Broker.CliDaemonTest.caseDaemonControlIncidentRetention⟩,
   ⟨"cli.daemon-control.doctor-incident-lines", Broker.CliDaemonTest.caseDaemonControlDoctorIncidentLines⟩,
+  ⟨"cli.daemon-control.project-doctor-report", Broker.CliDaemonTest.caseDaemonControlProjectDoctorReport⟩,
+  ⟨"cli.daemon-control.absent-session-commands", Broker.CliDaemonTest.caseDaemonControlAbsentSessionCommands⟩,
   ⟨"cli.daemon-control.incident-does-not-recreate-root", Broker.CliDaemonTest.caseDaemonControlIncidentDoesNotRecreateRoot⟩,
   ⟨"cli.daemon-control.path-canonicalization", Broker.CliDaemonTest.caseDaemonControlPathCanonicalization⟩,
   ⟨"cli.daemon-control.lock-lifecycle", Broker.CliDaemonTest.caseDaemonControlLockLifecycle⟩,
@@ -313,7 +324,8 @@ private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.feedback.confidential-zip-bundle", Broker.FeedbackTest.feedbackConfidentialZipBundle⟩,
   ⟨"broker.feedback.zip-bundle-round-trip", Broker.FeedbackTest.feedbackZipBundleRoundTrip⟩,
   ⟨"broker.feedback.unredacted-bundle-paths", Broker.FeedbackTest.feedbackUnredactedBundlePaths⟩
-] ++ Broker.WorkspaceLifecycleTest.cases ++ Broker.PublicationClaimTest.cases ++
+] ++ Cli.ClientDoctorTest.runtimeCases ++ Installation.PruneTest.cases ++ Installation.ConstructionTest.runtimeCases ++ Installation.LookupTest.runtimeCases ++
+  Installation.ManifestTest.runtimeCases ++ Broker.WorkspaceLifecycleTest.cases ++ Broker.PublicationClaimTest.cases ++
   Broker.TeardownTest.cases ++ Broker.DocumentAdmissionTest.cases ++
   Broker.McpOutputTest.cases ++ Broker.McpRuntimeLifetimeTest.cases ++
   (if System.Platform.isWindows then #[] else #[
@@ -357,6 +369,8 @@ private def workerCases : Array (Case (IO Unit)) := #[
   ⟨"broker.save-verdict.crlf-sync-save-replay", Broker.SaveStreamTest.crlfSyncSaveReplay⟩,
   ⟨"broker.save-verdict.unsupported-setup-sync-verdict", Broker.SaveStreamTest.unsupportedSetupSyncVerdict⟩,
   ⟨"broker.save-verdict.diagnostic-save-verdict", Broker.SaveStreamTest.diagnosticSaveVerdict⟩,
+  ⟨"broker.save-verdict.deferred-lake-option", Broker.SaveStreamTest.deferredSaveLakeOption⟩,
+  ⟨"broker.save-verdict.deferred-scoped-option", Broker.SaveStreamTest.deferredSaveScopedOption⟩,
   ⟨"broker.lean.workspace-drop-worker-isolation", Broker.WorkerRoutingTest.realWorkspaceDropStopsOnlyItsWorker⟩,
   ⟨"broker.lean.request-version-routing", Broker.WorkerRoutingTest.versionedBrokerRequestSurface⟩,
   ⟨"broker.lean.handle-routing", Broker.WorkerRoutingTest.runAtRunWithReleaseRoutesHandle⟩,
@@ -368,7 +382,7 @@ private def workerCases : Array (Case (IO Unit)) := #[
   ⟨"broker.lean.todo-resolve-and-reject-stale", Broker.SmokeTest.todoResolveAndRejectStale⟩,
   ⟨"broker.lean.references-after-update", Broker.SmokeTest.referencesAfterUpdate⟩,
   ⟨"broker.lean.search-stamps-version-and-honors-limit", Broker.SmokeTest.searchStampsVersionAndHonorsLimit⟩
-] ++ Broker.WorkerRecoveryTest.cases
+] ++ Broker.WorkerRecoveryTest.cases ++ Broker.SaveImportTest.cases
 
 private def casesFor : Suite → Array (Case (Unit → IO Unit))
   | .pure => pureCases.map fun test => ⟨test.id, fun () => IO.ofExcept (test.check ())⟩

@@ -166,7 +166,7 @@ private def inspect (root : System.FilePath) : IO Unit := do
   | .error (.noFileOrDirectory ..) => pure ()
   | _ => throw <| IO.userError "missing registry mutation lost its typed absence error"
   for path in [root / "target", root / "absent-session"] do
-    let parsed ← (Beam.Cli.parseCliOptions {} ["--session-dir", path.toString, "status"]).run
+    let parsed ← (Beam.Cli.parseCliOptions ["--session-dir", path.toString, "status"]).run
     match parsed with
     | .ok _ => pure ()
     | .error _ => throw <| IO.userError "session selection rejected a real or absent directory"
@@ -197,7 +197,7 @@ private def inspect (root : System.FilePath) : IO Unit := do
     | _ => throw <| IO.userError s!"registry admission followed a link: {name}"
     rejectedAs userError (Beam.Daemon.requireRegularRegistryLeaf (root / name))
       "registry mutation admitted a linked leaf"
-    let parsed ← (Beam.Cli.parseCliOptions {} ["--session-dir", (root / name).toString, "status"]).run
+    let parsed ← (Beam.Cli.parseCliOptions ["--session-dir", (root / name).toString, "status"]).run
     match parsed with
     | .error failure =>
         require s!"linked session directory lost its invalid-argument classification: {failure.failure.error.code}"

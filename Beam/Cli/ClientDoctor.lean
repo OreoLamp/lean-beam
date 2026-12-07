@@ -109,7 +109,8 @@ def inspect (context : Context) (options : Options) : IO Report := do
 
 private def quoted (text : String) : String := (toJson text).compress
 
-private def renderVerbose (report : Report) : String := Id.run do
+/-- Every source and finding, for `--verbose`. -/
+def renderVerbose (report : Report) : String := Id.run do
   let mut lines := #[s!"Client configuration inspection: {quoted report.workspace}"]
   if report.clients.isEmpty then lines := lines.push "No client configuration or Lean skills found in the inspected locations."
   if let some action := report.remediation? then lines := lines.push action

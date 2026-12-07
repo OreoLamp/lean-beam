@@ -40,7 +40,6 @@ PLATFORM_TEST_LEAVES = {
     "tests/test-beam-wrapper-sync-save.sh",
     "tests/test-beam-wrapper-handle.sh",
     "tests/test-beam-wrapper-diagnostics.sh",
-    "tests/test-beam-deferred-save.py",
     "tests/test-native-provenance.py",
     "tests/lib/installed-mcp-smoke.py",
     "tests/lib/bundled-mcp-lifetime.py",

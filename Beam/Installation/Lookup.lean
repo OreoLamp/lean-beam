@@ -298,10 +298,11 @@ private def Observation.installContext (observation : Observation) : IO TargetIn
   catch _ => pure ()
   return .unconfirmed location.installRoot
 
-/-- Resolve only the project's selected external compiler, then require its canonical path
-to match the record. Owned installation members come from the checked observation. -/
-def Observation.lookup (observation : Observation) (root : System.FilePath) : IO (Except Failure RuntimeRef) := do
-  let selected ← Beam.Installation.LocalTarget.resolve root (← Beam.Installation.LocalTarget.elanHome)
+/-- Resolve only the project's selected external compiler through `elanHome?`, then require its
+canonical path to match the record. Owned installation members come from the checked observation. -/
+def Observation.lookupIn (observation : Observation) (elanHome? : Option System.FilePath)
+    (root : System.FilePath) : IO (Except Failure RuntimeRef) := do
+  let selected ← Beam.Installation.LocalTarget.resolve root elanHome?
   let selected ← match selected with
     | .error error => return .error (.selection error)
     | .ok selected => pure selected
@@ -322,11 +323,20 @@ def Observation.lookup (observation : Observation) (root : System.FilePath) : IO
     retainedTargets := observation.record.components.targets.map (·.toolchain)
     sourceCommit? := observation.record.sourceCommit? }
 
+/-- Lookup through the process's Elan home. -/
+def Observation.lookup (observation : Observation) (root : System.FilePath) : IO (Except Failure RuntimeRef) := do
+  observation.lookupIn (← Beam.Installation.LocalTarget.elanHome) root
+
 /-- Exact local lookup; no compiler probe, provider search, or provisioning is possible here. -/
-def lookup (installation : Installation) (root : System.FilePath) : IO (Except Failure RuntimeRef) := do
+def lookupIn (installation : Installation) (elanHome? : Option System.FilePath) (root : System.FilePath) :
+    IO (Except Failure RuntimeRef) := do
   match ← installation.observe with
-  | .ok observation => observation.lookup root
+  | .ok observation => observation.lookupIn elanHome? root
   | .error error => pure (.error error)
+
+/-- Lookup through the process's Elan home. -/
+def lookup (installation : Installation) (root : System.FilePath) : IO (Except Failure RuntimeRef) := do
+  installation.lookupIn (← Beam.Installation.LocalTarget.elanHome) root
 
 private def requireProjectRuntime
     (lookup : System.FilePath → IO (Except Failure RuntimeRef)) (root : System.FilePath) :

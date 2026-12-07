@@ -262,7 +262,7 @@ def main():
     try:
         for case in CASES:
             print(f"save import basis: {case.__name__}", flush=True)
-            case(InstalledProject(base, case.__name__, installation, target))
+            case(InstalledProject(base / case.__name__, installation, installation / target["lean"], args.toolchain))
     finally:
         if args.keep:
             print(f"kept {base}", file=sys.stderr)

@@ -23,10 +23,10 @@ from beam_test.installation_fixture import EXE, REPO, stage
 from beam_test.json_wire import same_json_scalar
 from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request, with_modern_metadata
 from beam_test.mcp_text import extract_tool_text
+from beam_test.pid_receipts import read_helper_pids
 from beam_test.preflight import require_executable, require_installation
 from beam_test.process_watchdog import process_is_running, run_with_watchdog
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
-from lib.pid_receipts import read_pid_receipt
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -86,25 +86,12 @@ def project(base, compiler, label, stall=True, abrupt=False):
     return root
 
 
-def pid_receipts(root):
-    pids = []
-    for name in ["helper.pid", "descendant.pid"]:
-        try:
-            text = read_pid_receipt(root / name)
-        except FileNotFoundError:
-            return None
-        if not text.isdecimal() or int(text) <= 0:
-            return None
-        pids.append(int(text))
-    return pids
-
-
 def entered(root, owner=None):
     pids = None
 
     def ready():
         nonlocal pids
-        pids = pid_receipts(root)
+        pids = read_helper_pids(root)
         if pids is not None:
             return True
         if owner is not None and owner.poll() is not None:
@@ -117,23 +104,6 @@ def entered(root, owner=None):
 
     wait_for(ready, f"Lake helper did not enter {root}")
     return pids
-
-
-def check_pid_receipts(base):
-    root = base / "pid-receipts"
-    root.mkdir()
-    assert pid_receipts(root) is None
-    (root / "helper.pid").write_text("123", encoding="ascii")
-    pending = root / "descendant.pid.tmp"
-    for text in ["", "45"]:
-        pending.write_text(text, encoding="ascii")
-        assert pid_receipts(root) is None, "unpublished PID counted as readiness"
-    # Reproduce the original empty-file observation without relying on scheduling.
-    (root / "descendant.pid").touch()
-    assert pid_receipts(root) is None, "empty PID counted as readiness"
-    pending.replace(root / "descendant.pid")
-    assert entered(root) == [123, 45]
-    print("complete PID receipt readiness passed", flush=True)
 
 
 def stopped(pids):
@@ -524,7 +494,6 @@ def main():
     temporary = tempfile.mkdtemp(prefix="beam-helper-lifetime-")
     base = Path(temporary).resolve()
     try:
-        check_pid_receipts(base)
         if args.native_prefix:
             installation = args.native_prefix.resolve()
             compiler = installation

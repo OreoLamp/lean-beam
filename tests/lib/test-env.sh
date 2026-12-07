@@ -7,21 +7,24 @@
 # startup overrides while bootstrapping with the system interpreter, before uv is needed.
 beam_test_configure_env() {
   beam_test_require_tools python3 || return
-  local test_env_action test_env_key test_env_value
-  while IFS= read -r -d '' test_env_action; do
+  local test_env_action test_env_key test_env_value test_env_delta
+  # Capture the result synchronously so the producer is reaped before starting the suite.
+  test_env_delta="$(python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/test_env.py" "$@")" || return
+  while IFS= read -r test_env_action; do
     case "$test_env_action" in
       set)
-        IFS= read -r -d '' test_env_key && IFS= read -r -d '' test_env_value || break
+        IFS= read -r test_env_key && IFS= read -r test_env_value || break
+        printf -v test_env_value '%b' "$test_env_value"
         export "$test_env_key=$test_env_value" || return 1
         ;;
       unset)
-        IFS= read -r -d '' test_env_key || break
+        IFS= read -r test_env_key || break
         unset "$test_env_key" || return 1
         ;;
       done) umask 022; return 0 ;;
       *) break ;;
     esac
-  done < <(python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/test_env.py" "$@")
+  done <<< "$test_env_delta"
   echo "could not configure the Beam test environment" >&2
   return 1
 }

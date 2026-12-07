@@ -1,20 +1,15 @@
-#!/usr/bin/env python3
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
 """Reject installation dependencies in Beam's shared execution modules."""
 
 import re
-import sys
 from pathlib import Path
 
-from beam_test.test_env import prepare_legacy_python
+import pytest
 
-if __name__ == "__main__":
-    prepare_legacy_python()
-
-
-REPO = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.unit
+REPO = Path(__file__).resolve().parents[2]
 ROOTS = (
     "Beam.Version",
     "Beam.Runtime",
@@ -29,7 +24,6 @@ ROOTS = (
     "Beam.Mcp.StdioServer",
 )
 INSTALL_MODULES = ("Beam.Install", "Beam.Installation", "Beam.Cli.Installation", "Beam.Mcp.Application")
-# Shipped executables and the plugin; none of them may contain the source-side installer.
 SHIPPED_ROOTS = ("Beam.Cli", "Beam.Broker.ServerMain", "Beam.Mcp.ServerMain", "Beam.LSP")
 
 
@@ -60,8 +54,16 @@ def violations_for(roots, forbidden):
     return failures
 
 
-def violations():
-    shared_installation = (
+def assert_no_violations(failures):
+    assert failures == [], "Installation dependencies leaked into core Beam:\n" + "\n".join(failures)
+
+
+def test_shared_execution_modules_do_not_import_installation():
+    assert_no_violations(violations_for(ROOTS, INSTALL_MODULES))
+
+
+def test_shared_installation_modules_do_not_import_cli():
+    roots = (
         "Beam.Installation.Lookup",
         "Beam.Installation.Manifest",
         "Beam.Installation.StandaloneLayout",
@@ -69,24 +71,13 @@ def violations():
         "Beam.Mcp.Application",
         "Beam.Broker.ServerMain",
     )
-    return (
-        violations_for(ROOTS, INSTALL_MODULES)
-        + violations_for(shared_installation, ("Beam.Cli",))
-        + violations_for(
-            ("Beam.Mcp.Reporting",),
-            ("Beam.Broker.Server", "Beam.Mcp.Server", "Beam.Mcp.StdioServer", "Beam.Cli.DaemonManager"),
-        )
-        + violations_for(SHIPPED_ROOTS, ("Beam.Install",))
-    )
+    assert_no_violations(violations_for(roots, ("Beam.Cli",)))
 
 
-def main():
-    failures = violations()
-    if failures:
-        print("Installation dependencies leaked into core Beam:\n" + "\n".join(failures), file=sys.stderr)
-        return 1
-    return 0
+def test_reporting_does_not_import_runtime_servers():
+    forbidden = ("Beam.Broker.Server", "Beam.Mcp.Server", "Beam.Mcp.StdioServer", "Beam.Cli.DaemonManager")
+    assert_no_violations(violations_for(("Beam.Mcp.Reporting",), forbidden))
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def test_shipped_roots_do_not_import_source_installer():
+    assert_no_violations(violations_for(SHIPPED_ROOTS, ("Beam.Install",)))

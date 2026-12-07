@@ -7,13 +7,13 @@
 
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
 from beam_test.preflight import require_installation
+from beam_test.project_inputs import snapshot_save_project
 from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
@@ -105,7 +105,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="beam-save-olean-deferred-") as tmp:
         for scoped in [False, True]:
             root = Path(tmp) / ("scoped" if scoped else "global")
-            shutil.copytree(fixture, root, ignore=shutil.ignore_patterns(".lake", ".beam"))
+            snapshot_save_project(fixture, root)
             check_deferred_save(wrapper, root, scoped)
 
 

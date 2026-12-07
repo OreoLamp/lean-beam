@@ -223,7 +223,8 @@ def qualify(args, lean_prefix, scratch):
     require_loopback()
     # The parent captures UTF-8, including unittest failures with non-ASCII fixture names.
     run([sys.executable, "-X", "utf8", REPO / "tests/test-native-provenance.py"])
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-pid-receipts.py"])
+    if os.name == "nt":
+        run([sys.executable, "-X", "utf8", REPO / "tests/test-native-pid-sharing.py"])
     real_elan = shutil.which("elan")
     management_commands = ["prune", "validated-toolchains", "compatible-release-lines"]
     build_commit = None

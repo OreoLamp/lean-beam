@@ -1,26 +1,20 @@
-#!/usr/bin/env python3
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
 """Keep the always-loaded skill body small; detail belongs in its on-demand references."""
 
 import re
-import sys
 from pathlib import Path
 
-from beam_test.test_env import prepare_legacy_python
+import pytest
 
-if __name__ == "__main__":
-    prepare_legacy_python()
-
-
-REPO = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.unit
+REPO = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO / "skills" / "lean-beam"
 SKILL = SKILL_DIR / "SKILL.md"
 # Agents load the whole body whenever the skill triggers. Raising this needs a reason; prefer
-# moving detail to skills/lean-beam/references/ instead.
+# moving detail into skills/lean-beam/references/ instead.
 SKILL_BUDGET_BYTES = 10_500
-
 REMOVED_MCP_TOOLS = {
     "beam_feedback_report",
     "beam_stats",
@@ -38,15 +32,15 @@ REMOVED_MCP_TOOLS = {
 }
 
 
-def main() -> int:
+def test_skill_body_stays_within_byte_budget():
     size = len(SKILL.read_bytes())
-    if size > SKILL_BUDGET_BYTES:
-        print(
-            f"{SKILL.relative_to(REPO)} is {size} bytes, over its {SKILL_BUDGET_BYTES}-byte budget; "
-            "move detail into skills/lean-beam/references/",
-            file=sys.stderr,
-        )
-        return 1
+    assert size <= SKILL_BUDGET_BYTES, (
+        f"{SKILL.relative_to(REPO)} is {size} bytes, over its {SKILL_BUDGET_BYTES}-byte budget; "
+        "move detail into skills/lean-beam/references/"
+    )
+
+
+def test_skill_files_do_not_name_removed_mcp_tools():
     pattern = re.compile(r"\b(" + "|".join(sorted(REMOVED_MCP_TOOLS)) + r")\b")
     stale = []
     for path in sorted(SKILL_DIR.rglob("*.md")):
@@ -54,11 +48,4 @@ def main() -> int:
         for lineno, line in enumerate(text.splitlines(), 1):
             for match in pattern.finditer(line):
                 stale.append(f"{path.relative_to(REPO)}:{lineno}: removed MCP tool '{match.group(1)}'")
-    if stale:
-        print("Stale MCP tool names in skill files:\n" + "\n".join(stale), file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    assert stale == [], "Stale MCP tool names in skill files:\n" + "\n".join(stale)

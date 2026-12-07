@@ -19,6 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
 
+from .json_wire import decode_json
 from .test_env import validate_scratch_base
 
 
@@ -274,6 +275,25 @@ def run_with_watchdog(
         if survivors and proc.returncode == 0:
             raise LeakedProcesses(result, survivors)
         return result
+
+
+def run_json_command(command, *, timeout, **options):
+    """Run `command` under the watchdog and decode its complete stdout bytes as one strict JSON value.
+
+    Returned tails are bounded and lossy, so decoding reads the observer's exact bytes. Raises
+    `ValueError` carrying the receipt when stdout is not exactly one valid JSON value.
+    """
+    stdout = b""
+
+    def observe(out, _err):
+        nonlocal stdout
+        stdout = out.buffer.read()
+
+    result = run_with_watchdog(command, timeout=timeout, observe=observe, **options)
+    try:
+        return result, decode_json(stdout)
+    except ValueError as error:
+        raise ValueError(f"invalid JSON stdout: {result!r}") from error
 
 
 def main():

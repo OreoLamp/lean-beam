@@ -242,7 +242,8 @@ def main():
             for scenario in scenarios:
                 name = f"{surface}-{scenario}"
                 print(f"recovery plan: {name}", flush=True)
-                check_recovery(InstalledProject(base, name, installation, target), installation, surface, scenario)
+                project = InstalledProject(base / name, installation, installation / target["lean"], args.toolchain)
+                check_recovery(project, installation, surface, scenario)
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

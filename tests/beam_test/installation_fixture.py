@@ -3,12 +3,12 @@
 """Own construction and staging of already-built same-compiler installation fixtures."""
 
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 from .preflight import admit_pinned_sdk
+from .project_inputs import snapshot_save_project
 from .test_env import apply_overrides, prepare_construction_environment, prepare_legacy_python
 
 REPO = Path(__file__).resolve().parents[2]
@@ -90,7 +90,7 @@ def stage(root, *, repo=REPO, admitted=None, build_env=None, constructor_overrid
 def prepare_project(root, compiler_prefix, *, repo=REPO, build_env=None):
     """Build isolated project inputs with the fixture's explicitly selected compiler."""
     repo = Path(repo).resolve()
-    shutil.copytree(repo / "tests/save_olean_project", root, ignore=shutil.ignore_patterns(".beam", ".lake"))
+    snapshot_save_project(repo / "tests/save_olean_project", root)
     (root / "lean-toolchain").write_text(str(compiler_prefix) + "\n")
     if build_env is None:
         build_env = prepare_construction_environment(root / ".beam-test-env")

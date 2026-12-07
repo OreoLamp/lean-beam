@@ -57,28 +57,16 @@ def parse_args(argv):
 
 
 def _pytest_unit(ctx, args=None):
-    command = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-c",
-        ctx.repo / "pyproject.toml",
-        "--rootdir",
-        ctx.repo,
-        "-m",
-        "unit",
-        "--durations",
-        str(args.durations if args else 5),
-    ]
+    options = ["--durations", str(args.durations if args else 5)]
     if args:
-        command.extend(["-q"] * args.q + ["-v"] * args.v)
+        options.extend(["-q"] * args.q + ["-v"] * args.v)
         if args.k is not None:
-            command.extend(["-k", args.k])
+            options.extend(["-k", args.k])
         if args.x:
-            command.append("-x")
+            options.append("-x")
     else:
-        command.append("-q")
-    ctx.run(*command, overrides={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+        options.append("-q")
+    ctx.pytest("unit", *options)
 
 
 def _admit(ctx, name, marker):
@@ -160,7 +148,6 @@ def _slow_steps(ctx, *, include_installer_checks=True):
         )
     steps.extend(
         [
-            Step("slow.wait-helpers", lambda: ctx.run(sys.executable, "tests/test-wait.py")),
             Step("slow.build", lambda: ctx.build(*_SLOW_TARGETS), ("sdk.repo", "sdk.fixture", "loopback")),
             Step("slow.stage", lambda: _prepare_slow_installation(ctx), ("slow.build",)),
             Step(
@@ -232,15 +219,18 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
         if selected & {"fast", "lint"}:
             steps.append(Step("markdown", lambda: ctx.run("bash", "scripts/check-markdown-links.sh")))
         if selected & {"fast", "maintainer"}:
+            steps.append(Step("defensive-isolation", lambda: ctx.run("bash", "tests/test-validate-defensive.sh")))
+        if "maintainer" in selected:
             steps.extend(
                 [
-                    Step("extended-ci", lambda: ctx.run(sys.executable, "tests/test-extended-ci.py")),
-                    Step("compat-owner", lambda: ctx.run(sys.executable, "tests/test-toolchain-compat-owner.py")),
-                    Step("defensive-isolation", lambda: ctx.run("bash", "tests/test-validate-defensive.sh")),
+                    Step("maintainer.macos-profile", lambda: ctx.run(sys.executable, "tests/test-ci-macos.py")),
+                    Step(
+                        "maintainer.macos-platform-driver",
+                        lambda: ctx.run(sys.executable, "tests/test-macos-platform-driver.py"),
+                    ),
+                    Step("codex-harness", lambda: _codex_harness(ctx)),
                 ]
             )
-        if "maintainer" in selected:
-            steps.append(Step("codex-harness", lambda: _codex_harness(ctx)))
         if selected & {"unit", "fast"}:
             steps.append(Step("python.unit", lambda: _pytest_unit(ctx, args if selected == {"unit"} else None)))
         # Fast runs the pure cases with its runtime cases, from its own build.

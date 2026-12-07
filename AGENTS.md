@@ -88,7 +88,7 @@ See the [current caller contract](docs/STATUS.md#soft-cancellation).
 Keep `skills/lean-beam/SKILL.md` and MCP discovery text concise, moving optional workflow details
 to `skills/lean-beam/references/` and shared MCP guidance to server instructions. Each tool
 description must still make its effects and important limits clear on its own. Stay within the
-budgets enforced by `tests/test-skill-budget.py` and `BeamTest.Mcp.DiscoveryTest`.
+budgets enforced by `tests/py/test_skill_budget.py` and `BeamTest.Mcp.DiscoveryTest`.
 
 The skill owns agent workflow, decisions, and stop conditions; `docs/` owns contracts. Link to the
 owning doc instead of restating it, except for core edit-loop and recovery steps that an offline or
@@ -100,7 +100,7 @@ sandboxed agent must follow standalone. Never describe planned MCP or CLI behavi
   - Python unit harness: `uv run beam-test unit` (do not run bare `pytest` against legacy
     `tests/test-*.py` scripts)
   - Markdown links & doc map: `bash scripts/check-markdown-links.sh`
-  - Skill budget: `python3 tests/test-skill-budget.py`
+  - Skill budget: `uv run beam-test unit -k skill_budget`
   - Full/focused Lean & integration suites: see [choosing a suite](docs/TESTING.md#choosing-a-suite)
 - Keep private audits, proposals, and refactoring plans in gitignored `review/` rather than
   polluting tracked docs.

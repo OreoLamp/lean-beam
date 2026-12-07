@@ -62,6 +62,27 @@ def test_unit_collects_from_the_selected_checkout_with_conflicting_ambient_setti
     assert "1 passed, 1 deselected" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("body", "exit_code"), [("assert False, 'sentinel failed'", 1), ("pass", 5)])
+def test_pytest_failure_or_empty_selection_fails_its_step(tmp_path, body, exit_code, capsys):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\nmarkers = ["component", "unit"]\n', encoding="utf-8"
+    )
+    mark = "component" if exit_code == 1 else "unit"
+    (checkout / "test_sentinel.py").write_text(
+        f"import pytest\n@pytest.mark.{mark}\ndef test_sentinel():\n    {body}\n", encoding="utf-8"
+    )
+
+    runner = Runner()
+    with SuiteContext("pytest-sentinel", checkout, tmp_path, {}, runner, {}) as ctx:
+        runner.execute([Step("python.component", lambda: ctx.pytest("component"))])
+        assert runner.outcomes["python.component"].status == "failed"
+        assert runner.outcomes["python.component"].detail.endswith(f" exited {exit_code}")
+    assert runner.summary() == 1
+    assert ("sentinel failed" if exit_code == 1 else "1 deselected") in capsys.readouterr().out
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux launch boundary")
 def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path):
     fake_uv = tmp_path / "uv"
@@ -147,8 +168,8 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "lean.worker",
         "fast.mcp-application",
         "markdown",
-        "extended-ci",
-        "compat-owner",
+        "maintainer.macos-profile",
+        "maintainer.macos-platform-driver",
         "defensive-isolation",
         "codex-harness",
         "shell-lint",
@@ -192,6 +213,12 @@ def test_unit_with_another_suite_keeps_its_pure_cases_unless_fast_runs_them(monk
     assert {"unit.build", "lean.pure", "python.unit"} <= set(_declared(monkeypatch, tmp_path, ["unit", "lint"]))
     with_fast = _declared(monkeypatch, tmp_path, ["unit", "fast"])
     assert "unit.build" not in with_fast and with_fast.count("lean.pure") == with_fast.count("python.unit") == 1
+
+
+def test_macos_workflow_checks_belong_to_maintainer(monkeypatch, tmp_path):
+    macos = {"maintainer.macos-profile", "maintainer.macos-platform-driver"}
+    assert macos <= set(_declared(monkeypatch, tmp_path, ["maintainer"]))
+    assert not any("macos" in step for step in _declared(monkeypatch, tmp_path, ["fast"]))
 
 
 @pytest.mark.parametrize(
@@ -266,11 +293,7 @@ def test_slow_requires_both_sdks_before_it_builds(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(SuiteContext, "run", lambda self, *command, **kwargs: commands.append(command))
     assert cli.run_suite(["slow"], None, REPO, tmp_path, {}) == 1
     assert attempted_markers == ["lean-toolchain", "tests/save_olean_project/lean-toolchain"]
-    assert commands == [
-        ("bash", "tests/test-install-publication.sh"),
-        ("bash", "tests/test-install-lock.sh"),
-        (sys.executable, "tests/test-wait.py"),
-    ]
+    assert commands == [("bash", "tests/test-install-publication.sh"), ("bash", "tests/test-install-lock.sh")]
     assert "[beam-test] blocked slow.build (requires sdk.fixture)" in capsys.readouterr().out
 
 

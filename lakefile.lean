@@ -154,7 +154,7 @@ lean_lib Beam where
 lean_lib BeamTest where
   srcDir := "tests/lean"
 
-/-- Non-shipped directed private-publication regression plugin. -/
+/-- Non-shipped save-finalization regression plugin. -/
 lean_lib BeamPrivateSaveGate where
   srcDir := "tests/lean"
   globs := #[.one `BeamPrivateSaveGate]

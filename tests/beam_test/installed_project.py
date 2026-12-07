@@ -6,32 +6,38 @@
 import os
 import subprocess
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
 
 from .cleanup import cleanup_on_exit
 from .json_wire import decode_json
-from .preflight import require_installation
-from .process_watchdog import run_with_watchdog
+from .mcp_scenarios import launch_mcp_client
+from .preflight import admit_installation
+from .process_watchdog import run_json_command, run_with_watchdog
 from .test_env import prepare_execution_environment
+
+_EXE = ".exe" if os.name == "nt" else ""
 
 
 def load_target(configured, toolchain, executables):
-    installation = require_installation(configured, [toolchain], executables)
-    manifest = decode_json((installation / "manifest.json").read_bytes())
-    # `require_installation` has already required exactly one target for this toolchain.
-    target = next(t for t in manifest["components"]["targets"] if t["toolchain"] == toolchain)
-    return installation, target
+    installation, targets = admit_installation(configured, [toolchain], executables)
+    return installation, targets[toolchain]
 
 
-def _cli_response(data, evidence):
-    try:
-        response = decode_json(data)
-    except ValueError as error:
-        raise AssertionError(f"invalid CLI JSON response: {evidence!r}") from error
+def _require_cli_response(response, evidence):
     assert isinstance(response, dict) and type(response.get("ok")) is bool, evidence
     payload, forbidden = ("result", "error") if response["ok"] else ("error", "result")
     assert isinstance(response.get(payload), dict) and forbidden not in response, evidence
-    return response
+
+
+def _decode_cli_json(data, evidence):
+    try:
+        return decode_json(data)
+    except ValueError as error:
+        raise AssertionError(f"invalid CLI JSON response: {evidence!r}") from error
 
 
 def _settle_owner(process):
@@ -50,14 +56,32 @@ def _settle_owner(process):
         process.terminate()
 
 
+@dataclass(frozen=True)
+class StagedInstallation:
+    """Borrow an already staged installation. Each case owns its project and child state."""
+
+    root: Path
+    lean_by_toolchain: Mapping[str, Path]
+
+    @classmethod
+    def admit(cls, root, selectors):
+        root, targets = admit_installation(root, selectors, [f"bin/lean-beam{_EXE}", f"bin/lean-beam-mcp{_EXE}"])
+        return cls(root, MappingProxyType({selector: root / target["lean"] for selector, target in targets.items()}))
+
+    def project(self, base, *, toolchain):
+        return InstalledProject(base, self.root, self.lean_by_toolchain[toolchain], toolchain)
+
+    def mcp(self, *, cwd, timeout, **options):
+        return launch_mcp_client([self.root / "bin" / f"lean-beam-mcp{_EXE}"], cwd=cwd, timeout=timeout, **options)
+
+
 class InstalledProject:
-    def __init__(self, base, name, installation, target):
-        self.root = base / name / "project"
-        self.wrapper = installation / "bin" / ("lean-beam.exe" if os.name == "nt" else "lean-beam")
-        lean = installation / target["lean"]
-        self.lake = lean.parent / ("lake.exe" if os.name == "nt" else "lake")
-        self.toolchain = target["toolchain"]
-        self.env = prepare_execution_environment(base / name)
+    def __init__(self, base, installation, lean, toolchain):
+        self.root = base / "project"
+        self.wrapper = installation / "bin" / f"lean-beam{_EXE}"
+        self.lake = lean.parent / f"lake{_EXE}"
+        self.toolchain = toolchain
+        self.env = prepare_execution_environment(base)
 
     def write(self, files, root=None):
         for name, text in files.items():
@@ -78,18 +102,15 @@ class InstalledProject:
         return result
 
     def beam(self, *args, timeout=300):
-        stdout = []
-        result = run_with_watchdog(
-            [self.wrapper, "--root", self.root, *args],
-            cwd=self.root,
-            env=self.env,
-            timeout=timeout,
-            scratch=self.env["TMPDIR"],
-            # Decode the complete, unmodified reply; the returned tails are lossy.
-            observe=lambda out, _err: stdout.append(out.buffer.read()),
-        )
+        command = [self.wrapper, "--root", self.root, *args]
+        try:
+            result, response = run_json_command(
+                command, cwd=self.root, env=self.env, timeout=timeout, scratch=self.env["TMPDIR"]
+            )
+        except ValueError as error:
+            raise AssertionError(f"invalid CLI JSON response: {args!r}: {error}") from error
         evidence = (args, result.returncode, result.stdout, result.stderr)
-        response = _cli_response(stdout[0], evidence)
+        _require_cli_response(response, evidence)
         assert result.returncode >= 0 and response["ok"] is (result.returncode == 0), evidence
         return response
 
@@ -130,7 +151,9 @@ class InstalledProject:
                     assert status is None, ("serve exited before readiness", status, evidence())
                     assert time.monotonic() < deadline, ("serve readiness timed out", evidence())
                     time.sleep(0.05)
-                ready = _cli_response(receipt, evidence())
+                ready_evidence = evidence()
+                ready = _decode_cli_json(receipt, ready_evidence)
+                _require_cli_response(ready, ready_evidence)
                 assert ready["ok"] is True and ready["result"].get("state") == "running", ready
                 status = process.poll()
                 assert status is None, ("serve exited after readiness", status, evidence())

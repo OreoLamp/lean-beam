@@ -111,9 +111,11 @@ def launch_mcp_client(
 # These receipts are for scenarios that use distinct, short string IDs without spaces.
 _TRACE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,126}")
 _TRACE_CLOSE = "runtime close finished"
+# Frame labels: StdioServer's `kind=... id=... method=...`, or StdioOutput's streamed workspace output.
 _TRACE_FRAME = (
-    r" kind=(?:response id=(?P<id>.{0,128}) method=<none>"
+    r" (?:kind=(?:response id=(?P<id>.{0,128}) method=<none>"
     r"|error id=.{0,128} method=<none>|method id=.{0,128} method=.{0,128})"
+    r"|workspace output)"
 )
 _TRACE_PHASES = {
     _TRACE_CLOSE: re.compile(""),

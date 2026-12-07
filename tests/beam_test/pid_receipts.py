@@ -77,3 +77,17 @@ def read_pid_receipt(path):
     if os.name == "nt":
         return _windows_read(path)
     return path.read_text(encoding="ascii")
+
+
+def read_helper_pids(root):
+    """Return both published helper PIDs, or None while a receipt is missing or incomplete."""
+    pids = []
+    for name in ["helper.pid", "descendant.pid"]:
+        try:
+            text = read_pid_receipt(root / name)
+        except FileNotFoundError:
+            return None
+        if not text.isdecimal() or int(text) <= 0:
+            return None
+        pids.append(int(text))
+    return pids

@@ -30,9 +30,10 @@ testpaths = ["tests/py"]
 python_files = ["test_*.py"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 markers = [
-    "unit: pure Python/helper tests requiring no Lean runtime or installation",
-    "integration: tests requiring a Lean runtime or staged installation",
-    "slow: heavyweight or multi-toolchain qualification tests",
+    "unit: offline tests requiring no Lean build or installation",
+    "component: tests requiring checkout build products",
+    "integration: tests requiring a staged single-SDK installation",
+    "slow: tests requiring a staged multi-toolchain installation",
 ]
 
 [tool.ruff]

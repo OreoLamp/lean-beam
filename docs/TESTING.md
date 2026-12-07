@@ -32,7 +32,7 @@ Checks shared by the selected suites run once, and the final summary covers all 
 | `slow` | Multi-toolchain MCP, wrapper, and save workflows through a temporary installation. |
 | `lsp` | Coverage metadata, interactive goldens, DSL scenarios, and programmatic scenarios. |
 | `install` | Installer and runtime layout qualification. |
-| `maintainer` | Extended CI, compatibility ownership, Codex harness, and defensive isolation. |
+| `maintainer` | macOS workflow drivers, Codex harness, and defensive isolation. |
 | `lint` | Read-only shell and Markdown checks. |
 | `all` | All seven suites with shared checks executed once. Whenever `install` is selected, the installer owns its publication and lock checks. |
 
@@ -44,9 +44,8 @@ its leader exits; the runner kills those processes and names them. Processes tha
 own session, as Beam daemons do with `setsid`, are outside this check. Interrupting a run prints
 the interrupted step's captured output and the summary of the finished steps, then exits 130.
 
-A warm `unit` run takes about 4 seconds, including the Python unit cases, Lake's up-to-date check
-of `beam-fast-test`, and its pure cases. It prints its five slowest Python cases. Investigate a
-sustained rise; the suite does not fail on wall time.
+The `unit` runner prints its five slowest Python cases. It also checks the `beam-fast-test` build
+and runs its pure cases.
 
 | Change | While iterating | Qualification command |
 | --- | --- | --- |
@@ -82,10 +81,10 @@ to Lake as the `BeamTest` library. The rest of [tests](../tests) contains shell 
 entrypoints, scenario scripts, interactive golden inputs, fixture projects, and shared test helper
 scripts.
 
-When a test copies `tests/save_olean_project`, it excludes the fixture's untracked `.beam`
-directory. That directory may contain large machine-local runtime bundles from an earlier run; it
-is cache state, not fixture input, and copying it can hide cold-start behavior or exhaust disk
-space.
+Python staging, MCP stdio, and deferred-save tests copy the [declared project inputs](../tests/beam_test/project_inputs.py)
+from `tests/save_olean_project`. The snapshot admits regular files and rejects symlinks in declared
+paths. A case that needs warm artifacts builds them in its own project. A unit check requires
+the declared list to match the fixture's files, excluding Lake's and Beam's generated state.
 
 The LSP surface also has a lightweight coverage registry under
 [tests/lsp-coverage](../tests/lsp-coverage). The registry ties every method registered by
@@ -502,8 +501,8 @@ install. Read failures preserve the underlying diagnostic on stderr and identify
 restore from the same Beam revision or make readable. Installation stops before the plan, builds,
 or filesystem changes.
 
-Run `python3 tests/test-toolchain-registry.py` to check normalization, read failures, and
-installer policy rejection without building Lean. These fast tests own retired-toolchain rejection
+Run `./scripts/beam-test.sh unit -k toolchain_registry` to check normalization, read failures, and
+installer policy rejection. These unit tests own retired-toolchain rejection
 against the checked-in registries, malformed registry entries, release-line install planning, and
 noninteractive write confirmation. Their installer fixtures invoke the real entrypoint with fake
 homes and guarded setup commands; valid inputs stop at the write-confirmation boundary. The
@@ -594,9 +593,19 @@ The MCP client's paused manual reads and continuous reader share that buffer. St
 background reader transfers consumption without losing read-ahead. Dedicated readers can block
 on all supported platforms. Deadline reads use POSIX pipe readiness.
 
-The pytest unit harness checks for surviving threads and MCP environment roots after
-each case. On Linux it also checks open file descriptors and adopts orphaned fixture
-descendants so it can detect them after their original parent exits.
+The pytest unit harness checks for surviving threads, files in its temporary allocation
+directory, and MCP environment roots after each case. On Linux it also checks open file descriptors
+and adopts orphaned fixture descendants so it can detect them after their original parent exits.
+The watchdog tests reap their own adopted children. Fast and Unit both run this selection under a
+suite-owned pytest temporary base.
+
+Staged pytest cases can request `installed_runtime` or `multi_toolchain_runtime` from
+[conftest.py](../tests/py/conftest.py). These fixtures admit an existing staged installation and
+give each case its own CLI project and MCP client. A missing or incomplete installation fails
+the requesting case with the admission's recovery message. Rebuilt suites run JSON-producing
+commands through `run_json_command` in
+[process_watchdog.py](../tests/beam_test/process_watchdog.py). It decodes the complete stdout bytes
+strictly, before the bounded tails, and rejects anything other than one JSON value.
 
 The save-replay shell fixture binds its commands to the project with
 [beam_test_project_command](../tests/lib/project-sdk.sh). It resolves `lean` or `lake` through Elan
@@ -871,9 +880,12 @@ path, and zero exit after stdin EOF. Valid sync progress need not have `done: tr
 and artifact readiness have separate sync/save coverage. Quiet runs require empty stderr; the
 native driver also repeats the check with server tracing enabled.
 
-`python3 tests/test-installed-mcp-smoke.py` checks the smoke adapter against a fake executable,
-including its progress summary and tool errors. Framing, deadline, and completion behavior
-belong to the [Python unit harness](#test-environments).
+`./scripts/beam-test.sh unit -k installed_mcp_smoke` checks the adapter's reply checks in process:
+progress summaries, envelopes, and missing-file and unsupported-source errors. Against the
+[fake server](../tests/py/fixtures/fake_installed_mcp.py) it also checks that a rejected reply
+still settles the server, and that the command prints its JSON summary or fails with the traced
+server stderr. Framing, deadline, and completion behavior belong to the
+[Python unit harness](#test-environments).
 
 Use the client as a context manager for disposal and call `finish()` to verify a successful
 exchange. Completion closes stdin, waits for the server, drains both output pipes, and checks
@@ -913,12 +925,13 @@ usage: the temporary capture files can grow while the command runs. On timeout i
 cleanup, targeting only its owned POSIX process group or its Windows process tree through
 [`taskkill /PID ... /T /F`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill).
 Process creation is outside the wait deadline; cleanup has separate five-second bounds for the
-Windows tree-termination command and direct-child reaping. `python3 tests/test-process-watchdog.py`
-checks successful logging, nonzero exit, bounded returned output, and timeout with inherited output,
-a partial response, and actual descendant termination. The `native-toolchain (windows-latest)`
-CI job runs this qualification before building the native distribution.
+Windows tree-termination command and direct-child reaping. `./scripts/beam-test.sh unit -k process_watchdog`
+checks logging, nonzero exit, bounded output, exact JSON stdout, and descendant settlement,
+including that a descendant in its own session stays outside it. The Windows native job runs
+`python tests/test-process-watchdog.py` for real inherited handles and `taskkill` cleanup. Its native
+driver also runs `tests/test-native-pid-sharing.py` for live Windows PID receipt sharing.
 
-`python3 tests/test-runtime-boundary.py` checks the transitive imports of shared identity,
+`./scripts/beam-test.sh unit -k runtime_boundary` checks the transitive imports of shared identity,
 configuration, session, and MCP execution modules. It rejects dependencies on installation layout,
 SDK discovery, managed bundle resolution, or application startup. The fast suite runs this guard.
 `python3 tests/test-installation-construction.py` passes an owned cache-linked input through
@@ -934,10 +947,9 @@ compiler or Lake fallback. The installer names the toolchain when Elan selects n
 or the selected SDK has no executable Lake.
 For a focused run, use `lake build beam-installation-construction-test`, then
 `python3 tests/test-installation-construction.py`.
-`python3 tests/test-skill-budget.py` keeps `skills/lean-beam/SKILL.md` under 10,500 bytes and
+`./scripts/beam-test.sh unit -k skill_budget` keeps `skills/lean-beam/SKILL.md` under 10,500 bytes and
 rejects removed MCP tool names throughout the skill files. The pure MCP discovery checks cap the
-sum of the tool descriptions at 3,000 characters. Fast runs both checks, and Unit runs the pure
-MCP check as well.
+sum of the tool descriptions at 3,000 characters. Fast and Unit run both checks.
 `python3 tests/test-mcp-application.py` runs discovery from independent frontend payloads copied
 from fresh and simulated cache-linked inputs. It retains the frontend's shared libraries but removes
 the installation manifest and target runtimes, and points `BEAM_HOME` at a missing directory.
@@ -971,11 +983,11 @@ Its component checks are listed here for focused debugging, not as additional re
 - [tests/test-validate-defensive.sh](../tests/test-validate-defensive.sh): under the runner, its
   outside and fixture roots are allocated in the runner-owned `TMPDIR`, so runner cleanup also
   covers a watchdog kill
-- [tests/test-extended-ci.py](../tests/test-extended-ci.py): offline destination, revision, and CLI
-  failure checks for the fork-CI helper
+- [tests/test-ci-macos.py](../tests/test-ci-macos.py) and
+  [tests/test-macos-platform-driver.py](../tests/test-macos-platform-driver.py) check the macOS workflow.
 
-The fast suite also invokes the extended-CI, toolchain-compatibility ownership, and defensive-wrapper
-checks. That overlap lets either suite check its own dependencies; running both repeats those checks.
+Fast also runs defensive isolation. The Python unit selection owns offline extended-CI and
+toolchain-compatibility ownership checks.
 
 The aggregate maintainer runner skips [tests/test-codex-harness.sh](../tests/test-codex-harness.sh) when the current checkout has tracked edits, because that harness regression intentionally verifies that new task worktrees start from a clean primary checkout.
 
@@ -1076,9 +1088,10 @@ uses only Python's standard library and can be run locally with `python3 scripts
 It writes one compact JSON array to stdout on success, or diagnostics to stderr with a nonzero exit
 status on failure. Release selection remains a maintainer decision; this offline helper checks the
 committed policy.
-[tests/test-toolchain-ci-matrix.py](../tests/test-toolchain-ci-matrix.py) checks generation and
-rejection behavior using fixed synthetic policy cases, plus an integration check of the checked-in
-registries, without parsing workflow YAML.
+[tests/py/test_toolchain_ci_matrix.py](../tests/py/test_toolchain_ci_matrix.py) checks generation and
+rejection in process using fixed synthetic policy cases, and validates the checked-in registries.
+Two command cases check the compact output line, the error report, and that the helper reads the
+policy beside the script rather than in the caller's directory.
 
 The variable belongs to the repository running the workflow. A fork-originated PR running in
 `leanprover/lean-beam` therefore uses the upstream repository's setting. To enable full mode in a

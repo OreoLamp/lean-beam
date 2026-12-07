@@ -26,6 +26,14 @@ private def artifactPaths (saved : SaveOleanResult) : Array System.FilePath := I
     if let some path := path? then paths := paths.push path
   return paths.map System.FilePath.mk
 
+private def workerArtifactPaths (params : Beam.LSP.Save.SaveArtifactsParams) : Array System.FilePath := Id.run do
+  let mut paths := #[params.oleanFile, params.ileanFile, params.cFile]
+  if let some modulePaths := params.moduleArtifacts? then
+    paths := paths ++ #[modulePaths.oleanServerFile, modulePaths.oleanPrivateFile,
+      modulePaths.irFile, modulePaths.irSigFile]
+  if let some path := params.bcFile? then paths := paths.push path
+  return paths.map System.FilePath.mk
+
 private structure CheckpointFile where
   path : System.FilePath
   contents : ByteArray
@@ -44,6 +52,11 @@ private def requireCheckpointUnchanged (prior : Array CheckpointFile) : IO Unit 
       ((← IO.FS.readBinFile file.path) == file.contents)
     require s!"precommit refusal rewrote checkpoint: {file.path}"
       ((← file.path.metadata).modified == file.modified)
+
+private def requireCheckpointBytesUnchanged (prior : Array CheckpointFile) : IO Unit := do
+  for file in prior do
+    require s!"late private completion changed canonical bytes: {file.path}"
+      ((← IO.FS.readBinFile file.path) == file.contents)
 
 private def requireCanonicalPresent (saved : SaveOleanResult) : IO Unit := do
   for path in artifactPaths saved do
@@ -84,6 +97,14 @@ private def waitForGate (gate : System.FilePath) : IO Unit := do
     if (← (gate / "entered").pathExists) || (← (gate / "entered.json").pathExists) then return
     require "save did not reach its preparation gate" ((← IO.monoMsNow) < deadline)
     IO.sleep 10
+
+private def waitForPath (path : System.FilePath) (timeoutMs : Nat := 20000) : IO Bool := do
+  let deadline := (← IO.monoMsNow) + timeoutMs
+  repeat
+    if ← path.pathExists then return true
+    if (← IO.monoMsNow) >= deadline then return false
+    IO.sleep 10
+  pure false
 
 private def requireNoAdmissions (server : ServerRuntime) : IO Unit :=
   server.withState do
@@ -407,14 +428,10 @@ private def cancelledPreparation (description : Beam.Runtime.Description)
       requireJsonString "worker gate phase" "phase" "after-serialization" entered
       let params : Beam.LSP.Save.SaveArtifactsParams ←
         IO.ofExcept <| fromJson? (← requireObjVal "worker gate" "params" entered)
-      let mut privatePaths := #[params.oleanFile, params.ileanFile, params.cFile]
-      if let some modulePaths := params.moduleArtifacts? then
-        privatePaths := privatePaths ++ #[modulePaths.oleanServerFile, modulePaths.oleanPrivateFile,
-          modulePaths.irFile, modulePaths.irSigFile]
-      if let some path := params.bcFile? then privatePaths := privatePaths.push path
+      let privatePaths := workerArtifactPaths params
       for path in privatePaths do
         require "real worker did not finish a private output before cancellation"
-          ((← (System.FilePath.mk path).metadata).type == .file)
+          ((← path.metadata).type == .file)
       let some active ← handleRef.get | throw <| IO.userError "missing public cancellation handle"
       require "public cancellation was not accepted" (← active.cancel)
       require "cancelled save completed before its producer settled"
@@ -436,7 +453,7 @@ private def cancelledPreparation (description : Beam.Runtime.Description)
       requireCheckpointUnchanged prior
       requirePrivateRetention saved false
       for path in privatePaths do
-        require "private candidate has an indexable artifact extension" (path.endsWith ".candidate")
+        require "private candidate has an indexable artifact extension" (path.toString.endsWith ".candidate")
       require "caller cancellation reached the private worker" ((← cancellations.get) == 0)
       require "cancelled preparation replaced healthy backend" ((← session server).epoch == original.epoch)
       require "cancelled preparation changed accepted document"
@@ -521,12 +538,145 @@ private def uncertainWrite (description : Beam.Runtime.Description) (root gate :
   finally
     server.close
 
+/-- A producer retired after uncertain delivery must not publish after its replacement saves. -/
+private def latePrivateCompletion (description : Beam.Runtime.Description)
+    (root gate : System.FilePath) : IO Unit := do
+  let sourceA := "def savedValue : Nat := 11\n"
+  let sourceB := "def savedValue : Nat := 22\n"
+  IO.FS.writeFile (root / "Main.lean") sourceA
+  let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
+  let original? ← IO.mkRef (none : Option Session)
+  let oldTask? ← IO.mkRef (none : Option (Task (Except IO.Error Response)))
+  let gateEntered ← IO.mkRef false
+  try
+    discard <| result (← call server (.syncFile { path := "Main.lean" }))
+    let original ← session server
+    original?.set (some original)
+    let faultArmed ← IO.mkRef false
+    let failedWaits ← IO.mkRef (0 : Nat)
+    let signals ← IO.mkRef (0 : Nat)
+    let delivered ← IO.mkRef false
+    let controlled ← BackendProcess.create original.proc.pid
+      (do
+        if ← faultArmed.get then
+          failedWaits.modify (· + 1)
+          throw <| IO.userError "controlled save-owner process wait failure"
+        pure none)
+      (signals.modify (· + 1))
+    server.withState do
+      let state ← get
+      let some workspace := state.workspaces.get? workspaceId
+        | throw <| IO.userError "missing save-owner workspace"
+      let current := { original with
+        proc := controlled
+        stdin := { original.stdin with putStr := fun text => do
+          original.stdin.putStr text
+          if text.contains saveArtifactsMethod then
+            original.stdin.flush
+            delivered.set true
+            require "old save did not reach its pre-handler gate"
+              (← waitForPath (gate / "entered.json"))
+            gateEntered.set true
+            faultArmed.set true
+            throw <| IO.userError "controlled save-owner failure after request flush"
+        }
+      }
+      set { state with workspaces := state.workspaces.insert workspaceId {
+        workspace with lean := { workspace.lean with session? := some current } } }
+    let oldTask ← IO.asTask (prio := .dedicated) <|
+      call server (.close { path := "Main.lean", saveArtifacts? := some true })
+    oldTask?.set (some oldTask)
+    let some (.ok failed) ← Beam.waitTaskWithTimeout oldTask 30000
+      | throw <| IO.userError "old close-save did not unwind after the uncertain wait"
+    require "old save request was not delivered" (← delivered.get)
+    let some error := failed.error? | throw <| IO.userError "uncertain old save unexpectedly succeeded"
+    require "unconfirmed old owner failure was not surfaced"
+      (error.message.contains "backend process exit was not confirmed" &&
+       error.message.contains "controlled save-owner process wait failure")
+    let entered ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "entered.json"))
+    requireJsonString "old save gate" "phase" "before-handler" entered
+    let oldWorker ← IO.ofExcept <| (← requireObjVal "old save gate" "workerPid" entered).getInt?
+    let params : Beam.LSP.Save.SaveArtifactsParams ←
+      IO.ofExcept <| fromJson? (← requireObjVal "old save gate" "params" entered)
+    let oldPaths := workerArtifactPaths params
+    require "old handler remains held before the replacement is admitted"
+      (!(← (gate / "release").pathExists) && !(← (gate / "terminal.json").pathExists))
+    for path in oldPaths do
+      require s!"held old producer published an artifact: {path}" (!(← path.pathExists))
+    require "old backend exited before its held effect was released"
+      ((← original.proc.observe).isNone)
+    require "uncertain process wait was not retained once" ((← failedWaits.get) == 1)
+    require "controlled owner signalled the real process" ((← signals.get) == 0)
+    server.withState do
+      let some workspace := (← get).workspaces.get? workspaceId
+        | throw <| IO.userError "retired save-owner workspace disappeared"
+      require "uncertain old session remained admitted" workspace.lean.session?.isNone
+      require "old close-save retained its document scope" workspace.documents.entries.isEmpty
+
+    IO.FS.writeFile (root / "Main.lean") sourceB
+    discard <| result (← call server (.syncFile { path := "Main.lean" }))
+    let replacement ← session server
+    require "replacement backend reused the old epoch" (replacement.epoch != original.epoch)
+    let saved : SaveOleanResult ← IO.ofExcept <| fromJson? <|
+      ← result (← call server (.saveOlean { path := "Main.lean" }))
+    let nextEntry ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "replacement-entry.json"))
+    let nextParams : Beam.LSP.Save.SaveArtifactsParams ←
+      IO.ofExcept <| fromJson? (← requireObjVal "replacement save" "params" nextEntry)
+    require "replacement reused abandoned private output paths"
+      (!(workerArtifactPaths nextParams).any oldPaths.contains)
+    require "abandoned private outputs included canonical destinations"
+      (!(artifactPaths saved).any oldPaths.contains)
+    let replacementCheckpoint ← snapshotCheckpoint saved
+    require "old handler remained held through the replacement save"
+      (!(← (gate / "terminal.json").pathExists))
+    require "old backend exited before explicit release" ((← original.proc.observe).isNone)
+
+    IO.FS.writeFile (gate / "release") "release after replacement save"
+    require "old producer did not reach its terminal result"
+      (← waitForPath (gate / "terminal.json") 20000)
+    let terminal ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "terminal.json"))
+    requireJsonInt "late completion worker" "workerPid" oldWorker terminal
+    let outcome ← IO.ofExcept <| terminal.getObjVal? "outcome"
+    let completion : Beam.LSP.Save.SaveArtifactsCompletion ←
+      IO.ofExcept <| fromJson? (← IO.ofExcept <| outcome.getObjVal? "response")
+    match completion with
+    | .success completed =>
+        require "late handler completion describes the old source"
+          (completed.version == params.expectedVersion && completed.textHash == hash sourceA)
+    | .failure _ message => throw <| IO.userError s!"old real handler failed after release: {message}"
+    for path in oldPaths do
+      require s!"late handler did not produce its private output: {path}" ((← path.metadata).type == .file)
+    requireCheckpointBytesUnchanged replacementCheckpoint
+    require "late completion resurrected the old backend" ((← session server).epoch == replacement.epoch)
+  finally
+    try
+      IO.FS.writeFile (gate / "release") "finally release"
+      if ← gateEntered.get then discard <| waitForPath (gate / "terminal.json") 20000
+      if let some oldTask ← oldTask?.get then discard <| Beam.waitTaskWithTimeout oldTask 5000
+      if let some original ← original?.get then
+        try
+          original.stdin.writeLspNotification
+            ({ method := "exit", param := Json.null : JsonRpc.Notification Json })
+        catch _ => pure ()
+        match ← original.proc.waitForExit 2000 with
+        | some (.exited _) => pure ()
+        | _ =>
+          match ← original.proc.terminate 2000 with
+          | .exited _ => pure ()
+          | .unconfirmed .. => throw <| IO.userError "real save-owner backend cleanup was not confirmed"
+    finally
+      server.close
+
 /-- Exercise owner replacement while the private artifact producer is paused. -/
 def run (description : Beam.Runtime.Description) (root : System.FilePath)
     (case : String) : IO Unit := do
   let some gate ← IO.getEnv "BEAM_TEST_SAVE_GATE_DIR"
     | throw <| IO.userError "missing save gate directory"
   let gate := System.FilePath.mk gate
+  if case == "late-private-completion" then
+    latePrivateCompletion description root gate
+    IO.println "save owner (late-private-completion): passed"
+    return
   if case == "preparation-cleanup-failure" then
     preparationCleanupFailure description root gate
     IO.println s!"save owner ({case}): passed"

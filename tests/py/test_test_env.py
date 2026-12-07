@@ -167,7 +167,7 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require
     require_host_tool("bash", "shell-environment-adapter")
     startup = tmp_path / "startup.bash"
     startup.write_text('export BEAM_BIN_HOME="/ran-startup"\nexport STARTUP_RAN=yes\n', encoding="utf-8")
-    fixture = tmp_path / "owned '$HOME' path"
+    fixture = tmp_path / "owned '$HOME' α\npath\\c\\n"
     result = subprocess.run(
         [
             "bash",
@@ -197,6 +197,25 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require
     assert actual.keys().isdisjoint(
         {"BASH_ENV", "ENV", "PYTHONOPTIMIZE", "PYTHONHOME", "PYTHONPATH", "BEAM_BIN_HOME", "STARTUP_RAN"}
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="legacy Bash adapter")
+def test_shell_adapter_requires_successful_policy_exit(tmp_path, require_host_tool):
+    require_host_tool("bash", "shell-environment-adapter")
+    python = tmp_path / "python3"
+    python.write_text("#!/bin/sh\nprintf 'done\\n'\nexit 23\n", encoding="utf-8")
+    python.chmod(0o755)
+    env = startup_environment()
+    env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
+    result = subprocess.run(
+        ["bash", "-ec", ". tests/lib/test-env.sh; beam_test_configure_env startup; echo continued"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 23 and result.stdout == b""
 
 
 LEGACY_RUNNER = """

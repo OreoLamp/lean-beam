@@ -262,14 +262,18 @@ def prepare_execution_environment(root, source=None, *, overrides=None):
 
 def _write_shell_delta(before, after):
     """Encode the changed assignments without asking Bash to evaluate generated text."""
+    out = sys.stdout.buffer
     for key in sorted(before.keys() | after.keys()):
         if before.get(key) == after.get(key):
             continue
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key):
             raise ValueError(f"unsupported shell environment name: {key!r}")
-        values = ("set", key, after[key]) if key in after else ("unset", key)
-        sys.stdout.buffer.write(os.fsencode("\0".join(values) + "\0"))
-    sys.stdout.buffer.write(b"done\0")
+        if key in after:
+            value = os.fsencode(after[key]).replace(b"\\", b"\\\\").replace(b"\n", b"\\n")
+            out.write(b"set\n" + key.encode("ascii") + b"\n" + value + b"\n")
+        else:
+            out.write(b"unset\n" + key.encode("ascii") + b"\n")
+    out.write(b"done\n")
 
 
 def main(argv=None):

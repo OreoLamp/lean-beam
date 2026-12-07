@@ -7,8 +7,8 @@ import Beam.LSP.Plugin
 
 open Lean Lean.Server
 
-/-! Opt-in regression plugin. It delays one delivered request before the production handler, or
-after real serialization and before its reply. It is never shipped. -/
+/-! Opt-in save finalization plugin. It delays one delivered request before the production handler,
+or after real serialization and before its reply. It is never shipped. -/
 
 private def writeJson (path : System.FilePath) (value : Json) : IO Unit := do
   let temporary := System.FilePath.mk (path.toString ++ ".tmp")
@@ -28,7 +28,7 @@ private def waitForRelease (gate : System.FilePath) : IO Unit := do
   repeat
     if ← (gate / "release").pathExists then return
     if (← IO.monoMsNow) >= deadline then
-      throw <| IO.userError "private-publication effect gate timed out"
+      throw <| IO.userError "save-finalization effect gate timed out"
     IO.sleep 10
 
 private def wrapSave (handler : RequestHandler) (params : Json) :
@@ -83,7 +83,7 @@ private def wrapSave (handler : RequestHandler) (params : Json) :
 initialize
   let handlers ← requestHandlers.get
   let some handler := handlers.find? Beam.LSP.Save.saveArtifactsMethod
-    | throw <| IO.userError "private-publication investigation requires the production save handler"
+    | throw <| IO.userError "save-finalization gate requires the production save handler"
   requestHandlers.modify fun handlers => handlers.insert Beam.LSP.Save.saveArtifactsMethod {
     handler with handle := wrapSave handler
   }

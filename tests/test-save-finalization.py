@@ -50,6 +50,7 @@ PRIVATE_GATE_OWNER_CASES = {
     "backend-restart",
     "distinct-runtime",
     "uncertain-close",
+    "late-private-completion",
 }
 PREPARE_GATE_CASES = {"preflight-exclusive", "cancel-before-dispatch", "before-dispatch"}
 CLEANUP_CASES = ["preparation-cleanup-failure"]
@@ -60,6 +61,7 @@ OWNER_CASES = (
         "distinct-runtime",
         "delayed-admission",
         "uncertain-close",
+        "late-private-completion",
         "rejected-close",
     ]
     + REPLY_CASES
@@ -349,7 +351,9 @@ def check_case(base, case, lean, plugin, daemon):
                 "prepare-save" if case in WRITE_CASES or case in REPLY_CASES or case in CLEANUP_CASES else "artifacts"
             ),
             BEAM_PRIVATE_EFFECT_GATE=str(base) if worker_gate else "",
-            BEAM_PRIVATE_EFFECT_PHASE="after-serialization" if worker_gate else "",
+            BEAM_PRIVATE_EFFECT_PHASE=("before-handler" if case == "late-private-completion" else "after-serialization")
+            if worker_gate
+            else "",
         )
         if case in CLEANUP_CASES:
             helper_temporary = base / "helper-temporary"

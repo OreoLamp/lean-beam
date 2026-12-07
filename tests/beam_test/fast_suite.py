@@ -56,23 +56,6 @@ def fast_steps(ctx) -> list[Step]:
     # File and harness checks do not need Lean build products.
     add("fast.daemon-safety", lambda: ctx.run("bash", "scripts/check-daemon-safety.sh"))
     add("fast.task-priority", lambda: ctx.run("bash", "scripts/check-task-priority.sh"))
-    add("fast.runtime-boundary", lambda: run_python("tests/test-runtime-boundary.py"))
-    add("fast.skill-budget", lambda: run_python("tests/test-skill-budget.py"))
-    add(
-        "fast.toolchain-registry-validation",
-        lambda: ctx.run(sys.executable, "scripts/ci-toolchains.py", phase="execution", quiet=True),
-    )
-    add("fast.toolchain-ci-matrix", lambda: run_python("tests/test-toolchain-ci-matrix.py"))
-    add("fast.macos-profile", lambda: run_python("tests/test-ci-macos.py"))
-    add("fast.macos-platform-driver", lambda: run_python("tests/test-macos-platform-driver.py"))
-    add("fast.toolchain-registry", lambda: run_python("tests/test-toolchain-registry.py"))
-    add("fast.installed-mcp-smoke-harness", lambda: run_python("tests/test-installed-mcp-smoke.py"))
-    add("fast.pipe-lines", lambda: run_python("tests/test-pipe-lines.py"))
-    add("fast.project-sdk", lambda: run_python("tests/test-project-sdk.py"))
-    add("fast.fixture-workspace", lambda: run_python("tests/test-fixture-workspace.py"))
-    add("fast.process-watchdog", lambda: run_python("tests/test-process-watchdog.py"))
-    add("fast.pid-receipts", lambda: run_python("tests/test-pid-receipts.py"))
-    add("fast.ci-step-logging", lambda: run_python("tests/test-ci-steps.py"))
 
     # Staged installation consumers receive paths in their child environment only.
     def staged():

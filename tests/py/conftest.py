@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from beam_test.host_skips import host_skip
+from beam_test.installed_project import StagedInstallation
 from beam_test.mcp_client import McpClient
 from beam_test.test_env import require_unoptimized_python, startup_environment
 
@@ -63,14 +64,16 @@ def _process_resources():
 
 
 @pytest.fixture(autouse=True)
-def settled_unit_resources(request, tmp_path, monkeypatch):
+def settled_unit_resources(request, tmp_path, tmp_path_factory, monkeypatch):
     """Detect unit test leaks after dependent fixture teardown."""
     if request.node.get_closest_marker("unit") is None:
         yield
         return
     request.getfixturevalue("adopt_fixture_descendants")
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    # Keep automatic allocations separate from the case's declared tmp_path inputs.
+    temp = tmp_path_factory.mktemp("ambient-temp")
+    monkeypatch.setenv("TMPDIR", str(temp))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
     children_before, fds_before = _process_resources()
     threads_before = set(threading.enumerate())
     yield
@@ -83,6 +86,8 @@ def settled_unit_resources(request, tmp_path, monkeypatch):
         problems.append(f"file descriptors still open: {remaining}")
     if threads:
         problems.append(f"threads still running: {sorted(thread.name for thread in threads)}")
+    if leftovers := sorted(path.name for path in temp.iterdir()):
+        problems.append(f"TMPDIR entries still present: {leftovers}")
     if roots := sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("beam-mcp-environment-*")):
         problems.append(f"MCP environment roots still present: {roots}")
     if problems:
@@ -99,6 +104,33 @@ def require_host_tool(capsys):
             pytest.skip(reason)
 
     return require
+
+
+@pytest.fixture(scope="session")
+def installed_runtime(pytestconfig):
+    """Use Fast's staged SDK. Projects and MCP clients belong to individual tests."""
+    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
+    return _admit_staged([selector])
+
+
+@pytest.fixture(scope="session")
+def multi_toolchain_runtime(pytestconfig):
+    """Use Slow's staged repository and save-project SDKs."""
+    selectors = [
+        (pytestconfig.rootpath / marker).read_text(encoding="utf-8").strip()
+        for marker in ("lean-toolchain", "tests/save_olean_project/lean-toolchain")
+    ]
+    if selectors[0] == selectors[1]:
+        pytest.fail("multi-toolchain tests require distinct repository and save-project selectors", pytrace=False)
+    return _admit_staged(selectors)
+
+
+def _admit_staged(selectors):
+    # Admission reports a missing or incomplete installation with its recovery as SystemExit.
+    try:
+        return StagedInstallation.admit(os.environ.get("BEAM_TEST_INSTALLATION"), selectors)
+    except SystemExit as error:
+        pytest.fail(str(error), pytrace=False)
 
 
 @pytest.fixture

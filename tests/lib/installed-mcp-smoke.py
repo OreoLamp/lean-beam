@@ -28,12 +28,44 @@ from beam_test.mcp_scenarios import (
 from beam_test.mcp_text import extract_tool_text, parse_tool_text
 from beam_test.test_env import prepare_legacy_python
 
+MISSING_SOURCE = "__beam_mcp_smoke_missing__.lean"
 
-def smoke(server, project_root, source, unsupported_sources, *, modern, server_trace):
+
+def check_discovery(discovery):
+    require_modern_result_envelope(discovery, "server/discover")
+    require(
+        discovery.get("supportedVersions") == [MCP_MODERN_PROTOCOL_VERSION],
+        f"unexpected discovery response: {discovery}",
+    )
+
+
+def check_sync(sync, *, modern):
+    """Check a successful lean_sync result and summarize its progress header."""
+    if modern:
+        require_modern_result_envelope(sync, "lean_sync")
+    output = parse_tool_text(extract_tool_text(sync, "lean_sync"))
+    require(output.version is not None, f"lean_sync missing version payload: {sync}")
+    updates = output.progress_updates()
+    return {"done": True, "updates": 0} if updates is None else {"done": False, "updates": updates}
+
+
+def check_source_error(failure, label, path, reason=None, *, modern):
+    """Check a lean_sync tool error that rejects `path` as invalid parameters."""
+    if modern:
+        require_modern_result_envelope(failure, f"{label} lean_sync")
+    error = parse_tool_text(extract_tool_text(failure, f"{label} error", expected_error=True))
+    require(error.field("error") == "invalidParams", f"unexpected {label} error code: {failure}")
+    message = error.field("message") or ""
+    if reason is not None:
+        require(reason in message, f"{label} error omitted reason {reason!r}: {failure}")
+    require(path in message, f"{label} error omitted path {path!r}: {failure}")
+
+
+def smoke(command, project_root, source, unsupported_sources, *, modern, server_trace):
     timeout = float(os.environ.get("BEAM_MCP_SMOKE_TIMEOUT", "60"))
     shutdown_timeout = float(os.environ.get("BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT", "30"))
     client = launch_mcp_client(
-        [server],
+        command,
         cwd=project_root,
         timeout=timeout,
         label="installed-mcp-smoke",
@@ -44,63 +76,21 @@ def smoke(server, project_root, source, unsupported_sources, *, modern, server_t
     try:
         with client:
             request = partial(modern_request, client) if modern else client.request
+
+            def sync(path):
+                arguments = {"path": path, "workspace": {"root": str(project_root)}}
+                return expect_result(request("tools/call", {"name": "lean_sync", "arguments": arguments}))
+
             if modern:
-                discovery = expect_result(request("server/discover"))
-                require_modern_result_envelope(discovery, "server/discover")
-                require(
-                    discovery.get("supportedVersions") == [MCP_MODERN_PROTOCOL_VERSION],
-                    f"unexpected discovery response: {discovery}",
-                )
+                check_discovery(expect_result(request("server/discover")))
             else:
                 initialize(client)
-            sync = expect_result(
-                request(
-                    "tools/call",
-                    {"name": "lean_sync", "arguments": {"path": source, "workspace": {"root": str(project_root)}}},
-                )
-            )
-            if modern:
-                require_modern_result_envelope(sync, "lean_sync")
-            sync_text = extract_tool_text(sync, "lean_sync")
-            sync_output = parse_tool_text(sync_text)
-            require(sync_output.version is not None, f"lean_sync missing version payload: {sync}")
-            updates = sync_output.progress_updates()
-            if updates is not None:
-                progress_summary = {"done": False, "updates": updates}
-            else:
-                progress_summary = {"done": True, "updates": 0}
-
+            progress_summary = check_sync(sync(source), modern=modern)
             # Check the normal tool error path, rather than a separate CLI path preflight.
-            missing = "__beam_mcp_smoke_missing__.lean"
-            require(not (project_root / missing).exists(), f"smoke fixture exists: {missing}")
-            failure = expect_result(
-                request(
-                    "tools/call",
-                    {"name": "lean_sync", "arguments": {"path": missing, "workspace": {"root": str(project_root)}}},
-                )
-            )
-            if modern:
-                require_modern_result_envelope(failure, "missing-file lean_sync")
-            error = parse_tool_text(extract_tool_text(failure, "missing-file error", expected_error=True))
-            require(error.field("error") == "invalidParams", f"unexpected missing-file error code: {failure}")
-            require(missing in (error.field("message") or ""), f"missing-file error omitted path: {failure}")
+            require(not (project_root / MISSING_SOURCE).exists(), f"smoke fixture exists: {MISSING_SOURCE}")
+            check_source_error(sync(MISSING_SOURCE), "missing-file", MISSING_SOURCE, modern=modern)
             for path, reason in unsupported_sources:
-                failure = expect_result(
-                    request(
-                        "tools/call",
-                        {"name": "lean_sync", "arguments": {"path": path, "workspace": {"root": str(project_root)}}},
-                    )
-                )
-                if modern:
-                    require_modern_result_envelope(failure, "unsupported-source lean_sync")
-                error = parse_tool_text(extract_tool_text(failure, "unsupported-source error", expected_error=True))
-                require(error.field("error") == "invalidParams", f"unexpected unsupported-source error code: {failure}")
-                message = error.field("message")
-                require(
-                    isinstance(message, str) and reason in message,
-                    f"unsupported-source error omitted reason {reason!r}: {failure}",
-                )
-                require(path in message, f"unsupported-source error omitted path {path!r}: {failure}")
+                check_source_error(sync(path), "unsupported-source", path, reason, modern=modern)
             client.finish(timeout=shutdown_timeout)
     except Exception:
         # close() has joined the stderr reader; traced failures still need its diagnostic tail.
@@ -128,7 +118,7 @@ def main():
             (str((inputs / "Directory.lean").relative_to(root)), "not a regular source file"),
         ]
         progress = {
-            family: smoke(args.server, root, args.source, unsupported, modern=modern, server_trace=args.server_trace)
+            family: smoke([args.server], root, args.source, unsupported, modern=modern, server_trace=args.server_trace)
             for family, modern in [("modern", True), ("legacy", False)]
         }
     print(json.dumps({"ok": True, "progress": progress}, sort_keys=True))

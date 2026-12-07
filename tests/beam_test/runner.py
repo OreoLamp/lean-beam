@@ -194,6 +194,26 @@ class SuiteContext:
             raise CommandFailed(f"{' '.join(map(str, command))} exited {result.returncode}")
         return result
 
+    def pytest(self, selection, *options, overrides=None):
+        # Pytest requires a fresh base on each selection. Capture and cleanup belong to this suite.
+        self.run(
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            self.repo / "pyproject.toml",
+            "--rootdir",
+            self.repo,
+            "--basetemp",
+            self.work / f"pytest-{selection}",
+            "-p",
+            "no:cacheprovider",
+            "-m",
+            selection,
+            *options,
+            overrides={**(overrides or {}), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        )
+
     def build(self, *targets):
         self.run(self.lake, "build", *targets, phase="construction", quiet=True, timeout=BUILD_TIMEOUT)
 

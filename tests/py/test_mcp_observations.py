@@ -89,6 +89,8 @@ def test_unobservable_trace_target_is_rejected_before_waiting(phase, request_id)
         "lean-beam-mcp trace 42: request execution started id",
         "lean-beam-mcp trace 42: stdout write start kind=response id=request-a method=<none>",
         "lean-beam-mcp trace 42: stdout write putStr done kind=response id=request-a",
+        "lean-beam-mcp trace 42: stdout write start workspace output",
+        "lean-beam-mcp trace 42: stdout write putStr done workspace output chars=242",
         "lean-beam-mcp trace 42: runtime close finished extra",
     ],
 )
@@ -106,6 +108,9 @@ def test_trace_parser_leaves_valid_uncorrelatable_lines_alone():
         )
         is None
     )
+    # Beam/Mcp/StdioOutput.lean labels streamed Lake and worker output frames without a request.
+    assert trace_phase("lean-beam-mcp trace 42: stdout write start workspace output chars=242") is None
+    assert trace_phase("lean-beam-mcp trace 42: stdout write putStr done workspace output") is None
 
 
 def test_report_keeps_the_oldest_request_after_many_completed_pings(mcp_child):

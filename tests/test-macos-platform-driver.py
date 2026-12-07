@@ -205,6 +205,7 @@ class NativeSourceChecksTest(unittest.TestCase):
         completed = subprocess.CompletedProcess([], 0, "fixture-commit\n", "")
         with (
             tempfile.TemporaryDirectory(prefix="beam-native-profile-") as scratch,
+            mock.patch.object(native, "require_loopback"),
             mock.patch.object(native, "run", return_value=completed) as run,
             mock.patch.object(native, "run_ordinary_source_checks", side_effect=reached) as checks,
         ):

@@ -48,6 +48,7 @@ from beam_test.mcp_scenarios import (
 from beam_test.mcp_text import extract_tool_text
 from beam_test.preflight import require_installation
 from beam_test.process_watchdog import process_is_running
+from beam_test.project_inputs import snapshot_save_project
 from beam_test.project_version import read_project_version
 from beam_test.test_env import prepare_legacy_python
 
@@ -79,10 +80,6 @@ def start_client(repo_root, project_root, timeout, *, server_command=None, serve
         diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
         **options,
     )
-
-
-def copy_project_fixture(source, target):
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns(".beam", ".lake"))
 
 
 def format_duration_stats(values):
@@ -409,7 +406,7 @@ def run_iteration(client, project_root, suffix):
 def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-modern-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label="modern-protocol")
         with client:
             discovery = expect_result(modern_request(client, "server/discover"))
@@ -562,7 +559,7 @@ def run_modern_protocol_smoke(repo_root, fixture_root, timeout):
 def run_cycle(repo_root, fixture_root, cycle, iterations, timeout, expected_version):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label=f"cycle-{cycle}")
         with client:
             pre_init = client.request("tools/list")
@@ -640,7 +637,7 @@ def run_cycle(repo_root, fixture_root, cycle, iterations, timeout, expected_vers
 def run_diagnostic_logging(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-diagnostic-logs-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         path = "SaveSmoke/B.lean"
         warning_arguments = workspace_arguments(project_root, {"path": path, "diagnostics": "all"})
 
@@ -724,7 +721,7 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
     config = FOCUSED_SYNC_SCENARIOS[scenario]
     with tempfile.TemporaryDirectory(prefix=f"lean-beam-mcp-{scenario}-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label=label, server_trace=server_trace)
         with client:
             init_started = time.monotonic()
@@ -767,7 +764,7 @@ def run_focused_sync_once(repo_root, fixture_root, timeout, label, scenario, ser
 def run_progress_notification_smoke(repo_root, fixture_root, timeout, server_trace=None, label_prefix="progress"):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-progress-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         client = start_client(
             repo_root, project_root, timeout, label=f"{label_prefix}-explicit-root", server_trace=server_trace
         )
@@ -875,8 +872,8 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
         other_project_root = tmp_root / "other-project"
         started_path = tmp_root / "gate-started"
         release_path = tmp_root / "gate-release"
-        copy_project_fixture(fixture_root, project_root)
-        copy_project_fixture(fixture_root, other_project_root)
+        snapshot_save_project(fixture_root, project_root)
+        snapshot_save_project(fixture_root, other_project_root)
         client = start_client(
             repo_root,
             project_root,
@@ -1296,7 +1293,7 @@ def run_concurrent_dispatch(repo_root, fixture_root, timeout, server_trace=None)
 def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-concurrent-first-use-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label="concurrent-first-use", server_trace=server_trace)
         with client:
             initialize(client)
@@ -1357,7 +1354,7 @@ def run_concurrent_multi_workspace_first_use(repo_root, fixture_root, timeout, s
         tmp_root = Path(tmp)
         roots = [tmp_root / "project-a", tmp_root / "project-b"]
         for root in roots:
-            copy_project_fixture(fixture_root, root)
+            snapshot_save_project(fixture_root, root)
         client = start_client(
             repo_root, roots[0], timeout, label="concurrent-multi-workspace-first-use", server_trace=server_trace
         )
@@ -1379,7 +1376,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
         tmp_root = Path(tmp)
         roots = [tmp_root / "fixture-toolchain", tmp_root / "current-toolchain"]
         for root in roots:
-            copy_project_fixture(fixture_root, root)
+            snapshot_save_project(fixture_root, root)
             lakefile = root / "lakefile.toml"
             lakefile.write_text(
                 lakefile.read_text(encoding="utf-8").replace(
@@ -1545,7 +1542,7 @@ def run_workspace_pipe_cleanup(repo_root, fixture_root, timeout):
         family = "modern" if modern else "legacy"
         with tempfile.TemporaryDirectory(prefix=f"lean-beam-mcp-pipes-{family}-") as tmp:
             root = Path(tmp) / "project"
-            copy_project_fixture(fixture_root, root)
+            snapshot_save_project(fixture_root, root)
             (root / "PipeCleanup.lean").write_text("theorem pipeCleanup : 1 = 1 := by\n  rfl\n", encoding="utf-8")
             client = start_client(repo_root, root, timeout, label=f"workspace-pipes-{family}")
             with client:
@@ -1617,8 +1614,8 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
         missing_root = tmp_root / "missing-project"
         file_root = tmp_root / "not-a-directory"
         empty_root = tmp_root / "not-a-project"
-        copy_project_fixture(fixture_root, root_a)
-        copy_project_fixture(fixture_root, root_b)
+        snapshot_save_project(fixture_root, root_a)
+        snapshot_save_project(fixture_root, root_b)
         alias_a.symlink_to(root_a, target_is_directory=True)
         file_root.write_text("not a workspace directory\n", encoding="utf-8")
         empty_root.mkdir()
@@ -2064,7 +2061,7 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
     for case in cases:
         with tempfile.TemporaryDirectory(prefix=f"lean-beam-mcp-{case['name']}-") as tmp:
             project_root = Path(tmp) / "project"
-            copy_project_fixture(fixture_root, project_root)
+            snapshot_save_project(fixture_root, project_root)
             client = start_client(repo_root, project_root, timeout, label=f"lifecycle-{case['name']}")
             with client:
                 for action in case["actions"]:
@@ -2079,7 +2076,7 @@ def run_lifecycle_matrix(repo_root, fixture_root, timeout):
 def run_legacy_eof_teardown(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-legacy-eof-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         client = start_client(repo_root, project_root, timeout, label="legacy-eof-teardown")
         with client:
             initialize(client)
@@ -2090,8 +2087,8 @@ def run_output_limit_isolation(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-output-limits-") as tmp:
         root = Path(tmp) / "project"
         peer = Path(tmp) / "peer"
-        copy_project_fixture(fixture_root, root)
-        copy_project_fixture(fixture_root, peer)
+        snapshot_save_project(fixture_root, root)
+        snapshot_save_project(fixture_root, peer)
         client = start_client(repo_root, root, timeout, label="output-limit-isolation")
         with client:
             update = tool_payload(
@@ -2168,7 +2165,7 @@ def run_admission_overload(repo_root, fixture_root, timeout):
         root = Path(tmp) / "project"
         started = Path(tmp) / "started"
         release = Path(tmp) / "release"
-        copy_project_fixture(fixture_root, root)
+        snapshot_save_project(fixture_root, root)
         client = start_client(
             repo_root,
             root,
@@ -2231,7 +2228,7 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
         root = Path(tmp) / "project"
         started = Path(tmp) / "started"
         release = Path(tmp) / "release"
-        copy_project_fixture(fixture_root, root)
+        snapshot_save_project(fixture_root, root)
         client = start_client(
             repo_root,
             root,
@@ -2323,7 +2320,7 @@ def run_recovery_capacity(repo_root, fixture_root, timeout):
 def run_diagnostic_overflow(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-diagnostic-overflow-") as tmp:
         root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, root)
+        snapshot_save_project(fixture_root, root)
         (root / "ManyErrors.lean").write_text(
             "import Lean\n" + "".join(f"#check missingDeclaration{i}\n" for i in range(150)), encoding="utf-8"
         )
@@ -2403,7 +2400,7 @@ def run_blocked_stdout_eof_cleanup(repo_root, fixture_root, timeout):
             project_root = Path(tmp) / "project"
             pid_path = Path(tmp) / "file-worker.pid"
             reopened_marker = Path(tmp) / "queued-sync-executed"
-            copy_project_fixture(fixture_root, project_root)
+            snapshot_save_project(fixture_root, project_root)
             client = start_client(
                 repo_root,
                 project_root,
@@ -2614,7 +2611,7 @@ def require_clean_exit_after_closed_stdout(client, message):
 def run_closed_stdout_regression(repo_root, fixture_root, timeout):
     with tempfile.TemporaryDirectory(prefix="lean-beam-mcp-closed-stdout-") as tmp:
         project_root = Path(tmp) / "project"
-        copy_project_fixture(fixture_root, project_root)
+        snapshot_save_project(fixture_root, project_root)
         initialize_client = start_client(
             repo_root,
             project_root,

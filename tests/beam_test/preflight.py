@@ -4,14 +4,15 @@
 """Check the prerequisites shared by focused runtime runners."""
 
 import argparse
-import json
 import os
 import tempfile
 from pathlib import Path
 
 if __package__:
+    from .json_wire import decode_json
     from .test_env import selected_elan_home
 else:
+    from json_wire import decode_json
     from test_env import selected_elan_home
 
 
@@ -22,7 +23,7 @@ def require_executable(path, recovery):
 
 def _installation_targets(manifest, recovery):
     try:
-        targets = json.loads(manifest.read_text(encoding="utf-8"))["components"]["targets"]
+        targets = decode_json(manifest.read_bytes())["components"]["targets"]
         if not isinstance(targets, list) or not all(
             isinstance(target, dict) and isinstance(target.get("toolchain"), str) for target in targets
         ):
@@ -45,9 +46,11 @@ def _require_target(manifest, targets, selector, recovery):
             raise SystemExit(f"Missing plugin {plugin} for {selector}. {recovery}")
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(f"Cannot read runtime {selector} from {manifest}: {error}. {recovery}") from None
+    return target
 
 
-def require_installation(configured, selectors, executables, *, cwd=None):
+def admit_installation(configured, selectors, executables, *, cwd=None):
+    """Return the installation root and its admitted manifest records, indexed by selector."""
     selectors = tuple(dict.fromkeys(selectors))
     recovery = (
         "Set BEAM_TEST_INSTALLATION to a complete installation built for "
@@ -61,9 +64,12 @@ def require_installation(configured, selectors, executables, *, cwd=None):
         require_executable(installation / executable, recovery)
     manifest = installation / "manifest.json"
     targets = _installation_targets(manifest, recovery)
-    for selector in selectors:
-        _require_target(manifest, targets, selector, recovery)
-    return installation
+    return installation, {selector: _require_target(manifest, targets, selector, recovery) for selector in selectors}
+
+
+def require_installation(configured, selectors, executables, *, cwd=None):
+    root, _ = admit_installation(configured, selectors, executables, cwd=cwd)
+    return root
 
 
 def require_alternate_target(installation, selector):

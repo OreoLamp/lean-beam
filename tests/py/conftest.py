@@ -56,11 +56,12 @@ def _children():
     return children
 
 
-def _running_children(baseline, settle=5.0):
+def _running_component_children(baseline, settle=5.0):
     """Reap exited descendants this subreaper adopted; return new children still running after a bounded settle.
 
-    An owner's helpers can outlive it briefly and are reparented here, and a fixture killed by its own
-    signal cannot reap its signalling child. A zombie has settled; only a running process is a leak.
+    A component fixture's helpers can outlive it briefly and are reparented here, and a fixture killed by
+    its own signal cannot reap its signalling child. A zombie has settled; only a running process is a leak.
+    Unit cases get neither allowance: any new child of theirs is a leak.
     """
     if sys.platform != "linux":
         return []
@@ -113,12 +114,15 @@ def settled_resources(request, tmp_path, tmp_path_factory, monkeypatch):
     children_before, fds_before = _process_resources()
     threads_before = set(threading.enumerate())
     yield
-    remaining = _running_children(children_before)
+    if request.node.get_closest_marker("component"):
+        remaining = _running_component_children(children_before)
+    else:
+        remaining = sorted(_children() - children_before)
     _, fds = _process_resources()
     threads = set(threading.enumerate()) - threads_before
     problems = []
     if remaining:
-        problems.append(f"fixture children still running: {remaining}")
+        problems.append(f"fixture children still present: {remaining}")
     if remaining := sorted(fds - fds_before):
         problems.append(f"file descriptors still open: {remaining}")
     if threads:

@@ -18,6 +18,7 @@ needed: the writer's external tools (git, Lean, Lake, the built CLI) are replace
 reports fixed values, and the validator's only tool is a stand-in `bin/lean --githash`.
 """
 
+import copy
 import hashlib
 import json
 import shutil
@@ -55,16 +56,18 @@ def test_corpus_declares_exactly_the_contract_cases():
     assert {case["valid"] for case in CONTRACT} == {True, False}
 
 
-@pytest.fixture
-def native_env(tmp_path, require_host_tool, capsys):
-    require_host_tool("cmake", "installation-manifest-native")
-    if sys.platform != "linux":
+@pytest.fixture(scope="module")
+def native_env(tmp_path_factory, pytestconfig):
+    if shutil.which("cmake") is None:
+        reason = "install cmake and put it on PATH"
+    elif sys.platform != "linux":
         # The corpus is materialized with Linux artifact names (`libbeam_Beam_LSP.so`, no suffix).
         reason = f"the checked-in manifest corpus names Linux artifacts, not {sys.platform}"
-        with capsys.disabled():
-            host_skip("installation-manifest-native", reason)
-        pytest.skip(reason)
-    return prepare_execution_environment(tmp_path / "env")
+    else:
+        return prepare_execution_environment(tmp_path_factory.mktemp("native-env"))
+    with pytestconfig.pluginmanager.getplugin("capturemanager").global_and_fixture_disabled():
+        host_skip("installation-manifest-native", reason)
+    pytest.skip(reason)
 
 
 class Checkout:
@@ -177,10 +180,17 @@ def payload_hash(checkout, record):
     return (root / "digest.txt").read_text(encoding="utf-8")
 
 
+@pytest.fixture(scope="module")
+def writer_record(tmp_path_factory, pytestconfig, native_env):
+    """The production writer's record; every contract case derives from this one build."""
+    checkout = Checkout(tmp_path_factory.mktemp("writer"), pytestconfig.rootpath / "scripts", native_env)
+    return build_with_native_writer(checkout)
+
+
 @pytest.mark.parametrize("case", CONTRACT, ids=lambda case: case["name"])
-def test_native_writer_reproduces_the_corpus_record(case, tmp_path, pytestconfig, native_env):
+def test_native_writer_reproduces_the_corpus_record(case, tmp_path, pytestconfig, native_env, writer_record):
     checkout = Checkout(tmp_path, pytestconfig.rootpath / "scripts", native_env)
-    record = build_with_native_writer(checkout)
+    record = copy.deepcopy(writer_record)
     # The contract case rewrites one artifact and its daemon reference; the digest then binds them.
     if "destination" in case:
         record["artifacts"][1]["destination"] = case["destination"].replace("@EXE@", "")

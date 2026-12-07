@@ -141,8 +141,8 @@ def installations(pytestconfig, tmp_path_factory, repo_sdk):
     shutil.copytree(g, sibling)
     h = g / "independent-H"
     sibling.rename(h)
-    record = json.loads((g / "manifest.json").read_text())
-    assert json.loads((h / "manifest.json").read_text()) == record
+    record = decode_json((g / "manifest.json").read_bytes())
+    assert decode_json((h / "manifest.json").read_bytes()) == record
     target, _ = record["components"]["targets"]
     return Installations(g, h, record, target, compiler, unrelated_sdk, unrelated_lean, marker, reselected)
 
@@ -286,10 +286,10 @@ def test_unavailable_target_leaves_cli_identity_and_other_targets_intact(
             version = run(executable, "--version", env=env, cwd=cwd)
             assert version.returncode == 0 and str(g) in version.stdout, (executable, cwd, version)
     healthy = run(installations.cli, "doctor", "--json", env=env, cwd=project)
-    assert healthy.returncode == 0 and "error" not in json.loads(healthy.stdout), healthy
+    assert healthy.returncode == 0 and "error" not in decode_json(healthy.stdout.encode()), healthy
     rejected = run(installations.cli, "doctor", "--json", env=env, cwd=unavailable_project)
     assert rejected.returncode == 1, rejected
-    failure = json.loads(rejected.stdout)["error"]
+    failure = decode_json(rejected.stdout.encode())["error"]
     assert failure["code"] == "setupError", failure
     assert "unavailable locally" in failure["message"], failure
     assert UNAVAILABLE_REMEDY in failure["message"], failure
@@ -352,7 +352,7 @@ def test_serve_for_a_target_outside_the_installation_is_refused_before_session_s
     refused = run(installations.cli, *arguments, "serve", env=admission_env, cwd=project)
     assert refused.returncode == 1, refused
     assert "has no runtime for" in refused.stderr, refused.stderr
-    error = json.loads(refused.stdout)["error"]
+    error = decode_json(refused.stdout.encode())["error"]
     assert error["code"] == "setupError", error
     assert error["data"]["selector_path"] == str(project / "lean-toolchain"), error
     assert error["data"]["selector_text"] == str(foreign.root), error
@@ -391,7 +391,7 @@ def test_source_checkout_compiler_without_a_beam_runtime_is_diagnosed_not_run(
     arguments, cwd = ((), root) if selection == "working-directory" else (("--root", str(root)), tmp_path)
     diagnosis = run(installations.cli, *arguments, "doctor", "--json", env=admission_env, cwd=cwd)
     assert diagnosis.returncode == 1, diagnosis
-    error = json.loads(diagnosis.stdout)["error"]
+    error = decode_json(diagnosis.stdout.encode())["error"]
     assert error["code"] == "setupError", error
     assert str(compiler.resolve()) in error["message"], error
     assert "has no runtime for" in error["message"], error
@@ -554,7 +554,7 @@ def test_control_is_owned_by_the_installation_even_when_the_caller_cannot_valida
     restore_after(plugin, manifest)
     with owned_session() as (owner, registry):
         descriptor_bytes = registry.read_bytes()
-        descriptor = json.loads(descriptor_bytes)
+        descriptor = decode_json(descriptor_bytes)
         # G now selects a target it has no runtime for and has lost its own plugin and provenance.
         (project / "lean-toolchain").write_text(str(foreign.root) + "\n")
         assert run(installations.cli, "--root", str(project), "doctor", env=env, cwd=project).returncode != 0
@@ -564,7 +564,7 @@ def test_control_is_owned_by_the_installation_even_when_the_caller_cannot_valida
         arguments = ("stop",) if command == "stop" else ("recover", "--generation", descriptor["daemonId"])
         refused = run(installations.cli, "--root", str(project), *arguments, env=env, cwd=project)
         assert refused.returncode != 0, refused
-        error = json.loads(refused.stdout)["error"]
+        error = decode_json(refused.stdout.encode())["error"]
         assert error["code"] == "sessionInstallationMismatch", error
         assert error["data"]["installation_root"] == str(h.resolve()), error
         assert error["data"]["current_installation_root"] == str(g.resolve()), error

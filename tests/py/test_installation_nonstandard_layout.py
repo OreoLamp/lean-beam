@@ -10,7 +10,6 @@ staging, are owned by the Lean `installation.construction.{discard-keeps-linked-
 cases.
 """
 
-import json
 import os
 import shlex
 import shutil
@@ -19,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from beam_test.host_skips import host_skip
+from beam_test.json_wire import decode_json
 from beam_test.test_env import apply_overrides, prepare_construction_environment
 
 pytestmark = [
@@ -184,7 +184,7 @@ def test_nonstandard_layout_builds_and_stages_a_target_through_one_relocated_lak
     built = run([fixture_binary, "nonstandard-target", sdk, source, build, staging], cwd=tmp_path, env=polluted)
 
     assert built.returncode == 0, built.stdout + built.stderr
-    fingerprint = json.loads(built.stdout)
+    fingerprint = decode_json(built.stdout.encode())
     assert Path(fingerprint["leanPrefix"]) == sdk
     assert Path(fingerprint["leanLibDir"]) == modules
     # One Lake file is relocated: the private home holds this SDK's Lake executable and links the

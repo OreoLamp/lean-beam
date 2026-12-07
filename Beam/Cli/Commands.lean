@@ -214,7 +214,7 @@ def runThenHoldUntilInterrupted
   -- during acquisition. Skipping it would report success without publishing readiness.
   act
   while !(← watcher.interrupted) && (← owner.exitCode?).isNone &&
-      (← owner.registered) && !(← IO.checkCanceled) do
+      (← owner.holdsSession) && !(← IO.checkCanceled) do
     IO.sleep 50
   if ← watcher.interrupted then
     watcher.awaitInterrupt

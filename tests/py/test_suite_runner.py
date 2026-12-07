@@ -240,7 +240,7 @@ def test_unit_options_keep_their_defaults_when_omitted():
     ("fault", "blocked", "independent"),
     [
         ("sdk", "fast.build", "fast.daemon-safety"),
-        ("stage", "fast.session-remedies", "python.component"),
+        ("stage", "python.integration", "python.component"),
         ("loopback", "lean.loopback", "lean.worker"),
         ("plugin", "lean.worker", "lean.runtime"),
     ],

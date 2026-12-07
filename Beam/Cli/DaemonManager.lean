@@ -1097,8 +1097,12 @@ def ProjectDaemonOwner.generation (owner : ProjectDaemonOwner) : String :=
 def ProjectDaemonOwner.stderrTail (owner : ProjectDaemonOwner) : IO String :=
   owner.stderrCapture.snapshot
 
-/-- Whether this owner generation is still the one published for its project. -/
-def ProjectDaemonOwner.registered (owner : ProjectDaemonOwner) : IO Bool := do
+/-- Whether this owner still holds a usable session: its generation is the published live one and
+its project root exists. The daemon stops its backends when the root disappears, but a wrapper daemon
+cannot exit while this owner holds its stdin, so the owner must release it. -/
+def ProjectDaemonOwner.holdsSession (owner : ProjectDaemonOwner) : IO Bool := do
+  unless ← (System.FilePath.mk owner.entry.workspace.root).isDir do
+    return false
   match ← readRegistryAt (owner.client.controlDir / "beam-daemon.json") with
   | .current current =>
       pure (sameRegistryGeneration current owner.entry && current.lifecycle == .live)

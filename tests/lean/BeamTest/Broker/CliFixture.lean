@@ -109,17 +109,6 @@ def withFailedStdout (stream : String) (action : Beam.Cli.CliM Unit)
 
 def main (args : List String) : IO UInt32 :=
   match args with
-  | ["--session-commands", installation, root, control, generation] => do
-      let command := Beam.Cli.installationSessionCommand installation root control
-      IO.println <| (Json.mkObj [
-        ("status", toJson (command .status)),
-        ("stop", toJson (command .stop)),
-        ("recover", toJson (command (.recoverGeneration generation)))
-      ]).compress
-      pure 0
-  | "--record-invocation" :: arguments => do
-      IO.println (toJson arguments).compress
-      pure 0
   | ["--interrupt-watcher", mode] => InterruptWatcherTest.child mode
   | ["--blocked-output", stream, port] => do
       let some port := port.toNat?

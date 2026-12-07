@@ -58,6 +58,18 @@ def fast_steps(ctx) -> list[Step]:
 
     add("fast.stage", stage_installation, "fast.build", "fast.plugin")
 
+    # Integration cases run the staged installation's own processes; owners listen on loopback.
+    def integration() -> None:
+        try:
+            ctx.pytest(
+                "integration", "-q", "--durations", "5", overrides={"BEAM_TEST_INSTALLATION": ctx.work / "installation"}
+            )
+        except BaseException:
+            ctx.retain()
+            raise
+
+    add("python.integration", integration, "fast.stage", "loopback")
+
     def run_python(script: str, *arguments: str, phase="execution", overrides=None, timeout=None, quiet=False) -> None:
         ctx.run(sys.executable, script, *arguments, phase=phase, overrides=overrides, timeout=timeout, quiet=quiet)
 
@@ -73,8 +85,6 @@ def fast_steps(ctx) -> list[Step]:
             "BEAM_TEST_INSTALLATION": work / "installation",
             "BEAM_TEST_PROJECT": work / "project",
         }
-
-    add("fast.session-remedies", lambda: run_python("tests/test-session-remedies.py", overrides=staged()), "fast.stage")
 
     def installed_contract(case, *args) -> None:
         ctx.run(sys.executable, "-m", "beam_test.installed_contracts", case, *args)

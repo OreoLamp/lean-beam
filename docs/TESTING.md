@@ -231,9 +231,10 @@ after tactic evaluation is covered by the same failure and restoration boundary.
 Default Beam entrypoints:
 
 - `./scripts/beam-test.sh fast`: broker stream, barrier, request-contract, MCP projection, Python
-  unit tests, installed stdio smoke, and toolchain registry/matrix coverage
-- `./scripts/beam-test.sh slow`: wrapper, MCP stdio stress and multi-toolchain workspace coverage,
-  sandbox-wrapper, and save-replay coverage
+  unit, component and integration tests, installed stdio smoke, and toolchain registry/matrix
+  coverage
+- `./scripts/beam-test.sh slow`: wrapper sync/save, MCP stdio stress and multi-toolchain workspace
+  coverage, and save-replay coverage
 - `./scripts/beam-test.sh install`: installer and installed-runtime layout
 - `./scripts/beam-test.sh all`: all seven suites, with shared checks executed once
 
@@ -302,9 +303,10 @@ and dependencies.
 `python.component` runs `pytest -m component` against checkout build products, without Fast's
 staged installation. Cases that need the installed layout stage the checkout themselves (the
 session `checkout_installation` fixture, or their own installations), and cases that need TCP
-request the `loopback` fixture. The autouse `settled_resources` fixture fails a case that leaves a
-running child, an open descriptor, a thread or a temporary file; adopted descendants that already
-exited are reaped. On failure Fast retains its workspace, including each case's `tmp_path`. The
+request the `loopback` fixture. The autouse `settled_resources` fixture fails a unit, component,
+integration or slow case that leaves a running child, an open descriptor, a thread or a temporary
+file; the non-unit tiers give adopted descendants a bounded settle, and those that already exited
+are reaped. On failure Fast retains its workspace, including each case's `tmp_path`. The
 modules own process-boundary contracts only:
 
 - [test_cli_process.py](../tests/py/test_cli_process.py): exit status and stream bytes per
@@ -332,6 +334,37 @@ modules own process-boundary contracts only:
   frontend and target-SDK selection on `beam-installation-construction-fixture`, the nonstandard
   SDK adapter, execution of the emitted lookup remedy, and the native CMake manifest writer and
   installer validator against the corpus that `installation.manifest.corpus` reads.
+
+`python.integration` runs `pytest -m integration` after `fast.stage`, on Fast's staged
+`work/installation` (`BEAM_TEST_INSTALLATION`, through the `installed_runtime` fixture), and needs
+`loopback`. Like `python.component`, an empty selection fails the step, and a failure retains the
+Fast workspace. These modules start a real foreground owner, daemon and backends from the staged
+`bin/lean-beam`, and assert process facts only (liveness, exit statuses, descriptor bytes):
+
+- [test_installed_daemon_sessions.py](../tests/py/test_installed_daemon_sessions.py): readiness
+  receipt against the published descriptor, attach and refused attach with a request in flight,
+  stop ordering and generation replacement, daemon and owner loss or pause, drain fences, project
+  root removal, and SIGINT during a request. Each case runs on its own copy of a module-scoped
+  project template and an explicit session directory under `tmp_path`; the in-flight request is a
+  `run-at` probe that holds until the case releases or cancels it.
+- [test_installed_sandbox.py](../tests/py/test_installed_sandbox.py) (Linux): the owner inside a
+  `bwrap --unshare-pid` namespace and each client command in a fresh one; cross-namespace attach,
+  a paused holder with no lease artifacts, and holder death through pipe EOF with one
+  `brokerTransportFailure` incident for that generation. Without `bwrap` or PID-namespace
+  permission it records the host skip `sandbox-namespaces`.
+- [test_installed_session_remedies.py](../tests/py/test_installed_session_remedies.py): a bare
+  `lean-beam` remedy runs as printed through `PATH` and reaches the installation that printed it;
+  the owning installation's absolute `bin/lean-beam` stop remedy runs as printed with a second
+  installation first on `PATH` and stops the original owner.
+
+The shared `foreground_owner` helper in
+[installed_project.py](../tests/beam_test/installed_project.py) decodes the stdout readiness
+receipt and, on exit, requires owner exit 0 and that the daemon and every process the owner started
+are gone; survivors are killed and the case fails. `InstalledProject.owner()` and
+`test_installation_entrypoints.py` both use it, and `InstalledProject` always passes an explicit
+`--session-dir`. [process_tree.py](../tests/beam_test/process_tree.py) identifies Linux processes by
+PID and kernel start time so a reused PID is never signalled. The session `second_installation`
+fixture is a hard-linked copy of the staged installation.
 
 The installed stdio workspace-drop gate holds a request pending until the client observes
 progress with the numeric token `1.5`.
@@ -361,38 +394,16 @@ Current Beam coverage includes:
   shutdown even when the requesting TCP client resets its connection, protocol tests,
   and validated-toolchain/release-line CI policy consistency through
   `./scripts/beam-test.sh fast`
-- wrapper coverage through [tests/test-beam-wrapper.sh](../tests/test-beam-wrapper.sh), which reports
-  its runtime and sync/save slices independently. Its former probe and diagnostic slices are
-  owned by `broker.lean.*` and Tier 1; its handle and toolchain-selection slices by
-  `tests/py/test_launcher_scripts.py` and `tests/py/test_installation_entrypoints.py`
-- focused daemon lifecycle coverage in [tests/test-beam-wrapper-daemon.sh](../tests/test-beam-wrapper-daemon.sh),
-  including the no-implicit-start contract, duplicate-owner rejection, authenticated generation
-  probes, interruption of a request whose authenticated endpoint stops reading during send,
-  mode-`0700` session-directory and mode-`0600` descriptor publication, rejection of symlinked or non-private
-  existing session paths without mutating their targets, stable missing-path canonicalization,
-  wrong-root status classification and recovery rejection with
-  byte-for-byte descriptor preservation, unauthorized-shutdown rejection without listener teardown, oversized-frame
-  and first-message limits, cross-root
-  unsafe-registry preservation that does not affect the daemon
-  serving the other root, configuration-drift preservation of the owner and active request,
-  typed two-installation control refusal and literal execution of the owning installation's stop
-  remedy with the other installation first on `PATH`,
-  explicit stop, committed-state reporting after shutdown delivery failure, cancellation of requests
-  active during shutdown or owner loss, exact-generation cleanup that preserves a replacement
-  registry, wait/status guidance for repeated stop after unconfirmed shutdown, a published draining fence while
-  a daemon is paused, rejection of attachment or replacement while that generation remains
-  published, forced process-group cleanup of the daemon and its backend, explicit recovery of an
-  exact retained shutdown record only after the fixture has independently settled its producers,
-  holder reporting and recovery-required projection after an unexpected daemon crash, abrupt owner
-  death through inherited-pipe EOF,
-  read-only crash-fence lookup, four-state status projection, ambiguity-safe human root inference,
-  explicit-root lifecycle commands, exact-generation non-signalling recovery, exact session-directory
-  selection, and self-termination after the project worktree disappears without recreating it
-- Linux-only PID-isolated sandbox wrapper coverage in [tests/test-beam-wrapper-sandbox.sh](../tests/test-beam-wrapper-sandbox.sh),
-  including cross-namespace endpoint attachment, duplicate-owner rejection, a paused owner without
-  time-based expiry, explicit stop, killed-owner EOF cleanup, fail-closed preservation of an
-  unavailable foreign-domain descriptor before explicit recovery, distinct generation identity,
-  and the absence of legacy lease/retirement artifacts
+- wrapper sync/save coverage through [tests/test-beam-wrapper.sh](../tests/test-beam-wrapper.sh),
+  run as `slow.wrapper`. Its former probe and diagnostic slices are owned by `broker.lean.*` and
+  Tier 1; its handle and toolchain-selection slices by `tests/py/test_launcher_scripts.py` and
+  `tests/py/test_installation_entrypoints.py`; its runtime slice by the installed integration
+  modules above
+- installed daemon lifecycle coverage in
+  [test_installed_daemon_sessions.py](../tests/py/test_installed_daemon_sessions.py) and
+  Linux-only PID-isolated sandbox coverage in
+  [test_installed_sandbox.py](../tests/py/test_installed_sandbox.py), described under
+  `python.integration` above
 - zero-build save replay, structured-setup support, batch-only-argument rejection, and stale-save
   race coverage in
   [tests/test-beam-save-olean.sh](../tests/test-beam-save-olean.sh)
@@ -696,11 +707,9 @@ continues to reject all reparse points under its stricter policy.
 The Windows runner must allow file symbolic-link creation; these controls do not replace file
 links with ordinary copies or skip the no-follow assertions when that prerequisite is missing.
 
-`python3 tests/test-session-remedies.py` runs in the fast suite and against the installed native
-SDK. It checks owning-installation command generation, exact root/session selectors, Unicode and
-apostrophes, and native argument transport of control characters, trailing backslashes and empty
-arguments. It executes read-only status against a fixture-owned absent session; it does not execute
-conditional recovery or infer producer settlement from a remedy.
+[test_installed_session_remedies.py](../tests/py/test_installed_session_remedies.py) runs the
+printed session remedies as `python.integration` cases; it does not infer producer settlement from
+a remedy.
 
 ## Local Artifact Cache and CI Caching
 
@@ -914,8 +923,9 @@ runs the stdio stress harness with `BEAM_MCP_STDIO_TIMEOUT` defaulting to 60 sec
 `BEAM_MCP_STDIO_SERVER_TRACE=1` for the stdio harness by default, and sets the diagnostics-barrier watchdog
 to `BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS=10000`. Set `BEAM_MCP_STDIO_SERVER_TRACE=0` only
 when intentionally checking the quiet stderr path. Keep `--timeout 30` for local repro attempts
-unless you are specifically checking the CI budget. Focused wrapper tests, including
-`tests/test-beam-wrapper-daemon.sh`, consume a preconstructed `BEAM_TEST_INSTALLATION`; see
+unless you are specifically checking the CI budget. Focused wrapper and
+integration tests, including `tests/py/test_installed_daemon_sessions.py`, consume a
+preconstructed `BEAM_TEST_INSTALLATION`; see
 [the Beam test setup](#beam-surface).
 
 The fast, installer, and native toolchain suites run `tests/lib/installed-mcp-smoke.py` against

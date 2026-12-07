@@ -12,7 +12,7 @@ expanding that PR into a broker or resource-lifetime redesign.
   `recovery_precondition`, `installation_root`, `current_installation_root`, and `session_dir`;
   `generation`, `root`, `detail`, and `diagnostics` retain their names. Preserve the separate status
   remedy and conditional generation-specific recovery command exactly. Update the CLI error and
-  wrapper-daemon tests, SETUP/STATUS, and skill workflow guidance together. Qualify the integrated
+  installed daemon-session tests (`tests/py/test_installed_daemon_sessions.py`), SETUP/STATUS, and skill workflow guidance together. Qualify the integrated
   head; projection-only fixtures do not replace those real session-control tests.
 - [ ] Rebase onto the landed [#368](https://github.com/leanprover/lean-beam/pull/368), cover its
   `saveImportsChanged` producer in the exhaustive broker-error fixtures, and update its public

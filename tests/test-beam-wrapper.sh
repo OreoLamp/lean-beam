@@ -27,5 +27,4 @@ run_wrapper_slice() {
   echo "[beam-wrapper] passed: $label"
 }
 
-run_wrapper_slice "runtime" tests/test-beam-wrapper-runtime.sh
 run_wrapper_slice "sync/save" tests/test-beam-wrapper-sync-save.sh

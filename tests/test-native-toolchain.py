@@ -474,7 +474,6 @@ def qualify(args, lean_prefix, scratch):
     )
     mcp = relocated / "bin" / f"lean-beam-mcp{EXE}"
     mcp_version = run([mcp, "--version"], cwd=scratch, env=env).stdout
-    run([sys.executable, "-X", "utf8", REPO / "tests/test-session-remedies.py", "--native-prefix", relocated], env=env)
     # A relative loader path must use the containing SDK, without an absolute build-prefix fallback.
     shared_dir = relocated / ("bin" if os.name == "nt" else "lib/lean")
     suffix = ".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so"

@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""Own a temporary Lake project and its installed CLI commands and foreground session."""
+"""Own a temporary Lake project, its installed CLI commands and foreground session owners."""
 
 import os
 import subprocess
@@ -16,6 +16,7 @@ from .cleanup import cleanup_on_exit
 from .json_wire import decode_json
 from .mcp_scenarios import launch_mcp_client
 from .preflight import admit_installation
+from .process_tree import descendants, still_running
 from .process_watchdog import run_json_command, run_with_watchdog
 from .test_env import prepare_execution_environment
 
@@ -57,6 +58,72 @@ def _settle_owner(process):
 
 
 @dataclass(frozen=True)
+class ForegroundOwner:
+    """A running `serve` owner, its readiness receipt and its captured streams."""
+
+    process: subprocess.Popen
+    receipt: dict
+    session_dir: Path
+    stdout_path: Path
+    stderr_path: Path
+
+    @property
+    def descriptor(self):
+        return self.session_dir / "beam-daemon.json"
+
+    def evidence(self):
+        return (self.stdout_path.read_bytes(), self.stderr_path.read_text(encoding="utf-8", errors="replace"))
+
+
+@contextmanager
+def foreground_owner(command, *, session_dir, cwd, env, logs, stop, ready_timeout=120):
+    """Run an installed `serve` on the explicit `session_dir` until its stdout readiness receipt.
+
+    `command` is the complete argv; it names `session_dir` itself. On exit an owner that still runs
+    is stopped by `stop(owner)` and must then exit 0. The daemon and every process the owner started
+    must be gone afterwards: survivors are killed and reported, never left for `settled_resources`
+    to miss or the host to inherit.
+    """
+    logs.mkdir(parents=True, exist_ok=True)
+    stdout_path, stderr_path = logs / "owner.stdout", logs / "owner.stderr"
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        process = subprocess.Popen(
+            command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True
+        )
+    owner = None
+    tracked = set()
+
+    def settle():
+        if process.poll() is None:
+            tracked.update(descendants(process.pid))
+            with cleanup_on_exit(lambda: _settle_owner(process)):
+                if owner is not None:
+                    stop(owner)
+                    status = process.wait(timeout=30)
+                    assert status == 0, ("owner did not exit cleanly after stop", status, owner.evidence())
+            _settle_owner(process)
+        survivors = still_running(tracked, 15)
+        for survivor in survivors:
+            survivor.kill()
+        assert not survivors, ("owner left processes running; killed them", survivors)
+
+    with cleanup_on_exit(settle):
+        deadline = time.monotonic() + ready_timeout
+        while not (line := stdout_path.read_bytes()).endswith(b"\n"):
+            evidence = (stdout_path.read_bytes(), stderr_path.read_text(encoding="utf-8", errors="replace"))
+            assert process.poll() is None, ("serve exited before readiness", process.returncode, evidence)
+            assert time.monotonic() < deadline, ("serve readiness timed out", evidence)
+            time.sleep(0.05)
+        response = _decode_cli_json(line, line)
+        _require_cli_response(response, line)
+        assert response["ok"] is True and response["result"].get("state") == "running", response
+        owner = ForegroundOwner(process, response["result"], Path(session_dir), stdout_path, stderr_path)
+        assert process.poll() is None, ("serve exited after readiness", process.returncode, owner.evidence())
+        tracked.update(descendants(process.pid))
+        yield owner
+
+
+@dataclass(frozen=True)
 class StagedInstallation:
     """Borrow an already staged installation. Each case owns its project and child state."""
 
@@ -78,6 +145,7 @@ class StagedInstallation:
 class InstalledProject:
     def __init__(self, base, installation, lean, toolchain):
         self.root = base / "project"
+        self.session_dir = base / "session"
         self.wrapper = installation / "bin" / f"lean-beam{_EXE}"
         self.lake = lean.parent / f"lake{_EXE}"
         self.toolchain = toolchain
@@ -102,7 +170,7 @@ class InstalledProject:
         return result
 
     def beam(self, *args, timeout=300):
-        command = [self.wrapper, "--root", self.root, *args]
+        command = [self.wrapper, "--root", self.root, "--session-dir", self.session_dir, *args]
         try:
             result, response = run_json_command(
                 command, cwd=self.root, env=self.env, timeout=timeout, scratch=self.env["TMPDIR"]
@@ -121,41 +189,18 @@ class InstalledProject:
 
     @contextmanager
     def owner(self, **overrides):
-        stdout_path = self.root.parent / "owner.stdout"
-        stderr_path = self.root.parent / "owner.stderr"
+        def stop(_owner):
+            stopped = self.ok("stop", timeout=30)
+            assert stopped.get("state") == "stopping" and stopped.get("changed") is True, stopped
+            assert "warning" not in stopped, stopped
 
-        def evidence():
-            return (stdout_path.read_bytes(), stderr_path.read_text(encoding="utf-8", errors="replace"))
-
-        with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            process = subprocess.Popen(
-                [self.wrapper, "--root", self.root, "serve"],
-                cwd=self.root,
-                env={**self.env, **overrides},
-                stdin=subprocess.DEVNULL,
-                stdout=stdout,
-                stderr=stderr,
-            )
-
-            def stop():
-                stopped = self.ok("stop", timeout=30)
-                assert stopped.get("state") == "stopping" and stopped.get("changed") is True, stopped
-                assert "warning" not in stopped, stopped
-                status = process.wait(timeout=30)
-                assert status == 0, (status, evidence())
-
-            with cleanup_on_exit(lambda: _settle_owner(process)):
-                deadline = time.monotonic() + 60
-                while not (receipt := stdout_path.read_bytes()).endswith(b"\n"):
-                    status = process.poll()
-                    assert status is None, ("serve exited before readiness", status, evidence())
-                    assert time.monotonic() < deadline, ("serve readiness timed out", evidence())
-                    time.sleep(0.05)
-                ready_evidence = evidence()
-                ready = _decode_cli_json(receipt, ready_evidence)
-                _require_cli_response(ready, ready_evidence)
-                assert ready["ok"] is True and ready["result"].get("state") == "running", ready
-                status = process.poll()
-                assert status is None, ("serve exited after readiness", status, evidence())
-                with cleanup_on_exit(stop):
-                    yield
+        command = [self.wrapper, "--root", self.root, "--session-dir", self.session_dir, "serve"]
+        with foreground_owner(
+            command,
+            session_dir=self.session_dir,
+            cwd=self.root,
+            env={**self.env, **overrides},
+            logs=self.root.parent / "owner",
+            stop=stop,
+        ) as owner:
+            yield owner

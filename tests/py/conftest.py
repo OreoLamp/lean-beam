@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from beam_test.fixture_files import link_or_copy
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.installation_fixture import EXE, stage
 from beam_test.installed_project import StagedInstallation
@@ -56,12 +57,13 @@ def _children():
     return children
 
 
-def _running_component_children(baseline, settle=5.0):
+def _running_children(baseline, settle=5.0):
     """Reap exited descendants this subreaper adopted; return new children still running after a bounded settle.
 
-    A component fixture's helpers can outlive it briefly and are reparented here, and a fixture killed by
-    its own signal cannot reap its signalling child. A zombie has settled; only a running process is a leak.
-    Unit cases get neither allowance: any new child of theirs is a leak.
+    A fixture's helpers can outlive it briefly and are reparented here: an installed owner's daemon and
+    backends once the owner exits, and a fixture killed by its own signal cannot reap its signalling child.
+    A zombie has settled; only a running process is a leak. Unit cases get neither allowance: any new
+    child of theirs is a leak.
     """
     if sys.platform != "linux":
         return []
@@ -102,8 +104,8 @@ def _process_resources():
 
 @pytest.fixture(autouse=True)
 def settled_resources(request, tmp_path, tmp_path_factory, monkeypatch):
-    """Detect unit and component test leaks after dependent fixture teardown."""
-    if not any(request.node.get_closest_marker(marker) for marker in ("unit", "component")):
+    """Detect test leaks after dependent fixture teardown, in every marked tier."""
+    if not any(request.node.get_closest_marker(marker) for marker in ("unit", "component", "integration", "slow")):
         yield
         return
     request.getfixturevalue("adopt_fixture_descendants")
@@ -114,10 +116,10 @@ def settled_resources(request, tmp_path, tmp_path_factory, monkeypatch):
     children_before, fds_before = _process_resources()
     threads_before = set(threading.enumerate())
     yield
-    if request.node.get_closest_marker("component"):
-        remaining = _running_component_children(children_before)
-    else:
+    if request.node.get_closest_marker("unit"):
         remaining = sorted(_children() - children_before)
+    else:
+        remaining = _running_children(children_before)
     _, fds = _process_resources()
     threads = set(threading.enumerate()) - threads_before
     problems = []
@@ -211,6 +213,17 @@ def multi_toolchain_runtime(pytestconfig):
     if selectors[0] == selectors[1]:
         pytest.fail("multi-toolchain tests require distinct repository and save-project selectors", pytrace=False)
     return _admit_staged(selectors)
+
+
+@pytest.fixture(scope="session")
+def second_installation(installed_runtime, tmp_path_factory):
+    """An independent copy of the staged installation, for cases that need two installations.
+
+    Files are hard-linked where the filesystem allows; no case may modify them in place.
+    """
+    root = tmp_path_factory.mktemp("second-installation") / "installation"
+    shutil.copytree(installed_runtime.root, root, symlinks=True, copy_function=link_or_copy)
+    return StagedInstallation.admit(str(root), list(installed_runtime.lean_by_toolchain))
 
 
 def _admit_staged(selectors):

@@ -57,7 +57,16 @@ time.sleep(60)
             try:
                 with (root / "out").open("w+b") as out, (root / "err").open("w+b") as err:
                     result = subprocess.run(
-                        [sys.executable, str(HELPER), "--timeout", "2", "--", sys.executable, str(script), str(pid_file)],
+                        [
+                            sys.executable,
+                            str(HELPER),
+                            "--timeout",
+                            "2",
+                            "--",
+                            sys.executable,
+                            str(script),
+                            str(pid_file),
+                        ],
                         stdout=out,
                         stderr=err,
                         timeout=15,

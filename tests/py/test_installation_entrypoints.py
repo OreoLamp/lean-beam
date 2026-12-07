@@ -10,7 +10,7 @@ independent byte-identical copy `H` nested beneath it; cases that mutate either 
 the next case, and per-case state (projects, sessions, the foreign installation and its marker) is
 owned by the case.
 
-Not owned here: installed launcher identity, provenance and ambient-Elan immunity (integration),
+Not owned here: installed launcher identity and provenance (integration),
 MCP protocol and dispatch (Lean `mcp.*` cases), and the staged layout's construction rules.
 """
 
@@ -20,7 +20,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +27,7 @@ from pathlib import Path
 import pytest
 from beam_test.host_skips import host_skip
 from beam_test.installation_fixture import EXE, stage
+from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
 from beam_test.test_env import apply_overrides
@@ -241,34 +241,22 @@ def restore_after(tmp_path):
         shutil.copy2(backup, path)
 
 
+def selection(project, session_dir):
+    return ["--root", str(project), "--session-dir", str(session_dir)]
+
+
 @contextmanager
-def serving(cli, project, env, log_path):
-    """Run `serve` as the session owner until its readiness receipt, and stop it on exit."""
-    with log_path.open("w") as log:
-        owner = subprocess.Popen(
-            [cli, "--root", project, "serve"],
-            cwd=project,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=log,
-            start_new_session=True,
-        )
-    try:
-        deadline = time.monotonic() + 30
-        while "serving Beam session" not in log_path.read_text():
-            assert owner.poll() is None, log_path.read_text()
-            assert time.monotonic() < deadline, log_path.read_text()
-            time.sleep(0.05)
+def serving(cli, project, env, session_dir):
+    """Run `serve` as the session owner on an explicit session directory, and stop it on exit."""
+
+    def stop(_owner):
+        stopped = run(cli, *selection(project, session_dir), "stop", env=env, cwd=project)
+        assert stopped.returncode == 0, stopped
+
+    command = [cli, *selection(project, session_dir), "serve"]
+    logs = session_dir.parent / "owner"
+    with foreground_owner(command, session_dir=session_dir, cwd=project, env=env, logs=logs, stop=stop) as owner:
         yield owner
-    finally:
-        try:
-            if owner.poll() is None:
-                run(cli, "--root", project, "stop", env=env, cwd=project)
-                owner.wait(timeout=30)
-        finally:
-            if owner.poll() is None:
-                owner.kill()
-                owner.wait()
 
 
 def test_construction_with_a_captured_compiler_does_not_reselect_through_elan(installations):
@@ -493,13 +481,13 @@ def test_doctor_ignores_ambient_elan_overrides(installations, ambient_elan, proj
 
 def test_owner_serves_and_answers_a_probe_under_ambient_elan_overrides(installations, ambient_elan, tmp_path, project):
     overridden, _ = ambient_elan
-    cli, root = installations.cli, str(project)
-    with serving(cli, project, overridden, tmp_path / "owner.log"):
-        updated = run(cli, "--root", root, "update", "Smoke.lean", env=overridden, cwd=project)
+    cli, session = installations.cli, selection(project, tmp_path / "session")
+    with serving(cli, project, overridden, tmp_path / "session"):
+        updated = run(cli, *session, "update", "Smoke.lean", env=overridden, cwd=project)
         assert updated.returncode == 0, updated
         version = decode_json(updated.stdout.encode())["result"]["version"]
         probe = run(
-            cli, "--root", root, "run-at", "Smoke.lean", str(version), "2", "0", "--", "#check smoke",
+            cli, *session, "run-at", "Smoke.lean", str(version), "2", "0", "--", "#check smoke",
             env=overridden, cwd=project,
         )  # fmt: skip
         assert probe.returncode == 0, probe
@@ -576,11 +564,13 @@ def owned_session(installations, env, tmp_path, project):
 
     @contextmanager
     def session():
-        with serving(installations.h_cli, project, env, tmp_path / "owner.log") as owner:
-            update = run(installations.h_cli, "--root", str(project), "update", "Smoke.lean", env=env, cwd=project)
+        session_dir = tmp_path / "session"
+        with serving(installations.h_cli, project, env, session_dir) as owner:
+            update = run(
+                installations.h_cli, *selection(project, session_dir), "update", "Smoke.lean", env=env, cwd=project
+            )
             assert update.returncode == 0 and "version" in update.stdout, update
-            (registry,) = tmp_path.rglob("beam-daemon.json")
-            yield owner, registry
+            yield owner, selection(project, session_dir)
 
     return session
 
@@ -588,13 +578,13 @@ def owned_session(installations, env, tmp_path, project):
 def test_independent_installation_cannot_attach_to_a_serving_session(
     installations, env, tmp_path, project, owned_session
 ):
-    with owned_session() as (owner, registry):
-        descriptor_bytes = registry.read_bytes()
-        denied = run(installations.cli, "--root", str(project), "update", "Smoke.lean", env=env, cwd=project)
+    with owned_session() as (owner, session):
+        descriptor_bytes = owner.descriptor.read_bytes()
+        denied = run(installations.cli, *session, "update", "Smoke.lean", env=env, cwd=project)
         assert denied.returncode != 0, denied
         assert "config" in denied.stderr.lower(), denied.stderr
-        assert owner.poll() is None, (tmp_path / "owner.log").read_text()
-        assert registry.read_bytes() == descriptor_bytes
+        assert owner.process.poll() is None, owner.evidence()
+        assert owner.descriptor.read_bytes() == descriptor_bytes
 
 
 @pytest.mark.parametrize("command", ["stop", "recover"])
@@ -604,8 +594,8 @@ def test_control_is_owned_by_the_installation_even_when_the_caller_cannot_valida
     g, h = installations.g, installations.h
     plugin, manifest = g / installations.target["plugin"], g / "manifest.json"
     restore_after(plugin, manifest)
-    with owned_session() as (owner, registry):
-        descriptor_bytes = registry.read_bytes()
+    with owned_session() as (owner, session):
+        descriptor_bytes = owner.descriptor.read_bytes()
         descriptor = decode_json(descriptor_bytes)
         # G now selects a target it has no runtime for and has lost its own plugin and provenance.
         (project / "lean-toolchain").write_text(str(foreign.root) + "\n")
@@ -614,7 +604,7 @@ def test_control_is_owned_by_the_installation_even_when_the_caller_cannot_valida
         manifest.write_text("broken foreign provenance\n", encoding="utf-8")
         assert run(installations.cli, "--root", str(project), "doctor", env=env, cwd=project).returncode != 0
         arguments = ("stop",) if command == "stop" else ("recover", "--generation", descriptor["daemonId"])
-        refused = run(installations.cli, "--root", str(project), *arguments, env=env, cwd=project)
+        refused = run(installations.cli, *session, *arguments, env=env, cwd=project)
         assert refused.returncode != 0, refused
         error = decode_json(refused.stdout.encode())["error"]
         assert error["code"] == "sessionInstallationMismatch", error
@@ -625,8 +615,8 @@ def test_control_is_owned_by_the_installation_even_when_the_caller_cannot_valida
             error["data"]["remedy_command"]["executable"],
             *error["data"]["remedy_command"]["arguments"],
         ]
-        assert owner.poll() is None, (tmp_path / "owner.log").read_text()
-        assert registry.read_bytes() == descriptor_bytes
+        assert owner.process.poll() is None, owner.evidence()
+        assert owner.descriptor.read_bytes() == descriptor_bytes
 
 
 @pytest.mark.parametrize("record", ["missing", "broken"], ids=["manifest-missing", "manifest-broken"])
@@ -636,13 +626,13 @@ def test_owning_installation_stops_its_session_without_its_plugin_selector_or_ma
     h = installations.h
     plugin, manifest = h / installations.target["plugin"], h / "manifest.json"
     restore_after(plugin, manifest)
-    with owned_session() as (owner, _registry):
+    with owned_session() as (owner, session):
         (project / "lean-toolchain").write_text(str(foreign.root) + "\n")
         plugin.unlink()
         if record == "missing":
             manifest.unlink()
         else:
             manifest.write_text("broken provenance\n", encoding="utf-8")
-        stopped = run(installations.h_cli, "--root", str(project), "stop", env=env, cwd=project)
+        stopped = run(installations.h_cli, *session, "stop", env=env, cwd=project)
         assert stopped.returncode == 0, stopped
-        assert owner.wait(timeout=30) == 0, (tmp_path / "owner.log").read_text()
+        assert owner.process.wait(timeout=30) == 0, owner.evidence()

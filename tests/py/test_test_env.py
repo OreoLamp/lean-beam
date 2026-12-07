@@ -323,9 +323,15 @@ def test_git_fixture_cannot_redirect_repository_or_index(tmp_path, require_host_
 
 
 @pytest.mark.parametrize(("flags", "extra_env"), [(["-O"], {}), ([], {"PYTHONOPTIMIZE": "1"})])
-def test_direct_legacy_guard_rejects_optimized_python(flags, extra_env):
+def test_direct_legacy_guard_rejects_optimized_python(tmp_path, flags, extra_env):
+    legacy = tmp_path / "legacy.py"
+    legacy.write_text(
+        f"import sys\nsys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        "from beam_test.test_env import prepare_legacy_python\nprepare_legacy_python()\n",
+        encoding="utf-8",
+    )
     child = subprocess.run(
-        [sys.executable, *flags, ROOT / "tests/test-session-remedies.py"],
+        [sys.executable, *flags, legacy],
         env={**startup_environment(), **extra_env},
         capture_output=True,
         text=True,

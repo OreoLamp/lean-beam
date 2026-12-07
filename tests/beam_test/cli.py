@@ -166,10 +166,7 @@ def _slow_steps(ctx, *, include_installer_checks=True):
             ),
         ]
     )
-    scripts = [("wrapper-daemon", "tests/test-beam-wrapper-daemon.sh"), ("wrapper", "tests/test-beam-wrapper.sh")]
-    if sys.platform.startswith("linux"):
-        scripts.append(("sandbox-wrapper", "tests/test-beam-wrapper-sandbox.sh"))
-    scripts.append(("save-replay", "tests/test-beam-save-olean.sh"))
+    scripts = [("wrapper", "tests/test-beam-wrapper.sh"), ("save-replay", "tests/test-beam-save-olean.sh")]
     for name, script in scripts:
         steps.append(Step(f"slow.{name}", lambda script=script: installed("bash", script), ("slow.stage",)))
     for name, script, timeout in [

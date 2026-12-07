@@ -531,7 +531,7 @@ receipt as separate signals. One does not imply the next.
 | CLI `ok: true` or MCP tool result with `isError: false` | The request returned an operation result. | For `run-at`, inspect `result.success`; for MCP inspect `success:` in `content[0].text`. |
 | `run-at` `success: true` | The speculative text elaborated and ran without a semantic failure in the selected context. | It can still leave goals. Inspect the returned `proof_state.goals`; an absent proof state does not establish proof completion; the wrapper probe uses [`GoalSmoke.lean`](../tests/save_olean_project/GoalSmoke.lean). |
 | Returned `proof_state.goals: []` | No goals remain in the returned speculative proof state. | Also inspect `success`; this alone is not independent proof validation. |
-| `goals before` or `goals after` | Reports the document snapshot at the selected position. | These queries do not observe speculative changes from `run-at`. The before/after document probe is in [`test-beam-wrapper-probe.sh`](../tests/test-beam-wrapper-probe.sh). |
+| `goals before` or `goals after` | Reports the document snapshot at the selected position. | These queries do not observe speculative changes from `run-at`. The before/after goal contract is tested in [`Goals/BasicTest.lean`](../tests/lean/BeamTest/LSP/Requests/Goals/BasicTest.lean). |
 | `readiness.save_ready: true` | The current synced snapshot passes Beam's save-readiness gate. | It is eligible for checkpointing; `save` still performs the checkpoint operation. The error fixture [`SaveSmoke/B.lean`](../tests/save_olean_project/SaveSmoke/B.lean) exercises a blocked readiness verdict. |
 | Successful `save` or `close-save` | The returned save result is a receipt for a committed checkpoint. | Check the saved `version` and `source_hash` to identify that snapshot. This is not a batch-build or independent proof-confirmation result. |
 | Error with `error.data.saved` | The operation returned an error and also retained a checkpoint receipt. | Treat the receipt as evidence that the checkpoint committed; an error after commit does not roll it back. [`SaveOwnerTest.lean`](../tests/lean/BeamTest/Broker/SaveOwnerTest.lean) exercises uncertain close delivery after commit, and [`OutputTest.lean`](../tests/lean/BeamTest/OutputTest.lean) covers the public projection. |
@@ -692,8 +692,8 @@ When every stale direct dependency is already saved, `sync` performs the refresh
 
 Run each step only if the preceding step succeeded. After refresh succeeds, inspect its diagnostics
 and readiness before continuing. The plan does not include an external build.
-In the stale-import wrapper scenario, `SaveSmoke/A.lean` imports `SaveSmoke/B.lean`; the plan is
-asserted in [`test-beam-wrapper-diagnostics.sh`](../tests/test-beam-wrapper-diagnostics.sh):
+For example, when `SaveSmoke/A.lean` imports a changed `SaveSmoke/B.lean`, the plan reads as below.
+The worker case `beam-fast-test --filter broker.recovery-plan.regular` owns this plan:
 
 ```json
 {

@@ -80,12 +80,6 @@ def fast_steps(ctx) -> list[Step]:
         ctx.run(sys.executable, "-m", "beam_test.installed_contracts", case, *args)
 
     add(
-        "fast.installed-root-discovery",
-        lambda: installed_contract("root-discovery", ctx.work / "installation"),
-        "fast.stage",
-    )
-
-    add(
         "fast.lake-helper-lifetime",
         lambda: run_python("tests/test-lake-helper-lifetime.py", overrides=staged(), timeout=180, quiet=True),
         "fast.build",

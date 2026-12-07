@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Feedback
 import Beam.Feedback.Broker
+import Beam.Daemon.Registry
 import Beam.Version
 import BeamTest.Broker.JsonAssert
 import BeamTest.Broker.FixtureUtil
@@ -416,6 +417,13 @@ private def checkBundleWrite : IO Unit := do
     let originalCard ← IO.FS.readFile (bundleDir / "card.md")
     require "sequential feedback bundle should not overwrite the original bundle"
       (originalCard == card)
+    -- As the first writer of the project's state directory, a bundle makes it private and
+    -- publishes no session, so status still reads the project as absent.
+    require "a feedback bundle leaves the project state directory private"
+      ((← Beam.observePrivateDir (root / ".beam")) == .privateDir)
+    match ← Beam.Daemon.readRegistry root with
+    | .absent => pure ()
+    | state => throw <| IO.userError s!"a feedback bundle changed the session state: {state.status}"
 
 private def checkEvidencePathBoundary : IO Unit := do
   let home ← homeFixture

@@ -301,6 +301,5 @@ def run : IO Unit := do
   checkHelperOutcomes
   checkInvalidResponse
   checkEarlyOutputRetirement
-  IO.println "helper outcomes: operation, assignment, resource cleanup and closed ownership passed"
 
 end BeamTest.Broker.HelperOutcomeTest

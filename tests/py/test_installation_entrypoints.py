@@ -455,6 +455,58 @@ def test_each_executable_carries_its_own_shared_library_closure(
     assert removed.returncode != 0, removed
 
 
+@pytest.fixture
+def ambient_elan(tmp_path, env):
+    """Ambient state that would redirect Elan: a shimmed `elan which lean` and an `ELAN_TOOLCHAIN` override.
+
+    Returns (overridden environment, baseline environment, marker); the marker exists only if the
+    foreign `lean` the shim names was executed.
+    """
+    real_elan = shutil.which("elan")
+    marker = tmp_path / "foreign-lean-executed"
+    shim = tmp_path / "elan-shim"
+    shim.mkdir()
+    foreign_lean = shim / "foreign-lean"
+    foreign_lean.write_text(f'#!/bin/sh\nprintf executed >> "{marker}"\nexit 99\n')
+    foreign_lean.chmod(0o755)
+    elan = shim / "elan"
+    fallback = f'exec "{real_elan}" "$@"' if real_elan else "exit 98"
+    elan.write_text(
+        f'#!/bin/sh\nif [ "$1" = which ] && [ "$2" = lean ]; then printf \'%s\\n\' "{foreign_lean}"; exit 0; fi\n'
+        f"{fallback}\n"
+    )
+    elan.chmod(0o755)
+    baseline = {key: value for key, value in env.items() if key != "ELAN_TOOLCHAIN"}
+    overridden = dict(baseline, PATH=str(shim) + os.pathsep + env["PATH"], ELAN_TOOLCHAIN="beam-test-ambient-override")
+    yield overridden, baseline
+    assert not marker.exists(), "an ambient Elan override selected a foreign lean"
+
+
+def test_doctor_ignores_ambient_elan_overrides(installations, ambient_elan, project):
+    overridden, baseline = ambient_elan
+    arguments = ["--root", str(project), "doctor"]
+    expected = run(installations.cli, *arguments, env=baseline, cwd=project)
+    assert expected.returncode == 0 and expected.stdout, expected
+    actual = run(installations.cli, *arguments, env=overridden, cwd=project)
+    assert (actual.returncode, actual.stdout, actual.stderr) == (0, expected.stdout, expected.stderr)
+
+
+def test_owner_serves_and_answers_a_probe_under_ambient_elan_overrides(installations, ambient_elan, tmp_path, project):
+    overridden, _ = ambient_elan
+    cli, root = installations.cli, str(project)
+    with serving(cli, project, overridden, tmp_path / "owner.log"):
+        updated = run(cli, "--root", root, "update", "Smoke.lean", env=overridden, cwd=project)
+        assert updated.returncode == 0, updated
+        version = decode_json(updated.stdout.encode())["result"]["version"]
+        probe = run(
+            cli, "--root", root, "run-at", "Smoke.lean", str(version), "2", "0", "--", "#check smoke",
+            env=overridden, cwd=project,
+        )  # fmt: skip
+        assert probe.returncode == 0, probe
+        response = decode_json(probe.stdout.encode())
+        assert response["ok"] is True and response["result"]["success"] is True, response
+
+
 def test_doctor_reports_the_installations_own_components(installations, env, project):
     doctor = run(installations.cli, "--root", str(project), "doctor", env=env, cwd=project)
     assert doctor.returncode == 0, doctor

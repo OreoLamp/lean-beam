@@ -41,6 +41,14 @@ def cli : Except String Unit := do
     json% {ok: false, client_request_id: "cli-control", error: {code: "noLiveSession", message: "no owner"}}
   let .errorResult {error := {code := "noLiveSession", message := "no owner", data? := none}, ..} :=
     control.observed | throw "CLI preparation lost the original control failure"
+  let cancelled := "Beam request interrupted; cancellation does not establish that the producer has stopped"
+  let interrupted := fun (clientRequestId? : Option String) =>
+    (Beam.Cli.prepareFailureResponse
+      (Beam.Cli.CliFailure.client { cause := .interrupted } "unused" clientRequestId?)).json
+  requireJsonEq "an interrupted request keeps the caller-supplied request id" (interrupted (some "caller-7")) <|
+    json% {ok: false, client_request_id: "caller-7", error: {code: "requestCancelled", message: $(cancelled)}}
+  requireJsonEq "an interrupted anonymous request has no request id" (interrupted none) <|
+    json% {ok: false, error: {code: "requestCancelled", message: $(cancelled)}}
 
 def mcp : Except String Unit := do
   requireJsonEq "MCP success wraps one text block" (Beam.Mcp.callToolProjectedResult {payload := .close true}) <|

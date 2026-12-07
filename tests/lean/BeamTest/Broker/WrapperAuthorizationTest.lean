@@ -24,20 +24,22 @@ def run : IO Unit := withScratchDir fun base => do
     ({ root } : Beam.Broker.BrokerConfig) "fixture"
     (.wrapper { daemonId := "generation-a", configHash := "config-a" } capability)
   withFixtureCleanup (cleanup := runtime.close) do
-    for (label, capability?) in [
-        ("missing", none),
-        ("wrong", some "another-generation-secret")
-      ] do
-      let response ← runtime.dispatchRequest { Request.stats with
-        daemonCapability? := capability?
-      }
-      discard <| requireError s!"wrapper daemon rejects {label} capability"
-        "invalidParams" "invalid Beam daemon capability" response
+    -- The capability guards every operation before dispatch; `shutdown` is the one it protects.
+    for request in [Request.stats, Request.shutdown] do
+      for (label, capability?) in [
+          ("missing", none),
+          ("wrong", some "another-generation-secret")
+        ] do
+        let response ← runtime.dispatchRequest { request with
+          daemonCapability? := capability?
+        }
+        discard <| requireError s!"wrapper daemon rejects {label} capability for {request.payload.op.key}"
+          "invalidParams" "invalid Beam daemon capability" response
 
     let stats ← runtime.dispatchRequest { Request.stats with
       daemonCapability? := some capability
     }
-    require "wrapper daemon should admit the exact generation capability" stats.ok
+    require "a refused shutdown leaves the runtime serving the exact generation capability" stats.ok
 
     for payload in #[RequestPayload.initWorkspace { root := root.toString }, .listWorkspaces, .dropWorkspace] do
       let response ← runtime.dispatchRequest {

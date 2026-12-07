@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
-"""Lake loading follows request cancellation and preserves operation outcomes through cleanup."""
+"""Lake loading follows request cancellation and preserves operation outcomes through cleanup.
+
+The direct helper scenarios and cleanup receipts are `tests/py/test_lake_helper_process.py`; this
+script keeps the installed CLI and MCP scenarios until T7-4d moves them to an integration module."""
 
 import argparse
 import json
@@ -18,7 +21,7 @@ from functools import partial
 from pathlib import Path
 
 from beam_test.broker_wire import BrokerConnection
-from beam_test.host_skips import host_skip, require_loopback
+from beam_test.host_skips import require_loopback
 from beam_test.installation_fixture import EXE, REPO, stage
 from beam_test.json_wire import same_json_scalar
 from beam_test.mcp_scenarios import initialize, launch_mcp_client, modern_request, with_modern_metadata
@@ -118,129 +121,6 @@ def hold_helper(pids, label, assert_pending):
         time.sleep(0.05)
     assert all(process_is_running(pid) for pid in pids), f"{label} stopped before release/cancellation"
     print(label, "held for", time.monotonic() - started, "seconds", flush=True)
-
-
-def cleanup_receipts(base, fixture):
-    if os.name != "posix":
-        return  # The chmod fault is POSIX-only.
-    if os.geteuid() == 0:
-        host_skip("helper-cleanup-permissions", "run as an unprivileged POSIX user")
-        return
-    responses = [
-        {"ok": True, "result": {"env": [], "moreServerArgs": []}},
-        {
-            "ok": False,
-            "error": {
-                "code": "contentModified",
-                "message": "fixture changed",
-                "data": {"reason": "fixture", "snapshot": 42},
-            },
-        },
-    ]
-    for index, response in enumerate(responses):
-        root = base / f"cleanup-receipt-{index}"
-        root.mkdir()
-        marker, receipt = root / "operation-finished", root / "job-receipt.json"
-        request = {"response": response, "marker": str(marker), "receipt": str(receipt)}
-        with (root / "owner.out").open("w") as stdout, (root / "owner.err").open("w") as stderr:
-            owner = subprocess.Popen(
-                [str(fixture), str(fixture), "server-env"],
-                stdin=subprocess.PIPE,
-                stdout=stdout,
-                stderr=stderr,
-                text=True,
-                env=prepare_execution_environment(root),
-            )
-            try:
-                owner.stdin.write(json.dumps(request))
-                owner.stdin.close()
-                owner.wait(timeout=10)
-                assert owner.returncode == 0, (root / "owner.err").read_text()
-                assert marker.read_text() == "operation finished\n", "operation did not finish"
-                failure = json.loads((root / "owner.out").read_text())
-                assert failure["ok"] is False, failure
-                assert failure["error"]["code"] == "internalError", failure
-                data = failure["error"]["data"]
-                assert data["reason"] == "helperCleanupFailed", failure
-                assert data["operationResponse"] == response, failure
-                assert "temporaryDirectory" in data["cleanup"], failure
-                if response["ok"]:
-                    assert data["operationOutcome"] == {"status": "succeeded"}, failure
-                else:
-                    assert data["operationOutcome"] == {"status": "failed", "error": response["error"]}, failure
-                stopped([json.loads(receipt.read_text())["pid"]])
-                print("owned helper cleanup retains typed response:", index, "passed", flush=True)
-            finally:
-                if owner.poll() is None:
-                    owner.kill()
-                    owner.wait(timeout=5)
-                if receipt.is_file():
-                    protected = Path(json.loads(receipt.read_text())["directory"])
-                    assert protected.name == "cleanup-denied" and protected.parent.name == "job"
-                    assert protected.parent.parent.parent == root / "tmp", protected
-                    # Restore only this fixture's obstacle so outer owned-directory cleanup works.
-                    if protected.exists():
-                        protected.chmod(0o700)
-
-
-def direct(base, compiler, helper):
-    fixture = REPO / ".lake/build/bin" / ("beam-lake-helper-client-fixture" + EXE)
-    subprocess.run([str(fixture), "--helper-outcomes"], check=True, timeout=30)
-    subprocess.run([str(fixture), "--process-job-exited-groups"], check=True, timeout=30)
-    cleanup_receipts(base, fixture)
-    for scenario in ["success", "abrupt", "cancel", "parent-loss"]:
-        root = project(
-            base,
-            compiler,
-            "direct-" + scenario,
-            stall=scenario not in ["success", "abrupt"],
-            abrupt=scenario == "abrupt",
-        )
-        cancelled = root / "cancel"
-        arguments = [str(fixture), str(helper), "server-env"]
-        if scenario == "cancel":
-            arguments.append(str(cancelled))
-        stdout_path, stderr_path = root / "owner.out", root / "owner.err"
-        # File capture avoids waiting on an unread, platform-sized stdout pipe buffer.
-        with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
-            owner = subprocess.Popen(
-                arguments,
-                stdin=subprocess.PIPE,
-                stdout=stdout,
-                stderr=stderr,
-                text=True,
-                env=prepare_execution_environment(root),
-            )
-            owner.stdin.write(json.dumps({"root": str(root)}))
-            owner.stdin.close()
-            try:
-                pids = entered(root, owner)
-                if scenario == "cancel":
-                    cancelled.touch()
-                elif scenario == "parent-loss":
-                    owner.kill()
-                owner.wait(timeout=20)
-                if scenario != "parent-loss":
-                    assert owner.returncode == 0, stderr_path.read_text()
-                    response = json.loads(stdout_path.read_text(encoding="utf-8"))
-                    if scenario == "success":
-                        assert "result" in response, response
-                        output = stderr_path.read_text(encoding="utf-8")
-                        assert "helper stdout α" in output, output
-                        assert "helper stderr β" in output, output
-                        assert "helper configuration warning" in output, output
-                        assert "helper stdout" not in stdout_path.read_text(encoding="utf-8"), response
-                    elif scenario == "cancel":
-                        assert response["error"]["code"] == "requestCancelled", response
-                    elif scenario == "abrupt":
-                        assert response["error"]["code"] == "workerExited", response
-                        assert response["error"]["data"]["recovery"] == {"kind": "newHelper"}, response
-                stopped(pids)
-                print("owned helper:", scenario, "passed", flush=True)
-            finally:
-                if owner.poll() is None:
-                    owner.kill()
-                    owner.wait(timeout=5)
 
 
 def local_git_dependency(base):
@@ -521,7 +401,6 @@ def main():
             server = installation / "bin" / ("lean-beam-mcp" + EXE)
         for executable in (cli, server, helper):
             require_executable(executable, "Build the standalone test fixtures or supply a complete --native-prefix.")
-        direct(base, compiler, helper)
         # These use distinct projects and processes. Overlap the two required real-time holds
         # instead of adding another serial 31-second wait to the fast suite.
         # Keep native qualification's forbidden Git shim active. Its projects have no external

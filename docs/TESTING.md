@@ -237,9 +237,9 @@ Default Beam entrypoints:
 - `./scripts/beam-test.sh install`: installer and installed-runtime layout
 - `./scripts/beam-test.sh all`: all seven suites, with shared checks executed once
 
-Fast's [installed contracts](../tests/beam_test/installed_contracts.py) exercise implicit discovery
-at the filesystem root, launcher identity and feedback, and a real MCP sync, todo, and search
-sequence. The [version oracle](../tests/beam_test/project_version.py) reads the checkout's
+Fast's [installed contracts](../tests/beam_test/installed_contracts.py) exercise launcher identity
+and feedback, and a real MCP sync, todo, and search sequence. Implicit discovery at the filesystem
+root is a `test_cli_process.py` case on the checkout `beam-cli`. The [version oracle](../tests/beam_test/project_version.py) reads the checkout's
 `Beam.Version.projectVersion` for the installed version checks.
 
 Fast runs all four selections from `beam-fast-test` before installation staging:
@@ -362,7 +362,9 @@ Current Beam coverage includes:
   and validated-toolchain/release-line CI policy consistency through
   `./scripts/beam-test.sh fast`
 - wrapper coverage through [tests/test-beam-wrapper.sh](../tests/test-beam-wrapper.sh), which reports
-  focused probe, runtime, sync/save, handle, and diagnostic slices independently
+  its runtime and sync/save slices independently. Its former probe and diagnostic slices are
+  owned by `broker.lean.*` and Tier 1; its handle and toolchain-selection slices by
+  `tests/py/test_launcher_scripts.py` and `tests/py/test_installation_entrypoints.py`
 - focused daemon lifecycle coverage in [tests/test-beam-wrapper-daemon.sh](../tests/test-beam-wrapper-daemon.sh),
   including the no-implicit-start contract, duplicate-owner rejection, authenticated generation
   probes, interruption of a request whose authenticated endpoint stops reading during send,
@@ -465,6 +467,9 @@ holds Lake evaluation behind a latch for over 31 seconds, then releases it and c
 loading while stdout contains no readiness result. Flushed stdout/stderr fragments without a
 newline must reach stderr before the helper's release gate, including non-TTY cases without
 forced progress. CLI interruption and owner loss exercise cold-load cleanup.
+The helper's direct scenarios (success, abrupt exit, cancellation, parent loss) and its
+cleanup-failure receipts are component cases in `tests/py/test_lake_helper_process.py`, on the
+checkout fixture, the checkout `beam-daemon` and the repository SDK.
 With `BEAM_PROGRESS=1`, the same held `serve` receives periodic raw output for eight seconds and
 must suppress redundant waiting reminders during that output. Reminders must resume once output
 goes quiet, with no reminder before five seconds and at least five seconds between reminders.
@@ -1003,9 +1008,12 @@ The CLI daemon test also exercises pure SDK admission: selector aliases, exact i
 compiler/provenance mismatches, and payload changes. The native installation regression checks that
 an existing owner remains stoppable with malformed provenance.
 
-`bash tests/test-beam-wrapper-toolchain.sh` compares managed runtime configuration with and without
-an inherited elan override, then starts an owner and runs an actual probe under that override.
-It also checks that `doctor` names the same compiler as the bundle. The slow suite runs this slice.
+`tests/py/test_installation_entrypoints.py` compares `doctor` output with and without an inherited
+`ELAN_TOOLCHAIN` and a shimmed `elan which lean`, then starts an owner and runs a probe under that
+override. The launcher scripts themselves (`bin/lean-beam`, `bin/lean-beam-mcp` and
+`bin/lean-beam-search`) are `tests/py/test_launcher_scripts.py` cases: exit status and stream
+pass-through, symbolic-link self-resolution without `readlink -f`, the fixed `libexec` companion,
+and the search helper's command mapping, all against recording stub companions.
 `python3 tests/test-native-provenance.py` exercises the CMake installer with fixture artifacts and
 version strings containing quotes, backslashes, Unicode, and control characters. It requires
 CMake 3.21 or later and runs as part of native toolchain qualification.

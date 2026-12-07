@@ -177,6 +177,21 @@ def beamSavedDependency : IO Unit :=
       discard <| ok server (.saveOlean { path := "W/B.lean" })
       trusted root "W.B"
 
+/-- Once Beam has saved the changed dependency, a plain sync of the open importer reloads it by
+itself, reports that it did, and is save-ready; the next sync is an ordinary one. -/
+def autoRefresh : IO Unit :=
+  withProject "auto-refresh" (chain "def a : Nat := 1\n" "import W.A\n\ntheorem ta : a = 1 := rfl\n")
+    fun root server => do
+      require "the first sync of the importer reported a refresh" (!(← sync server "W/B.lean").refreshed)
+      writeFixtureFile root "W/A.lean" "def a : Nat := 1\ndef a2 : Nat := 2\n"
+      discard <| ok server (.saveOlean { path := "W/A.lean" })
+      let refreshed ← sync server "W/B.lean"
+      require "sync of the importer did not refresh it after its dependency was saved" refreshed.refreshed
+      require "the automatically refreshed importer is not save-ready" refreshed.readiness.saveReady
+      let settled ← sync server "W/B.lean"
+      require "a later sync repeated the refresh report" (!settled.refreshed)
+      require "the importer lost save readiness after its refresh" settled.readiness.saveReady
+
 /-- Repeated saves with unchanged imports are each accepted. -/
 def unchangedImports : IO Unit :=
   withProject "unchanged-imports" (chain "def a : Nat := 1\n" "import W.A\n\ntheorem ta : a = 1 := rfl\n")
@@ -282,6 +297,7 @@ def cases : Array (Case (IO Unit)) := #[
   ⟨"broker.save-import.split-namespace", splitNamespace⟩,
   ⟨"broker.save-import.rejected-close-save", rejectedCloseSave⟩,
   ⟨"broker.save-import.beam-saved-dependency", beamSavedDependency⟩,
+  ⟨"broker.save-import.auto-refresh", autoRefresh⟩,
   ⟨"broker.save-import.unchanged-imports", unchangedImports⟩,
   ⟨"broker.save-import.source-dir-resave", sourceDirResave⟩,
   ⟨"broker.recovery-plan.regular", recoveryRegular⟩,

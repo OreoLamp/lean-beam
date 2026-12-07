@@ -25,7 +25,6 @@ from .process_watchdog import run_with_watchdog
 from .project_version import read_project_version
 from .test_env import prepare_execution_environment, prepare_legacy_python
 
-_PROJECT_MARKERS = ("lean-toolchain", "lakefile.toml", "lakefile.lean")
 _TOOLS = {
     "beam_version",
     "lean_drop_workspace",
@@ -49,22 +48,6 @@ def _require_cli_usage(result, message):
     assert payload["ok"] is False and payload["error"]["code"] == "invalidParams", payload
     assert message in payload["error"]["message"], payload
     assert "result" not in payload, payload
-
-
-def check_filesystem_root(installation, repo, env):
-    # A fixture directory cannot expose an infinite parent traversal at the actual root.
-    root = Path(repo.anchor)
-    marked = any((root / marker).exists() for marker in _PROJECT_MARKERS)
-    suffix = ".exe" if os.name == "nt" else ""
-    cli = installation / "libexec" / f"beam-cli{suffix}"
-    result = run_with_watchdog([cli, "status"], timeout=20, cwd=root, env=env)
-    if marked:
-        assert result.returncode == 0, result
-        status = json.loads(result.stdout)
-        assert status["ok"] is True and Path(status["result"]["workspace"]).samefile(root), status
-    else:
-        _require_cli_usage(result, "could not infer project root")
-    print("Filesystem-root project discovery terminated with the expected result")
 
 
 def _run(command, *args, cwd, env, input_text=None):
@@ -248,7 +231,6 @@ def main():
     prepare_legacy_python()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="case", required=True)
-    commands.add_parser("root-discovery").add_argument("installation", type=Path)
     contracts = commands.add_parser("contracts")
     contracts.add_argument("installation", type=Path)
     contracts.add_argument("project", type=Path)
@@ -258,10 +240,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="beam-installed-contracts-") as directory:
         scratch = Path(directory).resolve()
         env = prepare_execution_environment(scratch)
-        if args.case == "root-discovery":
-            check_filesystem_root(installation, repo, env)
-        else:
-            check_installed_contracts(installation, args.project.resolve(strict=True), repo, scratch, env)
+        check_installed_contracts(installation, args.project.resolve(strict=True), repo, scratch, env)
 
 
 if __name__ == "__main__":

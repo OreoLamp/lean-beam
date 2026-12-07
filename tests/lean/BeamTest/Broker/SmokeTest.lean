@@ -36,6 +36,51 @@ def errorOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-error-only"
     require "error-only sync does not stream non-error diagnostics"
       (diagnostics.all (·.severity? == some .error))
 
+/-- `#guard_msgs` consumes what `IO.eprintln` prints: nothing is counted or streamed. -/
+def guardMsgsCapturesStderr : IO Unit := WorkerFixture.withWorkerRuntime "lean-guard-msgs-stderr" (fun root => do
+  IO.FS.writeFile (root / "Main.lean") <|
+    "/--\ninfo: stderr from IO.eprintln\n---\ninfo: true\n-/\n#guard_msgs in\n" ++
+    "#eval do\n  IO.eprintln \"stderr from IO.eprintln\"\n  pure true\n"
+  ) fun _ server => do
+    let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
+      payload := .syncFile { path := "Main.lean", diagnosticScope? := some .all }
+    }
+    let verdict ← requireSyncFileResult "guard_msgs stderr sync" (← expectOk response)
+    require "a guarded stderr message leaves the file save-ready"
+      (verdict.readiness.saveReady && verdict.readiness.reason == "ok" &&
+        verdict.readiness.blockingErrorCount == 0)
+    require "a guarded stderr message is not counted" (verdict.diagnostics.counts == {})
+    require "guard_msgs sync completes file progress" (progress.back?.map (·.done) == some true)
+    require "a guarded stderr message is not streamed, even at the all scope" diagnostics.isEmpty
+
+/-- A real unused-variable warning is counted and does not block saving; only the `all`
+diagnostic scope streams it. -/
+def warningOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-warning-only" (fun root => do
+  let source := "def bVal : Nat := 1\n\nset_option linter.unusedVariables true in\n" ++
+    "theorem warnOnly (n : Nat) : True := by\n  trivial\n"
+  IO.FS.writeFile (root / "Default.lean") source
+  IO.FS.writeFile (root / "All.lean") source
+  ) fun _ server => do
+    for (path, scope?) in [("Default.lean", none), ("All.lean", some DiagnosticScope.all)] do
+      let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
+        payload := .syncFile { path, diagnosticScope? := scope? }
+      }
+      let verdict ← requireSyncFileResult s!"warning-only sync of {path}" (← expectOk response)
+      require s!"{path}: the warning is counted exactly" (verdict.diagnostics.counts ==
+        { warning := 1 })
+      require s!"{path}: a warning leaves the file save-ready"
+        (verdict.readiness.saveReady && verdict.readiness.blockingErrorCount == 0)
+      require s!"{path}: the sync result carries no diagnostic items" verdict.diagnostics.items?.isNone
+      require s!"{path}: warning-only sync completes file progress" (progress.back?.map (·.done) == some true)
+      match scope? with
+      | none =>
+          require s!"{path}: the default scope does not stream the warning" diagnostics.isEmpty
+      | some _ =>
+          require s!"{path}: the all scope streams the warning once, without blocking"
+            (diagnostics.size == 1 && diagnostics.all fun item =>
+              item.path == path && item.severity? == some .warning &&
+                item.message.contains "`n`" && !item.completionBlocking)
+
 def interactiveOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-interactive-diagnostic"
     (copyScenarioFile "InteractiveOnlyDiagnostic.lean") fun _ server => do
   let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {

@@ -720,6 +720,93 @@ private def checkWorkspaceOutputPresentation : Except String Unit := do
   pureRequire "a gap at a line boundary must not add an empty line"
     (atStart == "beam: earlier workspace output omitted\nnext\n")
 
+private def streamDiagnostic (severity? : Option Lsp.DiagnosticSeverity) (message : String)
+    (completionBlocking : Bool := false) (line character : Nat := 0) :
+    Beam.Broker.StreamDiagnostic := {
+  path := "Sub/A.lean", uri := "file:///w/Sub/A.lean", severity?, message, completionBlocking
+  range := { start := { line, character }, «end» := { line, character := character + 1 } }
+}
+
+/-- Each streamed stderr diagnostic is one line: severity, marker only when completion-blocking,
+`path:line:character` with a 1-based line and 0-based character, and a condensed message. -/
+private def checkStreamDiagnosticLines : Except String Unit := do
+  let rows : List (String × Beam.Broker.StreamDiagnostic × String) := [
+    ("blocking error",
+      streamDiagnostic (some .error) "boom" (completionBlocking := true) (line := 2) (character := 4),
+      "beam: diagnostic error completionBlocking=true Sub/A.lean:3:4: boom"),
+    ("non-blocking error",
+      streamDiagnostic (some .error) "boom" (line := 2) (character := 4),
+      "beam: diagnostic error Sub/A.lean:3:4: boom"),
+    ("warning at the first position",
+      streamDiagnostic (some .warning) "unused variable `x`",
+      "beam: diagnostic warning Sub/A.lean:1:0: unused variable `x`"),
+    ("information", streamDiagnostic (some .information) "note" (line := 9) (character := 17),
+      "beam: diagnostic info Sub/A.lean:10:17: note"),
+    ("hint", streamDiagnostic (some .hint) "try this",
+      "beam: diagnostic hint Sub/A.lean:1:0: try this"),
+    ("missing severity", streamDiagnostic none "unclassified",
+      "beam: diagnostic diagnostic Sub/A.lean:1:0: unclassified"),
+    ("multi-line message",
+      streamDiagnostic (some .error) "first\n  second \n\n\tthird\n",
+      "beam: diagnostic error Sub/A.lean:1:0: first / second / third")]
+  for (label, diagnostic, expected) in rows do
+    let actual := Beam.Cli.formatStreamDiagnostic diagnostic
+    pureRequire s!"{label}: expected {expected.quote}, got {actual.quote}" (actual == expected)
+
+private def probeRequest (payload : Beam.Broker.RequestPayload) : Beam.Broker.Request := { payload }
+
+private def runAtRequest (text : String) : Beam.Broker.Request :=
+  probeRequest <| .runAt {
+    toRequestPosition := { path := "Demo.lean", version? := some 1, line := 0, character := 0 }
+    text }
+
+private def runAtResponse (success : Bool) : Beam.Broker.Response :=
+  .success <| toJson ({ success } : Beam.LSP.RunAt.Result)
+
+private def literalBackslashNewlineHint (clientRequestId? : Option String := none) : String :=
+  let prefixText := match clientRequestId? with
+    | some id => s!"beam[{id}]:"
+    | none => "beam:"
+  prefixText ++ " hint: the probe text contains the literal characters '\\n'; " ++
+    "if you meant a real newline, use --stdin or --text-file.\n"
+
+/-- The failed-probe notes: the "failed inside Lean" summary needs a completed `success: false`
+result, and the literal `\n` hint also needs text with no real newline. -/
+private def checkProbeFailureNotes : IO Unit := do
+  let summary := some "beam: run_at probe failed inside Lean; the request completed and returned result.success=false"
+  require "a completed unsuccessful probe is reported as failed inside Lean"
+    (Beam.Cli.runAtPayloadSummary? "run_at" "probe" (runAtResponse false) == summary)
+  require "a successful probe has no failure note"
+    ((Beam.Cli.runAtPayloadSummary? "run_at" "probe" (runAtResponse true)).isNone)
+  require "a broker error has no completed-probe note"
+    ((Beam.Cli.runAtPayloadSummary? "run_at" "probe"
+      (Beam.Broker.errorResponseFor .invalidParams "bad request")).isNone)
+  let hintOutput (req : Beam.Broker.Request) (resp : Beam.Broker.Response)
+      (clientRequestId? : Option String := none) : IO String :=
+    Prod.fst <$> IO.FS.withIsolatedStreams
+      (Beam.Cli.maybeEmitLiteralBackslashNewlineHint clientRequestId? req resp)
+  let literal := "exact h\\n  rfl"
+  let hint := literalBackslashNewlineHint
+  let actual ← hintOutput (runAtRequest literal) (runAtResponse false)
+  require s!"literal backslash-n hint: expected {hint.quote}, got {actual.quote}" (actual == hint)
+  let correlated ← hintOutput (runAtRequest literal) (runAtResponse false) (some "req-7")
+  require s!"correlated hint: got {correlated.quote}"
+    (correlated == literalBackslashNewlineHint (some "req-7"))
+  let continuation := probeRequest <| .runWith {
+    path := "Demo.lean", text := literal
+    handle := { workspaceId := "w", epoch := 1, session := "s", raw := toJson "raw" } }
+  let continued ← hintOutput continuation (runAtResponse false)
+  require s!"run_with literal hint: got {continued.quote}" (continued == hint)
+  for (label, req, resp) in [
+      ("a successful probe", runAtRequest literal, runAtResponse true),
+      ("ordinary text", runAtRequest "exact h", runAtResponse false),
+      ("text with a real newline as well", runAtRequest "a\\nb\nc", runAtResponse false),
+      ("a broker error",
+        runAtRequest literal, Beam.Broker.errorResponseFor .invalidParams "bad request"),
+      ("a non-probe request", probeRequest .listWorkspaces, runAtResponse false)] do
+    let actual ← hintOutput req resp
+    require s!"{label} must print no hint, got {actual.quote}" actual.isEmpty
+
 /-- A position printed by the CLI uses the public convention and converts back to the same LSP
 position, so callers can paste it into a position argument. -/
 private def checkPublicPositions : Except String Unit := do
@@ -898,6 +985,14 @@ private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
   require "explicit session directory should remain an exact selection"
     (opts.explicitControlDir? == some (← Beam.resolveExistingPath control))
   require "global selectors should not leak into command arguments" (opts.args == ["stats"])
+  -- The exact session selection is checked at parse time, before any command reads through it.
+  let linkedControl := root / "linked-control"
+  makeSymlink control linkedControl
+  require "a symbolic-link session directory leaf is refused at parse time"
+    ((← expectCliErrorMessage "symbolic-link session directory"
+      (Beam.Cli.parseCliOptions ["--root", root.toString, "--session-dir", linkedControl.toString, "stats"])) ==
+      s!"--session-dir does not accept a symbolic-link leaf: '{linkedControl}'")
+  require "a refused session directory link writes nothing through it" (← control.readDir).isEmpty
 
 /-- Number and enum errors name the field, and echo a bounded, escaped preview. -/
 private def checkArgumentErrors : Except String Unit := do
@@ -937,6 +1032,18 @@ private def checkProjectRootSelection : IO Unit := withScratchDir fun scratch =>
     let sharedRoot ← Beam.resolveExistingPath rocqRoot
     require "root inference should select the nearest Lean project"
       ((← cliValue <| Beam.Cli.inferInspectionRoot rocqRoot) == sharedRoot)
+    -- Session control never infers its project from the working directory.
+    for action in ["stop", "recover"] do
+      expectUsageContains s!"{action} without --root is a usage error"
+        s!"{action} requires an explicit --root PATH" (Beam.Cli.explicitProjectRoot {} action)
+    -- A served or attached root must carry a Lean project marker.
+    let unmarked := root / "unmarked"
+    IO.FS.createDirAll unmarked
+    let unmarked ← Beam.resolveExistingPath unmarked
+    expectUsageContains "a directory without project markers is a usage error"
+      ("workspace root is not a Lean/Lake project: expected lean-toolchain, " ++
+        s!"lakefile.toml, or lakefile.lean in {unmarked}")
+      (Beam.Cli.requireLeanProjectRoot unmarked)
   finally
     if ← root.pathExists then
       IO.FS.removeDirAll root
@@ -1408,6 +1515,14 @@ private def checkSessionDecisions : Except String Unit := do
       (.wrongRoot "/elsewhere", "setupError"), (.wrongGeneration "/beam-fixture/root", "setupError")] do
     pureRequire s!"recovery after {repr status} is {expected}"
       (failureCode (Beam.Cli.recoveryDecision root dir entry status) == expected)
+  -- A responding generation sends the operator to its owner, never into a stop/recover loop.
+  let .error responding := Beam.Cli.recoveryDecision root dir entry .exact
+    | throw "recovered a responding generation"
+  pureRequire "a responding generation names its owner and supervisor, and offers no command"
+    (responding.remedyCommand?.isNone && responding.failure.error.message ==
+      "Beam session daemon-test still responds. Let its original owner finish cleanup, " ++
+        "or use its supervisor to stop the original generation. Independently verify that " ++
+        "the owner, daemon, and all other producers have stopped before manual recovery")
   -- Attachment uses only a selected generation built for the current target.
   match Beam.Cli.attachTarget root dir .absent with
   | .ok _ => throw "attached to an absent session"
@@ -1501,6 +1616,13 @@ private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch =
   let message ← failureMessage "a non-private session directory"
     (cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection)
   requireSubstring "a non-private session directory names its mode" "existing mode is 0755, expected 0700" message
+  let attached ← failureMessage "attach over a non-private session directory"
+    (cliValue <| Beam.Cli.withProjectDaemon (fun _ => pure "config") root (fun _ => pure ())
+      (explicitControlDir? := selection))
+  requireSubstring "attach over a non-private session directory names its mode"
+    "existing mode is 0755, expected 0700" attached
+  require "a refused non-private session directory keeps its mode"
+    ((← Beam.observePrivateDir control) == .nonPrivate (.posixMode 0o755))
   require "a refused non-private session directory stays empty" (← control.readDir).isEmpty
   IO.FS.removeDir control
   let target := scratch / "symlink-target"
@@ -1532,7 +1654,7 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
   let serve := Beam.Cli.withProjectDaemonOwner (fun _ => pure desired) root selection (fun _ => pure ())
   let stop := discard <| Beam.Cli.shutdownRegisteredProjectDaemon admit root selection
   let recover (generation : String) := discard <| Beam.Cli.recoverProjectDaemon admit root generation selection
-  let doctor := Beam.Cli.doctor "." (fun root => attach.map fun _ => [])
+  let doctor := Beam.Cli.doctor "." (fun _ => attach.map fun _ => [])
     { explicitRoot? := some root, explicitControlDir? := selection }
   -- Each scenario starts from a fresh private directory holding a lock sentinel and one leaf.
   let prepare (leaf : IO Unit) : IO (Array (String × ByteArray)) := do
@@ -1585,6 +1707,41 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
   -- Serve never replaces an unconfirmed shutdown fence.
   let before ← prepare (IO.FS.writeFile registry ((toJson { entry with lifecycle := .draining }).pretty ++ "\n"))
   discard <| expect "serve over an unconfirmed shutdown" "sessionShutdownUnconfirmed" before serve
+  -- Another root's session through this selection: commands name its recorded selector, never
+  -- probe it, and change nothing. Recovery admits ownership, then refuses the foreign root.
+  let other ← do
+    IO.FS.createDirAll (scratch / "other project")
+    Beam.resolveExistingPath (scratch / "other project")
+  let foreign := testDescriptor other
+  let before ← prepare (IO.FS.writeFile registry ((toJson foreign).pretty ++ "\n"))
+  let .selectorMismatch observed ← Beam.Cli.observeProjectRegistry root selection
+    | throw <| IO.userError "status of another root's session is not a selector mismatch"
+  require "status keeps the recorded generation" (observed.daemonId == foreign.daemonId)
+  require "status changed the session directory" ((← snapshot control) == before)
+  let recordedStatus := Beam.Cli.wrapperSessionCommand other control .status
+  for (command, action) in [("attach", attach), ("serve", serve), ("stop", stop)] do
+    let failure ← expect s!"{command} through another root's session" "setupError" before action
+    requireSubstring s!"{command} names the recorded workspace"
+      s!"Beam session daemon-test in {control} belongs to workspace {other}" failure.failure.error.message
+    require s!"{command} offers the recorded exact selector" (failure.remedyCommand? == some recordedStatus)
+  let admitAny := fun (_ : Beam.Cli.WrapperSessionCommand) (_ _ : System.FilePath) (_ : Beam.Daemon.SessionDescriptor) =>
+    (pure () : Beam.Cli.CliM Unit)
+  let failure ← expect "recovery through another root" "setupError" before
+    (discard <| Beam.Cli.recoverProjectDaemon admitAny root foreign.daemonId selection)
+  require "recovery through another root names the generation and the recorded root"
+    (failure.failure.error.message ==
+      s!"selected root {root} is not the workspace in session daemon-test; recorded workspace root: {other}")
+  -- Serve refuses a symbolic-link startup log before it spawns a daemon or publishes a descriptor:
+  -- the configured daemon binary does not exist, so any later failure would read differently.
+  let logTarget := scratch / "startup-log-target"
+  IO.FS.writeFile logTarget "keep these bytes"
+  let before ← prepare (makeSymlink logTarget (control / "beam-daemon-startup.log"))
+  let refused ← failureMessage "serve over a symbolic-link startup log" (cliValue serve)
+  requireSubstring "serve names the unsafe startup log"
+    s!"unsafe Beam daemon startup log {control / "beam-daemon-startup.log"}: symbolic links are not accepted"
+    refused
+  require "a refused startup log leaves the session directory unchanged" ((← snapshot control) == before)
+  require "a refused startup log is never written through" ((← IO.FS.readFile logTarget) == "keep these bytes")
 
 private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "recovery-generation-test"
@@ -1726,6 +1883,49 @@ private def checkUnconfirmedShutdown : IO Unit := withScratchDir fun scratch => 
     require "explicit recovery removes the original fence" (!(← registry.pathExists))
   finally
     if ← root.pathExists then IO.FS.removeDirAll root
+
+/-- A descriptor whose authenticated endpoint answers for another root: `stop` and recovery each
+probe it with `stats` only, refuse with their typed failure, and preserve the descriptor bytes. -/
+private def checkWrongRootEndpoint : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "wrong-root-endpoint"
+  let elsewhere := scratch / "served-elsewhere"
+  IO.FS.createDirAll root
+  IO.FS.createDirAll elsewhere
+  let elsewhere ← Beam.resolveExistingPath elsewhere
+  withBrokerListener fun listener endpoint => do
+    let .tcp port := endpoint
+    writeTestRegistryEntry root port
+    let registry ← Beam.Daemon.registryPath root
+    let .current entry ← Beam.Daemon.readRegistry root
+      | throw <| IO.userError "missing wrong-root fixture descriptor"
+    let bytes ← IO.FS.readBinFile registry
+    let stats := Json.mkObj [("root", toJson elsewhere.toString), ("daemonIdentity", toJson entry.identity)]
+    -- Answer one connection as the recorded generation, serving `elsewhere`, and return its request.
+    let answerOnce : IO (Task (Except IO.Error String)) := IO.asTask (prio := .dedicated) do
+      let conn ← Beam.Broker.Transport.accept listener
+      try
+        Beam.Broker.Transport.sendMsg conn <| (toJson <| Beam.Broker.ServerHello.current entry.identity).compress
+        let request ← Beam.Broker.Transport.recvMsg conn
+        Beam.Broker.Transport.sendMsg conn <|
+          (toJson <| Beam.Broker.StreamMessage.response none (Beam.Broker.Response.success stats)).compress
+        pure request
+      finally Beam.Broker.Transport.closeConnection conn
+    let actions : List (String × String × String × Beam.Cli.CliM Unit) := [
+      ("stop", "sessionRecoveryRequired", s!"the recorded endpoint serves another root: {elsewhere}",
+        discard <| Beam.Cli.shutdownRegisteredProjectDaemon (fun _ _ _ _ => pure ()) root),
+      ("recovery", "setupError",
+        s!"Beam session {entry.daemonId} has an authenticated endpoint that serves another root " ++
+          s!"({elsewhere}); recovery preserved the descriptor",
+        discard <| Beam.Cli.recoverProjectDaemon (fun _ _ _ _ => pure ()) root entry.daemonId)]
+    for (label, code, message, action) in actions do
+      let answered ← answerOnce
+      let .error failure ← action.run | throw <| IO.userError s!"{label} accepted another root's endpoint"
+      let request ← IO.ofExcept (← IO.wait answered)
+      let request ← IO.ofExcept <| Json.parse request >>= fromJson? (α := Beam.Broker.Request)
+      require s!"{label} only probes the endpoint" (request.payload.op.key == "stats")
+      require s!"{label} is {code}, not {failure.failure.error.code}" (failure.failure.error.code == code)
+      requireSubstring s!"{label} names the root the endpoint serves" message failure.failure.error.message
+      require s!"{label} preserves the descriptor bytes" ((← IO.FS.readBinFile registry) == bytes)
 
 private def checkTypedRegistryReads : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "typed-registry-test"
@@ -2285,6 +2485,8 @@ def casePresentationClientResponse : Except String Unit := checkClientResponsePr
 def casePresentationFinalResponseWrite : IO Unit := checkFinalResponseWriteEvidence
 def casePresentationWorkspaceOutput : Except String Unit := checkWorkspaceOutputPresentation
 def casePresentationRecoveryHints : Except String Unit := checkCliRecoveryHints
+def casePresentationStreamDiagnostics : Except String Unit := checkStreamDiagnosticLines
+def casePresentationProbeFailureNotes : IO Unit := checkProbeFailureNotes
 
 def caseDaemonControlConfigLowering : Except String Unit := checkLeanConfigLowering
 def caseDaemonControlSessionDecisions : Except String Unit := checkSessionDecisions
@@ -2295,6 +2497,7 @@ def caseDaemonControlUnreadableStartupLog : IO Unit := checkDaemonFailureUnreada
 def caseDaemonControlTypedFailureClassification : IO Unit := checkTypedDaemonFailureClassification
 def caseDaemonControlServeDoesNotProbe : IO Unit := checkServeDoesNotProbe
 def caseDaemonControlUnconfirmedShutdown : IO Unit := checkUnconfirmedShutdown
+def caseDaemonControlWrongRootEndpoint : IO Unit := checkWrongRootEndpoint
 def caseDaemonControlTypedRegistryReads : IO Unit := checkTypedRegistryReads
 def caseDaemonControlRecoveryGenerationRecheck : IO Unit := checkRecoveryGenerationRecheck
 def caseDaemonControlIncidentRetention : IO Unit := checkDaemonFailureIncidentRetention

@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Beam.Broker.Publication
+import BeamTest.Broker.TestUtil
 
 open Lean System Beam.Broker
 
@@ -274,6 +275,44 @@ private def checkRollback (failRestore : Bool) : IO Unit := IO.FS.withTempDir fu
         (← IO.FS.readFile traceBackup) == "old:Rollback.trace" do
       throw <| IO.userError "failed rollback disposal removed recovery backups"
 
+/-- A symbolic link at a canonical output is replaced by a regular file; the link's read-only
+target keeps its bytes and mode. The trace link is what a Lake-written read-only trace becomes
+after the target was moved aside. -/
+private def checkSymlinkedOutputs : IO Unit := IO.FS.withTempDir fun root => do
+  let canonical : LeanSaveOutputs := {
+    oleanPath := root / "Link.olean", ileanPath := root / "Link.ilean",
+    cPath := root / "Link.c", tracePath := root / "Link.trace"
+  }
+  let elsewhere := root / "elsewhere"
+  IO.FS.createDir elsewhere
+  let linked := #[canonical.oleanPath, canonical.tracePath]
+  let mut targets : Array FilePath := #[]
+  for path in paths canonical do
+    if linked.contains path then
+      let target := elsewhere / (path.fileName.getD "")
+      IO.FS.writeFile target ("target:" ++ path.fileName.getD "")
+      IO.setAccessRights target { user := { read := true }, group := { read := true }, other := { read := true } }
+      BeamTest.Broker.TestUtil.makeSymlink target path
+      targets := targets.push target
+    else
+      IO.FS.writeFile path ("old:" ++ path.fileName.getD "")
+  let plan ← Publication.create canonical
+  writeFamily plan.outputs canonical "new:"
+  plan.ready
+  plan.promote
+  for path in paths canonical do
+    unless (← path.symlinkMetadata).type == .file do
+      throw <| IO.userError s!"publication left a non-regular output: {path}"
+  unless (← readFamily canonical) == (paths canonical).map (fun path => "new:" ++ path.fileName.getD "") do
+    throw <| IO.userError "publication over symbolic links did not install the new bytes"
+  for target in targets do
+    unless (← IO.FS.readFile target) == "target:" ++ target.fileName.getD "" do
+      throw <| IO.userError s!"publication wrote through a symbolic link into {target}"
+    let mode ← IO.Process.output { cmd := "stat", args := #["-c", "%a", target.toString] }
+    unless mode.exitCode == 0 && mode.stdout.trimAscii.toString == "444" do
+      throw <| IO.userError s!"publication changed the mode of {target}: {mode.stdout}{mode.stderr}"
+  plan.dispose true
+
 def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Main.olean",
@@ -377,6 +416,7 @@ def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
   checkBeforeReplacement .preparing
   checkBeforeReplacement .committing
   checkCommittedCleanupFailure
+  unless System.Platform.isWindows do checkSymlinkedOutputs
   IO.println "publication ownership: passed"
 
 end BeamTest.Broker.PublicationTest

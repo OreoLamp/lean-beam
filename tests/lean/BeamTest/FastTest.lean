@@ -10,6 +10,7 @@ import BeamTest.Broker.CliDaemonTest
 import BeamTest.Broker.DocumentAdmissionTest
 import BeamTest.Broker.DocumentStateTest
 import BeamTest.Broker.FeedbackTest
+import BeamTest.Broker.HelperOutcomeTest
 import BeamTest.Broker.McpAdmissionTest
 import BeamTest.Broker.McpDropFailureTest
 import BeamTest.Broker.McpOutputTest
@@ -18,6 +19,7 @@ import BeamTest.Broker.McpRuntimeLifetimeTest
 import BeamTest.Broker.OpenDocsTest
 import BeamTest.Broker.OutputTest
 import BeamTest.Broker.PendingTest
+import BeamTest.Broker.ProcessScopeTest
 import BeamTest.Broker.PublicationClaimTest
 import BeamTest.Broker.PublicationTest
 import BeamTest.Broker.PureProtocolTest
@@ -211,6 +213,7 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"cli.presentation.client-response", fun () => Broker.CliDaemonTest.casePresentationClientResponse⟩,
   ⟨"cli.presentation.workspace-output", fun () => Broker.CliDaemonTest.casePresentationWorkspaceOutput⟩,
   ⟨"cli.presentation.recovery-hints", fun () => Broker.CliDaemonTest.casePresentationRecoveryHints⟩,
+  ⟨"cli.presentation.stream-diagnostics", fun () => Broker.CliDaemonTest.casePresentationStreamDiagnostics⟩,
   ⟨"cli.daemon-control.config-lowering", fun () => Broker.CliDaemonTest.caseDaemonControlConfigLowering⟩,
   ⟨"cli.daemon-control.session-decisions", fun () => Broker.CliDaemonTest.caseDaemonControlSessionDecisions⟩
 ] ++ Installation.ConstructionTest.pureCases ++ Installation.LookupTest.pureCases ++
@@ -268,11 +271,14 @@ private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"system.exact-leaf.inspect", SystemContractTest.checkExactLeaf⟩,
   ⟨"system.exact-leaf.publication", SystemContractTest.checkPublicationSafety⟩,
   ⟨"system.exact-leaf.create-race", SystemContractTest.checkConcurrentCreation⟩,
+  ⟨"system.process-scope.lifetimes", Broker.ProcessScopeTest.run⟩,
+  ⟨"broker.lake-helper.outcomes", Broker.HelperOutcomeTest.run⟩,
   ⟨"cli.args.root-parsing", Broker.CliDaemonTest.caseArgsRootParsing⟩,
   ⟨"cli.args.project-root-selection", Broker.CliDaemonTest.caseArgsProjectRootSelection⟩,
   ⟨"cli.presentation.client-doctor-isolation", Broker.CliDaemonTest.casePresentationClientDoctorIsolation⟩,
   ⟨"cli.presentation.client-report-output", Broker.CliDaemonTest.casePresentationClientReportOutput⟩,
   ⟨"cli.presentation.final-response-write", Broker.CliDaemonTest.casePresentationFinalResponseWrite⟩,
+  ⟨"cli.presentation.probe-failure-notes", Broker.CliDaemonTest.casePresentationProbeFailureNotes⟩,
   ⟨"cli.daemon-control.failure-context", Broker.CliDaemonTest.caseDaemonControlFailureContext⟩,
   ⟨"cli.daemon-control.unreadable-startup-log", Broker.CliDaemonTest.caseDaemonControlUnreadableStartupLog⟩,
   ⟨"cli.daemon-control.typed-failure-classification", Broker.CliDaemonTest.caseDaemonControlTypedFailureClassification⟩,
@@ -343,6 +349,7 @@ private def loopbackCases : Array (Case (IO Unit)) := #[
   ⟨"broker.daemon.live-stream", Broker.StreamContractTest.checkDaemonStream⟩,
   ⟨"cli.daemon-control.serve-does-not-probe", Broker.CliDaemonTest.caseDaemonControlServeDoesNotProbe⟩,
   ⟨"cli.daemon-control.unconfirmed-shutdown", Broker.CliDaemonTest.caseDaemonControlUnconfirmedShutdown⟩,
+  ⟨"cli.daemon-control.wrong-root-endpoint", Broker.CliDaemonTest.caseDaemonControlWrongRootEndpoint⟩,
   ⟨"cli.daemon-control.recovery-generation-recheck", Broker.CliDaemonTest.caseDaemonControlRecoveryGenerationRecheck⟩,
   ⟨"cli.broker-client.request-delivery-evidence", Broker.CliDaemonTest.caseBrokerClientRequestDeliveryEvidence⟩,
   ⟨"cli.broker-client.silent-endpoint-probe-timeout", Broker.CliDaemonTest.caseBrokerClientSilentEndpointProbeTimeout⟩,
@@ -376,6 +383,8 @@ private def workerCases : Array (Case (IO Unit)) := #[
   ⟨"broker.lean.request-version-routing", Broker.WorkerRoutingTest.versionedBrokerRequestSurface⟩,
   ⟨"broker.lean.handle-routing", Broker.WorkerRoutingTest.runAtRunWithReleaseRoutesHandle⟩,
   ⟨"broker.lean.error-only-sync", Broker.SmokeTest.errorOnlySync⟩,
+  ⟨"broker.lean.guard-msgs-captures-stderr", Broker.SmokeTest.guardMsgsCapturesStderr⟩,
+  ⟨"broker.lean.warning-only-sync", Broker.SmokeTest.warningOnlySync⟩,
   ⟨"broker.lean.interactive-only-diagnostic", Broker.SmokeTest.interactiveOnlyDiagnostic⟩,
   ⟨"broker.lean.reported-only-diagnostic", Broker.SmokeTest.reportedOnlyDiagnostic⟩,
   ⟨"broker.lean.todo-then-sync-diagnostic-summary", Broker.SmokeTest.todoThenSyncDiagnosticSummary⟩,

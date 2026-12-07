@@ -332,6 +332,17 @@ private def checkPositionBounds : IO Unit := do
     let snapshot := DocumentState.FileSnapshot.ofText text default
     require s!"accepted UTF-16 bounds for {repr text} at {line}:{character}"
       ((snapshot.positionBounds.get.validate { line, character }).isOk == valid)
+  -- Supplementary-plane characters count as two UTF-16 code units: "a𝔸😀" has 3 code points,
+  -- 9 UTF-8 bytes and 5 UTF-16 code units, and only the last count bounds the column.
+  let supplementary := (DocumentState.FileSnapshot.ofText "a𝔸😀\nb\n" default).positionBounds.get
+  require "the last UTF-16 column of a supplementary-plane line is admitted"
+    (supplementary.validate { line := 0, character := 5 }).isOk
+  match supplementary.validate { line := 0, character := 6 } with
+  | .ok () => throw <| IO.userError "a column past the UTF-16 length was admitted"
+  | .error message =>
+      let expected := "position 1:6 is outside the document: character 6 is beyond max character 5 for line 1"
+      require s!"supplementary-plane bound message: expected {expected.quote}, got {message.quote}"
+        (message == expected)
   let uri := "file:///workspace/Bounds.lean"
   let initial := DocumentState.FileSnapshot.ofText "longer\n" default 1
   let opened := DocumentState.syncFileDecision {} uri initial

@@ -99,10 +99,53 @@ def sameFileSupersession : IO Unit :=
       let result ← requireSyncFileResult "newer same-file sync" payload
       require "new sync observes the second document version" (result.version == 2)
       pure old
-    let oldResponse ← IO.ofExcept old.get
-    require "older same-file sync returns a typed stale result or cancellation"
-      (oldResponse.error?.map (·.code) == some "contentModified" ||
-       oldResponse.error?.map (·.code) == some "requestCancelled")
+    expectVersionMismatch "superseded same-file sync" (← IO.ofExcept old.get) 1 2
+
+/-- Lose the entire Lean server while a file worker is busy, then exercise the replacement. -/
+def backendRestart : IO Unit :=
+  WorkerFixture.withWorkerRuntime "lean-backend-restart" (fun root =>
+    IO.FS.writeFile (root / "Proof.lean") "example : True := by\n  trivial\n") fun root server => do
+    let syncProof := WorkerFixture.call server (.syncFile { path := "Proof.lean" })
+    let original ← requireSyncFileResult "before backend exit" (← expectOk (← syncProof))
+    let minted ← expectOk (← WorkerFixture.call server (.runAt {
+      path := "Proof.lean", version? := some original.version, line := 1, character := 2,
+      text := "skip", storeHandle? := some true
+    }))
+    let handle : Handle ← IO.ofExcept <| minted.getObjValAs? Handle "handle"
+    let backend ← WorkerFixture.backendProcess server WorkerFixture.workspaceId
+    let stats := WorkerFixture.callRequest server Request.stats
+    let before ← requireObjVal "before backend exit" "metrics" (← expectOk (← stats))
+
+    let (started, release) ← writeHeldSource root "Slow"
+    let failure ← withHeldRequest "sync during backend exit" started release
+        (WorkerFixture.call server (.syncFile { path := "Slow.lean" })) fun pending _ => do
+      require "sync is still held by the live backend"
+        (!(← IO.hasFinished pending) && (← backend.observe).isNone)
+      let .exited _ ← backend.terminate 5000
+        | throw <| IO.userError "test could not confirm exit of the owned Lean server"
+      settled "sync during backend exit" pending
+    let error ← IO.ofExcept <| Pure.requireErrorCode "sync during backend exit" "workerExited" failure
+    let data ← requireErrorData "sync during backend exit" error
+    let recovery ← IO.ofExcept <| data.getObjValAs? WorkerRecovery "recovery"
+    require s!"confirmed exit advertises a new backend, got {data.compress}" (recovery == .newBackend)
+    require s!"backend failure reports the phase and stderr tail, got {error.message}"
+      (error.message.contains "Lean backend failed after startup" &&
+        error.message.contains "backend stderr tail (last 16384 bytes):")
+
+    let reopened ← requireSyncFileResult "after backend restart" (← expectOk (← syncProof))
+    require "unchanged source reopens at the same document version" (reopened.version == original.version)
+    discard <| requireError "old handle after backend restart" "contentModified"
+      "handle belongs to a stale backend session" (← WorkerFixture.call server (.runWith {
+        path := "Proof.lean", handle, text := "trivial"
+      }))
+    let afterStats ← expectOk (← stats)
+    let session ← requireObjVal "after backend restart" "session" afterStats
+    requireJsonBool "replacement backend" "active" true session
+    let after ← requireObjVal "after backend restart" "metrics" afterStats
+    -- The interrupted sync, the replacement sync, and the stale-handle request all count.
+    for (field, increment) in [("sessionStarts", 1), ("sessionRestarts", 1), ("requestCount", 3)] do
+      let baseline ← IO.ofExcept <| before.getObjValAs? Int field
+      requireJsonInt "backend replacement accounting" field (baseline + increment) after
 
 def activeCancellationSettles : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-active-cancel" (fun _ => pure ()) fun root server => do

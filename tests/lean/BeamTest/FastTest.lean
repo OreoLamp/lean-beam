@@ -194,14 +194,14 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"broker.feedback.warnings", fun () => Broker.FeedbackTest.feedbackWarnings⟩,
   ⟨"broker.feedback.input-round-trip", fun () => Broker.FeedbackTest.feedbackInputRoundTrip⟩,
   ⟨"broker.feedback.input-errors", fun () => Broker.FeedbackTest.feedbackInputErrors⟩,
+  ⟨"cli.args.public-positions", fun () => Broker.CliDaemonTest.caseArgsPublicPositions⟩,
+  ⟨"cli.args.sync-wait-specs", fun () => Broker.CliDaemonTest.caseArgsSyncWaitSpecs⟩,
+  ⟨"cli.args.request-sealing", fun () => Broker.CliDaemonTest.caseArgsRequestSealing⟩,
   ⟨"cli.presentation.sdk-runtime-admission", fun () => Broker.CliDaemonTest.casePresentationSdkRuntimeAdmission⟩,
   ⟨"cli.presentation.client-response", fun () => Broker.CliDaemonTest.casePresentationClientResponse⟩,
   ⟨"cli.presentation.workspace-output", fun () => Broker.CliDaemonTest.casePresentationWorkspaceOutput⟩,
-  ⟨"cli.presentation.public-positions", fun () => Broker.CliDaemonTest.casePresentationPublicPositions⟩,
   ⟨"cli.presentation.recovery-hints", fun () => Broker.CliDaemonTest.casePresentationRecoveryHints⟩,
-  ⟨"cli.presentation.sync-wait-specs", fun () => Broker.CliDaemonTest.casePresentationSyncWaitSpecs⟩,
-  ⟨"cli.daemon-control.config-lowering", fun () => Broker.CliDaemonTest.caseDaemonControlConfigLowering⟩,
-  ⟨"cli.broker-client.request-sealing", fun () => Broker.CliDaemonTest.caseBrokerClientRequestSealing⟩
+  ⟨"cli.daemon-control.config-lowering", fun () => Broker.CliDaemonTest.caseDaemonControlConfigLowering⟩
 ]
 
 private def runtimeCases : Array (Case (IO Unit)) := #[
@@ -267,10 +267,7 @@ private def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"cli.daemon-control.failure-context", Broker.CliDaemonTest.caseDaemonControlFailureContext⟩,
   ⟨"cli.daemon-control.unreadable-startup-log", Broker.CliDaemonTest.caseDaemonControlUnreadableStartupLog⟩,
   ⟨"cli.daemon-control.typed-failure-classification", Broker.CliDaemonTest.caseDaemonControlTypedFailureClassification⟩,
-  ⟨"cli.daemon-control.serve-does-not-probe", Broker.CliDaemonTest.caseDaemonControlServeDoesNotProbe⟩,
-  ⟨"cli.daemon-control.unconfirmed-shutdown", Broker.CliDaemonTest.caseDaemonControlUnconfirmedShutdown⟩,
   ⟨"cli.daemon-control.typed-registry-reads", Broker.CliDaemonTest.caseDaemonControlTypedRegistryReads⟩,
-  ⟨"cli.daemon-control.recovery-generation-recheck", Broker.CliDaemonTest.caseDaemonControlRecoveryGenerationRecheck⟩,
   ⟨"cli.daemon-control.incident-retention", Broker.CliDaemonTest.caseDaemonControlIncidentRetention⟩,
   ⟨"cli.daemon-control.doctor-incident-lines", Broker.CliDaemonTest.caseDaemonControlDoctorIncidentLines⟩,
   ⟨"cli.daemon-control.incident-does-not-recreate-root", Broker.CliDaemonTest.caseDaemonControlIncidentDoesNotRecreateRoot⟩,
@@ -331,6 +328,9 @@ private def loopbackCases : Array (Case (IO Unit)) := #[
   ⟨"broker.daemon.shutdown-after-reset", Broker.StreamContractTest.checkShutdownAfterReset⟩,
   ⟨"broker.daemon.oversized-delivery", Broker.StreamContractTest.checkOversizedDelivery⟩,
   ⟨"broker.daemon.live-stream", Broker.StreamContractTest.checkDaemonStream⟩,
+  ⟨"cli.daemon-control.serve-does-not-probe", Broker.CliDaemonTest.caseDaemonControlServeDoesNotProbe⟩,
+  ⟨"cli.daemon-control.unconfirmed-shutdown", Broker.CliDaemonTest.caseDaemonControlUnconfirmedShutdown⟩,
+  ⟨"cli.daemon-control.recovery-generation-recheck", Broker.CliDaemonTest.caseDaemonControlRecoveryGenerationRecheck⟩,
   ⟨"cli.broker-client.request-delivery-evidence", Broker.CliDaemonTest.caseBrokerClientRequestDeliveryEvidence⟩,
   ⟨"cli.broker-client.silent-endpoint-probe-timeout", Broker.CliDaemonTest.caseBrokerClientSilentEndpointProbeTimeout⟩,
   ⟨"cli.broker-client.silent-shutdown-timeout", Broker.CliDaemonTest.caseBrokerClientSilentShutdownTimeout⟩,
@@ -352,6 +352,7 @@ private def workerCases : Array (Case (IO Unit)) := #[
   ⟨"broker.lean.independent-sync-overlap", Broker.SyncConcurrencyProbe.independentSyncOverlap⟩,
   ⟨"broker.lean.independent-hover-overlap", Broker.SyncConcurrencyProbe.independentHoverOverlap⟩,
   ⟨"broker.lean.same-file-supersession", Broker.SyncConcurrencyProbe.sameFileSupersession⟩,
+  ⟨"broker.lean.backend-restart", Broker.SyncConcurrencyProbe.backendRestart⟩,
   ⟨"broker.lean.active-cancellation-settles", Broker.SyncConcurrencyProbe.activeCancellationSettles⟩,
   ⟨"broker.save-verdict.crlf-sync-save-replay", Broker.SaveStreamTest.crlfSyncSaveReplay⟩,
   ⟨"broker.save-verdict.unsupported-setup-sync-verdict", Broker.SaveStreamTest.unsupportedSetupSyncVerdict⟩,

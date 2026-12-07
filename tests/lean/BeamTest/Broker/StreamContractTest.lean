@@ -476,9 +476,11 @@ private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
     }
     let spawn := if needsWorker then
       spawnLeanBroker portFile root (identity? := some identity) (stdio := capturedBrokerStdio)
-    else
+    else do
       -- A decoder, stats, or shutdown request has no reason to resolve or start Lean.
-      spawnLeanBrokerWithPlugin portFile root root (leanCmd := (root / "unexpected-lean").toString)
+      let plugin := scratch / "unused-plugin"
+      IO.FS.writeFile plugin ""
+      spawnLeanBrokerWithPlugin portFile root plugin (leanCmd := (root / "unexpected-lean").toString)
         (identity? := some identity) (stdio := capturedBrokerStdio)
     withBrokerFailureEvidence spawn fun broker => do
       let endpoint ← waitForBoundBroker portFile broker

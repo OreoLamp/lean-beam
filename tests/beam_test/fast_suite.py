@@ -37,7 +37,7 @@ def fast_steps(ctx) -> list[Step]:
     add("fast.save-gate", lambda: ctx.build("BeamPrivateSaveGate:shared"), "fast.plugin")
     add("lean.pure", lambda: ctx.lean_cases("pure"), "fast.build")
     add("lean.runtime", lambda: ctx.lean_cases("runtime"), "fast.build")
-    # The standalone live-stream case observes terminal delivery after real execution.
+    # Live-stream and oversized-delivery observe real execution across the daemon socket.
     add("lean.loopback", lambda: ctx.lean_cases("loopback"), "fast.build", "loopback", "fast.plugin")
     add("lean.worker", lambda: ctx.lean_cases("worker"), "fast.build", "fast.plugin")
 

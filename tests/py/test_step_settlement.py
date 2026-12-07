@@ -171,6 +171,22 @@ def test_every_command_gets_a_deadline(tmp_path, monkeypatch):
     assert seen == [STEP_TIMEOUT, 7, BUILD_TIMEOUT]
 
 
+@pytest.mark.parametrize(
+    ("selection", "deadline"), [("pure", 30), ("runtime", 120), ("loopback", 120), ("worker", 300)]
+)
+def test_lean_selection_uses_its_own_watchdog(tmp_path, monkeypatch, selection, deadline):
+    seen = []
+
+    def record(command, *, timeout, **kwargs):
+        seen.append((command[1:], timeout))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(runner_module, "run_with_watchdog", record)
+    with SuiteContext("bounded", REPO, tmp_path, {}, Runner(), {"repo": ("selector", tmp_path)}) as ctx:
+        ctx.lean_cases(selection)
+    assert seen == [(("--suite", selection), deadline)]
+
+
 def test_timed_out_command_is_a_labelled_failure(tmp_path):
     runner = Runner()
     with SuiteContext("timeout", REPO, tmp_path, {}, runner, {}) as ctx:

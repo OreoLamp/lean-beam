@@ -40,14 +40,18 @@ private def writeExecutable (path : System.FilePath) (body : String) : IO Unit :
   let rwx : IO.AccessRight := { read := true, write := true, execution := true }
   IO.setAccessRights path ⟨rwx, rwx, rwx⟩
 
--- Startup resolves the plugin path before launching the fake. Only the path is
--- needed here, since the Lake helper and fake server never load a plugin.
-private def writeFixtureLakeHelper (root : System.FilePath)
+-- The Lake helper and fake server never load a plugin. Startup still resolves its path.
+private def writePluginSentinel (root : System.FilePath) : IO System.FilePath := do
+  let plugin := root / "unused-plugin"
+  IO.FS.writeFile plugin ""
+  pure plugin
+
+private def writeFixtureLakeHelper (root plugin : System.FilePath)
     (leanCommand? : Option System.FilePath := none) : IO System.FilePath := do
   let helper := root / "startup-helper"
   let commandArg := leanCommand?.elim "" (fun cmd => " --lean-cmd " ++ shellQuote cmd.toString)
   writeExecutable helper <| "#!/bin/sh\nexec " ++ shellQuote (← daemonExe).toString ++
-    commandArg ++ " --lean-plugin " ++ shellQuote root.toString ++ " \"$@\"\n"
+    commandArg ++ " --lean-plugin " ++ shellQuote plugin.toString ++ " \"$@\"\n"
   pure helper
 
 private def checkCompilerMismatch (root : System.FilePath) : IO Unit := do
@@ -60,7 +64,8 @@ private def checkCompilerMismatch (root : System.FilePath) : IO Unit := do
     "--githash) printf '%s\\n' " ++ shellQuote (String.ofList (List.replicate 40 '0')) ++ ";;",
     "*) printf launched > " ++ shellQuote launched.toString ++ "; exit 97;;", "esac", ""
   ]
-  let helper ← writeFixtureLakeHelper root (some command)
+  let plugin ← writePluginSentinel root
+  let helper ← writeFixtureLakeHelper root plugin (some command)
   let response ← Beam.Broker.runLakeHelperServerEnv helper { root := root.toString }
   match response with
   | .error failure =>
@@ -68,7 +73,7 @@ private def checkCompilerMismatch (root : System.FilePath) : IO Unit := do
         throw <| IO.userError s!"mismatch lost its repair diagnostic: {failure.message}"
   | .ok _ => throw <| IO.userError "mismatched helper returned a successful environment"
   let config := Beam.Broker.BrokerConfig.ofRuntime root {
-    command := command.toString, plugin := root, daemonBin := helper
+    command := command.toString, plugin, daemonBin := helper
     toolchain := "fixture mismatch", identity := ⟨sdk, "fixture"⟩
   }
   let runtime ← Beam.Broker.ServerRuntime.create config "fixture"
@@ -147,19 +152,19 @@ private def checkStartupFailure
     (checkPidGone := false)
     (forbidden? : Option String := none)
     (maxMessageLength? : Option Nat := none) : IO Unit := do
-  let helper ← writeFixtureLakeHelper root
+  let plugin ← writePluginSentinel root
+  let helper ← writeFixtureLakeHelper root plugin
   let config := Beam.Broker.BrokerConfig.ofRuntime root {
     command := fakeServer.toString
-    plugin := root
+    plugin
     daemonBin := helper
     toolchain := "startup fixture"
     identity := ⟨root, "startup fixture"⟩
   }
   let runtime ← Beam.Broker.ServerRuntime.create config "startup-fixture"
   try
-    let resp ← runtime.dispatchRequestWithHandle
+    let resp ← runtime.dispatchRequest
       { Beam.Broker.Request.ensure with workspaceId? := some "startup-fixture" }
-      (fun _ => pure true)
     if resp.ok then
       throw <| IO.userError s!"expected backend startup failure, got success {(toJson resp).compress}"
     let some err := resp.error?

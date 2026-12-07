@@ -29,6 +29,13 @@ def call (server : ServerRuntime) (payload : RequestPayload) : IO Response :=
 def callRequest (server : ServerRuntime) (request : Request) : IO Response :=
   server.dispatchRequest { request with workspaceId? := some workspaceId }
 
+/-- Get the owned Lean server process for a test that observes or interrupts its lifetime. -/
+def backendProcess (server : ServerRuntime) (id : WorkspaceId) : IO BackendProcess :=
+  server.withState do
+    let some session := ((← get).workspaces.get? id).bind (·.lean.session?)
+      | throw <| IO.userError s!"workspace {id} has no Lean backend session"
+    pure session.proc
+
 def callWithStream (server : ServerRuntime) (request : Request) :
     IO (Response × Array SyncFileProgress × Array StreamDiagnostic) := do
   let progress ← IO.mkRef #[]

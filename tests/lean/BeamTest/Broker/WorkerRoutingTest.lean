@@ -21,14 +21,6 @@ private def writeProject (root : System.FilePath) : IO Unit := do
     ""
   ]
 
-private def captureWorker (server : ServerRuntime) (workspaceId : WorkspaceId) : IO BackendProcess :=
-  server.withState do
-    let some workspace := (← get).workspaces.get? workspaceId
-      | throw <| IO.userError s!"missing workspace {workspaceId}"
-    let some session := workspace.lean.session?
-      | throw <| IO.userError s!"workspace {workspaceId} has no worker session"
-    pure session.proc
-
 def realWorkspaceDropStopsOnlyItsWorker : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-drop" writeProject fun root server => do
     let secondId : WorkspaceId := "other-worker"
@@ -48,8 +40,8 @@ def realWorkspaceDropStopsOnlyItsWorker : IO Unit :=
       workspaceId? := some secondId
     }
     discard <| expectOk secondSynced
-    let droppedProc ← captureWorker server WorkerFixture.workspaceId
-    let retainedProc ← captureWorker server secondId
+    let droppedProc ← WorkerFixture.backendProcess server WorkerFixture.workspaceId
+    let retainedProc ← WorkerFixture.backendProcess server secondId
     require "both real workers are running before drop"
       ((← droppedProc.observe).isNone && (← retainedProc.observe).isNone)
 

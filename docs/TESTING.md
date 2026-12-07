@@ -246,7 +246,8 @@ sequence. The [version oracle](../tests/beam_test/project_version.py) reads the 
 Fast runs all four selections from `beam-fast-test` before installation staging:
 
 - `pure` evaluates pure case bodies covering codecs, parsing, and policy.
-- `runtime` covers in-process state, owned files, and controlled child processes.
+- `runtime` covers in-process state, owned files, and controlled child processes without TCP
+  loopback or a real Lean backend.
 - `loopback` covers transports. Live daemon delivery cases also need the Lean plugin.
 - `worker` uses in-process broker or MCP dispatch with a real Lean worker and plugin.
 
@@ -430,13 +431,14 @@ This reuses the existing 31-second hold rather than adding another slow test sce
 Normal stop must report acknowledged shutdown without a warning, and both stop and interruption
 must release the owner pipe without forced daemon termination. The foreground owner still has
 the same 15-second exit assertion.
-The existing CLI daemon unit executable also checks strict text-event decoding, preservation of
-accepted text before the terminal response, and execution cleanup while a gated writer remains
-blocked. Cancellation must reject pending and late optional output; required diagnostic overflow
+The `beam-fast-test --filter broker.output.` cases check strict text-event decoding, preservation
+of accepted text before the terminal response, and execution cleanup while a gated writer remains
+blocked. Cancellation must reject pending and late optional output. Required diagnostic overflow
 must fail delivery explicitly.
-The portable `beam-fast-test --filter broker.backend-process.` cases checks raw pipe capture, short flushed UTF-8
+The portable `broker.workspace-output.*` cases check raw pipe capture, short flushed UTF-8
 fragments, bounded overflow and omission markers, and cancellation of an active output flood.
-Both the fast suite and native toolchain jobs run it, including Windows and macOS native jobs.
+The `broker.backend-process.*` cases check wait and termination outcomes. The fast suite and
+native toolchain jobs run both groups.
 The MCP output fixture checks repeated empty-buffer wakeups, a completion tail behind a blocked
 writer, shared storage including escaped envelope metadata, legacy delivery-time log filtering,
 immutable modern logging, and cancellation/reuse. The real helper fixture requires raw output

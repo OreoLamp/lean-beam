@@ -1914,14 +1914,17 @@ private def checkClientReportOutput : IO Unit := do
         require "report output retains the typed report at the output boundary"
           ((data.getObjVal? "inspection").toOption == some (toJson report))
 
-/-! Case entry points retained for the fast runner. IDs are `cli.<group>.<case>`; the loopback
-cases are only the broker-client checks that bind a fake TCP endpoint. -/
+/-! Fast case entry points grouped by contract. The registry assigns each a suite by its
+prerequisites, including loopback for daemon-control checks that use a TCP endpoint. -/
 
 def caseArgsRootParsing : IO Unit := checkCliRootParsing
 def caseArgsProjectRootSelection : IO Unit := checkProjectRootSelection
 def caseArgsProfileArgumentParsing : IO Unit := checkProfileArgumentParsing
 def caseArgsLeanOperationRequests : IO Unit := checkLeanOperationRequests
 def caseArgsDiagnosticScope : IO Unit := checkDiagnosticScopeArgs
+def caseArgsPublicPositions : Except String Unit := checkPublicPositions
+def caseArgsSyncWaitSpecs : Except String Unit := checkSyncWaitSpecs
+def caseArgsRequestSealing : Except String Unit := checkProjectDaemonRequestSealing
 
 def casePresentationSdkRuntimeAdmission : Except String Unit := checkSdkRuntimeAdmission
 def casePresentationClientDoctorIsolation : IO Unit := checkClientDoctorFailureIsolation
@@ -1929,9 +1932,7 @@ def casePresentationClientReportOutput : IO Unit := checkClientReportOutput
 def casePresentationClientResponse : Except String Unit := checkClientResponsePresentation
 def casePresentationFinalResponseWrite : IO Unit := checkFinalResponseWriteEvidence
 def casePresentationWorkspaceOutput : Except String Unit := checkWorkspaceOutputPresentation
-def casePresentationPublicPositions : Except String Unit := checkPublicPositions
 def casePresentationRecoveryHints : Except String Unit := checkCliRecoveryHints
-def casePresentationSyncWaitSpecs : Except String Unit := checkSyncWaitSpecs
 
 def caseDaemonControlConfigLowering : Except String Unit := checkLeanConfigLowering
 def caseDaemonControlFailureContext : IO Unit := checkDaemonFailureContext
@@ -1948,7 +1949,6 @@ def caseDaemonControlPathCanonicalization : IO Unit := checkPathCanonicalization
 def caseDaemonControlLockLifecycle : IO Unit := checkLockLifecycle
 
 def caseBrokerClientRequestDeliveryEvidence : IO Unit := checkRequestDeliveryEvidence
-def caseBrokerClientRequestSealing : Except String Unit := checkProjectDaemonRequestSealing
 def caseBrokerClientSilentEndpointProbeTimeout : IO Unit := checkSilentEndpointProbeTimeout
 def caseBrokerClientSilentShutdownTimeout : IO Unit := checkSilentShutdownTimeout
 def caseBrokerClientPlainTaskCancellation : IO Unit := checkPlainBrokerTaskCancellation

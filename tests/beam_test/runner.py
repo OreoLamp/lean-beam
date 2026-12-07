@@ -20,7 +20,7 @@ from .test_env import apply_overrides, prepare_construction_environment, prepare
 
 # Every step is bounded so a hang ends as a labelled failure with its output tail. The defaults
 # sit well above the slowest observed leaves (Slow stdio ~245 s, LSP request-surface ~146 s) and
-# a cold repository build. Steps with known longer work pass an explicit timeout.
+# a cold repository build. Steps with tighter or longer requirements pass an explicit timeout.
 STEP_TIMEOUT = 900
 BUILD_TIMEOUT = 3600
 
@@ -203,7 +203,7 @@ class SuiteContext:
             self.repo / ".lake/build/bin" / f"beam-fast-test{suffix}",
             "--suite",
             selection,
-            timeout=30 if selection == "pure" else None,
+            timeout={"pure": 30, "runtime": 120, "loopback": 120, "worker": 300}[selection],
             overrides={"LEAN_ABORT_ON_PANIC": "1"},
         )
 

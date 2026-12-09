@@ -40,9 +40,12 @@ Where to look next:
 **Explicit non-goals (intentionally left out):**
 
 - Public-release stability, backwards compatibility, or upstream PR constraints.
-- Multi-platform distribution ceremony (bundled elan releases, Windows/macOS packaging,
-  third-party npm conformance) unless a task explicitly asks for it.
+- Third-party npm/Node conformance suites.
 - Speculative configuration knobs or features that do not serve a concrete workflow need.
+
+**Cross-platform direction:** Target Linux, macOS, and Windows cleanly — keep shipped product
+binaries and installation in compiled Lean (zero Python/Bash/CMake runtime requirements), and keep
+dev, test, lint, and CI orchestration in pure cross-platform Python under `uv`.
 
 ## How To Work
 

@@ -14,6 +14,8 @@ cd "$(dirname "$0")/.."
 
 beam_wrapper_init "$test_invocation_dir"
 
+lifecycle_root=""
+standalone_root=""
 beam_wrapper_prepare_project_root lifecycle_root sync-save
 beam_wrapper_prepare_project_root standalone_root standalone-save
 beam_wrapper_start_owner "$lifecycle_root"

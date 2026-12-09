@@ -15,6 +15,7 @@ beam_test_configure_env startup
 # shellcheck source=tests/lib/tmp-guards.sh
 . tests/lib/tmp-guards.sh
 
+tmp_root=""
 beam_test_mktemp_dir tmp_root beam-install-publication
 trap 'beam_test_remove_owned_tmp_tree "$tmp_root"' EXIT
 physical_root="$(cd -P "$tmp_root" && pwd)"

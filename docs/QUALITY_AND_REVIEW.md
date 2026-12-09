@@ -6,7 +6,7 @@ only across an individual diff: small local additions accumulate into structural
 time.
 
 This document owns code, test, and review craft. Fork priorities, invariants, and working rules
-live in [AGENTS.md](../AGENTS.md); the documentation map and doc/commit rules live in
+live in [AGENTS.md](../AGENTS.md); the documentation map and doc rules live in
 [INDEX.md](INDEX.md).
 
 ## Counting complexity
@@ -34,9 +34,9 @@ Two trade-offs come up often:
   not unlimited cost.
 - **Prefer lower total complexity over small diffs.** A targeted patch that leaves accidental
   complexity in place is often worse than a broader refactor; do not reject a cleaner design
-  purely for its diff size (see [Commit Format](INDEX.md#commit-format) for splitting refactors
-  from behavior changes). Before changing structure, make sure tests cover the behavior the
-  refactor must preserve.
+  purely for its diff size. Before changing structure, make sure tests cover the behavior the
+  refactor must preserve. Do not polish assertions or helpers in place inside a file already marked
+  for retirement.
 
 ## Writing code
 
@@ -92,11 +92,13 @@ Two trade-offs come up often:
   Check that each conversion preserves the distinctions the next consumer needs.
 - **Make resource and state ownership explicit.** Every spawned process, temporary file, lock, or
   reservation should have one clear owner responsible for cleanup on success, error, and
-  cancellation. Under the [cancellation policy](../AGENTS.md#cancellation-policy), keep resources
-  the producer may still use until it settles, or hand them to an owner who can observe
-  settlement. Define when an effect commits and document what remains committed if cleanup fails
-  afterward. Never hold a shared lock across blocking work or callbacks; take what the work needs
-  under the lock, release it, then do the work.
+  cancellation. Open the cleanup scope before setup so partial setup cannot leak, and report
+  cleanup failures alongside the primary failure rather than replacing it. Under the
+  [cancellation policy](../AGENTS.md#cancellation-policy), keep resources the producer may still
+  use until it settles, or hand them to an owner who can observe settlement. Define when an effect
+  commits and document what remains committed if cleanup fails afterward. Never hold a shared lock
+  across blocking work or callbacks; take what the work needs under the lock, release it, then do
+  the work.
 - **Deduplicate rules, not resemblance.** Extract a helper when it gives one rule a single owner.
   Leave code alone that only looks similar: if the copies would not change together, merging them
   couples unrelated decisions.
@@ -136,25 +138,36 @@ Two trade-offs come up often:
   workspace, session, or process when it needs that boundary for isolation.
 - **Verify regression and non-trivial tests actually catch failures.** When fixing a bug or
   changing subtle behavior, add the regression test first and see it fail on the old code. For
-  other non-trivial tests where a vacuous pass is plausible, confirm the final assertion runs and
-  fails when the behavior is broken; a pass observed earlier or through a neighboring suite does
-  not validate it.
+  other non-trivial tests where a vacuous pass is plausible, probe production code directly (not
+  copy-paste stand-ins), isolate each conditional branch fault on its own, include a fault outside
+  the rows just touched, and confirm the specific owning assertion fails; a pass observed earlier
+  or through a neighboring suite does not validate it. When a fixture changes setup, re-derive
+  which code path the case actually exercises instead of assuming the old assertion still hits it.
 - **Control the environment and test execution.** Declare which environment values construction
   and execution need, including values that must be absent. Use explicit child environments and
-  test-owned workspaces, configuration, and output paths. A case about an environment setting
-  should deliberately vary that setting. Check that the runner executes each case in every
-  configuration it is claimed for, including warm builds.
+  test-owned workspaces, configuration, and output paths. Observe isolation claims directly (temp
+  roots before and after) rather than inferring them from exit status. A case about an environment
+  setting should deliberately vary that setting. Verify tier placement empirically with
+  non-required prerequisites disabled (for example, `unshare -rn` for loopback-free suites), and
+  check that the runner executes each case in every configuration it is claimed for, including warm
+  builds.
 - **Make failures visible and deterministic.** Check that assertion settings cannot silently
   disable checks, and that subprocess errors and exit status reach the test result. Order
-  concurrent cases with observable events, not sleeps, and bound failures with timeouts.
+  concurrent cases with observable events, not sleeps, end waits at their cause (EOF, reader error,
+  or disposal) rather than only at their deadline, and bound failures with timeouts.
 - **Treat test helpers as code, and keep them thin.** Share a helper instead of copying it into
-  each test, and test any helper whose mistakes would hide failures (such as a response collector
-  or watchdog). Do not copy a production formatter or rebuild a whole output format in a helper —
-  that duplicates the contract and can mask format bugs; parsing only the fields an assertion
-  needs against the documented format is fine.
-- **Preserve coverage when removing tests.** If a contract still needs coverage, name the test
-  that covers it and confirm the runner executes it. A tautology, a retired contract, or a check
-  made redundant by a type invariant can be removed without a replacement.
+  each test, keep scenario hooks out of transport helpers, report totals and omitted counts on
+  bounded diagnostic buffers (printing effective settings, not ambient ones), and test any helper
+  whose mistakes would hide failures (such as a response collector or watchdog). Do not copy a
+  production formatter or rebuild a whole output format in a helper — that duplicates the contract
+  and can mask format bugs; parsing only the fields an assertion needs against the documented
+  format is fine, provided the copied grammar is pinned with literal samples and fails loudly on
+  malformed lines claiming a known kind.
+- **Preserve coverage when removing tests.** Inventory every reachable caller (and fixture-binary
+  mode) before modifying or deleting a shared helper or test driver. If a contract still needs
+  coverage, map it to a registered case ID at its original assertion strength (exact messages and
+  literals, not weakened substrings) and confirm the runner executes it. A tautology, a retired
+  contract, or a check made redundant by a type invariant can be removed without a replacement.
 - **Automate recurring mechanical checks.** For example, give the harness deliberately conflicting
   environment values and check what settings actually reach the child process. Keep that check in
   one place. Use review for questions that need judgment, such as whether a test would catch a
@@ -205,9 +218,10 @@ below. Mid-work review gates on multi-step or delegated work belong to the
    resources through cleanup. For tooling and tests, check unset, empty, and overridden environment
    variables, and warm vs. cold builds. Use the repository risk checklist for touched areas.
 5. **Audit coverage by contract.** For each significant risk, identify the lowest level that can
-   catch it and any higher level needed to prove composition. Verify the expected result is
-   independent and the test fails when the likely mistake is introduced. Confirm the runner
-   actually executes the case and reports failures.
+   catch it and any higher level needed to prove composition. Probe a suspected gap before adding
+   coverage — a gap is a hypothesis until a fault slips past existing checks. Verify the expected
+   result is independent and the test fails when the likely mistake is introduced. Confirm the
+   runner actually executes the case and reports failures.
 6. **Look for concrete simplifications.** Identify unused paths, repeated decisions, avoidable
    conversions, and interfaces that export internal complexity. State which work a simplification
    removes and which behavior must be preserved. Record independent pre-existing complexity as a

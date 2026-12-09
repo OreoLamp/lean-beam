@@ -179,6 +179,7 @@ run_installation_construction() {
   local rc=0
   (
     unset BEAM_HOME BEAM_SESSION_ROOT
+    # shellcheck disable=SC2030 # Intentional subshell isolation for installer HOME.
     export HOME="$tmp_env_root/home"
     export CODEX_HOME="$tmp_env_root/codex"
     export CLAUDE_HOME="$tmp_env_root/claude"
@@ -454,7 +455,9 @@ PY
 }
 
 repo_toolchain="$(cat lean-toolchain)"
+# shellcheck disable=SC2031 # Outer HOME is intentionally unaffected by run_installation_construction's subshell.
 beam_test_seed_elan_home "$HOME/.elan" "${ELAN_HOME:-}" require "$repo_toolchain" "$toolchain"
+# shellcheck disable=SC2031
 export ELAN_HOME="$HOME/.elan"
 pinned_sdk="$(host_toolchain_dir_for "$ELAN_HOME" "$repo_toolchain")"
 beam_test_require_sdk_executables "$pinned_sdk" "$repo_toolchain"

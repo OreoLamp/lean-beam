@@ -25,6 +25,7 @@ beam_test_admit_installation "$test_invocation_dir" --selector "$fixture_selecto
 beam_test_require_loopback
 beam_script="$BEAM_TEST_INSTALLATION/bin/lean-beam"
 lake_cmd="$(beam_test_project_command tests/save_olean_project lake)"
+workspace=""
 
 lake_build() {
   # This test distinguishes local rebuilds from broker-written trace replay. Lake's artifact cache

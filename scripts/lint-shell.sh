@@ -8,6 +8,18 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+if ! command -v shellcheck >/dev/null 2>&1; then
+  echo "lint-shell.sh: missing required tool 'shellcheck' on PATH" >&2
+  exit 127
+fi
+
+shellcheck_args=(-x)
+if [ -n "${SHELLCHECK_FORMAT:-}" ]; then
+  shellcheck_args+=(-f "$SHELLCHECK_FORMAT")
+else
+  shellcheck --version | sed -n '1,2p'
+fi
+
 files=(
   scripts/*.sh
   scripts/lean-beam
@@ -16,7 +28,7 @@ files=(
   tests/lib/*.sh
 )
 
-shellcheck -x ${files[@]+"${files[@]}"}
+shellcheck ${shellcheck_args[@]+"${shellcheck_args[@]}"} ${files[@]+"${files[@]}"}
 
 python3 - <<'PY'
 from pathlib import Path

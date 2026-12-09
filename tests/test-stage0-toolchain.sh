@@ -23,6 +23,7 @@ beam_test_require_tools python3 elan git rsync mktemp
 beam_test_mktemp_dir tmp_root beam-stage0-smoke
 stage0_owner_pid=""
 
+# shellcheck disable=SC2329 # Invoked via trap cleanup EXIT.
 cleanup() {
   if [ -n "$stage0_owner_pid" ] && ! beam_test_reap_owner "$stage0_owner_pid"; then
     echo "stage0 owner teardown failed; retained $tmp_root" >&2

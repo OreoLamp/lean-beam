@@ -6,7 +6,7 @@ in user-level instruction files (such as `~/.claude/CLAUDE.md` or `~/.codex/AGEN
 
 Where to look next:
 
-- documentation map and doc/commit rules: [docs/INDEX.md](docs/INDEX.md)
+- documentation map and doc rules: [docs/INDEX.md](docs/INDEX.md)
 - code quality, test design, and review: [docs/QUALITY_AND_REVIEW.md](docs/QUALITY_AND_REVIEW.md)
 - architecture and internal contracts: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
 - test suites and fixtures: [docs/TESTING.md](docs/TESTING.md)
@@ -48,11 +48,15 @@ Where to look next:
 
 1. **Start from user need and domains.** Identify who the work is for, what they need, and which
    domains it touches (systems engineering, Lean/LSP, testing, interface design, writing).
-2. **Define constraints and omissions before editing.** For each domain, decide what good looks
-   like and write down concrete constraints — limits or prohibitions, never extra features — plus
-   what you are intentionally leaving out to keep the plan minimal.
+2. **Define constraints, verify premises, and state omissions before editing.** For each domain,
+   decide what good looks like, verify structural premises of the plan (actual I/O boundaries,
+   callers, code shape) with a quick grep or probe, and write down concrete constraints — limits or
+   prohibitions, never extra features — plus what you are intentionally leaving out to keep the
+   plan minimal.
 3. **Share the plan and delegate cleanly.** Share the plan, tool choices, constraints, and
-   intentional omissions with the user, and pass them along with the user need to any subagents.
+   intentional omissions with the user, and pass them along with the user need, scope/severity cap,
+   and relevant pre-handoff checks to any subagents. Prefer diff-scoped or just-in-time single-slice
+   audits over broad repo-wide inventories.
 4. **Pause at mid-work review gates** to confirm the direction still serves the user need and
    sticks to the stated constraints.
 
@@ -96,14 +100,15 @@ sandboxed agent must follow standalone. Never describe planned MCP or CLI behavi
 
 ## Working Safely
 
-- Run the focused suite for your change before finishing:
-  - Python unit harness: `uv run beam-test unit` (do not run bare `pytest` against legacy
-    `tests/test-*.py` scripts)
-  - Markdown links & doc map: `bash scripts/check-markdown-links.sh`
+- Run the focused suite and every real enclosing caller a shared change reaches before finishing:
+  - Unit & static guards (Lean pure, Python unit, daemon-safety, task-priority): `uv run beam-test unit`
+    (do not run bare `pytest` against legacy `tests/test-*.py` scripts)
+  - Multi-language lint (auto-fix/format Python, then check Python, Shell, Markdown & Lean guards):
+    `uv run lint` (or read-only `uv run lint --check` / `uv run beam-test lint`)
   - Skill budget: `uv run beam-test unit -k skill_budget`
   - Full/focused Lean & integration suites: see [choosing a suite](docs/TESTING.md#choosing-a-suite)
 - Keep private audits, proposals, and refactoring plans in gitignored `review/` rather than
-  polluting tracked docs.
+  polluting tracked docs (see `review/README.md` for active vs. archived layout).
 - Keep custom fork features cleanly separated from core Lean/LSP shims where practical, to simplify
   pulling upstream Lean toolchain compatibility fixes.
 - Do not treat the broker as a replacement for Lake.

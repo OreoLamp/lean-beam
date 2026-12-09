@@ -13,7 +13,9 @@ beam_test_configure_env() {
   while IFS= read -r test_env_action; do
     case "$test_env_action" in
       set)
-        IFS= read -r test_env_key && IFS= read -r test_env_value || break
+        if ! IFS= read -r test_env_key || ! IFS= read -r test_env_value; then
+          break
+        fi
         printf -v test_env_value '%b' "$test_env_value"
         export "$test_env_key=$test_env_value" || return 1
         ;;

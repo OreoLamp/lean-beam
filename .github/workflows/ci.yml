@@ -227,6 +227,9 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Install ruff
+        run: uv tool install ruff
+
       - name: Shell Lint
         run: ./scripts/beam-test.sh lint
 

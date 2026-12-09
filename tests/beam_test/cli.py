@@ -212,9 +212,24 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
         if selected & {"fast", "slow"}:
             steps.append(Step("loopback", require_loopback))
         if "lint" in selected:
-            steps.append(Step("shell-lint", lambda: ctx.run("bash", "scripts/lint-shell.sh")))
+            steps.extend(
+                [
+                    Step(
+                        "shell-lint",
+                        lambda: ctx.run("bash", "scripts/lint-shell.sh", overrides={"SHELLCHECK_FORMAT": "gcc"}),
+                    ),
+                    Step("python-lint", lambda: ctx.run(sys.executable, "-m", "beam_test.lint", "--check", "python")),
+                ]
+            )
         if selected & {"fast", "lint"}:
             steps.append(Step("markdown", lambda: ctx.run("bash", "scripts/check-markdown-links.sh")))
+        if selected & {"unit", "fast", "lint"}:
+            steps.extend(
+                [
+                    Step("daemon-safety", lambda: ctx.run("bash", "scripts/check-daemon-safety.sh")),
+                    Step("task-priority", lambda: ctx.run("bash", "scripts/check-task-priority.sh")),
+                ]
+            )
         if selected & {"fast", "maintainer"}:
             steps.append(Step("defensive-isolation", lambda: ctx.run("bash", "tests/test-validate-defensive.sh")))
         if "maintainer" in selected:

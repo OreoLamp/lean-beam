@@ -30,12 +30,17 @@ beam_test_mktemp_dir() {
     echo "could not allocate scratch under $base; check available space, inodes and permissions" >&2
     return "$status"
   }
-  identity="$(beam_test_tmp_id "$allocated")" && printf -v "$result_name" '%s' "$allocated" || {
+  status=0
+  if identity="$(beam_test_tmp_id "$allocated")"; then
+    printf -v "$result_name" '%s' "$allocated" || status=$?
+  else
     status=$?
+  fi
+  if [ "$status" -ne 0 ]; then
     # This directory has just been allocated and is still empty. Never recurse here.
     rmdir -- "$allocated" || echo "could not roll back scratch allocation: $allocated" >&2
     return "$status"
-  }
+  fi
   beam_test_owned_tmp_roots+=("$allocated")
   beam_test_owned_tmp_ids+=("$identity")
 }

@@ -8,6 +8,7 @@ dependencies = []
 
 [project.scripts]
 beam-test = "beam_test.cli:main"
+lint = "beam_test.lint:main"
 
 [dependency-groups]
 dev = [
@@ -39,7 +40,9 @@ markers = [
 [tool.ruff]
 line-length = 120
 extend-exclude = [".venvs", ".pixi"]
-fix-only = true
 target-version = "py315"
 format.skip-magic-trailing-comma = true
+lint.select = ["E", "F", "I", "W", "B", "SIM", "RUF", "UP"]
+lint.ignore = ["RUF001"]
+lint.isort.split-on-trailing-comma = false
 lint.dummy-variable-rgx = "^_$"

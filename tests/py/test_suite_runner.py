@@ -162,6 +162,8 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
     assert cli.run_suite(["all"], None, REPO, tmp_path, {}) == 0
     assert {
         "python.unit",
+        "daemon-safety",
+        "task-priority",
         "lean.pure",
         "lean.runtime",
         "lean.loopback",
@@ -173,6 +175,7 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "defensive-isolation",
         "codex-harness",
         "shell-lint",
+        "python-lint",
         "install",
         "fast.stage",
         "slow.stage",
@@ -210,9 +213,18 @@ def test_installer_and_slow_in_one_run_share_the_installer_checks(monkeypatch, t
 
 
 def test_unit_with_another_suite_keeps_its_pure_cases_unless_fast_runs_them(monkeypatch, tmp_path):
-    assert {"unit.build", "lean.pure", "python.unit"} <= set(_declared(monkeypatch, tmp_path, ["unit", "lint"]))
+    assert {"unit.build", "lean.pure", "python.unit", "daemon-safety", "task-priority"} <= set(
+        _declared(monkeypatch, tmp_path, ["unit", "lint"])
+    )
     with_fast = _declared(monkeypatch, tmp_path, ["unit", "fast"])
-    assert "unit.build" not in with_fast and with_fast.count("lean.pure") == with_fast.count("python.unit") == 1
+    assert "unit.build" not in with_fast
+    assert (
+        with_fast.count("lean.pure")
+        == with_fast.count("python.unit")
+        == with_fast.count("daemon-safety")
+        == with_fast.count("task-priority")
+        == 1
+    )
 
 
 def test_macos_workflow_checks_belong_to_maintainer(monkeypatch, tmp_path):
@@ -239,7 +251,7 @@ def test_unit_options_keep_their_defaults_when_omitted():
 @pytest.mark.parametrize(
     ("fault", "blocked", "independent"),
     [
-        ("sdk", "fast.build", "fast.daemon-safety"),
+        ("sdk", "fast.build", "daemon-safety"),
         ("stage", "python.integration", "python.component"),
         ("loopback", "lean.loopback", "lean.worker"),
         ("plugin", "lean.worker", "lean.runtime"),
@@ -415,5 +427,11 @@ def test_lint_runs_markdown_after_shell_lint_fails(tmp_path, monkeypatch, capsys
 
     monkeypatch.setattr(SuiteContext, "run", run)
     assert cli.run_suite(["lint"], None, REPO, tmp_path, {}) == 1
-    assert invoked == [("bash", "scripts/lint-shell.sh"), ("bash", "scripts/check-markdown-links.sh")]
+    assert invoked == [
+        ("bash", "scripts/lint-shell.sh"),
+        (sys.executable, "-m", "beam_test.lint", "--check", "python"),
+        ("bash", "scripts/check-markdown-links.sh"),
+        ("bash", "scripts/check-daemon-safety.sh"),
+        ("bash", "scripts/check-task-priority.sh"),
+    ]
     assert "[beam-test] passed markdown in " in capsys.readouterr().out

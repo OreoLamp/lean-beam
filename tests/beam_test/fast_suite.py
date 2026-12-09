@@ -73,10 +73,6 @@ def fast_steps(ctx) -> list[Step]:
     def run_python(script: str, *arguments: str, phase="execution", overrides=None, timeout=None, quiet=False) -> None:
         ctx.run(sys.executable, script, *arguments, phase=phase, overrides=overrides, timeout=timeout, quiet=quiet)
 
-    # File and harness checks do not need Lean build products.
-    add("fast.daemon-safety", lambda: ctx.run("bash", "scripts/check-daemon-safety.sh"))
-    add("fast.task-priority", lambda: ctx.run("bash", "scripts/check-task-priority.sh"))
-
     # Staged installation consumers receive paths in their child environment only.
     def staged():
         work = ctx.work

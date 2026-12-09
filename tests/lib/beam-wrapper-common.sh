@@ -5,7 +5,6 @@
 # Author: Emilio J. Gallego Arias
 
 beam_script=""
-search_helper=""
 beam_wrapper_tmp_root=""
 declare -a beam_wrapper_managed_roots=()
 declare -a beam_wrapper_managed_pids=()
@@ -433,7 +432,6 @@ beam_wrapper_cleanup() {
 beam_wrapper_init() {
   beam_test_require_tools python3 rsync || return
   beam_wrapper_admit_installation "$1" bin/lean-beam bin/lean-beam-search || return
-  search_helper="$BEAM_TEST_INSTALLATION/bin/lean-beam-search"
   beam_test_require_loopback || return
   beam_test_mktemp_dir beam_wrapper_tmp_root beam-wrapper-suite || return
   beam_wrapper_managed_roots=()

@@ -99,6 +99,7 @@ if [ "${1:-}" = --run-case ]; then
   exit 0
 fi
 
+tmp_root=""
 beam_test_mktemp_dir tmp_root beam-install-lock
 trap 'beam_test_remove_owned_tmp_tree "$tmp_root"' EXIT
 

@@ -15,7 +15,7 @@ private structure Fixture where
   plugin? : Option System.FilePath := none
   configHash : String := "fixture"
   boundPortFile? : Option System.FilePath := none
-  initialRequestTimeoutMs : Nat := 5000
+  initialRequestTimeoutMs : Nat := Beam.Broker.daemonInitialRequestTimeoutMs
   args : List String := []
 
 private def extract (fixture : Fixture) : List String → Except String Fixture

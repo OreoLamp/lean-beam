@@ -102,13 +102,16 @@ def stageSharedLibraries (libraries : Array System.FilePath)
     let some name := source.fileName | throw <| IO.userError "shared library has no filename"
     stageOutput source (destination / name)
 
-/-- Frontends use their build's selected SDK, independently of the target compiler set. -/
+/-- Frontends use their build's selected SDK, independently of the target compiler set. Returns the
+staged libraries' build outputs. -/
 def stageFrontendSharedLibraries (source root buildDir : System.FilePath)
-    (fingerprint : ToolchainFingerprint) : IO Unit := do
+    (fingerprint : ToolchainFingerprint) : IO (Array System.FilePath) := do
   require (Beam.compilerRevisionsMatch Beam.compiledCompilerRevision Lean.githash fingerprint.compilerRevision)
     "frontend build, loaded runtime, and construction compiler revisions differ"
   let libraries ← buildSharedRuntimePaths buildDir source fingerprint
-  stageSharedLibraries (libraries.map (fun path => source / ".lake/build" / System.FilePath.mk path)) root "libexec"
+  let outputs := libraries.map (fun path => source / ".lake/build" / System.FilePath.mk path)
+  stageSharedLibraries outputs root "libexec"
+  pure outputs
 
 /-- Temporary build directories live inside staging, so a failed install discards them with it. -/
 private def constructionDirName : String := ".construction"
@@ -136,7 +139,7 @@ def construct (source frontendSdk root : System.FilePath) (sourceCommit : Option
     | error => throw error
   let hashes ← Checksum.select
   let frontend ← fingerprintLeanInstallation frontendSdk
-  stageFrontendSharedLibraries source root (work / "frontend") frontend
+  discard <| stageFrontendSharedLibraries source root (work / "frontend") frontend
   let mut targets : Array Beam.Installation.Target := #[]
   for toolchain in toolchains do
     let fingerprint ← toolchainFingerprint toolchain

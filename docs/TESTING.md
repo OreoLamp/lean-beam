@@ -299,10 +299,12 @@ save-import refusal matrix (`broker.save-import.`) and stale-dependency recovery
 Model proofs and negative elaboration checks run at build time through their existing targets
 and dependencies.
 
-`python.component` runs `pytest -m component` against checkout build products, without Fast's
-staged installation. Cases that need the installed layout stage the checkout themselves (the
-session `checkout_installation` fixture, or their own installations), and cases that need TCP
-request the `loopback` fixture. The autouse `settled_resources` fixture fails a unit, component,
+`python.component` runs `pytest -m component` against checkout build products. Cases that need the
+installed layout use the session `checkout_installation` fixture or their own installations. In
+Fast, `checkout_installation` is `fast.stage`'s installation, which the runner names in
+`BEAM_TEST_STAGED_CHECKOUT` (and clears if staging failed, so the fixture stages its own). The
+fixture fails if a named installation's executables differ from the checkout build. Cases that
+need TCP request the `loopback` fixture. The autouse `settled_resources` fixture fails a unit, component,
 integration or slow case that leaves a running child, an open descriptor, a thread or a temporary
 file; the non-unit tiers give adopted descendants a bounded settle, and those that already exited
 are reaped. On failure Fast retains its workspace, including each case's `tmp_path`. The
@@ -444,7 +446,11 @@ fixture_root="$(mktemp -d)" &&
   python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60
 ```
 
-`./scripts/beam-test.sh slow` constructs its own complete installation before invoking these scripts.
+`./scripts/beam-test.sh slow` stages its own two-toolchain installation before invoking these
+scripts. It does not run the installer or Beam's target construction: it stages the checkout's
+build for the repository toolchain and, for the save-project toolchain, the build kept
+incrementally in `.lake/slow-target-cache/<toolchain>` (about 360 MB, safe to delete). Real
+construction and qualification of each target belong to the `install` suite.
 For focused same-compiler checks, `python3 tests/installation_fixture.py <DIR>` stages the already
 built repository SDK artifacts. The Fast suite uses this staging helper for its installed transport
 tests.
@@ -1062,7 +1068,7 @@ cases. Full matrix mode remains exhaustive for PRs too.
 | Native processes and filesystems | Native qualification owns portable filesystem/privacy, backend, transport, transaction/publication, prune-lock, manifest, staging, and lookup checks. [test-macos-platform.sh](../tests/test-macos-platform.sh) adds standalone CLI session lifecycle, installed entrypoints, and complete prune guards | Complete fast suite and native qualification |
 | Lean plugin | Complete LSP suite | Complete LSP suite |
 | Wrapper and stdio lifecycle | All slow-suite scenarios, with one stdio iteration and one restart cycle | All slow-suite scenarios, with four stdio iterations and three restart cycles |
-| Installation | The slow suite's real pinned/saved-project toolchain construction and loading, focused shell publication checks, native staging and prune guards | Complete installer suite, including all validated SDKs, agent/configuration cases, independent cold rebuilds, and construction/qualification failures |
+| Installation | The slow suite's pinned/saved-project two-toolchain staging and loading, focused shell publication checks, native staging and prune guards | Complete installer suite, including all validated SDKs, agent/configuration cases, independent cold rebuilds, and construction/qualification failures |
 | Native distribution and save | Complete pinned native installation/relocation qualification, including save/replay and installed CLI/MCP; slow save/checkpoint cases also run | Same qualification plus full fast and installer coverage |
 
 Pure Lean unit/model matrices and the exhaustive installer permutations stay in every Linux PR

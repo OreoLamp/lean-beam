@@ -57,6 +57,14 @@ abbrev BackendStderrCapture := Beam.StderrCapture
 def startBackendStderrCapture (stderr : IO.FS.Handle) : IO BackendStderrCapture := do
   Beam.StderrCapture.start stderr backendStderrTailLimit
 
+/-- Bound for each step of a backend shutdown: the reply, the exit, and the stderr drain. -/
+def sessionShutdownReplyTimeoutMs : Nat :=
+  1000
+
+/-- Bound for a daemon client to send its first request after connecting. -/
+def daemonInitialRequestTimeoutMs : Nat :=
+  5000
+
 structure Session where
   workspaceId : WorkspaceId
   workspaceGeneration : Nat
@@ -76,7 +84,7 @@ structure Session where
   document stays tracked. Temporary with the import basis check (issue #370). -/
   publishedModules : Std.TreeMap String Nat := {}
   docs : Std.TreeMap String DocState := {}
-  shutdownTimeoutMs : Nat := 1000
+  shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs
 
 structure SessionState where
   nextEpoch : Nat := 1
@@ -109,7 +117,7 @@ structure State where
   currentClientRequestId? : Option String := none
   private nextPublicationToken : Nat := 1
   private publication? : Option PublicationClaim := none
-  private shutdownTimeoutMs : Nat := 1000
+  private shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs
 
 abbrev M := StateRefT State IO
 
@@ -265,9 +273,6 @@ private def backendFailureMessage
     s!"backend stderr tail (last {backendStderrTailLimit} bytes):",
     stderr
   ]
-
-private def sessionShutdownReplyTimeoutMs : Nat :=
-  1000
 
 /-- Render process facts only at the session's diagnostic boundary. -/
 private def backendTerminationMessage : BackendTermination → String
@@ -3354,7 +3359,7 @@ private def handleClient
     (server : ServerRuntime)
     (transport : DaemonTransport)
     (client : Transport.Connection)
-    (initialRequestTimeoutMs : Nat := 5000) : IO Unit := do
+    (initialRequestTimeoutMs : Nat := daemonInitialRequestTimeoutMs) : IO Unit := do
   let abandoned ← IO.mkRef false
   let framePhase ← IO.mkRef Output.FramePhase.awaitingRequest
   let deliveryFailure ← IO.mkRef (none : Option IO.Error)
@@ -3452,7 +3457,7 @@ private def handleClient
 private partial def acceptLoop
     (server : ServerRuntime)
     (transport : DaemonTransport)
-    (initialRequestTimeoutMs : Nat := 5000) : IO Unit := do
+    (initialRequestTimeoutMs : Nat := daemonInitialRequestTimeoutMs) : IO Unit := do
   if ← transport.stop.get then
     pure ()
   else
@@ -3616,7 +3621,7 @@ private def emitWrapperReady
 /-- Shipped applications must supply installation admission; argv cannot select components. -/
 def runDaemon (resolve : System.FilePath → IO (BrokerConfig × String))
     (args : List String) (onBound : Transport.Endpoint → IO Unit := fun _ => pure ())
-    (initialRequestTimeoutMs : Nat := 5000) : IO Unit := do
+    (initialRequestTimeoutMs : Nat := daemonInitialRequestTimeoutMs) : IO Unit := do
   let opts ← IO.ofExcept <| parseCliOptions {} args
   let some root := opts.root?
     | throw <| IO.userError "missing Beam daemon --root PATH"

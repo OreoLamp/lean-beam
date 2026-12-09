@@ -71,8 +71,9 @@ private def untrusted (root : System.FilePath) (module : String) : IO Unit := do
 private def chain (a b : String) : List (String × String) :=
   [("W.lean", "import W.B\n"), ("W/A.lean", a), ("W/B.lean", b)]
 
-/-- Shared built template for the common `W.A` -> `W.B` project (built once, copied per case). -/
-initialize sharedChainTemplate : IO.Ref (Option System.FilePath) ← IO.mkRef none
+/-- Shared built template for the common `W.A` -> `W.B` project, built once and copied per case.
+The lock makes the first build exclusive, so concurrent cases cannot build it twice. -/
+initialize sharedChainTemplate : Std.Mutex (Option System.FilePath) ← Std.Mutex.new none
 
 private def sharedChainFiles : List (String × String) :=
   [("W.lean", "import W.B\nimport W.ProofB\n"), ("W/A.lean", "def a : Nat := 1\n"),
@@ -88,18 +89,27 @@ private def copyTree (src dest : System.FilePath) : IO Unit := do
   unless out.exitCode == 0 do
     throw <| IO.userError s!"failed to copy template {src} -> {dest}:\n{out.stderr}"
 
-private def ensureSharedChainTemplate : IO System.FilePath := do
-  if let some existing ← sharedChainTemplate.get then
-    return existing
-  let root ← IO.FS.realPath (← IO.FS.createTempDir)
-  writeFiles root (("lakefile.toml", lakefile) :: sharedChainFiles)
-  WorkerFixture.lake root #["build"]
-  sharedChainTemplate.set (some root)
-  pure root
+private def ensureSharedChainTemplate : IO System.FilePath :=
+  sharedChainTemplate.atomically do
+    if let some existing ← get then
+      return existing
+    -- Under the runner, `createTempDir` allocates in its owned TMPDIR, which it removes.
+    let root ← IO.FS.realPath (← IO.FS.createTempDir)
+    try
+      writeFiles root (("lakefile.toml", lakefile) :: sharedChainFiles)
+      WorkerFixture.lake root #["build"]
+    catch error =>
+      try IO.FS.removeDirAll root catch _ => pure ()
+      throw error
+    set (some root)
+    pure root
 
-def cleanupSharedTemplates : IO Unit := do
-  if let some existing ← sharedChainTemplate.swap none then
-    try IO.FS.removeDirAll existing catch _ => pure ()
+/-- Remove the shared templates; `beam-fast-test` calls this once its selected cases finish. -/
+def cleanupSharedTemplates : IO Unit :=
+  sharedChainTemplate.atomically do
+    if let some existing ← get then
+      set (none : Option System.FilePath)
+      try IO.FS.removeDirAll existing catch _ => pure ()
 
 private def withSharedChain (stem : String) (check : System.FilePath → ServerRuntime → IO Unit) : IO Unit := do
   let template ← ensureSharedChainTemplate

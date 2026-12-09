@@ -604,8 +604,11 @@ private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := withScratchD
     args := #[
       "-c",
       "import pathlib, subprocess, sys\n" ++
+      -- The descendant leaves this case's session, so it bounds its own life: it exits on
+      -- release, when the scratch directory goes, or after 30 s if the runner was killed.
       "child = 'import pathlib, sys, time\\np = pathlib.Path(sys.argv[1])\\n" ++
-      "while not p.exists(): time.sleep(0.01)\\n'\n" ++
+      "end = time.monotonic() + 30\\n" ++
+      "while not p.exists() and p.parent.is_dir() and time.monotonic() < end: time.sleep(0.01)\\n'\n" ++
       "subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])\n",
       release.toString
     ]

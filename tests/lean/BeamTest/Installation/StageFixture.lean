@@ -57,11 +57,8 @@ def main (args : List String) : IO Unit := do
     leanPrefix := compilerRoot.toString, leanLibDir := (compilerRoot / "lib/lean").toString
     compilerRevision := Beam.compiledCompilerRevision
   }
-  unless Beam.compilerRevisionsMatch Beam.compiledCompilerRevision Lean.githash fingerprint.compilerRevision do
-    throw <| IO.userError "frontend build, loaded runtime, and construction compiler revisions differ"
-  let libraries ← Beam.Install.buildSharedRuntimePaths (source / ".beam/stage-fixture-build") source fingerprint
-  let sharedLibPaths := libraries.map (fun path => source / ".lake/build" / System.FilePath.mk path)
-  Beam.Install.Construction.stageSharedLibraries sharedLibPaths root "libexec"
+  let sharedLibPaths ← Beam.Install.Construction.stageFrontendSharedLibraries source root
+    (source / ".beam/stage-fixture-build") fingerprint
   Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / "runtimes/0") "bin"
   let target : Beam.Installation.Target := {
     lean := (← Beam.resolveExistingPath lean).toString, daemon, plugin, toolchain := selector

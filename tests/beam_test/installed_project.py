@@ -23,11 +23,6 @@ from .test_env import prepare_execution_environment
 _EXE = ".exe" if os.name == "nt" else ""
 
 
-def load_target(configured, toolchain, executables):
-    installation, targets = admit_installation(configured, [toolchain], executables)
-    return installation, targets[toolchain]
-
-
 def _require_cli_response(response, evidence):
     assert isinstance(response, dict) and type(response.get("ok")) is bool, evidence
     payload, forbidden = ("result", "error") if response["ok"] else ("error", "result")

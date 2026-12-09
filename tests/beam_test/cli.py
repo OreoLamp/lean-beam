@@ -185,21 +185,7 @@ def _slow_steps(ctx, *, include_installer_checks=True):
             ),
         ]
     )
-    scripts = [("wrapper", "tests/test-beam-wrapper.sh"), ("save-replay", "tests/test-beam-save-olean.sh")]
-    for name, script in scripts:
-        steps.append(Step(f"slow.{name}", lambda script=script: installed("bash", script), ("slow.stage",)))
-    for name, script, timeout in [
-        ("save-import-basis", "tests/test-save-import-basis.py", 120),
-        ("recovery-plans", "tests/test-recovery-plan.py", 120),
-        ("checkpoint-hashes", "tests/test-beam-checkpoint-hashes.py", 300),
-    ]:
-        steps.append(
-            Step(
-                f"slow.{name}",
-                lambda script=script, timeout=timeout: installed(sys.executable, script, timeout=timeout),
-                ("slow.stage",),
-            )
-        )
+    steps.append(Step("slow.save-replay", lambda: installed("bash", "tests/test-beam-save-olean.sh"), ("slow.stage",)))
     return steps
 
 

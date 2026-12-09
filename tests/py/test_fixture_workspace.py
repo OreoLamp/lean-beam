@@ -283,32 +283,3 @@ def test_failed_identity_registration_removes_the_empty_allocation(tmp_path):
     )
     assert result.returncode == 73
     assert list(tmp_path.iterdir()) == []
-
-
-def test_project_creation_registers_the_root_in_its_callers_shell(tmp_path):
-    result = subprocess.run(
-        [
-            "bash",
-            "-ec",
-            """
-            . tests/lib/beam-wrapper-common.sh
-            export BEAM_TEST_TMP_ROOT="$1"
-            beam_test_mktemp_dir beam_wrapper_tmp_root beam-wrapper-suite
-            beam_wrapper_prepare_project_root project fixture
-            beam_test_stop_session() { printf '%s\\n' "$2"; }
-            beam_wrapper_cleanup
-            test ! -e "$project"
-            """,
-            "guard",
-            str(tmp_path),
-        ],
-        check=False,
-        cwd=ROOT,
-        env=_child_env(),
-        text=True,
-        capture_output=True,
-        timeout=10,
-    )
-    assert result.returncode == 0, result.stderr
-    assert len(result.stdout.splitlines()) == 1
-    assert Path(result.stdout.strip()).name == "fixture"

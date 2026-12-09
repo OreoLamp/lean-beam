@@ -32,8 +32,6 @@ PLATFORM_TEST_LEAVES = {
     "tests/test-install-lock.sh",
     "tests/test-mcp-stdio.py",
     "tests/test-beam-save-olean.sh",
-    "tests/test-beam-checkpoint-hashes.py",
-    "tests/test-beam-wrapper-sync-save.sh",
     "tests/test-native-provenance.py",
     "tests/lib/installed-mcp-smoke.py",
     "tests/lib/bundled-mcp-lifetime.py",

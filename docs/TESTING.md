@@ -143,8 +143,6 @@ For Beam concurrency tests (following
 - prefer request IDs, cancellation acknowledgements, wrapper progress text, registry files,
   non-empty response files, and Lean-side sentinel files over wall-clock sleeps (fixed sleeps are
   appropriate only when testing explicit elapsed-time behavior such as idle liveness);
-- use [tests/lib/beam-wrapper-common.sh](../tests/lib/beam-wrapper-common.sh) for repeated shell
-  polling and JSON assertions so failures print captured context consistently;
 - keep `document_progress` and readiness distinct: completed progress is part of the barrier
   contract for `sync`, `save`, and `close-save`, but on other wrapper requests it is a
   synchronization marker only.
@@ -395,11 +393,11 @@ Current Beam coverage includes:
   shutdown even when the requesting TCP client resets its connection, protocol tests,
   and validated-toolchain/release-line CI policy consistency through
   `./scripts/beam-test.sh fast`
-- wrapper sync/save coverage through [tests/test-beam-wrapper.sh](../tests/test-beam-wrapper.sh),
-  run as `slow.wrapper`. Its former probe and diagnostic slices are owned by `broker.lean.*` and
-  Tier 1; its handle and toolchain-selection slices by `tests/py/test_launcher_scripts.py` and
-  `tests/py/test_installation_entrypoints.py`; its runtime slice by the installed integration
-  modules above
+- the installed CLI sync/edit/save/reopen loop, output-hash invalidation before an unchanged
+  consumer builds, and a save under an inherited `LEAN_PATH` in
+  [test_installed_save.py](../tests/py/test_installed_save.py), and one literal recovery-plan run
+  per surface in [test_installed_recovery.py](../tests/py/test_installed_recovery.py), both run by
+  `python.integration`
 - installed daemon lifecycle coverage in
   [test_installed_daemon_sessions.py](../tests/py/test_installed_daemon_sessions.py) and
   Linux-only PID-isolated sandbox coverage in
@@ -583,15 +581,10 @@ repository SDK, for both the Lake option and declaration-scoped `compiler.postpo
 must report the unsupported readiness reason, both save commands must reject the checkpoint, and
 every prior artifact and the Lake trace must remain unchanged.
 
-The slow suite runs [tests/test-beam-checkpoint-hashes.py](../tests/test-beam-checkpoint-hashes.py)
-against its constructed installation. It covers `save`, `close-save`, both commands with module
-companions, and both commands with an output-hash removal error. After weakening a provider's
-theorem, the first ordinary incremental consumer build must reject the unchanged consumer; no
-clean, forced build, or hash repair precedes that verdict. The fixture checks invalidation of
-written output hashes, preservation of unrelated hashes, and removal of backup/staging paths
-before owner shutdown. Hash-removal errors must preserve canonical bytes and leave no final trace.
-For a focused run, supply `--installation PATH --toolchain TOOLCHAIN`, optionally `--case CASE`;
-`--keep NEW-DIRECTORY` retains the evidence and requires a directory that does not yet exist.
+[test_installed_save.py](../tests/py/test_installed_save.py) saves a weakened provider, an
+ordinary one and a `module` one, through the installed CLI. The first ordinary incremental build
+of the unchanged consumer must then reject it; no clean, forced build, or hash repair precedes
+that verdict. Hash obstruction and unrelated-hash preservation are `broker.publication.`'s.
 
 `beam-fast-test --filter broker.save-import.` rebuilds imports outside Beam after a file worker
 loaded them and requires `save` or `close-save` to refuse with `saveImportsChanged` while Lake
@@ -600,22 +593,18 @@ non-`module` importer of a module-system dependency's private body, a root names
 two packages, a rejected `close-save` that keeps the document, its handle and the previous
 checkpoint, a dependency saved through Beam, repeated saves with unchanged imports, and an
 unchanged dependency re-saved under a Lake `srcDir`, which only the publication record of its Lake
-module name can refuse. The slow suite runs
-[tests/test-save-import-basis.py](../tests/test-save-import-basis.py) for the one process
-environment case: an owner whose inherited `LEAN_PATH` already names the project's library
+module name can refuse. [test_installed_save.py](../tests/py/test_installed_save.py) owns the one
+process environment case: an owner whose inherited `LEAN_PATH` already names the project's library
 directory. The `$/beam/importBasis/capture` and `$/beam/importBasis/check` LSP tests cover the Beam-save fence, a later capture of
 a reused header environment, and a failed capture that must stay unknown after a body edit;
 `tests/lean/BeamTest/LSP/ImportBasisStateTest.lean`, run by the LSP suite, injects a capture
 whose collection throws and requires a later capture of the same environment to stay unknown; the
 broker's `PublicationClaimTest` checks that a promotion stays
-recorded after its document closes. For a focused run of the slow case, supply
-`--installation PATH --toolchain TOOLCHAIN`.
+recorded after its document closes.
 
-`beam-fast-test --filter broker.recovery-plan.` owns the broker's recovery-plan matrix. The
-installed [recovery-plan driver](../tests/test-recovery-plan.py) follows one plan per surface
-(CLI and MCP) and shares the [project and CLI session fixture](../tests/beam_test/installed_project.py)
-with the import-basis driver. It requires the old session to settle before rebuilding a
-dependency externally.
+`beam-fast-test --filter broker.recovery-plan.` owns the broker's recovery-plan matrix.
+[test_installed_recovery.py](../tests/py/test_installed_recovery.py) follows one plan per surface
+(CLI and MCP), parsing each surface's published plan and running its steps as written.
 
 `beam-fast-test --filter installation.transaction.` checks reverse recovery order, typed original and recovery errors,
 and commit-cleanup failures. Fast and native-toolchain suites run it. The broker's
@@ -722,9 +711,6 @@ toolchains, so do not share it across versions. The test runner supplies its own
 directories and disables artifact caching by default. The save/checkpoint regression
 suite uses separate fixture packages and disables their artifact caches so a Lake replay cannot
 masquerade as a Beam-written artifact.
-`tests/test-beam-checkpoint-hashes.py` instead gives each case a private `LAKE_CACHE_DIR`; that
-isolates its cache rather than disabling it. Its first unchanged-consumer build is an ordinary
-incremental build, with no intervening cache repair or forced rebuild.
 
 Lake may hard-link executables to its artifact cache. On macOS, dyld can identify that inode by its
 cache path, so a raw cached frontend may fail to find its sibling `lib/lean` libraries. Construction

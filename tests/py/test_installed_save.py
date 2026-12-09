@@ -12,7 +12,6 @@ CLI field shapes and progress (`cli.*`, `broker.open-docs.*`); Lake replay of Be
 """
 
 import hashlib
-import shutil
 
 import pytest
 
@@ -48,9 +47,7 @@ def built_template(installed_runtime, tmp_path_factory, repo_selector):
 
 @pytest.fixture
 def project(installed_runtime, tmp_path, repo_selector, built_template):
-    case = installed_runtime.project(tmp_path, toolchain=repo_selector)
-    shutil.copytree(built_template, case.root, symlinks=True)
-    return case
+    return installed_runtime.project(tmp_path, toolchain=repo_selector, template=built_template)
 
 
 def digests(paths):

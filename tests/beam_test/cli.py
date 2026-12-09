@@ -185,7 +185,6 @@ def _slow_steps(ctx, *, include_installer_checks=True):
             ),
         ]
     )
-    steps.append(Step("slow.save-replay", lambda: installed("bash", "tests/test-beam-save-olean.sh"), ("slow.stage",)))
     return steps
 
 

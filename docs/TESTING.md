@@ -52,7 +52,7 @@ and runs its pure cases.
 | Plugin requests, positions, cancellation, or handles | `./scripts/beam-test.sh lsp` | `./scripts/beam-test.sh all` |
 | Broker protocol, streams, barriers, or MCP projection | `./scripts/beam-test.sh fast` | `./scripts/beam-test.sh all` |
 | MCP stdio lifecycle or workspace routing | `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60` | `./scripts/beam-test.sh all` |
-| Save replay | `bash tests/test-beam-save-olean.sh` | `./scripts/beam-test.sh all` |
+| Save replay | `pytest -m slow tests/py/test_save_replay.py` | `./scripts/beam-test.sh all` |
 | Wrapper or installation lookup | `./scripts/beam-test.sh slow` | `./scripts/beam-test.sh all` |
 | Installer or runtime layout | `./scripts/beam-test.sh install` | `./scripts/beam-test.sh all` |
 | A bundled distribution for any release or nightly SDK | — | `python3 tests/test-native-toolchain.py /path/to/SDK` |
@@ -231,8 +231,8 @@ Default Beam entrypoints:
 - `./scripts/beam-test.sh fast`: broker stream, barrier, request-contract, MCP projection, Python
   unit, component and integration tests, installed stdio smoke, and toolchain registry/matrix
   coverage
-- `./scripts/beam-test.sh slow`: wrapper sync/save, MCP stdio stress and multi-toolchain workspace
-  coverage, and save-replay coverage
+- `./scripts/beam-test.sh slow`: save replay per staged toolchain, MCP stdio stress and
+  multi-toolchain workspace coverage
 - `./scripts/beam-test.sh install`: installer and installed-runtime layout
 - `./scripts/beam-test.sh all`: all seven suites, with shared checks executed once
 
@@ -403,9 +403,8 @@ Current Beam coverage includes:
   Linux-only PID-isolated sandbox coverage in
   [test_installed_sandbox.py](../tests/py/test_installed_sandbox.py), described under
   `python.integration` above
-- zero-build save replay, structured-setup support, batch-only-argument rejection, and stale-save
-  race coverage in
-  [tests/test-beam-save-olean.sh](../tests/test-beam-save-olean.sh)
+- save replay for an ordinary module, a `module` file and a `leanOptions` setup, on each staged
+  toolchain, in [test_save_replay.py](../tests/py/test_save_replay.py), run by `python.slow`
 - install flow, installed runtime layout, manifest metadata, exact/compatible construction targets,
   shell/Lean owned-root marker parity, required artifact and executable-mode validation,
   complete immutable installation reuse, incomplete-manifest rejection,
@@ -428,11 +427,10 @@ Current Beam coverage includes:
 
 Run the Beam surface when the change touches broker protocol or transport, request/progress/diagnostics streams, daemon session or restart logic, wrapper CLI behavior, installation lookup or construction, install layout, `doctor`, save replay, save barriers, and MCP.
 
-For save-only work, use [tests/test-beam-save-olean.sh](../tests/test-beam-save-olean.sh) as the
-local development loop. The slow and aggregate Beam suites remain useful CI or pre-release signals,
-but save replay by itself does not require running them locally.
+For save-only work, run `pytest -m slow tests/py/test_save_replay.py` against an installation
+that stages both selectors (below) as the local development loop.
 
-Focused stdio, wrapper, and save scripts consume a complete installation through
+Focused stdio scripts and `pytest -m slow` consume a complete installation through
 `BEAM_TEST_INSTALLATION`. For a persistent fixture covering the repository and save-project
 selectors, run the installer with test-owned destinations from the repository root.
 
@@ -653,22 +651,17 @@ run JSON-producing commands through `run_json_command` in
 [process_watchdog.py](../tests/beam_test/process_watchdog.py). It decodes the complete stdout bytes
 strictly, before the bounded tails, and rejects anything other than one JSON value.
 
-The save-replay shell fixture binds its commands to the project with
-[beam_test_project_command](../tests/lib/project-sdk.sh). It resolves `lean` or `lake` through Elan
-in the fixture directory, with inherited `ELAN_TOOLCHAIN` cleared for that observation only. The
-SDK used to build Beam can differ from the fixture's SDK; putting it first on `PATH` must not choose
-the replay oracle. Selection failure is an error, with no fallback to an ambient command.
+Save replay runs each project's Lake from the installation target its `lean-toolchain` selects,
+never an ambient or Elan-resolved command, so the SDK used to build Beam cannot choose the oracle.
 
-The save-replay fixture uses one owned scratch workspace. It stops and collects its owners before
-removing successful scratch state. Failure preserves the workspace and copies a small evidence
-packet to its retained-evidence directory, or to `BEAM_TEST_EVIDENCE_ROOT` when supplied.
-The packet includes compiler commands and revisions, the installation manifest,
-scenario/owner logs, and the trace/setup/hash records captured before exact-target replay. Scenario
-logs remain in the workspace through assertion failures and are removed only with successful
-workspace cleanup. The workspace tests use the shared scratch policy described under
-[Test Environments](#test-environments). The pre-replay inventory records artifact
-hashes and modification times, since a failed replay check may already have rebuilt those files.
-Evidence-copy failure reports the retained workspace and preserves the original test exit status.
+A case that keeps failure evidence requests `failure_evidence` from
+[evidence.py](../tests/beam_test/evidence.py) and writes its packet into its own workspace. A failed
+case keeps that workspace. When `BEAM_TEST_EVIDENCE_ROOT` is set, the packet is also copied into a
+new directory under it; nothing already there is changed. A copy failure is printed and the case's
+own failure stays its result. The save-replay packet holds the Lake and Lean versions and revision,
+the installation manifest, the owner and Lake logs, the save result, and the trace, setup and hash
+records captured before replay. Its inventory records artifact hashes and modification times, since
+a failed replay check may already have rebuilt those files.
 
 Fast, Slow, and the combined macOS job upload `.beam/test-failures/` through the shared
 [test-evidence action](../.github/actions/test-evidence/action.yml). Packets contain diagnostic data,
@@ -796,21 +789,6 @@ elan toolchain install leanprover/lean4-nightly:nightly-2026-10-19
 lean_prefix="$(elan run leanprover/lean4-nightly:nightly-2026-10-19 lean --print-prefix)"
 python3 tests/test-native-toolchain.py "$lean_prefix" --crlf
 ```
-
-## Save Replay Timeout Investigation
-
-[tests/test-beam-save-olean.sh](../tests/test-beam-save-olean.sh) includes a save-race case
-that injects a slow Lean command into `SaveSmoke/B.lean`. The command writes
-`LEAN_BEAM_SAVE_RACE_SENTINEL` when elaboration reaches the intended race window, then sleeps long
-enough for the shell test to edit the source file while `close-save` is still in flight.
-
-If the sentinel is not written before `BEAM_SAVE_RACE_SENTINEL_TIMEOUT` (default 60 seconds), the
-test now dumps the active save PID, runner CPU/platform context, Beam/Lean process snapshot, current
-`SaveSmoke/B.lean`, the sentinel file state, daemon registry, daemon log tail, and captured save
-stdout/stderr. The race and cancel-sentinel cases start their daemon with broker trace enabled by
-default (`BEAM_SAVE_RACE_BROKER_TRACE=1`) and a diagnostics-barrier watchdog
-(`BEAM_SAVE_RACE_WAIT_DIAGNOSTICS_WATCHDOG_MS=10000`) so macOS/low-core stalls preserve useful
-phase information in the daemon log.
 
 ## MCP Stdio Timeout Investigation
 

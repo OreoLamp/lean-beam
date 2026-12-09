@@ -385,7 +385,7 @@ EOF
 }
 
 run_module_artifact_compat() {
-  # Use the same cache policy in the owner and the batch probes, as in test-beam-save-olean.sh.
+  # Use the same cache policy in the owner and the batch probes.
   # A warmed artifact cache must not hide whether Lake reuses the broker-written trace.
   local LAKE_ARTIFACT_CACHE=false
   export LAKE_ARTIFACT_CACHE

@@ -4,6 +4,7 @@
 """Own a temporary Lake project, its installed CLI commands and foreground session owners."""
 
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Mapping
@@ -130,8 +131,12 @@ class StagedInstallation:
         root, targets = admit_installation(root, selectors, [f"bin/lean-beam{_EXE}", f"bin/lean-beam-mcp{_EXE}"])
         return cls(root, MappingProxyType({selector: root / target["lean"] for selector, target in targets.items()}))
 
-    def project(self, base, *, toolchain):
-        return InstalledProject(base, self.root, self.lean_by_toolchain[toolchain], toolchain)
+    def project(self, base, *, toolchain, template=None):
+        """A project under `base`; `template` is a built project root to copy, which Lake trusts as is."""
+        project = InstalledProject(base, self.root, self.lean_by_toolchain[toolchain], toolchain)
+        if template is not None:
+            shutil.copytree(template, project.root, symlinks=True)
+        return project
 
     def mcp(self, *, cwd, timeout, **options):
         return launch_mcp_client([self.root / "bin" / f"lean-beam-mcp{_EXE}"], cwd=cwd, timeout=timeout, **options)

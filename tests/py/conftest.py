@@ -20,6 +20,9 @@ from beam_test.mcp_client import McpClient
 from beam_test.preflight import admit_pinned_sdk
 from beam_test.test_env import prepare_execution_environment, require_unoptimized_python, startup_environment
 
+# `failure_evidence` and the report hook that tells it a case failed.
+pytest_plugins = ["beam_test.evidence"]
+
 
 def pytest_configure():
     try:

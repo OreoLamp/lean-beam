@@ -244,9 +244,17 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
         [sys.executable, "-X", "utf8", REPO / "tests/test-save-trace-format.py", "--lean-prefix", lean_prefix],
         env=build_env,
     )
+    # conftest needs the locked dev dependencies, so pytest runs in the uv project environment.
     run(
         [
-            sys.executable,
+            "uv",
+            "--no-config",
+            "run",
+            "--locked",
+            "--no-env-file",
+            "--project",
+            REPO,
+            "python",
             "-X",
             "utf8",
             "-m",

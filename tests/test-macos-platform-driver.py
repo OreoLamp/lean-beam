@@ -63,7 +63,7 @@ class PlatformDriverTest(unittest.TestCase):
             shutil.copy2(ROOT / relative, destination)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ["lake", "python3"]:
+        for name in ["lake", "python3", "uv"]:
             script = self.bin / name
             script.write_text(f"#!{sys.executable}\n" + RECORDER)
             script.chmod(0o755)
@@ -101,8 +101,13 @@ class PlatformDriverTest(unittest.TestCase):
         commands = [(r["command"], r["args"]) for r in records]
         self.assertIn(
             (
-                "python3",
+                "uv",
                 [
+                    "--no-config",
+                    "run",
+                    "--locked",
+                    "--no-env-file",
+                    "python",
                     "-m",
                     "pytest",
                     "-c",
@@ -153,15 +158,18 @@ class PlatformDriverTest(unittest.TestCase):
         for record in records[1:]:
             arguments = record["args"]
             leaves.append(Path(arguments[-1]).name if "--filter" not in arguments else arguments[-1])
+        uv_project = ["uv", "--no-config", "run", "--locked", "--no-env-file", "--project", str(ROOT)]
         for call in run.call_args_list:
             arguments = list(map(str, call.args[0]))
-            if arguments[1] == "-X":
+            if arguments[0] == "uv":
+                self.assertIs(call.kwargs["env"], env)
+                self.assertEqual(arguments[:7], uv_project)
+                self.assertEqual(arguments[7:12], ["python", "-X", "utf8", "-m", "pytest"])
+                leaves.extend(Path(argument).name for argument in arguments[arguments.index("component") + 1 :])
+            elif arguments[1] == "-X":
                 self.assertIs(call.kwargs["env"], env)
                 self.assertEqual(arguments[2], "utf8")
-                if arguments[3:5] == ["-m", "pytest"]:
-                    leaves.extend(Path(argument).name for argument in arguments[arguments.index("component") + 1 :])
-                else:
-                    leaves.append(Path(arguments[3]).name)
+                leaves.append(Path(arguments[3]).name)
             else:
                 self.assertEqual(arguments[1:5], [str(ROOT / "tests/lib/process_watchdog.py"), "--timeout", "30", "--"])
                 self.assertEqual(Path(arguments[5]).name.removesuffix(".exe"), "beam-fast-test")

@@ -289,7 +289,12 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
             return Step(name, lambda: ctx.run(sys.executable, "-m", "beam_test.lint", "--check", check))
 
         if "lint" in selected:
-            steps += [lint_step("shell-lint", "shell"), lint_step("python-lint", "python")]
+            steps += [
+                lint_step("shell-lint", "shell"),
+                lint_step("python-lint", "python"),
+                lint_step("lean-tests", "lean-tests"),
+                lint_step("python-tests", "python-tests"),
+            ]
         if selected & {"fast", "lint"}:
             steps.append(lint_step("markdown", "markdown"))
         if selected & {"unit", "fast", "lint"}:

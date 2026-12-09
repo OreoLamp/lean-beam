@@ -57,6 +57,7 @@ and runs its pure cases.
 | Standalone admission for a particular Lean version | — | `bash tests/test-beam-toolchain-compat.sh TOOLCHAIN` |
 | Maintainer workflow helpers | `python3 scripts/beam-test.py maintainer` | `python3 scripts/beam-test.py all` |
 | Shell scripts | `uv run lint --check shell` | `uv run beam-test lint` |
+| Test structure: private access, scratch allocation, unregistered Lean modules, file-relative roots, shell stubs | `uv run lint --check lean-tests python-tests` | `uv run beam-test lint` |
 
 The focused stdio script and `pytest -m slow` need `BEAM_TEST_INSTALLATION`; see
 [Persistent test installations](#persistent-test-installations). A relative installation path is
@@ -80,7 +81,7 @@ with its own checkout, cleanup, and reporting behavior.
 
 | Suite | Steps, in order |
 | --- | --- |
-| Shared checks | `sdk.repo` (Unit, Fast, Slow, LSP); `sdk.fixture` (Slow); `loopback` (Fast, Slow); `shell-lint` and `python-lint` (Lint); `markdown` (Fast, Lint); `daemon-safety` and `task-priority` (Unit, Fast, Lint); `defensive-isolation` (Fast, Maintainer); `python.unit` (Unit, Fast) |
+| Shared checks | `sdk.repo` (Unit, Fast, Slow, LSP); `sdk.fixture` (Slow); `loopback` (Fast, Slow); `shell-lint`, `python-lint`, `lean-tests` and `python-tests` (Lint); `markdown` (Fast, Lint); `daemon-safety` and `task-priority` (Unit, Fast, Lint); `defensive-isolation` (Fast, Maintainer); `python.unit` (Unit, Fast) |
 | `unit` | `unit.build` and `lean.pure`, when Fast is not also selected |
 | `fast` | `fast.build`; `lean.pure`, `lean.runtime`, `lean.loopback`, `lean.worker`; `fast.stage`; `python.component`; `python.integration` |
 | `slow` | `slow.install-publication` and `slow.install-lock` (only when `install` is not selected); `slow.build`; `slow.stage`; `python.slow`; `slow.mcp-stdio`; `slow.mcp-multi-toolchain` |

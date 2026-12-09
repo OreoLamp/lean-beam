@@ -176,6 +176,8 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "defensive-isolation",
         "shell-lint",
         "python-lint",
+        "lean-tests",
+        "python-tests",
         "install",
         "fast.stage",
         "slow.stage",
@@ -415,6 +417,8 @@ def test_lint_runs_markdown_after_shell_lint_fails(tmp_path, monkeypatch, capsys
     assert invoked == [
         (sys.executable, "-m", "beam_test.lint", "--check", "shell"),
         (sys.executable, "-m", "beam_test.lint", "--check", "python"),
+        (sys.executable, "-m", "beam_test.lint", "--check", "lean-tests"),
+        (sys.executable, "-m", "beam_test.lint", "--check", "python-tests"),
         (sys.executable, "-m", "beam_test.lint", "--check", "markdown"),
         (sys.executable, "-m", "beam_test.lint", "--check", "daemon-safety"),
         (sys.executable, "-m", "beam_test.lint", "--check", "task-priority"),

@@ -4,9 +4,10 @@
 """Unified multi-language linter (`uv run lint`).
 
 Default mode silently applies safe Ruff fixes and formatting, then runs read-only checks across
-Python (Ruff), Shell (ShellCheck + Bash 3.2 guard), Markdown (link & doc-map check), and Lean
-static guards (daemon safety, task priority) with concise filtered output. `CHECKS` is the one
-table that both this command and the `beam-test` lint steps run.
+Python (Ruff), Shell (ShellCheck + Bash 3.2 guard), Markdown (link & doc-map check), Lean
+static guards (daemon safety, task priority), and test-structure guards for `tests/lean/` and
+`tests/py/`, with concise filtered output. `CHECKS` is the one table that both this command and
+the `beam-test` lint steps run.
 
 Pass `--check` for strictly read-only verification (also used by `beam-test lint` and CI).
 """
@@ -14,6 +15,7 @@ Pass `--check` for strictly read-only verification (also used by `beam-test lint
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import html
 import os
@@ -366,6 +368,137 @@ def check_task_priority(*, repo: Path = ROOT, **_options) -> CheckResult:
     return CheckResult("task-priority", not failures, "\n".join(failures))
 
 
+_PRIVATE_BYPASS = re.compile(r"\bmkPrivateNameCore\b")
+_RAW_SCRATCH = re.compile(r"\bIO\.FS\.(?:withTempDir|createTempDir)\b")
+_LAKE_TARGET = re.compile(r"^lean_(exe|lib)\s+\S+\s+where\n((?:[ \t]+\S.*(?:\n|$))*)", re.MULTILINE)
+_IMPORT = re.compile(r"^import\s+(\S+)", re.MULTILINE)
+
+
+def _lean_test_roots(repo: Path) -> tuple[set[str], set[str]]:
+    """Test executables and explicit `tests/lean` library roots, and the default library roots."""
+    runners, aggregates = set(), set()
+    for kind, body in _LAKE_TARGET.findall((repo / "lakefile.lean").read_text(encoding="utf-8")):
+        if 'srcDir := "tests/lean"' not in body:
+            continue
+        if kind == "exe":
+            runners.update(re.findall(r"root\s*:=\s*`(\S+)", body))
+        elif globs := re.findall(r"\.one\s+`(\S+?)\]?(?:,|\s|$)", body):
+            runners.update(globs)
+        else:
+            aggregates.update(re.findall(r"roots\s*:=\s*#\[`(\S+?)\]", body) or ["BeamTest"])
+    return runners, aggregates
+
+
+def check_lean_tests(*, repo: Path = ROOT, **_options) -> CheckResult:
+    """Lean tests reach no private declarations, allocate scratch only through `withScratchDir`, and run.
+
+    A module runs when a test executable imports it, or, as a document or project fixture, when a
+    running module or a Python test names it.
+    """
+    tests = repo / "tests" / "lean"
+    paths = sorted(tests.rglob("*.lean"))
+    texts = {path: path.read_text(encoding="utf-8") for path in paths}
+    scratch_owners = {path for path, text in texts.items() if re.search(r"^def withScratchDir\b", text, re.M)}
+    failures = []
+    for path, text in texts.items():
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            where = f"{path.relative_to(repo).as_posix()}:{line_no}"
+            if _PRIVATE_BYPASS.search(line):
+                failures.append(f"{where}: `mkPrivateNameCore` reaches a private declaration; expose an `Internal` one")
+            if path not in scratch_owners and (match := _RAW_SCRATCH.search(line)):
+                failures.append(f"{where}: raw `{match.group(0)}`; allocate scratch through `withScratchDir`")
+    modules = {path.relative_to(tests).with_suffix("").as_posix().replace("/", "."): path for path in paths}
+    runners, aggregates = _lean_test_roots(repo)
+    namers = [path.read_text(encoding="utf-8") for path in sorted((repo / "tests").rglob("*.py"))]
+    reached, pending = set(), [root for root in runners if root in modules]
+    while pending:
+        while pending:
+            if (module := pending.pop()) not in reached:
+                reached.add(module)
+                namers.append(texts[modules[module]])
+                pending += [name for name in _IMPORT.findall(texts[modules[module]]) if name in modules]
+        pending = [
+            name
+            for name in modules.keys() - reached - aggregates
+            if any(re.search(rf"\b{re.escape(modules[name].stem)}\b", text) for text in namers)
+        ]
+    failures += [
+        f"{modules[name].relative_to(repo).as_posix()}: no test executable imports `{name}` and no test names it"
+        for name in sorted(modules.keys() - reached - aggregates)
+    ]
+    return CheckResult("lean-tests", not failures, "\n".join(failures))
+
+
+# Phase 3 deletes these Bash/CMake-only modules (review/TODO.md); until then they keep their
+# file-relative roots, shell stubs and direct skips. An entry must name an existing module.
+FENCED_PY_TESTS = frozenset(
+    {
+        "test_ci_steps.py",
+        "test_fixture_workspace.py",
+        "test_installation_construction.py",
+        "test_installation_manifest.py",
+        "test_launcher_scripts.py",
+        "test_toolchain_compat_owner.py",
+        "test_toolchain_registry.py",
+        "test_wait_helpers.py",
+    }
+)
+_SHELL_SHEBANG = re.compile(r"#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba|da|z)?sh\b")
+
+
+def _this_file(node: ast.expr) -> bool:
+    """`Path(__file__)`, optionally through `.resolve()` or `.absolute()`."""
+    while (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"resolve", "absolute"}
+        and not node.args
+    ):
+        node = node.func.value
+    return (
+        isinstance(node, ast.Call)
+        and getattr(node.func, "id", getattr(node.func, "attr", None)) == "Path"
+        and [getattr(arg, "id", None) for arg in node.args] == ["__file__"]
+    )
+
+
+def python_test_violations(path: Path, repo: Path) -> list[str]:
+    """File-relative checkout roots and shell-script stubs in one `tests/py` module."""
+    failures = []
+    for node in sorted(
+        ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))),
+        key=lambda node: getattr(node, "lineno", 0),
+    ):
+        where = f"{path.relative_to(repo).as_posix()}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Attribute) and (
+            (node.attr == "parents" and _this_file(node.value))
+            or (
+                node.attr == "parent"
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == "parent"
+                and _this_file(node.value.value)
+            )
+        ):
+            failures.append(f"{where}: derives the checkout from `__file__`; use the shared `REPO_ROOT`")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and _SHELL_SHEBANG.match(node.value):
+            failures.append(f"{where}: shell-script stub; write stubs with the cross-platform `write_stub_command`")
+    return failures
+
+
+def check_python_tests(*, repo: Path = ROOT, **_options) -> CheckResult:
+    """`tests/py` derives no checkout root from `__file__` and writes no shell-script stubs."""
+    tests = repo / "tests" / "py"
+    failures = [
+        f"FENCED_PY_TESTS: {name} no longer exists; remove it from the allowlist"
+        for name in sorted(FENCED_PY_TESTS)
+        if not (tests / name).is_file()
+    ]
+    for path in sorted(tests.rglob("*.py")):
+        if path.name not in FENCED_PY_TESTS:
+            failures += python_test_violations(path, repo)
+    return CheckResult("python-tests", not failures, "\n".join(failures))
+
+
 # One table for `uv run lint` and the `beam-test` lint steps.
 CHECKS = {
     "python": check_python,
@@ -373,7 +506,13 @@ CHECKS = {
     "markdown": check_markdown,
     "daemon-safety": check_daemon_safety,
     "task-priority": check_task_priority,
+    "lean-tests": check_lean_tests,
+    "python-tests": check_python_tests,
 }
+# Local-only: reads gitignored `review/`, so `cli.py` gives it no `beam-test` lint step.
+from beam_test.ownership_lint import check_ownership  # noqa: E402
+
+CHECKS["ownership"] = check_ownership
 TARGETS = tuple(CHECKS)
 
 

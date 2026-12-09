@@ -220,6 +220,72 @@ def test_bash32_guard_rejects_raw_array_expansions_only(tmp_path):
 
 
 def test_shell_reports_a_missing_shellcheck(tmp_path):
-    _write(tmp_path, {"scripts/a.sh": "#!/bin/sh\n"})
+    _write(tmp_path, {"scripts/a.sh": "exit 0\n"})
     result = lint.check_shell(repo=tmp_path, shellcheck=str(tmp_path / "no-such-shellcheck"))
     assert not result.ok and "missing required tool" in result.output
+
+
+_LAKEFILE = (
+    'lean_lib BeamTest where\n  srcDir := "tests/lean"\n\n'
+    'lean_lib Gate where\n  srcDir := "tests/lean"\n  globs := #[.one `Gate]\n\n'
+    'lean_exe "runner" where\n  srcDir := "tests/lean"\n  root := `BeamTest.Runner\n\n'
+    'lean_exe "product" where\n  root := `Beam.Product\n'
+)
+
+
+def test_lean_tests_rejects_private_access_raw_scratch_and_unrun_modules(tmp_path):
+    repo = _write(
+        tmp_path,
+        {
+            "lakefile.lean": _LAKEFILE,
+            "tests/lean/BeamTest.lean": "import BeamTest.Orphan\n",
+            "tests/lean/Gate.lean": "def gate := 1\n",
+            "tests/lean/BeamTest/Runner.lean": "import BeamTest.Scratch\nimport BeamTest.Cases\n",
+            "tests/lean/BeamTest/Scratch.lean": "def withScratchDir := IO.FS.createTempDir\n",
+            "tests/lean/BeamTest/Cases.lean": (
+                "def a := IO.FS.withTempDir fun d => pure d\n"
+                "def b := mkIdent (mkPrivateNameCore `Beam.X n)\n"
+                'def c := openDoc "tests/lean/BeamTest/Fixtures/Doc.lean"\n'
+            ),
+            "tests/lean/BeamTest/Fixtures/Doc.lean": "import BeamTest.Fixtures.Dep\n",
+            "tests/lean/BeamTest/Fixtures/Dep.lean": "def dep := 1\n",
+            "tests/lean/BeamTest/Fixtures/Oracle.lean": "def oracle := 1\n",
+            "tests/py/test_oracle.py": 'ORACLE = "tests/lean/BeamTest/Fixtures/Oracle.lean"\n',
+            "tests/lean/BeamTest/Orphan.lean": "def raw := IO.FS.createTempDir\n",
+        },
+    )
+    result = lint.check_lean_tests(repo=repo)
+    assert not result.ok
+    assert result.output.splitlines() == [
+        "tests/lean/BeamTest/Cases.lean:1: raw `IO.FS.withTempDir`; allocate scratch through `withScratchDir`",
+        "tests/lean/BeamTest/Cases.lean:2: `mkPrivateNameCore` reaches a private declaration; expose an `Internal` one",
+        "tests/lean/BeamTest/Orphan.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
+        "tests/lean/BeamTest/Orphan.lean: no test executable imports `BeamTest.Orphan` and no test names it",
+    ]
+
+
+def test_python_tests_rejects_file_relative_roots_and_shell_stubs(tmp_path, monkeypatch):
+    monkeypatch.setattr(lint, "FENCED_PY_TESTS", frozenset({"test_fenced.py", "test_deleted.py"}))
+    faulty = (
+        "from pathlib import Path\n"
+        "ROOT = Path(__file__).resolve().parents[2]\n"
+        "UP = Path(__file__).parent.parent\n"
+        'SIBLING = Path(__file__).parent / "fixtures"\n'
+        "STUB = '#!/bin/sh\\nexit 0\\n'\n"
+        "def stub(x):\n"
+        "    return f'#!/usr/bin/env bash\\n{x}'\n"
+        'SHELL = ["/bin/sh", "-c", "true"]\n'
+        "DOC = 'run #!/bin/sh stubs elsewhere'\n"
+    )
+    repo = _write(tmp_path, {"tests/py/test_a.py": faulty, "tests/py/test_fenced.py": faulty})
+    result = lint.check_python_tests(repo=repo)
+    assert not result.ok
+    root = "derives the checkout from `__file__`; use the shared `REPO_ROOT`"
+    stub = "shell-script stub; write stubs with the cross-platform `write_stub_command`"
+    assert result.output.splitlines() == [
+        "FENCED_PY_TESTS: test_deleted.py no longer exists; remove it from the allowlist",
+        f"tests/py/test_a.py:2: {root}",
+        f"tests/py/test_a.py:3: {root}",
+        f"tests/py/test_a.py:5: {stub}",
+        f"tests/py/test_a.py:7: {stub}",
+    ]

@@ -21,6 +21,7 @@ from beam_test.fixture_files import link_or_copy
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.installation_fixture import EXE, PLUGIN, stage
 from beam_test.installed_project import StagedInstallation
+from beam_test.lint import FENCED_PY_TESTS
 from beam_test.mcp_client import McpClient
 from beam_test.mcp_scenarios import LIVE_ENVIRONMENT_ROOTS
 from beam_test.preflight import REPO_TOOLCHAIN_MARKER, SLOW_TOOLCHAIN_MARKERS, admit_pinned_sdk, read_selector
@@ -59,8 +60,6 @@ def adopt_fixture_descendants():
 
 
 TIERS = ("unit", "component", "integration", "slow")
-# Fenced for Phase 3 deletion; these still skip directly (review/TODO.md).
-RAW_SKIP_ALLOWED = frozenset({"test_installation_construction.py", "test_installation_manifest.py"})
 
 
 def _children():
@@ -177,7 +176,7 @@ def pytest_collection_modifyitems(config, items):
     problems = [item.nodeid for item in items if not any(item.get_closest_marker(tier) for tier in TIERS)]
     problems = [f"{nodeid}: no tier marker ({', '.join(TIERS)})" for nodeid in problems]
     for path in sorted({item.path for item in items}):
-        if path.name not in RAW_SKIP_ALLOWED and (lines := _raw_skips(path)):
+        if path.name not in FENCED_PY_TESTS and (lines := _raw_skips(path)):
             problems += [f"{path.name}:{line}: use `skip_on_host` or `skipif`, not pytest.skip" for line in lines]
     if problems:
         raise pytest.UsageError("test collection guard:\n" + "\n".join(problems))

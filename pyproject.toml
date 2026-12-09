@@ -48,8 +48,7 @@ lint.select = ["E", "F", "I", "W", "B", "SIM", "RUF", "UP"]
 lint.ignore = ["RUF001"]
 lint.isort.split-on-trailing-comma = false
 lint.dummy-variable-rgx = "^_$"
-# These legacy scripts define per-scenario closures inside their scenario loops and call them only
-# within the same iteration, so B023 is a false positive. Both retire (T7-4d, T8-3); drop the entry
-# with the file.
-lint.per-file-ignores."tests/test-lake-helper-lifetime.py" = ["B023"]
+# This legacy script defines per-scenario closures inside its scenario loops and calls them only
+# within the same iteration, so B023 is a false positive. It retires in T8-3; drop the entry with
+# the file.
 lint.per-file-ignores."tests/test-mcp-stdio.py" = ["B023"]

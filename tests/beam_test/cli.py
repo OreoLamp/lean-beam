@@ -113,6 +113,24 @@ def _prepare_slow_installation(ctx):
     require_installation(ctx.work / "install-root/current", selectors, ["bin/lean-beam", "bin/lean-beam-mcp"])
 
 
+def _slow_pytest(ctx):
+    # Slow cases run the two-toolchain installation's own processes; owners listen on loopback.
+    try:
+        ctx.pytest(
+            "slow",
+            "-q",
+            "--durations",
+            "5",
+            overrides={
+                "ELAN_HOME": ctx.work / "elan",
+                "BEAM_TEST_INSTALLATION": (ctx.work / "install-root/current").resolve(strict=True),
+            },
+        )
+    except BaseException:
+        ctx.retain()
+        raise
+
+
 def _slow_steps(ctx, *, include_installer_checks=True):
     def installed(*command, timeout=None, **overrides):
         ctx.run(
@@ -150,6 +168,7 @@ def _slow_steps(ctx, *, include_installer_checks=True):
         [
             Step("slow.build", lambda: ctx.build(*_SLOW_TARGETS), ("sdk.repo", "sdk.fixture", "loopback")),
             Step("slow.stage", lambda: _prepare_slow_installation(ctx), ("slow.build",)),
+            Step("python.slow", lambda: _slow_pytest(ctx), ("slow.stage", "loopback")),
             Step(
                 "slow.mcp-stdio",
                 lambda: stdio(

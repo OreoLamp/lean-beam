@@ -3,7 +3,6 @@
 
 """Fast suite selections and their checkout and installation prerequisites."""
 
-import sys
 from collections.abc import Callable
 
 from .installation_fixture import prepare_project, stage
@@ -69,24 +68,4 @@ def fast_steps(ctx) -> list[Step]:
             raise
 
     add("python.integration", integration, "fast.stage", "loopback")
-
-    def run_python(script: str, *arguments: str, phase="execution", overrides=None, timeout=None, quiet=False) -> None:
-        ctx.run(sys.executable, script, *arguments, phase=phase, overrides=overrides, timeout=timeout, quiet=quiet)
-
-    # Staged installation consumers receive paths in their child environment only.
-    def staged():
-        work = ctx.work
-        return {
-            "BEAM_SESSION_ROOT": work / "sessions",
-            "BEAM_TEST_INSTALLATION": work / "installation",
-            "BEAM_TEST_PROJECT": work / "project",
-        }
-
-    add(
-        "fast.lake-helper-lifetime",
-        lambda: run_python("tests/test-lake-helper-lifetime.py", overrides=staged(), timeout=180, quiet=True),
-        "fast.build",
-        "fast.stage",
-        "loopback",
-    )
     return steps

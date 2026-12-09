@@ -179,6 +179,7 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "install",
         "fast.stage",
         "slow.stage",
+        "python.slow",
         "lsp.metadata",
         "lsp.build",
     } <= declared

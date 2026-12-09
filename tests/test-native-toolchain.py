@@ -842,24 +842,6 @@ def qualify(args, lean_prefix, scratch):
     lifetime_spec.loader.exec_module(lifetime)
     lifetime.check(mcp, provenance, "native-other", env=env, matching_selectors=("native-match", "native-match-second"))
 
-    # Native platform jobs do not run the whole fast suite. Qualify the real installed helper's
-    # job/group ownership and both MCP protocol families under the selected SDK as well.
-    run(
-        [
-            sys.executable,
-            REPO / "tests/lib/process_watchdog.py",
-            "--timeout",
-            "180",
-            "--",
-            sys.executable,
-            REPO / "tests/test-lake-helper-lifetime.py",
-            "--native-prefix",
-            relocated,
-        ],
-        cwd=scratch,
-        env=env,
-    )
-
     assert not (scratch / "forbidden-source").exists()
     assert not (project / ".beam" / "bundles").exists()
     assert not (home / ".codex").exists() and not (home / ".claude").exists()

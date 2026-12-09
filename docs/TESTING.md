@@ -472,23 +472,19 @@ refused late progress; protocol and MCP projection tests retain committed failur
 The save-finalization daemon must acknowledge shutdown and exit with status zero. If a
 component case fails, Fast prints and retains its workspace, including each case's `tmp_path`.
 
-The fast suite also runs [tests/test-lake-helper-lifetime.py](../tests/test-lake-helper-lifetime.py)
-against the actual staged daemon and a non-shipped helper client. A fresh public `lean-beam serve`
-holds Lake evaluation behind a latch for over 31 seconds, then releases it and checks completed
-`sync` progress and save readiness. Before release, stderr must explain that configuration is
-loading while stdout contains no readiness result. Flushed stdout/stderr fragments without a
-newline must reach stderr before the helper's release gate, including non-TTY cases without
-forced progress. CLI interruption and owner loss exercise cold-load cleanup.
+Fast's `python.integration` runs
+[tests/py/test_installed_lake_helper.py](../tests/py/test_installed_lake_helper.py), which holds a
+fresh public `lean-beam serve` in Lake evaluation behind a latch. Before release, stderr must
+explain that configuration is loading while stdout contains no readiness result, and flushed
+stdout/stderr fragments without a newline must reach stderr. CLI interruption and owner loss, and
+MCP EOF and cancel-and-drop, exercise cold-load cleanup of the helper and its descendant. Its one
+`slow` case, run by Slow's `python.slow` step, holds the load past the old 30-second deadline.
 The helper's direct scenarios (success, abrupt exit, cancellation, parent loss) and its
 cleanup-failure receipts are component cases in `tests/py/test_lake_helper_process.py`, on the
 checkout fixture, the checkout `beam-daemon` and the repository SDK.
-With `BEAM_PROGRESS=1`, the same held `serve` receives periodic raw output for eight seconds and
-must suppress redundant waiting reminders during that output. Reminders must resume once output
-goes quiet, with no reminder before five seconds and at least five seconds between reminders.
-This reuses the existing 31-second hold rather than adding another slow test scenario.
+Waiting-reminder cadence and suppression are the pure `cli.presentation.wait-reminders` case.
 Normal stop must report acknowledged shutdown without a warning, and both stop and interruption
-must release the owner pipe without forced daemon termination. The foreground owner still has
-the same 15-second exit assertion.
+must release the owner pipe without forced daemon termination.
 The `beam-fast-test --filter broker.output.` cases check strict text-event decoding, preservation
 of accepted text before the terminal response, and execution cleanup while a gated writer remains
 blocked. Cancellation must reject pending and late optional output. Required diagnostic overflow

@@ -130,7 +130,6 @@ class MacOSCoverageTest(unittest.TestCase):
             "scripts/beam-test.sh",
             "tests/test-macos-platform.sh",
             "tests/test-native-toolchain.py",
-            "tests/test-lake-helper-lifetime.py",
             "tests/lean/BeamTest/TestHarness.lean",
             "tests/lean/BeamTest/LSP/TestRunner.lean",
             "tests/lean/BeamTest/LSP/ScenarioRunner.lean",

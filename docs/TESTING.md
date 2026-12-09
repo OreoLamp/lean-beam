@@ -238,8 +238,9 @@ Default Beam entrypoints:
 - `./scripts/beam-test.sh install`: installer and installed-runtime layout
 - `./scripts/beam-test.sh all`: all seven suites, with shared checks executed once
 
-Fast's [installed contracts](../tests/beam_test/installed_contracts.py) exercise launcher identity
-and feedback, and a real MCP sync, todo, and search sequence. Implicit discovery at the filesystem
+Fast's `python.integration` step runs the installed smoke checks:
+[CLI identity and feedback](../tests/py/test_installed_cli.py) and
+[MCP identity and protocol families](../tests/py/test_installed_mcp.py). Implicit discovery at the filesystem
 root is a `test_cli_process.py` case on the checkout `beam-cli`. The [version oracle](../tests/beam_test/project_version.py) reads the checkout's
 `Beam.Version.projectVersion` for the installed version checks.
 
@@ -928,8 +929,9 @@ integration tests, including `tests/py/test_installed_daemon_sessions.py`, consu
 preconstructed `BEAM_TEST_INSTALLATION`; see
 [the Beam test setup](#beam-surface).
 
-The fast, installer, and native toolchain suites run `tests/lib/installed-mcp-smoke.py` against
-their installed wrapper or relocated native executable. It shares the external `McpClient` in
+The installer and native toolchain suites run `tests/lib/installed-mcp-smoke.py` against
+their installed wrapper or relocated native executable; Fast calls the same checks in
+`tests/beam_test/installed_mcp_smoke.py` from `test_installed_mcp.py`. It shares the external `McpClient` in
 `tests/beam_test/mcp_client.py` with the stdio scenarios, the Fast workflow, and the frontend
 discovery check. The launcher and request helpers live
 in `tests/beam_test/mcp_scenarios.py`. The smoke starts separate servers for MCP `2026-07-28`

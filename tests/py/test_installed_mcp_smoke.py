@@ -1,15 +1,15 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""The installed MCP smoke adapter accepts only complete replies and reports failures to its caller."""
+"""The installed MCP smoke accepts only complete replies, and its entry point reports failures to its caller."""
 
-import importlib.util
 import json
 import re
 import sys
 from pathlib import Path
 
 import pytest
+from beam_test import installed_mcp_smoke as smoke
 from beam_test.process_watchdog import run_with_watchdog
 from beam_test.test_env import prepare_execution_environment
 
@@ -17,9 +17,6 @@ pytestmark = pytest.mark.unit
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / "tests/lib/installed-mcp-smoke.py"
 FAKE_SERVER = Path(__file__).resolve().parent / "fixtures/fake_installed_mcp.py"
-_spec = importlib.util.spec_from_file_location("installed_mcp_smoke", ADAPTER)
-smoke = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(smoke)
 
 ENVELOPE = {"resultType": "complete", "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "lean-beam-mcp"}}}
 MISSING = smoke.MISSING_SOURCE

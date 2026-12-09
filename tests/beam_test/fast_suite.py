@@ -82,9 +82,6 @@ def fast_steps(ctx) -> list[Step]:
             "BEAM_TEST_PROJECT": work / "project",
         }
 
-    def installed_contract(case, *args) -> None:
-        ctx.run(sys.executable, "-m", "beam_test.installed_contracts", case, *args)
-
     add(
         "fast.lake-helper-lifetime",
         lambda: run_python("tests/test-lake-helper-lifetime.py", overrides=staged(), timeout=180, quiet=True),
@@ -92,24 +89,4 @@ def fast_steps(ctx) -> list[Step]:
         "fast.stage",
         "loopback",
     )
-
-    add(
-        "fast.installed-contracts",
-        lambda: installed_contract("contracts", ctx.work / "installation", ctx.work / "project"),
-        "fast.stage",
-        "loopback",
-    )
-
-    def installed_mcp_smoke() -> None:
-        ctx.run(
-            sys.executable,
-            "tests/lib/installed-mcp-smoke.py",
-            ctx.work / "installation/bin/lean-beam-mcp",
-            ctx.work / "project",
-            overrides=staged(),
-            timeout=float(ctx.source.get("BEAM_MCP_SMOKE_WATCHDOG_SECONDS") or "600"),
-            quiet=True,
-        )
-
-    add("fast.installed-mcp-protocol-families", installed_mcp_smoke, "fast.stage", "loopback")
     return steps

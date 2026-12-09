@@ -396,7 +396,7 @@ def test_fast_retains_component_failure_and_runs_later_steps(tmp_path, monkeypat
     assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     (receipt,) = tmp_path.glob("beam-fast-*/save-receipt")
     assert receipt.read_text(encoding="utf-8") == "failing owner settled"
-    assert "[beam-test] passed fast.installed-contracts in " in capsys.readouterr().out
+    assert "[beam-test] passed python.integration in " in capsys.readouterr().out
 
 
 def test_installer_failure_retains_the_installers_owned_evidence(tmp_path, monkeypatch, capsys):

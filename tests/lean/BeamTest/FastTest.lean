@@ -213,6 +213,7 @@ private def pureCases : Array (Case (Unit → Except String Unit)) := #[
   ⟨"cli.presentation.client-response", fun () => Broker.CliDaemonTest.casePresentationClientResponse⟩,
   ⟨"cli.presentation.workspace-output", fun () => Broker.CliDaemonTest.casePresentationWorkspaceOutput⟩,
   ⟨"cli.presentation.recovery-hints", fun () => Broker.CliDaemonTest.casePresentationRecoveryHints⟩,
+  ⟨"cli.presentation.wait-reminders", fun () => Broker.CliDaemonTest.casePresentationWaitReminders⟩,
   ⟨"cli.presentation.stream-diagnostics", fun () => Broker.CliDaemonTest.casePresentationStreamDiagnostics⟩,
   ⟨"cli.daemon-control.config-lowering", fun () => Broker.CliDaemonTest.caseDaemonControlConfigLowering⟩,
   ⟨"cli.daemon-control.session-decisions", fun () => Broker.CliDaemonTest.caseDaemonControlSessionDecisions⟩

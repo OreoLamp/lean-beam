@@ -108,9 +108,10 @@ private def awaitBrokerResponseWithInterrupts
   let some publisher ← text.borrow | throw <| IO.userError "new CLI output buffer was closed"
   let emit := fun msg => publisher.offer .stderr <|
     annotateRequestMessage visibleClientRequestId? msg ++ "\n"
-  let startedNanos ← IO.monoNanosNow
-  let lastActivityNanos ← IO.mkRef startedNanos
-  let observedOutput ← IO.mkRef (← text.activity)
+  let reminder ← IO.mkRef (WaitReminder.start (← IO.monoNanosNow) (← text.activity))
+  let touchReminder : IO Unit := do
+    let now ← IO.monoNanosNow
+    reminder.modify (·.touch now)
   let interrupted : IO Bool := do
     let interrupted ← interruptWatcher.interrupted
     let interrupted := interrupted || (← IO.checkCanceled)
@@ -118,22 +119,18 @@ private def awaitBrokerResponseWithInterrupts
       if let some waitMessage := waitMessage? then
         let now ← IO.monoNanosNow
         let activity ← text.activity
-        if activity != (← observedOutput.get) then
-          observedOutput.set activity
-          lastActivityNanos.set now
-        else if now >= (← lastActivityNanos.get) + 5000000000 then
-          lastActivityNanos.set now
-          emit <| waitMessage ((now - startedNanos) / 1000000000)
+        if let some seconds ← reminder.modifyGet (·.poll now activity |>.swap) then
+          emit <| waitMessage seconds
     pure interrupted
   let callbacks : StreamCallbacks := {
     output? := some publisher
     onFileProgress := fun progress => do
       if formatProgress?.isSome then
-        lastActivityNanos.set (← IO.monoNanosNow)
+        touchReminder
         output.progress req.clientRequestId? progress
     onDiagnostic := fun diagnostic => do
       if showDiagnostics then
-        lastActivityNanos.set (← IO.monoNanosNow)
+        touchReminder
         output.diagnostic req.clientRequestId? diagnostic
   }
   let completion : IO.Promise (Except IO.Error (Except BrokerClientFailure Response)) ← IO.Promise.new

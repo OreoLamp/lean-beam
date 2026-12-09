@@ -81,6 +81,37 @@ def WorkspaceOutputFormat.render (state : WorkspaceOutputFormat)
     else if chunk.omittedBefore then true else state.atLineStart
   return ({ atLineStart, skippingLine }, marker ++ text)
 
+/-- CLI waiting reminders: one line after `quietNanos` without shown output, progress, or
+diagnostics, then one more after each further quiet interval. Times are monotonic nanoseconds;
+`output` is the workspace output buffer's activity counter. -/
+structure WaitReminder where
+  startedNanos : Nat
+  lastActivityNanos : Nat
+  observedOutput : Nat
+
+namespace WaitReminder
+
+def quietNanos : Nat := 5_000_000_000
+
+def start (now output : Nat) : WaitReminder :=
+  { startedNanos := now, lastActivityNanos := now, observedOutput := output }
+
+/-- Shown progress or diagnostics count as activity. A late caller cannot move activity back. -/
+def touch (state : WaitReminder) (now : Nat) : WaitReminder :=
+  { state with lastActivityNanos := max state.lastActivityNanos now }
+
+/-- One poll: new workspace output resets the quiet interval; otherwise a reminder is due once
+the interval has passed, reporting whole seconds since `start`. -/
+def poll (state : WaitReminder) (now output : Nat) : WaitReminder × Option Nat :=
+  if output != state.observedOutput then
+    ({ state with observedOutput := output, lastActivityNanos := now }, none)
+  else if now >= state.lastActivityNanos + quietNanos then
+    ({ state with lastActivityNanos := now }, some ((now - state.startedNanos) / 1_000_000_000))
+  else
+    (state, none)
+
+end WaitReminder
+
 /-- Public JSON prepared for one final write, with the original outcome retained as evidence. -/
 structure PreparedResponse where
   json : Json

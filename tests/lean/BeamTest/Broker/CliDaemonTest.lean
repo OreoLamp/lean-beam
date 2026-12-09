@@ -720,6 +720,40 @@ private def checkWorkspaceOutputPresentation : Except String Unit := do
   pureRequire "a gap at a line boundary must not add an empty line"
     (atStart == "beam: earlier workspace output omitted\nnext\n")
 
+private inductive WaitEvent where
+  /-- Poll at `seconds` with the output activity counter; expect this reminder, if any. -/
+  | poll (seconds : Float) (output : Nat) (expected : Option Nat)
+  /-- Shown progress or a diagnostic at `seconds`. -/
+  | touch (seconds : Float)
+
+/-- Waiting reminders own their cadence here, so no installed case asserts a wall-clock window:
+a reminder after each quiet interval, none while output or progress keeps arriving. -/
+private def checkWaitReminders : Except String Unit := do
+  let nanos (seconds : Float) : Nat := (seconds * 1e9).toUInt64.toNat
+  let scripts : List (String × List WaitEvent) := [
+    ("quiet waits repeat, reporting time since start",
+      [.poll 4.9 0 none, .poll 5 0 (some 5), .poll 9.9 0 none, .poll 10 0 (some 10),
+        .poll 17 0 (some 17), .poll 21.9 0 none, .poll 22 0 (some 22)]),
+    ("active output suppresses reminders, then quiet resumes them",
+      [.poll 2 1 none, .poll 6 2 none, .poll 10 3 none, .poll 14 4 none, .poll 18.9 4 none,
+        .poll 19 4 (some 19), .poll 24 4 (some 24)]),
+    ("shown progress resets the interval",
+      [.touch 4, .poll 8.9 0 none, .poll 9 0 (some 9), .touch 12, .poll 16 0 none,
+        .poll 17 0 (some 17)]),
+    ("a late progress timestamp cannot move activity back",
+      [.poll 3 1 none, .touch 1, .poll 7.9 1 none, .poll 8 1 (some 8)])
+  ]
+  for (label, events) in scripts do
+    let mut state := Beam.Cli.WaitReminder.start (nanos 0) 0
+    for event in events do
+      match event with
+      | .touch seconds => state := state.touch (nanos seconds)
+      | .poll seconds output expected =>
+          let (next, reminder) := state.poll (nanos seconds) output
+          state := next
+          pureRequire s!"{label}: poll at {seconds}s expected {expected}, got {reminder}"
+            (reminder == expected)
+
 private def streamDiagnostic (severity? : Option Lsp.DiagnosticSeverity) (message : String)
     (completionBlocking : Bool := false) (line character : Nat := 0) :
     Beam.Broker.StreamDiagnostic := {
@@ -2485,6 +2519,7 @@ def casePresentationClientResponse : Except String Unit := checkClientResponsePr
 def casePresentationFinalResponseWrite : IO Unit := checkFinalResponseWriteEvidence
 def casePresentationWorkspaceOutput : Except String Unit := checkWorkspaceOutputPresentation
 def casePresentationRecoveryHints : Except String Unit := checkCliRecoveryHints
+def casePresentationWaitReminders : Except String Unit := checkWaitReminders
 def casePresentationStreamDiagnostics : Except String Unit := checkStreamDiagnosticLines
 def casePresentationProbeFailureNotes : IO Unit := checkProbeFailureNotes
 

@@ -4,14 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Config
 import Beam.Broker.Protocol
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
 open Lean.Lsp
 open Beam.Broker
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 /-! Broker request wire codecs, routing policies, and backend configuration binding. -/
 
@@ -254,5 +255,13 @@ def brokerConfigBoundary : Except String Unit := do
       require "broker config preserves the Lean plugin" (leanConfig.plugin == plugin)
       require "broker config requires the recorded helper" (leanConfig.lakeHelper == helper)
   | none => throw "complete broker config lost the Lean backend"
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"broker.request-encoding", fun () => flatRequestEncoding⟩,
+  ⟨"broker.request-decoding", fun () => flatRequestDecoding⟩,
+  ⟨"broker.request-profile-wire", fun () => profileCodec⟩,
+  ⟨"broker.operation-routing", fun () => workspaceRouting⟩,
+  ⟨"broker.runtime-config-binding", fun () => brokerConfigBoundary⟩
+]
 
 end BeamTest.Broker.RequestProtocolTest

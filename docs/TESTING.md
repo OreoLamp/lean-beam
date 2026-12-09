@@ -108,6 +108,16 @@ runner prints `start <suite> <id>` and `pass <suite> <id>` receipts and reports 
 together. Standalone daemon fixtures bind port zero and publish their actual endpoint from the
 daemon process.
 
+Each case module registers its own `pureCases`, `runtimeCases`, `loopbackCases`, or `workerCases`
+array beside its checks; [FastTest.lean](../tests/lean/BeamTest/FastTest.lean) only concatenates
+them, validates IDs, and owns selection and reporting. Assertions come from
+[Assert.lean](../tests/lean/BeamTest/Assert.lean): `require label condition`, its JSON and broker
+response forms, and `requireFailure label needle action` for an action that must fail for a stated
+reason. Scratch, fixture executables, the plugin path, bounded waits, and LSP frame parsing come
+from [Fixture.lean](../tests/lean/BeamTest/Fixture.lean). Cases reach product internals only through
+the `Internal` declarations the product exposes (for example `Beam.Mcp.Server.Internal`), never
+through Lean's private-name API.
+
 For focused execution from the repository root, use the fixture-owned scratch paths described in
 [Test Environments](#test-environments) and set `LEAN_ABORT_ON_PANIC=1` after applying the
 environment policy, with `BEAM_SESSION_ROOT` unset: each case places its sessions under its own
@@ -316,10 +326,12 @@ formatter panic can otherwise coexist with an apparently successful tactic resul
 
 ## Test Fixture Infrastructure
 
-**Lean scratch.** Broker Lean fixtures allocate scratch with `withScratchDir` or
-`withScratchProject` from [FixtureUtil.lean](../tests/lean/BeamTest/Broker/FixtureUtil.lean). Each
-call creates an exclusive directory under `TMPDIR`, which the runner places inside its owned
-scratch, and removes it after the check, including after a failed fixture copy or spawn. A cleanup
+**Lean scratch.** Lean cases allocate scratch with `withScratchDir` or `withScratchProject` from
+[Fixture.lean](../tests/lean/BeamTest/Fixture.lean). Each call creates an exclusive directory under
+`TMPDIR`, which the runner places inside its owned scratch, and removes it after the check,
+including after a failed fixture copy or spawn. Only scratch that outlives one check (a template
+shared by cases, or an LSP scenario directory) uses `createScratchDir` directly; its owner or the
+runner's scratch removes it. A cleanup
 failure is reported together with the check's own failure; `withFixtureCleanup` applies the same
 rule to a runtime close or permission restore that a check opens itself. `withScratchProject`
 passes a not-yet-created child for a fixture copy or a deliberately absent path. Broker fixture

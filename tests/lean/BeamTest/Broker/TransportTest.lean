@@ -4,31 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Transport
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Beam.Broker
 
 namespace BeamTest.Broker.TransportTest
 
-open BeamTest.Broker.JsonAssert (require)
-private def expectIoErrorMessage (label : String) (act : IO α) : IO String := do
-  let result ←
-    try
-      pure <| Except.ok (← act)
-    catch err =>
-      pure <| Except.error err
-  match result with
-  | .ok _ =>
-      throw <| IO.userError s!"{label}: expected IO error"
-  | .error err =>
-      pure err.toString
-
-private def expectIoErrorContains (label needle : String) (act : IO α) : IO Unit := do
-  let msg ← expectIoErrorMessage label act
-  unless msg.contains needle do
-    throw <| IO.userError s!"{label}: expected error containing {needle}, got {msg}"
-
+open BeamTest.Assert (require requireFailure)
 private def withBrokerListener
     (act : Transport.Listener → Transport.Endpoint → IO α)
     (backlog : UInt32 := 2) : IO α := do
@@ -171,15 +155,15 @@ def checkBufferedFraming : IO Unit := do
       ("5\nab", "connection closed")] do
     let invalid ← frameFixture #[input.toUTF8]
     if needle.isEmpty then requireFrame invalid ""
-    else expectIoErrorContains "framing bounds/EOF" needle invalid.read
-  expectIoErrorContains "EOF before header" "connection closed" (← frameFixture #[]).read
+    else requireFailure "framing bounds/EOF" needle invalid.read
+  requireFailure "EOF before header" "connection closed" (← frameFixture #[]).read
   let invalidHeader ← frameFixture #[ByteArray.mk #[255, 10]]
-  expectIoErrorContains "invalid header UTF-8" "invalid Beam daemon header" invalidHeader.read
+  requireFailure "invalid header UTF-8" "invalid Beam daemon header" invalidHeader.read
   let invalidPayload ← frameFixture #[ByteArray.mk #[49, 10, 255]]
-  expectIoErrorContains "invalid payload UTF-8" "invalid Beam daemon UTF-8" invalidPayload.read
+  requireFailure "invalid payload UTF-8" "invalid Beam daemon UTF-8" invalidPayload.read
   for input in #[ByteArray.empty, "1\n".toUTF8] do
     let emptyChunk ← frameFixture #[input, ByteArray.empty]
-    expectIoErrorContains "empty received chunk" "empty" emptyChunk.read
+    requireFailure "empty received chunk" "empty" emptyChunk.read
 
   for stop in #[FrameStop.interrupted, .timedOut] do
     -- A stopped partial frame is discarded by its caller, never reinterpreted as a new frame.
@@ -285,5 +269,13 @@ def checkBufferedTcpStops : IO Unit := do
       require "partial-frame stop must reach exactly one pending UV read"
         ((← pendingReadStops.get) == 1)
       -- Discard this connection now: header/body bytes were consumed before the stop.
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.transport.buffered-framing", checkBufferedFraming⟩
+]
+
+def loopbackCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.transport.tcp-stops", checkBufferedTcpStops⟩
+]
 
 end BeamTest.Broker.TransportTest

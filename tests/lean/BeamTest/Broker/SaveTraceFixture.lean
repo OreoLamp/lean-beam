@@ -4,9 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Broker.LakeSave
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
-open Lean System Beam.Broker BeamTest.Broker.JsonAssert
+open Lean System Beam.Broker BeamTest.Assert
 
 namespace BeamTest.Broker.SaveTraceFixture
 

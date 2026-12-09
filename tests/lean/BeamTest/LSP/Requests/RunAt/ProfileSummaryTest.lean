@@ -5,11 +5,11 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.LSP.RunAt.Profile
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
 open Beam.LSP.RunAt.Profile
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
 namespace BeamTest.LSP.Requests.RunAt.ProfileSummaryTest
 
@@ -186,12 +186,8 @@ def run : IO Unit := do
   let check : IO Unit := do
     checks.modify (· + 1)
     if (← checks.get) == 3 then throw <| IO.userError "cancelled between labels"
-  let mut cancelled := false
-  try
-    discard <| collectWithLabels check 1000000000 2000000000 states ""
-  catch _ => cancelled := true
-  require "label collection ignored cancellation check"
-    (cancelled)
+  requireFailure "label collection ignored cancellation check" "cancelled between labels"
+    (collectWithLabels check 1000000000 2000000000 states "")
   let stopped ← calls.get
   require "cancelled label collection started more formatters or lost settled work"
     (stopped[12]! == 1 && stopped[11]! == 1 && stopped.foldl (· + ·) 0 == 2)

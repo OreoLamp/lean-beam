@@ -4,15 +4,16 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.OpenDocs
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 import BeamTest.Broker.DocumentFixture
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Fixture
 
 open Lean
 open Beam.Broker
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Assert
+open BeamTest.Fixture (withScratchDir)
 
 namespace BeamTest.Broker.OpenDocsTest
 
@@ -41,81 +42,79 @@ private def checkInactivePayload : IO Unit := do
 
 def docProjection : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "open-docs-project"
-  try
-    IO.FS.createDirAll root
-    let path := root / "Demo.lean"
-    let text := "def demo : Nat := 1\n"
-    IO.FS.writeFile path text
-    let uri := (System.Uri.pathToUri path : String)
-    let docs : DocumentState.Docs := Std.TreeMap.empty.insert uri (← mkDoc text 2)
-    let docs := (DocumentState.markSavedVersion docs {} uri 2 "Demo.lean" 1).docs
-    let docs := DocumentState.recordFileProgress docs uri (some { updates := 3, done := true })
-    let session : OpenDocs.SessionView := {
-      root
-      docs
-    }
-    let payload ← OpenDocs.payload root (some session)
-    requireFieldAbsent "open docs payload" "sessions" payload
-    let sessionJson ← requireObjVal "open docs payload" "session" payload
-    requireJsonBool "open docs active session" "active" true sessionJson
-    let file ← requireOnlyFile "open docs saved session" sessionJson
-    requireJsonString "open docs file" "uri" uri file
-    requireJsonString "open docs file" "path" "Demo.lean" file
-    requireJsonString "open docs file" "diskStatus" "matchesTracked" file
-    requireFieldAbsent "open docs file" "status" file
-    requireJsonBool "open docs file" "checkpointed" true file
-    requireFieldAbsent "open docs file" "saved" file
-    requireFieldAbsent "open docs file" "savedOlean" file
-    requireFieldAbsent "open docs file" "saveEligible" file
-    requireFieldAbsent "open docs file" "saveReason" file
-    requireFieldAbsent "open docs file" "saveModule" file
-    requireFieldAbsent "open docs file" "saveDetail" file
-    discard <| requireObjVal "open docs file" "fileProgress" file
-    requireFieldAbsent "healthy open docs file" "workerError" file
+  IO.FS.createDirAll root
+  let path := root / "Demo.lean"
+  let text := "def demo : Nat := 1\n"
+  IO.FS.writeFile path text
+  let uri := (System.Uri.pathToUri path : String)
+  let docs : DocumentState.Docs := Std.TreeMap.empty.insert uri (← mkDoc text 2)
+  let docs := (DocumentState.markSavedVersion docs {} uri 2 "Demo.lean" 1).docs
+  let docs := DocumentState.recordFileProgress docs uri (some { updates := 3, done := true })
+  let session : OpenDocs.SessionView := {
+    root
+    docs
+  }
+  let payload ← OpenDocs.payload root (some session)
+  requireFieldAbsent "open docs payload" "sessions" payload
+  let sessionJson ← requireObjVal "open docs payload" "session" payload
+  requireJsonBool "open docs active session" "active" true sessionJson
+  let file ← requireOnlyFile "open docs saved session" sessionJson
+  requireJsonString "open docs file" "uri" uri file
+  requireJsonString "open docs file" "path" "Demo.lean" file
+  requireJsonString "open docs file" "diskStatus" "matchesTracked" file
+  requireFieldAbsent "open docs file" "status" file
+  requireJsonBool "open docs file" "checkpointed" true file
+  requireFieldAbsent "open docs file" "saved" file
+  requireFieldAbsent "open docs file" "savedOlean" file
+  requireFieldAbsent "open docs file" "saveEligible" file
+  requireFieldAbsent "open docs file" "saveReason" file
+  requireFieldAbsent "open docs file" "saveModule" file
+  requireFieldAbsent "open docs file" "saveDetail" file
+  discard <| requireObjVal "open docs file" "fileProgress" file
+  requireFieldAbsent "healthy open docs file" "workerError" file
 
-    let original ← DocumentState.requireDocState session.docs uri
-    let error : Error := { code := "workerCrashed", message := "fixture worker stopped" }
-    let some failedDocs := DocumentState.recordWorkerErrorForBasis session.docs uri
-        (DocumentState.basis original) error
-      | throw <| IO.userError "worker failure fixture was ignored"
-    let failedSession := { session with docs := failedDocs }
-    let failedFile ← requireOnlyFile "failed worker session" (← OpenDocs.sessionJson (some failedSession))
-    let workerError ← requireObjVal "failed worker file" "workerError" failedFile
-    requireJsonString "failed worker cause" "code" "workerCrashed" workerError
-    requireJsonString "failed worker cause" "message" error.message workerError
-    requireFieldAbsent "failed worker file" "fileProgress" failedFile
-    requireJsonBool "failed worker retains checkpoint" "checkpointed" true failedFile
+  let original ← DocumentState.requireDocState session.docs uri
+  let error : Error := { code := "workerCrashed", message := "fixture worker stopped" }
+  let some failedDocs := DocumentState.recordWorkerErrorForBasis session.docs uri
+      (DocumentState.basis original) error
+    | throw <| IO.userError "worker failure fixture was ignored"
+  let failedSession := { session with docs := failedDocs }
+  let failedFile ← requireOnlyFile "failed worker session" (← OpenDocs.sessionJson (some failedSession))
+  let workerError ← requireObjVal "failed worker file" "workerError" failedFile
+  requireJsonString "failed worker cause" "code" "workerCrashed" workerError
+  requireJsonString "failed worker cause" "message" error.message workerError
+  requireFieldAbsent "failed worker file" "fileProgress" failedFile
+  requireJsonBool "failed worker retains checkpoint" "checkpointed" true failedFile
 
-    IO.FS.writeFile path "def demo : Nat := 2\n"
-    let changedSessionJson ← OpenDocs.sessionJson (some session)
-    let changedFile ← requireOnlyFile "open docs changed session" changedSessionJson
-    requireJsonString "open docs changed file" "diskStatus" "differsFromTracked" changedFile
-    requireJsonBool "open docs changed file" "checkpointed" false changedFile
+  IO.FS.writeFile path "def demo : Nat := 2\n"
+  let changedSessionJson ← OpenDocs.sessionJson (some session)
+  let changedFile ← requireOnlyFile "open docs changed session" changedSessionJson
+  requireJsonString "open docs changed file" "diskStatus" "differsFromTracked" changedFile
+  requireJsonBool "open docs changed file" "checkpointed" false changedFile
 
-    IO.FS.removeFile path
-    let missingSessionJson ← OpenDocs.sessionJson (some session)
-    let missingFile ← requireOnlyFile "open docs missing session" missingSessionJson
-    requireJsonString "open docs missing file" "diskStatus" "missing" missingFile
-    requireJsonBool "open docs missing file" "checkpointed" false missingFile
+  IO.FS.removeFile path
+  let missingSessionJson ← OpenDocs.sessionJson (some session)
+  let missingFile ← requireOnlyFile "open docs missing session" missingSessionJson
+  requireJsonString "open docs missing file" "diskStatus" "missing" missingFile
+  requireJsonBool "open docs missing file" "checkpointed" false missingFile
 
-    let nonFileUri := "https://example.invalid/Demo.lean"
-    let nonFileDocs : DocumentState.Docs := Std.TreeMap.empty.insert nonFileUri (← mkDoc text 2)
-    let nonFileSession : OpenDocs.SessionView := {
-      root
-      docs := (DocumentState.markSavedVersion nonFileDocs {} nonFileUri 2 "Demo.lean" 1).docs
-    }
-    let nonFileSessionJson ← OpenDocs.sessionJson (some nonFileSession)
-    let unknownFile ← requireOnlyFile "open docs non-file session" nonFileSessionJson
-    requireJsonString "open docs non-file URI" "diskStatus" "unknown" unknownFile
-    requireJsonBool "open docs non-file URI" "checkpointed" false unknownFile
-    requireFieldAbsent "open docs non-file URI" "path" unknownFile
-  finally
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  let nonFileUri := "https://example.invalid/Demo.lean"
+  let nonFileDocs : DocumentState.Docs := Std.TreeMap.empty.insert nonFileUri (← mkDoc text 2)
+  let nonFileSession : OpenDocs.SessionView := {
+    root
+    docs := (DocumentState.markSavedVersion nonFileDocs {} nonFileUri 2 "Demo.lean" 1).docs
+  }
+  let nonFileSessionJson ← OpenDocs.sessionJson (some nonFileSession)
+  let unknownFile ← requireOnlyFile "open docs non-file session" nonFileSessionJson
+  requireJsonString "open docs non-file URI" "diskStatus" "unknown" unknownFile
+  requireJsonBool "open docs non-file URI" "checkpointed" false unknownFile
+  requireFieldAbsent "open docs non-file URI" "path" unknownFile
 
 def inactivePayload : IO Unit := checkInactivePayload
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.open-docs.inactive-payload", inactivePayload⟩,
+  ⟨"broker.open-docs.doc-projection", docProjection⟩
+]
 
 end BeamTest.Broker.OpenDocsTest

@@ -4,9 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Fixture
 
 /-!
 The transcript peer owns one LSP exchange. The fixture owns its process and both pipe readers
@@ -15,7 +16,7 @@ until they settle, including when a broker assertion fails.
 
 open Lean
 open Beam.Broker
-open BeamTest.Broker.TestUtil (finishWithIssues withScratchDir)
+open BeamTest.Fixture (finishWithIssues withScratchDir)
 
 namespace BeamTest.Broker.StreamDedupTest
 
@@ -216,5 +217,10 @@ def runAtSetup : IO Unit := withScratchDir fun root => do
     unless events.map (fun event => (event.path, event.severity?, event.message)) ==
         #[("Tracked.lean", some .information, "✔ [1/2] Built Tracked (1s)\n")] do
       throw <| IO.userError s!"expected only relative informational setup progress, got {(toJson events).compress}"
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker-stream.tracked-diagnostics", trackedDiagnostics⟩,
+  ⟨"broker-stream.run-at-setup", runAtSetup⟩
+]
 
 end BeamTest.Broker.StreamDedupTest

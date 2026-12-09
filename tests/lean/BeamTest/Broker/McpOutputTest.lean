@@ -5,17 +5,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import BeamTest.Case
 import Beam.Mcp.StdioOutput
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
 open Beam.Mcp.StdioOutput
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
 namespace BeamTest.Broker.McpOutputTest
-
--- Access narrow transition boundaries without adding production fault-injection options.
-local macro "outputPrivate% " name:ident : term =>
-  pure <| mkIdent (mkPrivateNameCore `Beam.Mcp.StdioOutput name.getId)
 
 private def awaitTask (task : Task (Option α)) : IO α := do
   let some value ← IO.wait task
@@ -48,15 +44,15 @@ private def respond (slot : Slot) (json : Json) : IO Unit := do
   | .error _ => throw <| IO.userError "fixture response unexpectedly exceeded its budget"
 
 private def requireEmptyBudget (writer : Writer) : IO Unit := do
-  let current ← ((outputPrivate% Beam.Mcp.StdioOutput.Writer.state) writer).atomically get
+  let current ← (Internal.Writer.state writer).atomically get
   require "normal frame storage was fully released"
-    ((outputPrivate% Beam.Mcp.StdioOutput.State.pendingBytes) current == 0)
+    (Internal.State.pendingBytes current == 0)
   require "rejection storage was fully released"
-    ((outputPrivate% Beam.Mcp.StdioOutput.State.rejectionBytes) current == 0)
+    (Internal.State.rejectionBytes current == 0)
   require "control storage was fully released"
-    ((outputPrivate% Beam.Mcp.StdioOutput.State.controlBytes) current == 0)
+    (Internal.State.controlBytes current == 0)
   require "observation storage was fully released"
-    ((outputPrivate% Beam.Mcp.StdioOutput.State.observationBytes) current == 0)
+    (Internal.State.observationBytes current == 0)
 
 private def checkBlockedWriter : IO Unit := do
   let entered ← IO.Promise.new
@@ -105,7 +101,7 @@ private def checkRetiredWriterOutcome : IO Unit := do
   writer.finish
   requireSuccess (← awaitTask writer.outcomeTask)
   writer.fail (IO.userError "late failure after success")
-  requireSuccess (← (outputPrivate% Beam.Mcp.StdioOutput.Writer.settle) writer)
+  requireSuccess (← Internal.Writer.settle writer)
   requireSuccess (← awaitTask writer.finishedTask)
 
 private def checkReservationCapacity : IO Unit := do
@@ -264,8 +260,8 @@ private def checkFirstFailure (physicalFailure : Bool) : IO Unit := do
     respond slot (.str "blocked")
     await entered
     let original := IO.userError "first failure"
-    let state := (outputPrivate% Beam.Mcp.StdioOutput.Writer.state) writer
-    let some pending ← state.atomically ((outputPrivate% Beam.Mcp.StdioOutput.failState) original)
+    let state := Internal.Writer.state writer
+    let some pending ← state.atomically (Internal.failState original)
       | throw <| IO.userError "fixture did not own the first failure transition"
     -- Pause the first failure between its locked transition and unlocked publication. A competing
     -- closer must not publish a different cause while the original owner is paused.
@@ -273,7 +269,7 @@ private def checkFirstFailure (physicalFailure : Bool) : IO Unit := do
     require "a competing failure cannot publish another cause" (!(← IO.hasFinished writer.outcomeTask))
     -- Exercise successful settlement racing a committed-but-unpublished failure as well.
     requireFailure "normal settlement cannot override committed failure"
-      (← (outputPrivate% Beam.Mcp.StdioOutput.Writer.settle) writer)
+      (← Internal.Writer.settle writer)
     release.resolve ()
     match ← awaitTask writer.finishedTask with
     | .ok () => throw <| IO.userError "physical completion lost committed failure"
@@ -282,7 +278,7 @@ private def checkFirstFailure (physicalFailure : Bool) : IO Unit := do
     match ← awaitTask writer.outcomeTask with
     | .ok () => throw <| IO.userError "failed session reported success"
     | .error error => require "session observes the first failure" (error.toString.contains "first failure")
-    (outputPrivate% Beam.Mcp.StdioOutput.Writer.publishFailure) writer original pending
+    Internal.Writer.publishFailure writer original pending
     match ← awaitTask slot.deliveryTask with
     | .ok () => throw <| IO.userError "failed slot reported success"
     | .error error => require "delivery retains the same failure" (error.toString.contains "first failure")
@@ -446,15 +442,15 @@ private def attachText (slot : Slot)
   return buffer
 
 private def awaitTextObserver (slot : Slot) : IO Unit := do
-  let writer := (outputPrivate% Beam.Mcp.StdioOutput.Slot.writer) slot
-  let id := (outputPrivate% Beam.Mcp.StdioOutput.Slot.id) slot
+  let writer := Internal.Slot.writer slot
+  let id := Internal.Slot.id slot
   let deadline := (← IO.monoMsNow) + 5000
   while true do
-    let observing ← ((outputPrivate% Beam.Mcp.StdioOutput.Writer.state) writer).atomically do
-      let pending := (outputPrivate% Beam.Mcp.StdioOutput.State.pending) (← get)
+    let observing ← (Internal.Writer.state writer).atomically do
+      let pending := Internal.State.pending (← get)
       let some pending := pending.get? id | return false
-      return ((outputPrivate% Beam.Mcp.StdioOutput.Pending.text?) pending).any
-        (outputPrivate% Beam.Mcp.StdioOutput.WorkspaceText.watching)
+      return (Internal.Pending.text? pending).any
+        Internal.WorkspaceText.watching
     if observing then return
     require "writer did not wait for an empty workspace buffer" ((← IO.monoMsNow) < deadline)
     IO.sleep 1
@@ -653,7 +649,7 @@ private def checkWorkspaceCancellation : IO Unit := do
     writer.fail (IO.userError "workspace cancellation fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-def cases : Array (Case (IO Unit)) := #[
+def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"mcp.output.blocked-writer", checkBlockedWriter⟩,
   ⟨"mcp.output.retired-writer-outcome", checkRetiredWriterOutcome⟩,
   ⟨"mcp.output.reservation-capacity", checkReservationCapacity⟩,

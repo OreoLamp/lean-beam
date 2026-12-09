@@ -3,9 +3,10 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import BeamModel.AdmissionLaws
 
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 namespace BeamTest.Model.AdmissionTest
 
@@ -14,7 +15,7 @@ open Beam.Broker.DocumentAdmission
 private def accepted (result : Except Conflict α) : Except String α :=
   result.mapError fun conflict => s!"unexpected {repr conflict}"
 
-open BeamTest.Broker.JsonAssert.Pure (require)
+open BeamTest.Assert.Pure (require)
 
 private def rejects (state : State) (permit : Permit) (conflict : Conflict) : Bool :=
   match state.check permit with | .error actual => actual == conflict | .ok () => false
@@ -54,5 +55,9 @@ def runTests : Except String Unit := do
   let state := (state.fence closer).release closer
   require "ordinary close or refresh fences delayed work" (rejects state delayed .stale)
   require "final delayed scope releases its entry" (state.release delayed).entries.isEmpty
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"model.admission.schedules", fun () => runTests⟩
+]
 
 end BeamTest.Model.AdmissionTest

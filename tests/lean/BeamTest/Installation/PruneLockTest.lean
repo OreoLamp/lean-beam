@@ -5,27 +5,23 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Cli.Prune
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import BeamTest.Case
 
 open Lean
 
 namespace BeamTest.Installation.PruneLockTest
 
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
--- Keep fault cases fixture-only and type checked without exporting lock internals.
-local macro "prunePrivate% " name:ident : term =>
-  pure <| mkIdent (mkPrivateNameCore `Beam.Cli.Prune name.getId)
-
-private abbrev LockFailure := prunePrivate% Beam.Cli.InstallLockFailure
+private abbrev LockFailure := Beam.Cli.Internal.InstallLockFailure
 
 private def withLock (path : System.FilePath) (act : IO α) :=
-  ((prunePrivate% Beam.Cli.withInstallLockTimeout) path 0 act).toBaseIO
+  (Beam.Cli.Internal.withInstallLockTimeout path 0 act).toBaseIO
 
 private def renderFailure (failure : LockFailure) : IO.Error :=
-  (prunePrivate% Beam.Cli.InstallLockFailure.toIOError) failure
+  Beam.Cli.Internal.InstallLockFailure.toIOError failure
 
 private def injectedError : IO.Error :=
   .permissionDenied (some "initialization-marker") 13 "injected initialization failure"
@@ -70,8 +66,8 @@ private def initializationFailure (root : System.FilePath) (partialPid : Bool) :
     initializePid
     tailRan.set true)
   match failure with
-  | (prunePrivate% Beam.Cli.InstallLockFailure.ioError) error => requireInjected error
-  | (prunePrivate% Beam.Cli.InstallLockFailure.operationAndCleanup) _ _ =>
+  | Beam.Cli.Internal.InstallLockFailure.ioError error => requireInjected error
+  | Beam.Cli.Internal.InstallLockFailure.operationAndCleanup _ _ =>
       throw <| IO.userError "normal initialization cleanup failed"
   requireInjected (renderFailure failure)
   require "action continued after initialization failed" (!(← tailRan.get))
@@ -85,7 +81,7 @@ private def contention (root : System.FilePath) : IO Unit := do
   let ran ← IO.mkRef false
   let failure ← failed (← withLock lockDir (ran.set true))
   match failure with
-  | (prunePrivate% Beam.Cli.InstallLockFailure.ioError) (.userError _) => pure ()
+  | Beam.Cli.Internal.InstallLockFailure.ioError (.userError _) => pure ()
   | _ => throw <| IO.userError "contention did not retain its acquisition error"
   require "contending action ran without owning the lock" (!(← ran.get))
   require "contender changed another owner's PID" ((← IO.FS.readFile (lockDir / "pid")) == sentinel)
@@ -108,36 +104,44 @@ private def cleanupFailure (root : System.FilePath) (failOperation : Bool) : IO 
     IO.FS.writeFile (lockDir / "unexpected") "preserve these bytes"
     if failOperation then throw injectedError)
   match failOperation, failure with
-  | true, (prunePrivate% Beam.Cli.InstallLockFailure.operationAndCleanup) operation cleanup =>
+  | true, Beam.Cli.Internal.InstallLockFailure.operationAndCleanup operation cleanup =>
       requireInjected operation
       match renderFailure failure with
       | .userError message =>
           require "CLI diagnostic omitted the operation error" (message.contains operation.toString)
           require "CLI diagnostic omitted the cleanup error" (message.contains cleanup.toString)
       | _ => throw <| IO.userError "combined failure did not reach the CLI diagnostic edge"
-  | false, (prunePrivate% Beam.Cli.InstallLockFailure.ioError) _ => pure ()
+  | false, Beam.Cli.Internal.InstallLockFailure.ioError _ => pure ()
   | _, _ => throw <| IO.userError "cleanup failure lost one of its typed outcomes"
   require "cleanup recursively removed an unexpected file"
     ((← IO.FS.readFile (lockDir / "unexpected")) == "preserve these bytes")
   require "cleanup left its known PID file behind" (!(← (lockDir / "pid").pathExists))
 
-end BeamTest.Installation.PruneLockTest
 
-namespace BeamTest.Installation.PruneLockTest
+def successfulCase : IO Unit := BeamTest.Fixture.withScratchDir successful
 
-def successfulCase : IO Unit := IO.FS.withTempDir successful
+def initializationFailureWithoutPid : IO Unit := BeamTest.Fixture.withScratchDir fun root => initializationFailure root false
 
-def initializationFailureWithoutPid : IO Unit := IO.FS.withTempDir fun root => initializationFailure root false
+def initializationFailureWithPid : IO Unit := BeamTest.Fixture.withScratchDir fun root => initializationFailure root true
 
-def initializationFailureWithPid : IO Unit := IO.FS.withTempDir fun root => initializationFailure root true
+def contentionCase : IO Unit := BeamTest.Fixture.withScratchDir contention
 
-def contentionCase : IO Unit := IO.FS.withTempDir contention
+def acquisitionFailureCase : IO Unit := BeamTest.Fixture.withScratchDir acquisitionFailure
 
-def acquisitionFailureCase : IO Unit := IO.FS.withTempDir acquisitionFailure
+def cleanupFailureOnly : IO Unit := BeamTest.Fixture.withScratchDir fun root => cleanupFailure root false
 
-def cleanupFailureOnly : IO Unit := IO.FS.withTempDir fun root => cleanupFailure root false
+def combinedOperationAndCleanupFailure : IO Unit := BeamTest.Fixture.withScratchDir fun root => cleanupFailure root true
 
-def combinedOperationAndCleanupFailure : IO Unit := IO.FS.withTempDir fun root => cleanupFailure root true
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"installation.prune-lock.successful-case", successfulCase⟩,
+  ⟨"installation.prune-lock.initialization-failure-without-pid", initializationFailureWithoutPid⟩,
+  ⟨"installation.prune-lock.initialization-failure-with-pid", initializationFailureWithPid⟩,
+  ⟨"installation.prune-lock.contention-case", contentionCase⟩,
+  ⟨"installation.prune-lock.acquisition-failure-case", acquisitionFailureCase⟩,
+  ⟨"installation.prune-lock.cleanup-failure-only", cleanupFailureOnly⟩,
+  ⟨"installation.prune-lock.combined-operation-and-cleanup-failure", combinedOperationAndCleanupFailure⟩
+]
 
 end BeamTest.Installation.PruneLockTest
 
@@ -145,7 +149,7 @@ end BeamTest.Installation.PruneLockTest
 
 namespace BeamTest.Installation.PruneTest
 
-open BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil Beam.Installation
+open BeamTest.Assert BeamTest.Fixture Beam.Installation
 
 private def currentPayload := String.ofList (List.replicate 64 'a')
 private def oldPayload := String.ofList (List.replicate 64 'b')
@@ -365,7 +369,7 @@ def revalidatesAfterLock : IO Unit := withInstall fun install => do
     (message.startsWith s!"refusing to prune from a non-current Beam runtime: {install.current}")
   require "prune removed the new current runtime" (← (install.old / "manifest.json").pathExists)
 
-def cases : Array (Case (IO Unit)) := #[
+def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"installation.prune.dry-run", dryRun⟩,
   ⟨"installation.prune.apply", apply⟩,
   ⟨"installation.prune.unsupported-schema", unsupportedSchema⟩,

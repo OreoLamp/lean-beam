@@ -4,12 +4,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Protocol
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
 open Beam.Broker
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.Broker.RequestValidationTest
 
@@ -156,5 +157,10 @@ def requestRoutingValidation : Except String Unit := do
   let modeError ← rejectRequest "unsupported workspace mode" badMode
   require "unsupported workspace mode error names accepted values"
     (modeError == "invalid 'workspaceMode': expected init workspace mode 'set', 'verify', or 'reset', got \"unsupported\"")
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"broker.request-boundary", fun () => requestBoundary⟩,
+  ⟨"broker.request-routing-validation", fun () => requestRoutingValidation⟩
+]
 
 end BeamTest.Broker.RequestValidationTest

@@ -4,15 +4,18 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.BackendProcess
 import Beam.System
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
+import BeamTest.Fixture
 
 open Beam.Broker
 
 namespace BeamTest.Broker.BackendProcessTest
 
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
+open BeamTest.Fixture (awaitSignal)
 
 private def requireExit (label : String) (outcome : BackendTermination) : IO Unit := do
   match outcome with
@@ -23,10 +26,6 @@ private def observeExit (process : BackendProcess) : IO BackendTermination := do
   let some exit ← process.observe
     | throw <| IO.userError "fixture expected a terminal observation"
   pure exit.toTermination
-
-private def awaitSignal (signal : IO.Promise Unit) : IO Unit := do
-  let some (some ()) ← Beam.waitTaskWithTimeout signal.result? 5000
-    | throw <| IO.userError "process-owner fixture did not reach its controlled operation"
 
 private def awaitExit (task : Task (Except IO.Error BackendTermination)) : IO Unit := do
   match ← Beam.waitTaskWithTimeout task 5000 with
@@ -70,12 +69,12 @@ private def checkCompetingOperations (first : FirstOperation) : IO Unit := do
     if first == .observe then observeExit process else process.terminate 0
   let competingTask? ← IO.mkRef (none : Option (Task (Except IO.Error BackendTermination)))
   try
-    awaitSignal entered
+    awaitSignal "process-owner controlled operation" entered
     let competingTask ← IO.asTask (prio := Task.Priority.dedicated) do
       competingStarted.resolve ()
       if first == .observe then process.terminate 0 else observeExit process
     competingTask?.set (some competingTask)
-    awaitSignal competingStarted
+    awaitSignal "competing process cleanup" competingStarted
     release.resolve ()
     awaitExit firstTask
     awaitExit competingTask
@@ -144,5 +143,11 @@ def competingOperations : IO Unit := do
 def retainedWaitFailure : IO Unit := checkRetainedWaitFailure
 
 def terminationOutcomes : IO Unit := checkTerminationOutcomes
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.backend-process.competing-operations", competingOperations⟩,
+  ⟨"broker.backend-process.retained-wait-failure", retainedWaitFailure⟩,
+  ⟨"broker.backend-process.termination-outcomes", terminationOutcomes⟩
+]
 
 end BeamTest.Broker.BackendProcessTest

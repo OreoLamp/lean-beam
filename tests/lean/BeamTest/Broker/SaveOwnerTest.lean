@@ -5,11 +5,13 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Broker.Server
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
+import BeamTest.Fixture
 import BeamTest.Broker.SyntheticSession
 
-open Lean Beam.Broker BeamTest.Broker.JsonAssert
+open Lean Beam.Broker BeamTest.Assert
 open BeamTest.Broker.SyntheticSession (workerArtifactPaths)
+open BeamTest.Fixture (waitForPath)
 
 namespace BeamTest.Broker.SaveOwnerTest
 
@@ -91,14 +93,6 @@ private def waitForGate (gate : System.FilePath) : IO Unit := do
     if (← (gate / "entered").pathExists) || (← (gate / "entered.json").pathExists) then return
     require "save did not reach its preparation gate" ((← IO.monoMsNow) < deadline)
     IO.sleep 10
-
-private def waitForPath (path : System.FilePath) (timeoutMs : Nat := 20000) : IO Bool := do
-  let deadline := (← IO.monoMsNow) + timeoutMs
-  repeat
-    if ← path.pathExists then return true
-    if (← IO.monoMsNow) >= deadline then return false
-    IO.sleep 10
-  pure false
 
 private def requireNoAdmissions (server : ServerRuntime) : IO Unit :=
   server.withState do
@@ -620,7 +614,7 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
 
     IO.FS.writeFile (gate / "release") "release after replacement save"
     require "old producer did not reach its terminal result"
-      (← waitForPath (gate / "terminal.json") 20000)
+      (← waitForPath (gate / "terminal.json"))
     let terminal ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "terminal.json"))
     requireJsonInt "late completion worker" "workerPid" oldWorker terminal
     let outcome ← IO.ofExcept <| terminal.getObjVal? "outcome"
@@ -638,7 +632,7 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
   finally
     try
       IO.FS.writeFile (gate / "release") "finally release"
-      if ← gateEntered.get then discard <| waitForPath (gate / "terminal.json") 20000
+      if ← gateEntered.get then discard <| waitForPath (gate / "terminal.json")
       if let some oldTask ← oldTask?.get then discard <| Beam.waitTaskWithTimeout oldTask 5000
       if let some original ← original?.get then
         try

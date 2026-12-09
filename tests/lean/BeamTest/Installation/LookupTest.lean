@@ -7,8 +7,8 @@ Author: Emilio J. Gallego Arias
 import Beam.Install.Construction
 import Beam.Cli.Installation
 import Beam.Cli.Output
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import BeamTest.Case
 
 /-!
@@ -16,7 +16,7 @@ Local lookup over Elan and selector layouts. Each case builds its own scratch tr
 Elan home. Every candidate compiler records an invocation, which must never happen.
 -/
 
-open Beam Beam.Cli Beam.Installation BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
+open Beam Beam.Cli Beam.Installation BeamTest.Assert BeamTest.Fixture
 
 namespace BeamTest.Installation.LookupTest
 

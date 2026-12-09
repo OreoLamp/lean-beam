@@ -5,12 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import Beam.Broker.Server
 import BeamTest.Case
-import BeamTest.Broker.JsonAssert
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Assert
+import BeamTest.Fixture
 import BeamTest.Broker.SyntheticSession
 import BeamTest.Broker.WorkerFixture
 
-open Lean Beam.Broker BeamTest.Broker.JsonAssert
+open Lean Beam.Broker BeamTest.Assert
 
 namespace BeamTest.Broker.WorkerRecoveryTest
 
@@ -283,7 +283,6 @@ private def runRealExit (description : Beam.Runtime.Description) (root : System.
       })))
     requireJsonBool "real exit preserves sibling continuation" "success" true
       (← result (← call server (.runWith { path := "Other.lean", handle, text := "trivial" })))
-    IO.println "worker recovery: actual worker exit passed"
   finally
     server.close
 
@@ -459,7 +458,6 @@ private def runSaveRecovery (description : Beam.Runtime.Description) (root : Sys
       let some workspace := (← get).workspaces.get? workspaceId
         | throw <| IO.userError "save-recovery workspace disappeared"
       require "save recovery releases its admission/reservation" workspace.documents.entries.isEmpty
-    IO.println s!"worker recovery: fresh save closeAfter={closeAfter} edited={edited} passed"
   finally
     server.close
 
@@ -582,10 +580,6 @@ private def runQueuedReply (description : Beam.Runtime.Description) (root : Syst
     let failed ← IO.ofExcept first.get
     require "first queued error reaches its caller"
       (failed.error?.map (·.code) == some "workerCrashed")
-    let beforeRecovery ← Beam.waitTaskWithTimeout second 25
-    -- This is an observation of the current limitation, not a requirement that future
-    -- implementations leave it pending: only the controlled router has withheld a reply.
-    IO.println s!"worker recovery: second queued reply pending before recovery={beforeRecovery.isNone}"
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     let released ← IO.ofExcept second.get
     require "queued request completes when its router supplies the close reply" released.error?.isSome
@@ -679,7 +673,6 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     require "document recovery resumes only after closing ownership is released"
       ((← closes.get) == 1 && (← doc server uri).workerError?.isNone)
-    IO.println "worker recovery trace: withheld close-save owns document after crash/cancel; recovery resumes after reply"
   finally
     for pending in ← held.get do
       pending.resolveError .requestCancelled "release closing-reply fixture"
@@ -690,10 +683,10 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
 private def recoveryCase (name : String)
     (check : Beam.Runtime.Description → System.FilePath → IO Unit) : Case (IO Unit) :=
   ⟨s!"broker.worker-recovery.{name}",
-    BeamTest.Broker.TestUtil.withScratchProject name fun root => do
+    BeamTest.Fixture.withScratchProject name fun root => do
       check (← WorkerFixture.runtimeDescription root) root⟩
 
-def cases : Array (Case (IO Unit)) := #[
+def workerCases : Array (Case (IO Unit)) := #[
   recoveryCase "exited" fun runtime root => runCase runtime root .workerExited false .sync,
   recoveryCase "crashed" fun runtime root => runCase runtime root .workerCrashed false .update,
   recoveryCase "cancelled" fun runtime root => runCase runtime root .workerCrashed true .sync,

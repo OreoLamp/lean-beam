@@ -3,13 +3,14 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Version
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! Structured version identity as collected by CLI feedback. -/
 
 open Lean
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.VersionTest
 
@@ -30,5 +31,9 @@ def identityJson : Except String Unit := do
   ]
   for (label, identity, expected) in cases do
     requireJsonEq label identity.asJson expected
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"version.identity-json", fun () => identityJson⟩
+]
 
 end BeamTest.VersionTest

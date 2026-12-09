@@ -3,13 +3,14 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Broker.Protocol
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! The broker orders Lean locations before applying a reference limit. -/
 
 open Lean
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.Broker.ReferencesTest
 
@@ -29,5 +30,9 @@ def ordering : Except String Unit := do
   let capped := Beam.Broker.ReferencesResult.ofLocations requestUri unordered.reverse (some 2)
   require "limit keeps the first two sorted references and reports the full count"
     (capped.locations == #[early, late] && capped.total == 3 && capped.truncated)
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"broker.references-ordering", fun () => ordering⟩
+]
 
 end BeamTest.Broker.ReferencesTest

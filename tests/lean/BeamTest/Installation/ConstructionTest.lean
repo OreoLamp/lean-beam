@@ -5,8 +5,8 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Install.Construction
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import BeamTest.Case
 
 /-!
@@ -14,7 +14,7 @@ Construction rules over scratch trees built here. Which Lake and SDK constructio
 process contract owned by `beam-installation-construction-fixture` and its Python driver.
 -/
 
-open Beam.Install Beam.Installation BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
+open Beam.Install Beam.Installation BeamTest.Assert BeamTest.Fixture
 
 namespace BeamTest.Installation.ConstructionTest
 

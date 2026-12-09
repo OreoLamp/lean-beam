@@ -8,9 +8,9 @@ import BeamTest.Case
 import Beam.Broker.Errors
 import Beam.Broker.Lean
 import Beam.Broker.Server
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Fixture
 import BeamTest.Broker.FixtureChild
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 import BeamTest.Broker.DocumentFixture
 
 /-! Own runtime workspace lifecycle, metrics, and isolation across generations. -/
@@ -19,8 +19,8 @@ namespace BeamTest.Broker.WorkspaceLifecycleTest
 open Lean
 open Lean.Lsp
 open Beam.Broker
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withFixtureCleanup withScratchDir)
+open BeamTest.Assert
+open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
 open BeamTest.Broker.FixtureChild (withFixtureChild)
 
@@ -298,7 +298,7 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
         for request in requests do
           request.resolveFailure (responseFailureFor .internalError "completed-reset fixture cleanup")
 
-def cases : Array (Case (IO Unit)) := #[
+def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.workspace.workspace-lifecycle-protocol", checkWorkspaceLifecycleProtocol⟩,
   ⟨"broker.workspace.workspace-snapshot-reset-isolation", checkWorkspaceSnapshotResetIsolation⟩,
   ⟨"broker.workspace.completed-request-reset-isolation", checkCompletedRequestResetIsolation⟩

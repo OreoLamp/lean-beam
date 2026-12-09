@@ -11,16 +11,16 @@ import Beam.Broker.Protocol
 import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
 import BeamTest.Broker.FixtureChild
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import Lean
 
 open Lean
 open Lean.Lsp
 open Beam.Broker
 open BeamTest.Broker.FixtureChild
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil
+open BeamTest.Assert
+open BeamTest.Fixture
 
 /-! Broker shutdown, process-settlement, and teardown failure contracts. -/
 
@@ -85,17 +85,6 @@ private def checkFixtureChildCleanupOnFailure : IO Unit := do
   finally
     if let some child ← childRef.get then
       cleanupFixtureChild child
-
-private def awaitFixtureSignal (label : String) (signal : IO.Promise Unit) : IO Unit := do
-  let some (some ()) ← Beam.waitTaskWithTimeout signal.result? 5000
-    | throw <| IO.userError s!"{label}: fixture signal did not arrive"
-
-private def awaitFixtureTask
-    (label : String) (task : Task (Except IO.Error Unit)) : IO Unit := do
-  match ← Beam.waitTaskWithTimeout task 5000 with
-  | some (.ok ()) => pure ()
-  | some (.error err) => throw err
-  | none => throw <| IO.userError s!"{label}: fixture task did not finish"
 
 private inductive LateWriteFailure where
   | open
@@ -235,7 +224,7 @@ private def checkShutdownReplyCleanup (reply : ShutdownReply) : IO Unit := withS
           | throw <| IO.userError "shutdown cleanup left ordinary pending work behind an exit write"
         require "shutdown cleanup settles ordinary pending work with a typed worker exit"
           (failure.error.code == "workerExited")
-        awaitFixtureTask "shutdown-reply runtime close" closeTask
+        awaitTask "shutdown-reply runtime close" closeTask
         require "shutdown cleanup attempts exactly one shutdown request" ((← shutdownWrites.get) == 1)
         require "only a successful shutdown reply permits an exit notification"
           ((← exitWrites.get) == if reply == .success then 1 else 0)
@@ -292,8 +281,8 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
       let readerTask ← IO.asTask (prio := Task.Priority.dedicated) <| sessionReaderLoop session
       let closeTask ← IO.asTask (prio := Task.Priority.dedicated) runtime.close
       try
-        awaitFixtureSignal "reader-close reader" readerStarted
-        awaitFixtureSignal "reader-close shutdown" shutdownStarted
+        awaitSignal "reader-close reader" readerStarted
+        awaitSignal "reader-close shutdown" shutdownStarted
         let entries ← PendingRequestStore.snapshotEntries session.pending
         require "overlapping close has exactly one pending shutdown" (entries.size == 1)
         let some (id, pending) := entries[0]?
@@ -301,7 +290,7 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
         match order with
         | .readerFirst =>
             failReader.resolve ()
-            awaitFixtureTask "reader cleanup before close" readerTask
+            awaitTask "reader cleanup before close" readerTask
             require "close remains inside its controlled write until reader cleanup completes"
               (!(← IO.hasFinished closeTask))
             releaseShutdown.resolve ()
@@ -309,12 +298,12 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
             discard <| PendingRequestStore.remove session.pending id
             PendingRequest.resolveResponse pending Json.null
             releaseShutdown.resolve ()
-            awaitFixtureTask "close cleanup before reader" closeTask
+            awaitTask "close cleanup before reader" closeTask
             require "reader remains inside its controlled read until close cleanup completes"
               (!(← IO.hasFinished readerTask))
             failReader.resolve ()
-        awaitFixtureTask "overlapping reader cleanup" readerTask
-        awaitFixtureTask "overlapping runtime close" closeTask
+        awaitTask "overlapping reader cleanup" readerTask
+        awaitTask "overlapping runtime close" closeTask
         match order, ← pending.awaitOutcome with
         | .readerFirst, .error failure =>
             require "reader failure resolves the overlapping shutdown with its worker-exit cause"
@@ -644,9 +633,7 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
             unless text.contains "\"method\":\"workspace/symbol\"" do
               throw <| IO.userError "unexpected healthy-backend fixture write"
             healthyRequests.modify (· + 1)
-            let [_, body] := text.splitOn "\r\n\r\n"
-              | throw <| IO.userError "healthy-backend fixture expected a complete LSP frame"
-            let request ← IO.ofExcept <| Json.parse body
+            let request ← parseLspFrame "healthy-backend fixture" text
             let id ← IO.ofExcept <| request.getObjValAs? Lean.JsonRpc.RequestID "id"
             let some pending ← PendingRequestStore.remove healthy.pending id
               | throw <| IO.userError "healthy-backend request was not registered"
@@ -1154,7 +1141,7 @@ private def checkSessionCloseAdmission : IO Unit := withScratchProject "session-
     ((← ActiveRequestRegistry.count runtime.activeRequests) == 0)
   require "closing admission must leave the absent workspace root uncreated" (!(← root.pathExists))
 
-def cases : Array (Case (IO Unit)) := #[
+def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.teardown.fixture-child-cleanup-on-failure", checkFixtureChildCleanupOnFailure⟩,
   ⟨"broker.teardown.fixture-cleanup-rejects-wait-failure", checkFixtureCleanupRejectsWaitFailure⟩,
   ⟨"broker.teardown.late-write-failure-open", checkLateWriteFailure .open⟩,

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Broker.Server
+import BeamTest.Fixture
 
 open Lean Beam.Broker
 
@@ -93,9 +94,7 @@ def install (server : ServerRuntime) (workspaceId : WorkspaceId) (root : System.
     else throw <| IO.userError s!"unexpected synthetic session request: {method}"
     request.resolveResponse result
   let stdin := { stream with flush := pure (), putStr := fun frame => do
-    let [_, body] := frame.splitOn "\r\n\r\n"
-      | throw <| IO.userError "synthetic session expected one complete LSP frame"
-    let message ← IO.ofExcept <| Json.parse body
+    let message ← BeamTest.Fixture.parseLspFrame "synthetic session" frame
     let method ← IO.ofExcept <| message.getObjValAs? String "method"
     let params := (message.getObjVal? "params").toOption.getD Json.null
     if method == "textDocument/didOpen" then

@@ -16,6 +16,7 @@ import Beam.LSP.ImportBasis
 import Beam.LSP.Search
 import Beam.LSP.Lib.Goal
 import BeamTest.TestHarness
+import BeamTest.Fixture
 
 open Lean
 open Lean.Lsp
@@ -620,7 +621,7 @@ def ensureAllRequestsAwaited : ScenarioM Unit := do
       throw <| IO.userError s!"request handle {reqID} was never awaited or asserted"
 
 def run (act : ScenarioM α) : IO α := do
-  let pluginArg := s!"--plugin={← BeamTest.TestHarness.pluginPath}"
+  let pluginArg := s!"--plugin={← BeamTest.Fixture.pluginPath}"
   Ipc.runWith "lean" #["--server", pluginArg, "-DstderrAsMessages=false", "-Dexperimental.module=true"] do
     initializeServer
     let init : State := {}

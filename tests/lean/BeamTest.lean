@@ -4,7 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
-import BeamTest.Broker.TestUtil
+import BeamTest.Assert
+import BeamTest.Broker.ClientUtil
+import BeamTest.Broker.ProcessUtil
+import BeamTest.Fixture
 import BeamTest.Fixtures.Deps.DepA
 import BeamTest.LSP.Scenario
 import BeamTest.TestHarness

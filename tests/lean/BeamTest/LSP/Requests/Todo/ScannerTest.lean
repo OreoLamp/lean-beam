@@ -3,10 +3,11 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.LSP.Todo
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 /-!
 The lexical `sorry` fallback scanner. Char literals and raw strings must not desynchronize it.
@@ -33,5 +34,9 @@ def literals : Except String Unit := do
   let found := sorries "def x' := sorry\ndef r := sorry\n"
   require s!"prime identifier and real sorry tokens keep their exact ranges, got {repr found}"
     (found == #[(.sorry, range 0 10 15), (.sorry, range 1 9 14)])
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"lsp.todo-scanner", fun () => literals⟩
+]
 
 end BeamTest.LSP.Requests.Todo.ScannerTest

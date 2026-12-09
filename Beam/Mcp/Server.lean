@@ -31,7 +31,7 @@ namespace Beam.Mcp.Server
 
 open Beam.Output
 
-private structure OwnedWorkspace where
+structure Internal.OwnedWorkspace where
   root : System.FilePath
   description : Beam.Runtime.Description
   serial : Nat
@@ -39,23 +39,23 @@ private structure OwnedWorkspace where
   inFlight : Nat := 0
   evicting? : Option (IO.Promise Unit) := none
 
-private structure EvictionClaim where
+structure Internal.EvictionClaim where
   workspaceId : Beam.Broker.WorkspaceId
   root : System.FilePath
   serial : Nat
   broker : Beam.Broker.ServerRuntime
   done : IO.Promise Unit
 
-private structure OwnedRuntime where
+structure Internal.OwnedRuntime where
   broker : Beam.Broker.ServerRuntime
   /-- MCP admission evidence and instance tokens; the broker owns workspace membership. -/
-  workspaces : Std.HashMap Beam.Broker.WorkspaceId OwnedWorkspace := {}
+  workspaces : Std.HashMap Beam.Broker.WorkspaceId Internal.OwnedWorkspace := {}
 
-private inductive RuntimeState where
-  | active (owned? : Option OwnedRuntime)
+inductive Internal.RuntimeState where
+  | active (owned? : Option Internal.OwnedRuntime)
   | closed (cleanup : IO.Promise (Except IO.Error Unit))
 
-private def RuntimeState.owned? : RuntimeState → Option OwnedRuntime
+def Internal.RuntimeState.owned? : Internal.RuntimeState → Option Internal.OwnedRuntime
   | .active owned? => owned?
   | .closed _ => none
 
@@ -64,7 +64,7 @@ private def runtimeClosedError : RpcError :=
 
 structure ServerState where
   protocol : Std.Mutex ProtocolState
-  private runtime : Std.Mutex RuntimeState
+  private runtime : Std.Mutex Internal.RuntimeState
   /-- Allocated under `runtime`; never reset when a workspace/runtime is dropped. -/
   private nextWorkspaceInstance : IO.Ref Nat
 
@@ -78,6 +78,14 @@ def ServerState.create : IO ServerState := do
 def ServerState.protocolState (state : ServerState) : IO ProtocolState :=
   state.protocol.atomically get
 
+/-- The runtime cell, exposed for lifetime fault cases. -/
+def Internal.ServerState.runtime (state : ServerState) : Std.Mutex Internal.RuntimeState :=
+  state.runtime
+
+/-- The workspace instance counter, exposed for lifetime fault cases. -/
+def Internal.ServerState.nextWorkspaceInstance (state : ServerState) : IO.Ref Nat :=
+  state.nextWorkspaceInstance
+
 def Internal.serverRuntime? (state : ServerState) : IO (Option Beam.Broker.ServerRuntime) :=
   state.runtime.atomically do return (← get).owned?.map (·.broker)
 
@@ -88,7 +96,7 @@ def ServerState.closeRuntime (state : ServerState) : IO Unit := do
     match ← get with
     | .closed completion => pure (none, completion, false)
     | .active owned? =>
-        set (RuntimeState.closed cleanup)
+        set (Internal.RuntimeState.closed cleanup)
         pure (owned?, cleanup, true)
   if first then
     let result ← try
@@ -494,7 +502,7 @@ private def createRuntimeWithConfig
     pure <| .error <| runtimeSetupError e.toString
 
 private def freshWorkspace (state : ServerState) (root : System.FilePath)
-    (description : Beam.Runtime.Description) : IO OwnedWorkspace := do
+    (description : Beam.Runtime.Description) : IO Internal.OwnedWorkspace := do
   let serial ← state.nextWorkspaceInstance.get
   state.nextWorkspaceInstance.set (serial + 1)
   let now ← IO.monoNanosNow
@@ -517,7 +525,7 @@ private def releaseWorkspaceActivity
               inFlight := workspace.inFlight - 1
               lastActivityNanos := now
             }
-            set (RuntimeState.active (some { current with
+            set (Internal.RuntimeState.active (some { current with
               workspaces := current.workspaces.insert workspaceId updated }))
     | .active none | .closed _ => pure ()
 
@@ -530,7 +538,7 @@ def Internal.reportEvictionFailure (root : System.FilePath) (detail : String) : 
 
 private def executeEvictionClaims
     (state : ServerState)
-    (claims : Array EvictionClaim) : IO Unit := do
+    (claims : Array Internal.EvictionClaim) : IO Unit := do
   for claim in claims do
     try
       Internal.traceMcp s!"evicting idle workspace id={claim.workspaceId} serial={claim.serial}"
@@ -544,7 +552,7 @@ private def executeEvictionClaims
         match ← get with
         | .active (some current) =>
             if current.workspaces[claim.workspaceId]?.any (·.serial == claim.serial) then
-              set (RuntimeState.active (some { current with
+              set (Internal.RuntimeState.active (some { current with
                 workspaces := current.workspaces.erase claim.workspaceId }))
         | .active none | .closed _ => pure ()
       claim.done.resolve ()
@@ -553,12 +561,12 @@ private def executeEvictionClaims
 def ServerState.evictIdleWorkspaces (state : ServerState) (idleTimeoutNanos : Nat) : IO Nat := do
   if idleTimeoutNanos == 0 then return 0
   let now ← IO.monoNanosNow
-  let claims : Array EvictionClaim ← state.runtime.atomically do
+  let claims : Array Internal.EvictionClaim ← state.runtime.atomically do
     match ← get with
     | .closed _ | .active none => return #[]
     | .active (some current) =>
         let mut workspaces := current.workspaces
-        let mut claims : Array EvictionClaim := #[]
+        let mut claims : Array Internal.EvictionClaim := #[]
         for (wsId, ws) in current.workspaces.toList do
           if ws.inFlight == 0 && ws.evicting?.isNone &&
               now >= ws.lastActivityNanos && now - ws.lastActivityNanos >= idleTimeoutNanos then
@@ -567,17 +575,17 @@ def ServerState.evictIdleWorkspaces (state : ServerState) (idleTimeoutNanos : Na
             claims := claims.push {
               workspaceId := wsId, root := ws.root, serial := ws.serial, broker := current.broker, done }
         if !claims.isEmpty then
-          set (RuntimeState.active (some { current with workspaces }))
+          set (Internal.RuntimeState.active (some { current with workspaces }))
         return claims
   executeEvictionClaims state claims
   return claims.size
 
-private def claimExcessIdleWorkspaces
+def Internal.claimExcessIdleWorkspaces
     (broker : Beam.Broker.ServerRuntime)
-    (workspaces : Std.HashMap Beam.Broker.WorkspaceId OwnedWorkspace)
+    (workspaces : Std.HashMap Beam.Broker.WorkspaceId Internal.OwnedWorkspace)
     (keepWorkspaceId : Beam.Broker.WorkspaceId)
     (maxWorkspaces : Nat) :
-    IO (Std.HashMap Beam.Broker.WorkspaceId OwnedWorkspace × Array EvictionClaim) := do
+    IO (Std.HashMap Beam.Broker.WorkspaceId Internal.OwnedWorkspace × Array Internal.EvictionClaim) := do
   if maxWorkspaces == 0 || workspaces.size <= maxWorkspaces then
     return (workspaces, #[])
   let excess := workspaces.size - maxWorkspaces
@@ -586,7 +594,7 @@ private def claimExcessIdleWorkspaces
     |>.toArray
     |>.qsort (fun a b => a.2.lastActivityNanos < b.2.lastActivityNanos)
   let mut workspaces := workspaces
-  let mut claims : Array EvictionClaim := #[]
+  let mut claims : Array Internal.EvictionClaim := #[]
   for (wsId, ws) in candidates do
     if claims.size >= excess then break
     let done ← IO.Promise.new
@@ -594,7 +602,7 @@ private def claimExcessIdleWorkspaces
     claims := claims.push { workspaceId := wsId, root := ws.root, serial := ws.serial, broker, done }
   return (workspaces, claims)
 
-private partial def ensureRuntimeForWorkspace
+partial def Internal.ensureRuntimeForWorkspace
     (state : ServerState)
     (opts : Options)
     (workspaceId : Beam.Broker.WorkspaceId)
@@ -602,7 +610,7 @@ private partial def ensureRuntimeForWorkspace
     (isCancelled : IO Bool) : IO (Except RpcError (Beam.Broker.ServerRuntime × System.FilePath × Nat)) := do
   let maxOpenDocs? := if opts.eviction.maxOpenDocs > 0 then some opts.eviction.maxOpenDocs else none
   -- Only creation mutates the owned runtime. Reuse captures an immutable admission candidate.
-  let candidate : Except RpcError (Sum (IO.Promise Unit) (Beam.Broker.ServerRuntime × OwnedWorkspace × Bool × Array EvictionClaim)) ←
+  let candidate : Except RpcError (Sum (IO.Promise Unit) (Beam.Broker.ServerRuntime × Internal.OwnedWorkspace × Bool × Array Internal.EvictionClaim)) ←
       state.runtime.atomically do
       if ← isCancelled then return .error cancelledBeforeDispatch
       match ← get with
@@ -625,8 +633,8 @@ private partial def ensureRuntimeForWorkspace
           | .ok _ =>
               let workspace ← freshWorkspace state root description
               let inserted := runtime.workspaces.insert workspaceId workspace
-              let (workspaces, lruClaims) ← claimExcessIdleWorkspaces runtime.broker inserted workspaceId opts.eviction.maxWorkspaces
-              set (RuntimeState.active (some { runtime with workspaces }))
+              let (workspaces, lruClaims) ← Internal.claimExcessIdleWorkspaces runtime.broker inserted workspaceId opts.eviction.maxWorkspaces
+              set (Internal.RuntimeState.active (some { runtime with workspaces }))
               return .ok (.inr (runtime.broker, workspace, false, lruClaims))
       | .active none =>
           let context : Beam.Runtime.Admission := { isCancelled }
@@ -638,13 +646,13 @@ private partial def ensureRuntimeForWorkspace
           | .error error => return .error error
           | .ok broker =>
               let workspace ← freshWorkspace state root description
-              set (RuntimeState.active (some ({ broker, workspaces := ({} : Std.HashMap _ _).insert workspaceId workspace } : OwnedRuntime)))
+              set (Internal.RuntimeState.active (some ({ broker, workspaces := ({} : Std.HashMap _ _).insert workspaceId workspace } : Internal.OwnedRuntime)))
               return .ok (.inr (broker, workspace, false, #[]))
   let (broker, captured, reused, lruClaims) ← match candidate with
     | .error error => return .error error
     | .ok (.inl evictingDone) =>
         let _ ← IO.wait evictingDone.result?
-        return ← ensureRuntimeForWorkspace state opts workspaceId root isCancelled
+        return ← Internal.ensureRuntimeForWorkspace state opts workspaceId root isCancelled
     | .ok (.inr candidate) => pure candidate
   if !lruClaims.isEmpty then
     executeEvictionClaims state lruClaims
@@ -674,25 +682,25 @@ private partial def ensureRuntimeForWorkspace
       inFlight := workspace.inFlight + 1
       lastActivityNanos := now
     }
-    set (RuntimeState.active (some { current with
+    set (Internal.RuntimeState.active (some { current with
       workspaces := current.workspaces.insert workspaceId active }))
     pure <| .ok (.inr (broker, root, captured.serial))
   match committed with
   | .error error => return .error error
   | .ok (.inl evictingDone) =>
       let _ ← IO.wait evictingDone.result?
-      ensureRuntimeForWorkspace state opts workspaceId root isCancelled
+      Internal.ensureRuntimeForWorkspace state opts workspaceId root isCancelled
   | .ok (.inr result) => pure (.ok result)
 
 private def workspaceErrorToOutputError (err : Beam.Workspace.RootError) : OutputError :=
   OutputError.invalidInput err.message
 
-private structure ResolvedWorkspace where
+structure Internal.ResolvedWorkspace where
   descriptor : Beam.Workspace.Descriptor
   root : System.FilePath
   workspaceId : Beam.Broker.WorkspaceId
 
-private def resolveWorkspace (arguments : Json) : IO (Except OutputError ResolvedWorkspace) := do
+private def resolveWorkspace (arguments : Json) : IO (Except OutputError Internal.ResolvedWorkspace) := do
   let descriptor ←
     match Beam.Workspace.decodeDescriptorField arguments with
     | .ok descriptor => pure descriptor
@@ -711,7 +719,7 @@ fall back to lexical normalization, so the canonical descriptor echoed by an ear
 request remains sufficient to evict or idempotently re-evict its cache.
 -/
 private def resolveWorkspaceForDrop
-    (arguments : Json) : IO (Except OutputError ResolvedWorkspace) := do
+    (arguments : Json) : IO (Except OutputError Internal.ResolvedWorkspace) := do
   let descriptor ←
     match decodeDropWorkspaceDescriptor arguments with
     | .ok descriptor => pure descriptor
@@ -725,9 +733,9 @@ private def resolveWorkspaceForDrop
   let descriptor := Beam.Workspace.Descriptor.ofRoot root
   pure <| .ok { descriptor, root, workspaceId := descriptor.cacheKey }
 
-private def handleDropWorkspace
+def Internal.handleDropWorkspace
     (state : ServerState)
-    (workspace : ResolvedWorkspace) : IO (Except RpcError Json) := do
+    (workspace : Internal.ResolvedWorkspace) : IO (Except RpcError Json) := do
   let captured : Except RpcError (Option (Beam.Broker.ServerRuntime × Option Nat)) ←
       state.runtime.atomically do
     match ← get with
@@ -758,7 +766,7 @@ private def handleDropWorkspace
           match ← get with
           | .active (some current) =>
               if current.workspaces[workspace.workspaceId]?.any (·.serial == serial) then
-                set (RuntimeState.active (some { current with
+                set (Internal.RuntimeState.active (some { current with
                   workspaces := current.workspaces.erase workspace.workspaceId }))
           | .active none | .closed _ => pure ()
 
@@ -821,7 +829,7 @@ def Internal.handleToolCall
       | .error err => return .ok <| callToolErrorResult err
     if initialProgress == 0 then
       emitProgress? progress? s!"{params.name.key}: preparing workspace eviction"
-    let result ← handleDropWorkspace state workspace
+    let result ← Internal.handleDropWorkspace state workspace
     Internal.traceMcp
       s!"tools/call workspace drop complete id={req.id.label} tool={params.name.key}"
     return result
@@ -855,7 +863,7 @@ def Internal.handleToolCall
   try
     reporter.emitPreparing
     let (runtime, root, workspaceSerial) ←
-      match ← ensureRuntimeForWorkspace state opts workspace.workspaceId workspace.root isCancelled with
+      match ← Internal.ensureRuntimeForWorkspace state opts workspace.workspaceId workspace.root isCancelled with
       | .ok runtimeAndRoot =>
           Internal.traceMcp s!"tools/call runtime ready id={req.id.label} tool={params.name.key}"
           pure runtimeAndRoot

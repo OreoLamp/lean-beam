@@ -6,20 +6,16 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import BeamTest.Case
 import Beam.Mcp.Server
 import Beam.Mcp.StdioServer
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 
 open Lean
 open Beam.Mcp
 open Beam.Mcp.Server
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Assert
+open BeamTest.Fixture (withScratchDir)
 
 namespace BeamTest.Broker.McpRuntimeLifetimeTest
-
--- Keep the lifetime fixture typed without adding production state setters.
-local macro "mcpPrivate% " name:ident : term =>
-  pure <| mkIdent (mkPrivateNameCore `Beam.Mcp.Server name.getId)
 
 private def checkPermanentClosure : IO Unit := do
   let state ← ServerState.create
@@ -31,7 +27,7 @@ private def checkPermanentClosure : IO Unit := do
       resolutions.modify (· + 1)
       throw <| IO.userError "closed MCP runtime must not resolve another installation"
   }
-  let result ← (mcpPrivate% Beam.Mcp.Server.ensureRuntimeForWorkspace)
+  let result ← Internal.ensureRuntimeForWorkspace
     state opts "closed" "." (pure false)
   match result with
   | .ok _ => throw <| IO.userError "closed MCP session recreated its runtime"
@@ -39,9 +35,9 @@ private def checkPermanentClosure : IO Unit := do
       require "closed admission reports session closure" (error.code == -32600)
   require "closed runtime rejects before installation resolution" ((← resolutions.get) == 0)
   let root : System.FilePath := "."
-  let workspace := (mcpPrivate% Beam.Mcp.Server.ResolvedWorkspace.mk)
+  let workspace := Internal.ResolvedWorkspace.mk
     (Beam.Workspace.Descriptor.ofRoot root) root "closed"
-  let dropped ← (mcpPrivate% Beam.Mcp.Server.handleDropWorkspace) state workspace
+  let dropped ← Internal.handleDropWorkspace state workspace
   match dropped with
   | .ok _ => throw <| IO.userError "closed session was mistaken for an absent workspace"
   | .error error =>
@@ -50,8 +46,8 @@ private def checkPermanentClosure : IO Unit := do
 private def checkSharedCleanupFailure : IO Unit := do
   let state ← ServerState.create
   let completion ← IO.Promise.new
-  ((mcpPrivate% Beam.Mcp.Server.ServerState.runtime) state).atomically do
-    set ((mcpPrivate% Beam.Mcp.Server.RuntimeState.closed) completion)
+  (Internal.ServerState.runtime state).atomically do
+    set (Internal.RuntimeState.closed completion)
   let first ← IO.asTask state.closeRuntime Task.Priority.dedicated
   let second ← IO.asTask state.closeRuntime Task.Priority.dedicated
   completion.resolve (.error <| IO.userError "shared MCP cleanup failure")
@@ -69,13 +65,8 @@ private def checkSharedCleanupFailure : IO Unit := do
   | .ok () => throw <| IO.userError "repeated close forgot its cleanup failure"
   | .error _ => pure ()
 
--- Exercise coordinator ownership directly with a transport-only writer. No production test hooks,
--- subprocess timing, client pipe scheduling, or extra test entry point is needed for these cutoffs.
-local macro "stdioPrivate% " name:ident : term =>
-  pure <| mkIdent (mkPrivateNameCore `Beam.Mcp.StdioServer name.getId)
-
 private def withCoordinator
-    (test : (stdioPrivate% Beam.Mcp.Server.Coordinator) → IO.Ref (Array String) → IO Unit)
+    (test : Internal.Coordinator → IO.Ref (Array String) → IO Unit)
     (beforeWrite : IO Unit := pure ())
     (limits : Beam.Mcp.Admission.Limits := {})
     (outputLimits : Beam.Mcp.StdioOutput.Limits := {}) : IO Unit := do
@@ -83,51 +74,51 @@ private def withCoordinator
   let writer ← Beam.Mcp.StdioOutput.start (limits := outputLimits) fun frame => do
     beforeWrite
     frames.modify (·.push frame.text)
-  let coordinator := (stdioPrivate% Beam.Mcp.Server.Coordinator.mk)
+  let coordinator := Internal.Coordinator.mk
     (← ServerState.create)
-    (← Std.Mutex.new ((stdioPrivate% Beam.Mcp.Server.RoutingState.mk) 1 {} {} none false {}))
+    (← Std.Mutex.new (Internal.RoutingState.mk 1 {} {} none false {}))
     writer limits
   try test coordinator frames
   finally
     writer.fail (IO.userError "coordinator fixture cleanup")
-    ((stdioPrivate% Beam.Mcp.Server.Coordinator.state) coordinator).closeRuntime
+    (Internal.Coordinator.state coordinator).closeRuntime
     discard <| IO.wait writer.finishedTask
 
 private def registerFixture
-    (coordinator : (stdioPrivate% Beam.Mcp.Server.Coordinator)) (id : String)
-    (protectStarted : Bool := false) : IO (stdioPrivate% Beam.Mcp.Server.InFlightRequest) := do
-  let policy := if protectStarted then (stdioPrivate% Beam.Mcp.Server.ClientCancellationPolicy.protectStarted)
-    else (stdioPrivate% Beam.Mcp.Server.ClientCancellationPolicy.cooperative)
+    (coordinator : Internal.Coordinator) (id : String)
+    (protectStarted : Bool := false) : IO Internal.InFlightRequest := do
+  let policy := if protectStarted then Internal.ClientCancellationPolicy.protectStarted
+    else Internal.ClientCancellationPolicy.cooperative
   -- Protected fixtures stand for workspace drops; the rest are ordinary work.
   let requestClass : Beam.Mcp.Admission.RequestClass :=
     if protectStarted then .workspaceControl else .ordinary
-  let .ok request ← (stdioPrivate% Beam.Mcp.Server.Coordinator.registerRequest)
+  let .ok request ← Internal.Coordinator.registerRequest
       coordinator (.string id) policy requestClass
     | throw <| IO.userError "coordinator fixture could not register its request"
   pure request
 
 private def tryRegister
-    (coordinator : (stdioPrivate% Beam.Mcp.Server.Coordinator)) (id : String)
+    (coordinator : Internal.Coordinator) (id : String)
     (requestClass : Beam.Mcp.Admission.RequestClass) :
-    IO (Option (stdioPrivate% Beam.Mcp.Server.InFlightRequest)) := do
+    IO (Option Internal.InFlightRequest) := do
   let policy := if requestClass == .ordinary then
-      (stdioPrivate% Beam.Mcp.Server.ClientCancellationPolicy.cooperative)
-    else (stdioPrivate% Beam.Mcp.Server.ClientCancellationPolicy.protectStarted)
-  (stdioPrivate% Beam.Mcp.Server.Coordinator.reserveRequestId)
+      Internal.ClientCancellationPolicy.cooperative
+    else Internal.ClientCancellationPolicy.protectStarted
+  Internal.Coordinator.reserveRequestId
     coordinator (.string id) policy requestClass
 
-private def admissionLedger (coordinator : (stdioPrivate% Beam.Mcp.Server.Coordinator)) :
+private def admissionLedger (coordinator : Internal.Coordinator) :
     IO Beam.Mcp.Admission.Ledger := do
-  let routing ← ((stdioPrivate% Beam.Mcp.Server.Coordinator.routing) coordinator).atomically get
-  pure ((stdioPrivate% Beam.Mcp.Server.RoutingState.admissions) routing)
+  let routing ← (Internal.Coordinator.routing coordinator).atomically get
+  pure (Internal.RoutingState.admissions routing)
 
 private def requirePool (label : String)
-    (request : (stdioPrivate% Beam.Mcp.Server.InFlightRequest))
+    (request : Internal.InFlightRequest)
     (pool : Beam.Mcp.Admission.Pool) : IO Unit :=
-  require label ((stdioPrivate% Beam.Mcp.Server.InFlightRequest.pool) request == pool)
+  require label (Internal.InFlightRequest.pool request == pool)
 
-private def awaitDelivery (request : (stdioPrivate% Beam.Mcp.Server.InFlightRequest)) : IO Unit := do
-  let some result ← IO.wait ((stdioPrivate% Beam.Mcp.Server.InFlightRequest.output) request).deliveryTask
+private def awaitDelivery (request : Internal.InFlightRequest) : IO Unit := do
+  let some result ← IO.wait (Internal.InFlightRequest.output request).deliveryTask
     | throw <| IO.userError "fixture delivery completion was dropped"
   match result with
   | .ok () => pure ()
@@ -143,8 +134,8 @@ private def checkOversizedResponseIsolation : IO Unit :=
     let large ← registerFixture coordinator "large"
     let peer ← registerFixture coordinator "peer"
     let response := oversizedResponse (.str "large")
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator large response
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator peer
+    Internal.Coordinator.finishRequest coordinator large response
+    Internal.Coordinator.finishRequest coordinator peer
       (successResponse (.str "peer") (Json.mkObj [("ok", .bool true)]))
     awaitDelivery large
     awaitDelivery peer
@@ -187,26 +178,22 @@ private def checkUnrepresentableReplyIds : IO Unit :=
       ]
       let .ok incoming := Incoming.fromJson? json
         | throw <| IO.userError "invalid reply-boundary fixture request"
-      let rejected ← try
-        (stdioPrivate% Beam.Mcp.Server.Coordinator.handleIncoming) coordinator opts incoming
-        pure false
-      catch _ => pure true
-      require "unrepresentable ordinary/control envelope is rejected before work" rejected
-    let rejected ← try
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.handleInvalidMessage) coordinator
+      requireFailure "unrepresentable ordinary/control envelope is rejected before work"
+        "cannot fit the reserved MCP error envelope"
+        (Internal.Coordinator.handleIncoming coordinator opts incoming)
+    requireFailure "invalid envelopes share reply-ID preflight"
+      "cannot fit the reserved MCP error envelope" <|
+      Internal.Coordinator.handleInvalidMessage coordinator
         (Json.mkObj [("jsonrpc", .str "2.0"), ("id", .str id), ("method", .num 42)]) "invalid method"
-      pure false
-    catch _ => pure true
-    require "invalid envelopes share reply-ID preflight" rejected
-    let routing ← ((stdioPrivate% Beam.Mcp.Server.Coordinator.routing) coordinator).atomically get
+    let routing ← (Internal.Coordinator.routing coordinator).atomically get
     require "no private admission identity was allocated"
-      ((stdioPrivate% Beam.Mcp.Server.RoutingState.nextBrokerId) routing == 1)
+      (Internal.RoutingState.nextBrokerId routing == 1)
     require "no execution admission was allocated"
-      ((stdioPrivate% Beam.Mcp.Server.RoutingState.admissions) routing == {})
+      (Internal.RoutingState.admissions routing == {})
     require "no request was retained"
-      ((stdioPrivate% Beam.Mcp.Server.RoutingState.admitted) routing).isEmpty
+      (Internal.RoutingState.admitted routing).isEmpty
     require "no operation effects began" ((← effects.get) == 0)
-    let writer := (stdioPrivate% Beam.Mcp.Server.Coordinator.output) coordinator
+    let writer := Internal.Coordinator.output coordinator
     writer.finish
     let some (some (.ok ())) ← Beam.waitTaskWithTimeout writer.finishedTask 5000
       | throw <| IO.userError "unrepresentable envelopes retained an output admission"
@@ -216,11 +203,11 @@ private def checkReservedReplyBoundary : IO Unit := do
   let release ← IO.Promise.new
   withCoordinator (fun coordinator frames => do
     try
-      let writer := (stdioPrivate% Beam.Mcp.Server.Coordinator.output) coordinator
+      let writer := Internal.Coordinator.output coordinator
       let makeId (size : Nat) := String.ofList (List.replicate size 'x')
       let fits (size : Nat) :=
         let error := errorResponse (.str (makeId size)) RpcError.outputLimit
-        (writer.validateReserved error ((stdioPrivate% Beam.Mcp.Server.outgoingJsonLabel) error)).isOk
+        (writer.validateReserved error (Internal.outgoingJsonLabel error)).isOk
       let mut lower := 0
       let mut upper := 8192
       while lower + 1 < upper do
@@ -229,13 +216,13 @@ private def checkReservedReplyBoundary : IO Unit := do
       require "fixture found the exact encoded fallback boundary" (fits lower && !fits upper)
       let id := makeId lower
       let request ← registerFixture coordinator id
-      let slot := (stdioPrivate% Beam.Mcp.Server.InFlightRequest.output) request
+      let slot := Internal.InFlightRequest.output request
       let diagnostic := logMessageNotification .error "lean.diagnostic" (.str "prefix")
       slot.diagnostic diagnostic
       let some _ ← IO.wait entered.result?
         | throw <| IO.userError "boundary fixture did not enter its writer gate"
       for _ in [:70] do slot.diagnostic diagnostic
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator request (oversizedResponse (.str id))
+      Internal.Coordinator.finishRequest coordinator request (oversizedResponse (.str id))
       release.resolve ()
       awaitDelivery request
       let responses ← (← frames.get).mapM fun frame =>
@@ -270,18 +257,18 @@ private def checkExecutionAdmissionLifetime : IO Unit := do
         | throw <| IO.userError "fixture writer never reached its gate"
       let some first := requests[0]?
         | throw <| IO.userError "fixture did not register its first request"
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator first (.str "finished")
+      Internal.Coordinator.finishRequest coordinator first (.str "finished")
       require "completed execution can still await delivery"
-        (!(← IO.hasFinished ((stdioPrivate% Beam.Mcp.Server.InFlightRequest.output) first).deliveryTask))
+        (!(← IO.hasFinished (Internal.InFlightRequest.output first).deliveryTask))
       let replacement ← registerFixture coordinator "replacement"
       require "execution admission was released before output resumed"
-        (← ((stdioPrivate% Beam.Mcp.Server.InFlightRequest.executionDone) first).isResolved)
-      discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
+        (← (Internal.InFlightRequest.executionDone first).isResolved)
+      discard <| Internal.Coordinator.beginClosing coordinator
       for request in requests.extract 1 requests.size |>.push replacement do
-        (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator request (.str "cancelled")
+        Internal.Coordinator.finishRequest coordinator request (.str "cancelled")
       release.resolve ()
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
-      let writer := (stdioPrivate% Beam.Mcp.Server.Coordinator.output) coordinator
+      Internal.Coordinator.closeTransport coordinator
+      let writer := Internal.Coordinator.output coordinator
       let some (.ok ()) ← IO.wait writer.finishedTask
         | throw <| IO.userError "fixture writer did not finish successfully"
       let responses ← (← frames.get).mapM fun frame =>
@@ -299,7 +286,7 @@ private def checkExecutionAdmissionLifetime : IO Unit := do
 private def checkDiagnosticOmissionProjection : IO Unit := do
   let result := Json.mkObj [("value", .num 42), ("_meta", Json.mkObj [("existing", .bool true)])]
   let response := successResponse (.str "sync") result
-  let projected := (stdioPrivate% Beam.Mcp.Server.withDiagnosticOmissions) response 150
+  let projected := Internal.withDiagnosticOmissions response 150
   let result ← requireObjVal "diagnostic omission" "result" projected
   requireJsonInt "diagnostic omission preserves result" "value" 42 result
   let metadata ← requireObjVal "diagnostic omission" "_meta" result
@@ -309,7 +296,7 @@ private def checkDiagnosticOmissionProjection : IO Unit := do
   let error := errorResponse (.str "sync") {
     code := -32603, message := "failed"
     data? := some <| Json.mkObj [("existing", .bool true)] }
-  let projected := (stdioPrivate% Beam.Mcp.Server.withDiagnosticOmissions) error 2
+  let projected := Internal.withDiagnosticOmissions error 2
   let error ← requireObjVal "error diagnostic omission" "error" projected
   requireJsonInt "error diagnostic omission preserves code" "code" (-32603) error
   let data ← requireObjVal "error diagnostic omission" "data" error
@@ -318,7 +305,7 @@ private def checkDiagnosticOmissionProjection : IO Unit := do
   requireJsonInt "error diagnostic omission" "diagnostics_omitted" 2 output
   for original in #[Json.null, toJson "opaque backend detail"] do
     let raw := errorResponse (.str "sync") { code := -32603, message := "failed", data? := some original }
-    let projected := (stdioPrivate% Beam.Mcp.Server.withDiagnosticOmissions) raw 1
+    let projected := Internal.withDiagnosticOmissions raw 1
     let error ← requireObjVal "opaque error diagnostic omission" "error" projected
     let data ← requireObjVal "opaque error diagnostic omission" "data" error
     let retained ← requireObjVal "opaque error diagnostic omission" "original_data" data
@@ -331,32 +318,32 @@ private def checkLiveExecutionFence : IO Unit := do
     try
       let prior ← registerFixture coordinator "prior"
       let drop ← registerFixture coordinator "drop" true
-      let priorRequests ← (stdioPrivate% Beam.Mcp.Server.Coordinator.pushControlBarrier) coordinator drop
+      let priorRequests ← Internal.Coordinator.pushControlBarrier coordinator drop
       let later ← registerFixture coordinator "later"
-      let barrier? ← (stdioPrivate% Beam.Mcp.Server.Coordinator.currentControlBarrier?) coordinator
+      let barrier? ← Internal.Coordinator.currentControlBarrier? coordinator
       require "prior work acquires execution ownership"
-        (← (stdioPrivate% Beam.Mcp.Server.Coordinator.startExecution) coordinator prior)
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator prior (.str "prior")
+        (← Internal.Coordinator.startExecution coordinator prior)
+      Internal.Coordinator.finishRequest coordinator prior (.str "prior")
       let some _ ← IO.wait entered.result?
         | throw <| IO.userError "live fence writer never reached its gate"
-      (stdioPrivate% Beam.Mcp.Server.awaitExecutions) priorRequests
+      Internal.awaitExecutions priorRequests
       require "live drop starts while prior output is blocked"
-        (← (stdioPrivate% Beam.Mcp.Server.Coordinator.startExecution) coordinator drop)
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator drop (.str "drop")
+        (← Internal.Coordinator.startExecution coordinator drop)
+      Internal.Coordinator.finishRequest coordinator drop (.str "drop")
       let some barrier := barrier? | throw <| IO.userError "live fence was not installed"
-      (stdioPrivate% Beam.Mcp.Server.InFlightRequest.awaitExecution) barrier
+      Internal.InFlightRequest.awaitExecution barrier
       require "later work starts while drop output is pending"
-        (← (stdioPrivate% Beam.Mcp.Server.Coordinator.startExecution) coordinator later)
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator later (.str "later")
-      let routing ← ((stdioPrivate% Beam.Mcp.Server.Coordinator.routing) coordinator).atomically get
+        (← Internal.Coordinator.startExecution coordinator later)
+      Internal.Coordinator.finishRequest coordinator later (.str "later")
+      let routing ← (Internal.Coordinator.routing coordinator).atomically get
       require "all execution admissions are released before any delivery"
-        ((stdioPrivate% Beam.Mcp.Server.RoutingState.admissions) routing == {})
+        (Internal.RoutingState.admissions routing == {})
       require "physical output remains blocked throughout live execution" ((← frames.get).isEmpty)
       for request in #[prior, drop, later] do
         require "only delivery remains pending"
-          (!(← IO.hasFinished ((stdioPrivate% Beam.Mcp.Server.InFlightRequest.output) request).deliveryTask))
+          (!(← IO.hasFinished (Internal.InFlightRequest.output request).deliveryTask))
       release.resolve ()
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
+      Internal.Coordinator.closeTransport coordinator
       for request in #[prior, drop, later] do awaitDelivery request
       require "all completed outcomes survive teardown" ((← frames.get).size == 3)
     finally release.resolve ()) (beforeWrite := do
@@ -368,23 +355,23 @@ private def checkQueuedEviction (closeBeforeFence : Bool) : IO Unit :=
   withCoordinator fun coordinator frames => do
     let prior ← registerFixture coordinator "prior"
     let drop ← registerFixture coordinator "queued-drop" true
-    let fence ← (stdioPrivate% Beam.Mcp.Server.Coordinator.pushControlBarrier) coordinator drop
+    let fence ← Internal.Coordinator.pushControlBarrier coordinator drop
     let later ← registerFixture coordinator "later"
-    if closeBeforeFence then discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator prior (.str "prior")
-    (stdioPrivate% Beam.Mcp.Server.awaitExecutions) fence
+    if closeBeforeFence then discard <| Internal.Coordinator.beginClosing coordinator
+    Internal.Coordinator.finishRequest coordinator prior (.str "prior")
+    Internal.awaitExecutions fence
     -- The second variant closes after the fence is satisfied but before execution ownership.
-    if !closeBeforeFence then discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
+    if !closeBeforeFence then discard <| Internal.Coordinator.beginClosing coordinator
     require "EOF prevents queued eviction from acquiring execution ownership"
-      (!(← (stdioPrivate% Beam.Mcp.Server.Coordinator.startExecution) coordinator drop))
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator drop (.str "must not be delivered")
-    (stdioPrivate% Beam.Mcp.Server.InFlightRequest.awaitExecution) drop
+      (!(← Internal.Coordinator.startExecution coordinator drop))
+    Internal.Coordinator.finishRequest coordinator drop (.str "must not be delivered")
+    Internal.InFlightRequest.awaitExecution drop
     require "later work stays cancelled after the eviction fence settles"
-      (!(← (stdioPrivate% Beam.Mcp.Server.Coordinator.startExecution) coordinator later))
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator later (.str "must not be delivered")
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
+      (!(← Internal.Coordinator.startExecution coordinator later))
+    Internal.Coordinator.finishRequest coordinator later (.str "must not be delivered")
+    Internal.Coordinator.closeTransport coordinator
     let some (.ok ()) ← IO.wait
-        ((stdioPrivate% Beam.Mcp.Server.Coordinator.output) coordinator).finishedTask
+        (Internal.Coordinator.output coordinator).finishedTask
       | throw <| IO.userError "queued eviction fixture did not drain"
     let expected := if closeBeforeFence then #[] else #["\"prior\"\n"]
     require "queued eviction and later work emit no terminal response" ((← frames.get) == expected)
@@ -393,27 +380,27 @@ private def checkStartedEviction : IO Unit :=
   withCoordinator fun coordinator frames => do
     let drop ← registerFixture coordinator "started-drop" true
     require "eviction acquires execution ownership while admission is open"
-      (← (stdioPrivate% Beam.Mcp.Server.Coordinator.startExecution) coordinator drop)
-    discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
+      (← Internal.Coordinator.startExecution coordinator drop)
+    discard <| Internal.Coordinator.beginClosing coordinator
     require "started eviction remains active through client cancellation"
-      (← (stdioPrivate% Beam.Mcp.Server.InFlightRequest.isActive) drop)
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator drop (.str "started outcome")
-    (stdioPrivate% Beam.Mcp.Server.InFlightRequest.awaitExecution) drop
-    let some result ← IO.wait ((stdioPrivate% Beam.Mcp.Server.InFlightRequest.output) drop).deliveryTask
+      (← Internal.InFlightRequest.isActive drop)
+    Internal.Coordinator.finishRequest coordinator drop (.str "started outcome")
+    Internal.InFlightRequest.awaitExecution drop
+    let some result ← IO.wait (Internal.InFlightRequest.output drop).deliveryTask
       | throw <| IO.userError "started eviction fixture dropped delivery"
     match result with
     | .error error => throw error
     | .ok () => pure ()
     require "started eviction retains its terminal outcome after EOF"
       ((← frames.get) == #["\"started outcome\"\n"])
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
+    Internal.Coordinator.closeTransport coordinator
 
 private def checkEvictionCleanupDuringEof : IO Unit :=
   withCoordinator fun coordinator frames => withScratchDir fun root => do
     let cleanupEntered ← IO.Promise.new
     let releaseCleanup ← IO.Promise.new
     let otherTeardown ← IO.Promise.new
-    let state := (stdioPrivate% Beam.Mcp.Server.Coordinator.state) coordinator
+    let state := Internal.Coordinator.state coordinator
     let root ← Beam.resolveExistingPath root
     try
       IO.FS.writeFile (root / "lakefile.lean") "import Lake\nopen Lake DSL\npackage fixture\n"
@@ -463,13 +450,13 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
         command := "unused", plugin := root / "unused-plugin", daemonBin := root / "unused-daemon"
         toolchain := "eviction-cutoff", identity := ⟨root, "eviction-cutoff"⟩
       }
-      let owned := (mcpPrivate% Beam.Mcp.Server.OwnedRuntime.mk) broker <|
+      let owned := Internal.OwnedRuntime.mk broker <|
         ({} : Std.HashMap _ _).insert workspaceId
-          ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) root description 0 0 0 none)
-        |>.insert otherId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) otherRoot description 1 0 0 none)
-      ((mcpPrivate% Beam.Mcp.Server.ServerState.runtime) state).atomically do
-        set ((mcpPrivate% Beam.Mcp.Server.RuntimeState.active) (some owned))
-        (mcpPrivate% Beam.Mcp.Server.ServerState.nextWorkspaceInstance) state |>.set 2
+          (Internal.OwnedWorkspace.mk root description 0 0 0 none)
+        |>.insert otherId (Internal.OwnedWorkspace.mk otherRoot description 1 0 0 none)
+      (Internal.ServerState.runtime state).atomically do
+        set (Internal.RuntimeState.active (some owned))
+        Internal.ServerState.nextWorkspaceInstance state |>.set 2
       let request (id : String) := Json.mkObj [
         ("jsonrpc", .str "2.0"), ("id", .str id), ("method", .str "tools/call"),
         ("params", Json.mkObj [
@@ -484,18 +471,18 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
       ]
       let .ok incoming := Beam.Mcp.Incoming.fromJson? (request "started")
         | throw <| IO.userError "invalid eviction fixture request"
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.handleIncoming) coordinator {} incoming
+      Internal.Coordinator.handleIncoming coordinator {} incoming
       let some _ ← IO.wait cleanupEntered.result?
         | throw <| IO.userError "eviction fixture never entered detached cleanup"
       require "workspace removal commits before cleanup gate" (← broker.workspaceRoot? workspaceId).isNone
       let .ok later := Beam.Mcp.Incoming.fromJson? (request "later")
         | throw <| IO.userError "invalid later eviction fixture request"
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.handleIncoming) coordinator {} later
+      Internal.Coordinator.handleIncoming coordinator {} later
       -- Deterministic EOF after removal, before cleanup completion. Runtime close joins the same
       -- cleanup rather than inventing notFound or suppressing the protected operation's receipt.
-      discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
+      discard <| Internal.Coordinator.beginClosing coordinator
       let closing ← IO.asTask (prio := Task.Priority.dedicated)
-        ((stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator)
+        (Internal.Coordinator.closeTransport coordinator)
       let some (some _) ← Beam.waitTaskWithTimeout otherTeardown.result? 5000
         | throw <| IO.userError "EOF teardown of the other workspace waited for drop cleanup"
       require "drop cleanup remains gated while the other backend shuts down"
@@ -504,7 +491,7 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
       match ← IO.wait closing with
       | .error error => throw error
       | .ok () => pure ()
-      let writer := (stdioPrivate% Beam.Mcp.Server.Coordinator.output) coordinator
+      let writer := Internal.Coordinator.output coordinator
       let some result ← IO.wait writer.finishedTask
         | throw <| IO.userError "eviction fixture dropped writer completion"
       match result with
@@ -520,9 +507,9 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
       let some first := contentArr[0]? | throw <| IO.userError "started eviction receipt: missing content[0]"
       let text ← IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
       require s!"started eviction preserves committed removal: {text}" (text == "dropped: true")
-      let resolved := (mcpPrivate% Beam.Mcp.Server.ResolvedWorkspace.mk)
+      let resolved := Internal.ResolvedWorkspace.mk
         (Beam.Workspace.Descriptor.ofRoot root) root workspaceId
-      match ← (mcpPrivate% Beam.Mcp.Server.handleDropWorkspace) state resolved with
+      match ← Internal.handleDropWorkspace state resolved with
       | .error error => require "late cleanup retains permanent closure" (error.code == -32600)
       | .ok _ => throw <| IO.userError "late eviction cleanup reopened the closed runtime"
     finally
@@ -530,8 +517,8 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
       state.closeRuntime
 
 /-- `closeTransport` only starts draining output; wait until queued replies reach the frames. -/
-private def awaitDelivered (coordinator : (stdioPrivate% Beam.Mcp.Server.Coordinator)) : IO Unit := do
-  let writer := (stdioPrivate% Beam.Mcp.Server.Coordinator.output) coordinator
+private def awaitDelivered (coordinator : Internal.Coordinator) : IO Unit := do
+  let writer := Internal.Coordinator.output coordinator
   let some (.ok ()) ← IO.wait writer.finishedTask
     | throw <| IO.userError "recovery fixture writer did not drain"
 
@@ -550,7 +537,7 @@ private def checkRecoveryCapacity (ordinary : Nat) : IO Unit :=
     let mut stuck := #[]
     for index in [:ordinary] do
       stuck := stuck.push (← registerFixture coordinator s!"stuck-{index}")
-    for request in stuck do (stdioPrivate% Beam.Mcp.Server.InFlightRequest.cancel) request
+    for request in stuck do Internal.InFlightRequest.cancel request
     require "cancellation does not release unsettled admission"
       ((← tryRegister coordinator "ordinary-busy" .ordinary).isNone)
     let some drop ← tryRegister coordinator "drop-1" .workspaceControl
@@ -568,19 +555,19 @@ private def checkRecoveryCapacity (ordinary : Nat) : IO Unit :=
     require "observation reserve is bounded"
       ((← tryRegister coordinator "observation-busy" .observation).isNone)
     -- Settlement (here: the queued drop and one stuck request) returns capacity to its own pool.
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator queuedDrop (.str "queued")
+    Internal.Coordinator.finishRequest coordinator queuedDrop (.str "queued")
     let some redrop ← tryRegister coordinator "drop-3" .workspaceControl
       | throw <| IO.userError "settled reserve capacity was not reusable"
     requirePool "reused drop capacity stays in the reserve" redrop .controlReserve
     let some settled := stuck[0]? | throw <| IO.userError "fixture has no stuck request"
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator settled (.str "settled")
+    Internal.Coordinator.finishRequest coordinator settled (.str "settled")
     let some fresh ← tryRegister coordinator "fresh" .ordinary
       | throw <| IO.userError "settled ordinary capacity was not reusable"
     requirePool "fresh work uses the ordinary pool" fresh .ordinary
-    discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
+    discard <| Internal.Coordinator.beginClosing coordinator
     for request in (stuck.extract 1 stuck.size) ++ #[drop, redrop, version, stats, fresh] do
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator request (.str "eof")
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
+      Internal.Coordinator.finishRequest coordinator request (.str "eof")
+    Internal.Coordinator.closeTransport coordinator
     require "EOF releases every pool exactly once" ((← admissionLedger coordinator) == {})
     awaitDelivered coordinator
     require "each exhausted pool replied busy without executing" ((← repliesWithCode frames (-32024)) == 3)
@@ -593,7 +580,7 @@ private def checkRecoveryOutputBudget : IO Unit := do
   withCoordinator (outputLimits := { pendingBytes := 4096 }) (fun coordinator _ => do
     try
       let blocker ← registerFixture coordinator "blocker"
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator blocker (.str "blocked")
+      Internal.Coordinator.finishRequest coordinator blocker (.str "blocked")
       let some _ ← IO.wait entered.result?
         | throw <| IO.userError "output budget fixture never blocked its writer"
       require "full ordinary output rejects ordinary work"
@@ -605,10 +592,10 @@ private def checkRecoveryOutputBudget : IO Unit := do
         | throw <| IO.userError "full ordinary output denied observation"
       requirePool "observation falls back to its reserve" version .observationReserve
       release.resolve ()
-      discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
+      discard <| Internal.Coordinator.beginClosing coordinator
       for request in #[drop, version] do
-        (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator request (.str "eof")
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
+        Internal.Coordinator.finishRequest coordinator request (.str "eof")
+      Internal.Coordinator.closeTransport coordinator
       require "output-limited admissions release exactly once" ((← admissionLedger coordinator) == {})
     finally release.resolve ()) (beforeWrite := do
       entered.resolve ()
@@ -623,14 +610,14 @@ private def checkReserveOutputIsolation : IO Unit := do
   withCoordinator (outputLimits := { pendingBytes := 4096, controlBytes := 8192 }) (fun coordinator _ => do
     try
       let blocker ← registerFixture coordinator "blocker"
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator blocker (.str "blocked")
+      Internal.Coordinator.finishRequest coordinator blocker (.str "blocked")
       let some _ ← IO.wait entered.result?
         | throw <| IO.userError "isolation fixture never blocked its writer"
       for index in [:2] do
         let some drop ← tryRegister coordinator s!"drop-{index}" .workspaceControl
           | throw <| IO.userError s!"drop {index} was busy"
         requirePool "drop uses the control reserve" drop .controlReserve
-        (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator drop (.str "dropped")
+        Internal.Coordinator.finishRequest coordinator drop (.str "dropped")
       require "undelivered replies do not pin control execution capacity"
         ((← admissionLedger coordinator).controlReserve == 0)
       require "a full control output budget makes further drops busy"
@@ -639,9 +626,9 @@ private def checkReserveOutputIsolation : IO Unit := do
         | throw <| IO.userError "undelivered control replies denied observation"
       requirePool "observation uses its own reserve" version .observationReserve
       release.resolve ()
-      discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator version (.str "eof")
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
+      discard <| Internal.Coordinator.beginClosing coordinator
+      Internal.Coordinator.finishRequest coordinator version (.str "eof")
+      Internal.Coordinator.closeTransport coordinator
       require "isolated admissions release exactly once" ((← admissionLedger coordinator) == {})
     finally release.resolve ()) (beforeWrite := do
       entered.resolve ()
@@ -661,12 +648,12 @@ private def checkReserveReleaseOnFailure : IO Unit :=
       let some drop ← tryRegister coordinator "drop" .workspaceControl
         | throw <| IO.userError s!"reserve capacity leaked after failure {attempt}"
       requirePool "failure fixture uses the reserve" drop .controlReserve
-      (stdioPrivate% Beam.Mcp.Server.Coordinator.failOwnedRequest) coordinator req drop
+      Internal.Coordinator.failOwnedRequest coordinator req drop
         (IO.userError "task start failed")
-      (stdioPrivate% Beam.Mcp.Server.InFlightRequest.awaitExecution) drop
-    discard <| (stdioPrivate% Beam.Mcp.Server.Coordinator.beginClosing) coordinator
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.finishRequest) coordinator stuck (.str "eof")
-    (stdioPrivate% Beam.Mcp.Server.Coordinator.closeTransport) coordinator
+      Internal.InFlightRequest.awaitExecution drop
+    discard <| Internal.Coordinator.beginClosing coordinator
+    Internal.Coordinator.finishRequest coordinator stuck (.str "eof")
+    Internal.Coordinator.closeTransport coordinator
     require "failures and EOF release every pool" ((← admissionLedger coordinator) == {})
     awaitDelivered coordinator
     require "each failed start has an internal-error reply"
@@ -695,20 +682,20 @@ private def checkAutomaticEvictionSelection : IO Unit := withScratchDir fun scra
   }
   let claimed ← IO.Promise.new
   let workspace (root : System.FilePath) (serial inFlight : Nat) (evicting? : Option (IO.Promise Unit)) :=
-    (mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) root description serial 0 inFlight evicting?
+    Internal.OwnedWorkspace.mk root description serial 0 inFlight evicting?
   let workspaces : Std.HashMap Beam.Broker.WorkspaceId _ :=
     ({} : Std.HashMap _ _).insert busyId (workspace busyRoot 0 1 none)
       |>.insert idleId (workspace idleRoot 1 0 none)
       |>.insert claimedId (workspace claimedRoot 2 0 (some claimed))
   -- The LRU cap keeps the caller's workspace and skips in-flight and already-claimed ones.
-  let (_, lruClaims) ← (mcpPrivate% Beam.Mcp.Server.claimExcessIdleWorkspaces) broker workspaces
+  let (_, lruClaims) ← Internal.claimExcessIdleWorkspaces broker workspaces
     claimedId 1
   require "LRU cap claims only the idle workspace"
-    (lruClaims.map ((mcpPrivate% Beam.Mcp.Server.EvictionClaim.workspaceId) ·) == #[idleId])
+    (lruClaims.map (Internal.EvictionClaim.workspaceId ·) == #[idleId])
   let state ← Beam.Mcp.Server.ServerState.create
-  let owned := (mcpPrivate% Beam.Mcp.Server.OwnedRuntime.mk) broker workspaces
-  ((mcpPrivate% Beam.Mcp.Server.ServerState.runtime) state).atomically do
-    set ((mcpPrivate% Beam.Mcp.Server.RuntimeState.active) (some owned))
+  let owned := Internal.OwnedRuntime.mk broker workspaces
+  (Internal.ServerState.runtime state).atomically do
+    set (Internal.RuntimeState.active (some owned))
   let evicted ← state.evictIdleWorkspaces 1
   require s!"idle sweep evicts only the idle workspace (evicted {evicted})" (evicted == 1)
   require "the idle workspace is dropped from the broker" (← broker.workspaceRoot? idleId).isNone
@@ -716,7 +703,7 @@ private def checkAutomaticEvictionSelection : IO Unit := withScratchDir fun scra
   require "an already-claimed workspace is not evicted twice" (← broker.workspaceRoot? claimedId).isSome
   broker.close
 
-def cases : Array (Case (IO Unit)) := #[
+def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"mcp.lifetime.permanent-closure", checkPermanentClosure⟩,
   ⟨"mcp.lifetime.shared-cleanup-failure", checkSharedCleanupFailure⟩,
   ⟨"mcp.lifetime.oversized-response-isolation", checkOversizedResponseIsolation⟩,

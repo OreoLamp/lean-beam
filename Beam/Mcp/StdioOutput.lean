@@ -101,11 +101,14 @@ inductive Budget where
   | observation
   deriving BEq
 
+-- Admission accounting, exposed for the writer's fault cases; not an output contract.
+namespace Internal
+
 private inductive SlotKind where
   | request (budget : Budget)
   | rejection
 
-private structure WorkspaceText where
+structure WorkspaceText where
   buffer : Beam.WorkspaceOutput.Buffer
   context : Beam.Mcp.Server.WorkspaceTextContext
   encodedLimit : Nat
@@ -116,7 +119,7 @@ private structure WorkspaceText where
 private def WorkspaceText.bytes (text : WorkspaceText) : Nat :=
   Beam.WorkspaceOutput.byteLimit + Beam.WorkspaceOutput.chunkLimit + text.encodedLimit
 
-private structure Pending where
+structure Pending where
   kind : SlotKind := .request .shared
   cancelled : Bool := false
   diagnostics : Array Frame := #[]
@@ -139,7 +142,7 @@ private inductive Phase where
   | finished
   | failed (error : IO.Error)
 
-private structure State where
+structure State where
   phase : Phase := .accepting
   nextId : Nat := 0
   nextTextId : Nat := 0
@@ -178,6 +181,10 @@ private def State.fits (current : State) (limits : Limits) : Bool :=
     current.observationBytes <= limits.observationBytes &&
     current.rejectionBytes <= limits.rejectionBytes
 
+end Internal
+
+open Internal
+
 /-- One writer owns stdout. Pending slots contain only text and delivery promises. -/
 structure Writer where
   private limits : Limits
@@ -202,7 +209,7 @@ def Writer.validateReserved (writer : Writer) (json : Json) (label : String) : E
   let _ ← encode json label writer.limits.reservedResponseBytes
   pure ()
 
-private def failState (error : IO.Error) : Std.AtomicT State IO (Option (Array Pending)) := do
+def Internal.failState (error : IO.Error) : Std.AtomicT State IO (Option (Array Pending)) := do
   let current ← get
   match current.phase with
   | .failed _ | .finished => pure none
@@ -216,7 +223,7 @@ private def failState (error : IO.Error) : Std.AtomicT State IO (Option (Array P
         rejectionBytes := 0 }
       pure <| some <| current.pending.toArray.map Prod.snd
 
-private def Writer.publishFailure (writer : Writer) (error : IO.Error) (pending : Array Pending) : IO Unit := do
+def Internal.Writer.publishFailure (writer : Writer) (error : IO.Error) (pending : Array Pending) : IO Unit := do
   for slot in pending do
     if let some text := slot.text? then text.buffer.discard
     slot.done.resolve (.error error)
@@ -225,8 +232,8 @@ private def Writer.publishFailure (writer : Writer) (error : IO.Error) (pending 
 
 /-- Logical failure never joins a blocked physical write. -/
 def Writer.fail (writer : Writer) (error : IO.Error) : IO Unit := do
-  let some pending ← writer.state.atomically (failState error) | return
-  writer.publishFailure error pending
+  let some pending ← writer.state.atomically (Internal.failState error) | return
+  Internal.Writer.publishFailure writer error pending
 
 /-- Try to reserve a small terminal reply. Normal overload never fails the session. -/
 def Writer.tryReserve (writer : Writer) (budget : Budget := .shared) : IO (Option Slot) := do
@@ -547,7 +554,7 @@ private partial def Writer.run (writer : Writer) (write : Frame → IO Unit) : I
   writer.run write
 
 /-- Commit normal completion against concurrent failure and retain the first failed-state cause. -/
-private def Writer.settle (writer : Writer) : IO (Except IO.Error Unit) :=
+def Internal.Writer.settle (writer : Writer) : IO (Except IO.Error Unit) :=
   writer.state.atomically do
     let current ← get
     match current.phase with
@@ -570,7 +577,7 @@ def start (write : Frame → IO Unit) (limits : Limits := {}) : IO Writer := do
     let _ ← IO.asTask (prio := Task.Priority.dedicated) do
       try writer.run write
       catch error => writer.fail error
-      let result ← writer.settle
+      let result ← Internal.Writer.settle writer
       -- Every observer has a producer on normal completion too; a failure-only promise would be
       -- orphaned when the writer retires and could race successful completion with `none`.
       writer.outcome.resolve result
@@ -588,5 +595,10 @@ def Writer.finish (writer : Writer) : IO Unit := do
     | .accepting => set { current with phase := .draining }
     | _ => pure ()
   writer.available.notifyAll
+
+/-- Read-only views of private writer and slot fields, exposed for the writer's fault cases. -/
+def Internal.Writer.state (writer : Writer) : Std.Mutex Internal.State := writer.state
+def Internal.Slot.writer (slot : Slot) : Writer := slot.writer
+def Internal.Slot.id (slot : Slot) : Nat := slot.id
 
 end Beam.Mcp.StdioOutput

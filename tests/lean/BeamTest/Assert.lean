@@ -9,7 +9,7 @@ import Lean
 
 open Lean
 
-namespace BeamTest.Broker.JsonAssert
+namespace BeamTest.Assert
 
 namespace Pure
 
@@ -103,6 +103,18 @@ end Pure
 def require (label : String) (cond : Bool) : IO Unit :=
   IO.ofExcept (Pure.require label cond)
 
+/-- Return the failure message of an action that must fail. -/
+def failureMessage (label : String) (action : IO α) : IO String := do
+  match ← action.toBaseIO with
+  | .ok _ => throw <| IO.userError s!"{label}: unexpectedly succeeded"
+  | .error error => pure error.toString
+
+/-- Require that `action` fails for the expected reason, not merely that it fails. -/
+def requireFailure (label needle : String) (action : IO α) : IO Unit := do
+  let message ← failureMessage label action
+  unless message.contains needle do
+    throw <| IO.userError s!"{label}: expected a failure containing {needle.quote}, got {message.quote}"
+
 def requireObjVal (label field : String) (json : Json) : IO Json :=
   IO.ofExcept (Pure.requireObjVal label field json)
 
@@ -137,4 +149,4 @@ def requireResponseResult (label : String) (response : Beam.Broker.Response) : I
 def requireErrorData (label : String) (error : Beam.Broker.Error) : IO Json :=
   IO.ofExcept (Pure.requireErrorData label error)
 
-end BeamTest.Broker.JsonAssert
+end BeamTest.Assert

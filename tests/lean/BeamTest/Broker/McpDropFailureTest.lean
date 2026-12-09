@@ -4,30 +4,25 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Server
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 
 open Lean
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Assert
+open BeamTest.Fixture (withScratchDir)
 
 namespace BeamTest.Broker.McpDropFailureTest
 
--- Beam still uses Lean's pre-module format, which cannot be consumed by `import all`.
--- Resolve these fixture-only declarations through Lean's private-name API instead of exposing
--- production setters or fault-injection options. Every access remains checked by Lean's types.
-local macro "mcpPrivate% " name:ident : term =>
-  pure <| mkIdent (mkPrivateNameCore `Beam.Mcp.Server name.getId)
-
 private abbrev runtimeRef (state : Beam.Mcp.Server.ServerState) :=
-  (mcpPrivate% Beam.Mcp.Server.ServerState.runtime) state
+  Beam.Mcp.Server.Internal.ServerState.runtime state
 
 private abbrev nextInstanceRef (state : Beam.Mcp.Server.ServerState) :=
-  (mcpPrivate% Beam.Mcp.Server.ServerState.nextWorkspaceInstance) state
+  Beam.Mcp.Server.Internal.ServerState.nextWorkspaceInstance state
 
-private abbrev cachedWorkspaces (runtime : (mcpPrivate% Beam.Mcp.Server.OwnedRuntime)) :=
-  (mcpPrivate% Beam.Mcp.Server.OwnedRuntime.workspaces) runtime
+private abbrev cachedWorkspaces (runtime : Beam.Mcp.Server.Internal.OwnedRuntime) :=
+  Beam.Mcp.Server.Internal.OwnedRuntime.workspaces runtime
 
 private def callTool
     (state : Beam.Mcp.Server.ServerState)
@@ -109,11 +104,11 @@ def run : IO Unit := withScratchDir fun base => do
       command := "unused", plugin := base / "unused-plugin", daemonBin := base / "unused-daemon"
       toolchain := "drop-failure-fixture", identity := ⟨base, "drop-failure-fixture"⟩
     }
-    let cached := (mcpPrivate% Beam.Mcp.Server.OwnedRuntime.mk) broker <|
+    let cached := Beam.Mcp.Server.Internal.OwnedRuntime.mk broker <|
       ({} : Std.HashMap _ _)
-        |>.insert failedId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) failedRoot description 0 0 0 none)
-        |>.insert healthyId ((mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.mk) healthyRoot description 1 0 0 none)
-    (runtimeRef state).atomically <| set ((mcpPrivate% Beam.Mcp.Server.RuntimeState.active) (some cached))
+        |>.insert failedId (Beam.Mcp.Server.Internal.OwnedWorkspace.mk failedRoot description 0 0 0 none)
+        |>.insert healthyId (Beam.Mcp.Server.Internal.OwnedWorkspace.mk healthyRoot description 1 0 0 none)
+    (runtimeRef state).atomically <| set (Beam.Mcp.Server.Internal.RuntimeState.active (some cached))
     (nextInstanceRef state).set 2
     let resolutions ← IO.mkRef (0 : Nat)
     let opts : Beam.Mcp.Server.Options := {
@@ -134,7 +129,7 @@ def run : IO Unit := withScratchDir fun base => do
     require "failed drop keeps the committed broker removal"
       ((← broker.workspaceRoot? failedId).isNone)
     (runtimeRef state).atomically do
-      let some runtime := (mcpPrivate% Beam.Mcp.Server.RuntimeState.owned?) (← get)
+      let some runtime := Beam.Mcp.Server.Internal.RuntimeState.owned? (← get)
         | throw <| IO.userError "failed drop lost the shared runtime"
       require "failed drop removes stale MCP membership" (!(cachedWorkspaces runtime).contains failedId)
       require "failed drop retains unrelated MCP membership" ((cachedWorkspaces runtime).contains healthyId)
@@ -146,11 +141,11 @@ def run : IO Unit := withScratchDir fun base => do
     require "ordinary request recreates the dropped broker workspace"
       ((← broker.workspaceRoot? failedId) == some failedRoot && (← resolutions.get) == 1)
     (runtimeRef state).atomically do
-      let some runtime := (mcpPrivate% Beam.Mcp.Server.RuntimeState.owned?) (← get)
+      let some runtime := Beam.Mcp.Server.Internal.RuntimeState.owned? (← get)
         | throw <| IO.userError "recreated workspace lost its runtime"
       require "recreated workspace has a new MCP instance"
         ((cachedWorkspaces runtime)[failedId]?.any fun workspace =>
-          (mcpPrivate% Beam.Mcp.Server.OwnedWorkspace.serial) workspace == 2)
+          Beam.Mcp.Server.Internal.OwnedWorkspace.serial workspace == 2)
     let dropped ← successfulResult "drop recreated workspace" <|
       ← callTool state opts 4 "lean_drop_workspace" failedRoot
     require s!"drop recreated workspace: {dropped}" (dropped == "dropped: true")
@@ -163,5 +158,9 @@ def run : IO Unit := withScratchDir fun base => do
       ((← writes.get) == 0 && (← signals.get) == 0)
   finally
     state.closeRuntime
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"mcp.lifetime.drop-failure", run⟩
+]
 
 end BeamTest.Broker.McpDropFailureTest

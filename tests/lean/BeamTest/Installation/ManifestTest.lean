@@ -5,7 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Installation.Components
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 import BeamTest.Case
 
 /-!
@@ -13,7 +13,7 @@ The Lean manifest reader against the checked-in corpus that the native writer ma
 native validator reads the same records, so neither validator is the other's oracle.
 -/
 
-open Lean BeamTest.Broker.JsonAssert
+open Lean BeamTest.Assert
 
 namespace BeamTest.Installation.ManifestTest
 

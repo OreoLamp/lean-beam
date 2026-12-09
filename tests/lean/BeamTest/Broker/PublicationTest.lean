@@ -2,10 +2,13 @@
 Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import BeamTest.Case
 import Beam.Broker.Publication
-import BeamTest.Broker.TestUtil
+import BeamTest.Fixture
+import BeamTest.Assert
 
 open Lean System Beam.Broker
+open BeamTest.Assert (requireFailure)
 
 namespace BeamTest.Broker.PublicationTest
 
@@ -38,15 +41,11 @@ private def writeFamily (outputs canonical : LeanSaveOutputs) (text : String) : 
 private def readFamily (outputs : LeanSaveOutputs) : IO (Array String) :=
   (paths outputs).mapM IO.FS.readFile
 
-private def expectFailure (label : String) (action : IO Unit) : IO Unit := do
-  let failed ← try action *> pure false catch _ => pure true
-  unless failed do throw <| IO.userError label
-
 private inductive FailureStage where
   | preparing | committing
   deriving BEq
 
-private def checkBeforeReplacement (stage : FailureStage) : IO Unit := IO.FS.withTempDir fun root => do
+private def checkBeforeReplacement (stage : FailureStage) : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Boundary.olean", ileanPath := root / "Boundary.ilean",
     cPath := root / "Boundary.c", tracePath := root / "Boundary.trace"
@@ -129,7 +128,7 @@ private def checkBeforeReplacement (stage : FailureStage) : IO Unit := IO.FS.wit
     if (← directory.pathExists) || (← (FilePath.mk (directory.toString ++ ".claim")).pathExists) then
       throw <| IO.userError "successfully recovered boundary attempt was not disposable"
 
-private def checkCommittedCleanupFailure : IO Unit := IO.FS.withTempDir fun root => do
+private def checkCommittedCleanupFailure : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Cleanup.olean", ileanPath := root / "Cleanup.ilean",
     cPath := root / "Cleanup.c", tracePath := root / "Cleanup.trace"
@@ -153,8 +152,8 @@ private def checkCommittedCleanupFailure : IO Unit := IO.FS.withTempDir fun root
     throw <| IO.userError "backup cleanup failure changed the committed checkpoint"
   -- Refill consumed candidates so the retry exercises authority, not the file precheck.
   writeFamily plan.outputs canonical "retry:"
-  expectFailure "committed cleanup failure regained readiness" plan.ready
-  expectFailure "committed cleanup failure regained promotion authority" plan.promote
+  requireFailure "committed cleanup failure regained readiness" "no longer preparing" plan.ready
+  requireFailure "committed cleanup failure regained promotion authority" "no promotion authority" plan.promote
   unless (← readFamily canonical) ==
       (paths canonical).map (fun path => "new:" ++ path.fileName.getD "") do
     throw <| IO.userError "committed cleanup retry changed canonical output bytes"
@@ -167,7 +166,7 @@ private def checkCommittedCleanupFailure : IO Unit := IO.FS.withTempDir fun root
     unless (← directory.isDir) && (← claim.symlinkMetadata).type == .file do
       throw <| IO.userError "committed cleanup failure lost its owned recovery paths"
 
-private def checkRollback (failRestore : Bool) : IO Unit := IO.FS.withTempDir fun root => do
+private def checkRollback (failRestore : Bool) : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Rollback.olean", ileanPath := root / "Rollback.ilean",
     cPath := root / "Rollback.c", tracePath := root / "Rollback.trace"
@@ -254,8 +253,8 @@ private def checkRollback (failRestore : Bool) : IO Unit := IO.FS.withTempDir fu
   writeFamily plan.outputs canonical "retry:"
   let existing := #[canonical.oleanPath, canonical.cPath]
   let afterRollback ← existing.mapM IO.FS.readFile
-  expectFailure "failed publication regained readiness" plan.ready
-  expectFailure "failed publication regained promotion authority" plan.promote
+  requireFailure "failed publication regained readiness" "no longer preparing" plan.ready
+  requireFailure "failed publication regained promotion authority" "no promotion authority" plan.promote
   if (← canonical.ileanPath.pathExists) || (← canonical.tracePath.pathExists) then
     throw <| IO.userError "failed publication retry changed the canonical output set"
   unless (← existing.mapM IO.FS.readFile) == afterRollback do
@@ -278,7 +277,7 @@ private def checkRollback (failRestore : Bool) : IO Unit := IO.FS.withTempDir fu
 /-- A symbolic link at a canonical output is replaced by a regular file; the link's read-only
 target keeps its bytes and mode. The trace link is what a Lake-written read-only trace becomes
 after the target was moved aside. -/
-private def checkSymlinkedOutputs : IO Unit := IO.FS.withTempDir fun root => do
+private def checkSymlinkedOutputs : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Link.olean", ileanPath := root / "Link.ilean",
     cPath := root / "Link.c", tracePath := root / "Link.trace"
@@ -292,7 +291,7 @@ private def checkSymlinkedOutputs : IO Unit := IO.FS.withTempDir fun root => do
       let target := elsewhere / (path.fileName.getD "")
       IO.FS.writeFile target ("target:" ++ path.fileName.getD "")
       IO.setAccessRights target { user := { read := true }, group := { read := true }, other := { read := true } }
-      BeamTest.Broker.TestUtil.makeSymlink target path
+      BeamTest.Fixture.makeSymlink target path
       targets := targets.push target
     else
       IO.FS.writeFile path ("old:" ++ path.fileName.getD "")
@@ -313,7 +312,7 @@ private def checkSymlinkedOutputs : IO Unit := IO.FS.withTempDir fun root => do
       throw <| IO.userError s!"publication changed the mode of {target}: {mode.stdout}{mode.stderr}"
   plan.dispose true
 
-def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
+def publicationTransactions : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Main.olean",
     oleanServerPath? := some (root / "Main.olean.server"),
@@ -337,8 +336,8 @@ def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
   abandoned.dispose false
   -- Simulate a genuinely late producer after the broker has returned its failure.
   writeFamily abandoned.outputs canonical "late:"
-  expectFailure "abandoned preparation regained authority" abandoned.ready
-  expectFailure "abandoned plan promoted late outputs" abandoned.promote
+  requireFailure "abandoned preparation regained authority" "no longer preparing" abandoned.ready
+  requireFailure "abandoned plan promoted late outputs" "no promotion authority" abandoned.promote
   unless (← readFamily canonical) == prior do
     throw <| IO.userError "late producer changed canonical outputs"
   unless (← readHashes canonical) == priorHashes do
@@ -355,7 +354,9 @@ def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
   expectNoHashes canonical
   unless (← preserved.mapM IO.FS.readFile) == preservedHashes do
     throw <| IO.userError "publication invalidated trace, unwritten archive, or unrelated hashes"
-  expectFailure "committed plan was promoted again" replacement.promote
+  -- The first promotion consumed the candidates, so the candidate check refuses before authority.
+  requireFailure "committed plan was promoted again" "save candidate is not a regular file"
+    replacement.promote
   replacement.dispose true
   abandoned.dispose true
   writeHashes canonical
@@ -363,7 +364,7 @@ def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
   writeFamily invalid.outputs canonical "invalid:"
   IO.FS.removeFile invalid.outputs.tracePath
   invalid.ready
-  expectFailure "missing trace was accepted" invalid.promote
+  requireFailure "missing trace was accepted" "save candidate is not a regular file" invalid.promote
   unless (← readFamily canonical) == committed do
     throw <| IO.userError "precommit failure invalidated the existing checkpoint"
   unless (← readHashes canonical) == priorHashes do
@@ -417,6 +418,9 @@ def publicationTransactions : IO Unit := IO.FS.withTempDir fun root => do
   checkBeforeReplacement .committing
   checkCommittedCleanupFailure
   unless System.Platform.isWindows do checkSymlinkedOutputs
-  IO.println "publication ownership: passed"
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.publication.publication-transactions", publicationTransactions⟩
+]
 
 end BeamTest.Broker.PublicationTest

@@ -9,11 +9,11 @@ import Beam.Broker.Client
 import Beam.Broker.Protocol
 import Beam.Broker.Transport
 import Beam.System
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
 
-namespace BeamTest.Broker.TestUtil
+namespace BeamTest.Broker.ClientUtil
 
 def testWorkspaceId : Beam.Broker.WorkspaceId :=
   "beam-test-project"
@@ -228,16 +228,16 @@ def expectOk (resp : Beam.Broker.Response) : IO Json := do
       throw <| IO.userError s!"unexpected Beam daemon error: {(toJson resp).compress}"
 
 def expectErrCode (resp : Beam.Broker.Response) (code : String) : IO Unit := do
-  discard <| IO.ofExcept (BeamTest.Broker.JsonAssert.Pure.requireErrorCode "broker response" code resp)
+  discard <| IO.ofExcept (BeamTest.Assert.Pure.requireErrorCode "broker response" code resp)
 
 def expectVersionMismatch (label : String) (response : Beam.Broker.Response)
     (requested accepted : Nat) : IO Unit := do
   let error ← IO.ofExcept <|
-    BeamTest.Broker.JsonAssert.Pure.requireErrorCode label "contentModified" response
-  let data ← BeamTest.Broker.JsonAssert.requireErrorData label error
-  BeamTest.Broker.JsonAssert.requireJsonString label "reason" "documentVersionMismatch" data
+    BeamTest.Assert.Pure.requireErrorCode label "contentModified" response
+  let data ← BeamTest.Assert.requireErrorData label error
+  BeamTest.Assert.requireJsonString label "reason" "documentVersionMismatch" data
   for (field, version) in [("expectedVersion", requested), ("acceptedVersion", accepted),
       ("currentVersion", accepted)] do
-    BeamTest.Broker.JsonAssert.requireJsonInt label field (Int.ofNat version) data
+    BeamTest.Assert.requireJsonInt label field (Int.ofNat version) data
 
-end BeamTest.Broker.TestUtil
+end BeamTest.Broker.ClientUtil

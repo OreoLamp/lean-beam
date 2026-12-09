@@ -3,12 +3,13 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Projection
 import Beam.Mcp.Protocol
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 /-! Public tool names, descriptors, and budgets. Operation parsing has its own test owner. -/
 
@@ -209,5 +210,12 @@ def toolsList : Except String Unit := do
   require "lean_save diagnostic scope enum is errors/all"
     (saveEnum == toJson (#["errors", "all"] : Array String))
   checkDescriptionContracts tools
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"mcp.tool-names", fun () => toolNames⟩,
+  ⟨"mcp.description-budget", fun () => descriptionBudget⟩,
+  ⟨"mcp.schema-augmentation", fun () => schemaUtility⟩,
+  ⟨"mcp.tools-list", fun () => toolsList⟩
+]
 
 end BeamTest.Mcp.DiscoveryTest

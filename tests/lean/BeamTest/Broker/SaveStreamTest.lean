@@ -4,8 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Protocol
-import BeamTest.Broker.TestUtil
+import BeamTest.Broker.ClientUtil
+import BeamTest.Fixture
 import BeamTest.Broker.WorkerFixture
 import Lean
 
@@ -13,7 +15,7 @@ open Lean
 
 namespace BeamTest.Broker.SaveStreamTest
 
-open BeamTest.Broker.TestUtil
+open BeamTest.Fixture BeamTest.Broker.ClientUtil
 
 private def expectNoTrackedLeanDoc (payload : Json) (path : String) : IO Unit := do
   let session ← IO.ofExcept <| payload.getObjVal? "session"
@@ -343,5 +345,13 @@ def diagnosticSaveVerdict : IO Unit := WorkerFixture.withWorkerRuntime "save-dia
         workspaceId? := some testWorkspaceId
       }
       expectNoTrackedLeanDoc openDocsPayload "SaveSmoke/B.lean"
+
+def workerCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.save-verdict.crlf-sync-save-replay", crlfSyncSaveReplay⟩,
+  ⟨"broker.save-verdict.unsupported-setup-sync-verdict", unsupportedSetupSyncVerdict⟩,
+  ⟨"broker.save-verdict.diagnostic-save-verdict", diagnosticSaveVerdict⟩,
+  ⟨"broker.save-verdict.deferred-lake-option", deferredSaveLakeOption⟩,
+  ⟨"broker.save-verdict.deferred-scoped-option", deferredSaveScopedOption⟩
+]
 
 end BeamTest.Broker.SaveStreamTest

@@ -3,13 +3,14 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Broker.Protocol
 import BeamTest.Fixtures.TodoFixture
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import BeamTest.Broker.WorkerFixture
 
-open Lean Beam.Broker BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
+open Lean Beam.Broker BeamTest.Assert BeamTest.Fixture BeamTest.Broker.ClientUtil BeamTest.Broker.ProcessUtil
 
 namespace BeamTest.Broker.SmokeTest
 
@@ -217,5 +218,18 @@ def searchStampsVersionAndHonorsLimit : IO Unit := WorkerFixture.withWorkerRunti
     require s!"search should return two distinct fixture declarations, got {names}" (
       names.size == 2 && names[0]? != names[1]? &&
       names.all (#["workerSearchSampleAlpha", "workerSearchSampleBeta", "workerSearchSampleGamma"].contains ·))
+
+def workerCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.lean.error-only-sync", errorOnlySync⟩,
+  ⟨"broker.lean.guard-msgs-captures-stderr", guardMsgsCapturesStderr⟩,
+  ⟨"broker.lean.warning-only-sync", warningOnlySync⟩,
+  ⟨"broker.lean.interactive-only-diagnostic", interactiveOnlyDiagnostic⟩,
+  ⟨"broker.lean.reported-only-diagnostic", reportedOnlyDiagnostic⟩,
+  ⟨"broker.lean.todo-then-sync-diagnostic-summary", todoThenSyncDiagnosticSummary⟩,
+  ⟨"broker.lean.update-and-reject-stale-version", updateAndRejectStaleVersion⟩,
+  ⟨"broker.lean.todo-resolve-and-reject-stale", todoResolveAndRejectStale⟩,
+  ⟨"broker.lean.references-after-update", referencesAfterUpdate⟩,
+  ⟨"broker.lean.search-stamps-version-and-honors-limit", searchStampsVersionAndHonorsLimit⟩
+]
 
 end BeamTest.Broker.SmokeTest

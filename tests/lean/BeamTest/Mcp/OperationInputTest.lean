@@ -4,14 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Projection
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! Literal public arguments and their decoded broker requests. Workspace root resolution
 requires a filesystem and stays in the runtime protocol suite. -/
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.Mcp.OperationInputTest
 
@@ -428,5 +429,14 @@ def workspaceDescriptor : Except String Unit := do
     | .error message =>
         require s!"workspace descriptor {label}: expected {expected}, got {message}" (message == expected)
     | .ok _ => throw s!"workspace descriptor {label}: expected rejection"
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"mcp.operation-wrapper", fun () => operationWrapper⟩,
+  ⟨"mcp.todo-input", fun () => todoRanges⟩,
+  ⟨"mcp.position-input", fun () => positions⟩,
+  ⟨"mcp.search-reference-input", fun () => searchReferences⟩,
+  ⟨"mcp.sync-save-close-input", fun () => syncSaveClose⟩,
+  ⟨"mcp.workspace-descriptor", fun () => workspaceDescriptor⟩
+]
 
 end BeamTest.Mcp.OperationInputTest

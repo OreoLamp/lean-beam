@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import BeamModel
 
 open BeamModel.Closing
@@ -111,5 +112,9 @@ def closeLifecycle : Except String Unit := do
       | .ok permit => permit == ⟨3, 7⟩
       | _ => false)
   pure ()
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"model.closing.schedules", fun () => closeLifecycle⟩
+]
 
 end BeamTest.Model.ClosingTest

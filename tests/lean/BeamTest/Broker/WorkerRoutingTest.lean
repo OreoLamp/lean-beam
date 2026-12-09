@@ -3,11 +3,12 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Broker.Protocol
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 import BeamTest.Broker.WorkerFixture
 
-open Lean Beam.Broker BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
+open Lean Beam.Broker BeamTest.Assert BeamTest.Fixture BeamTest.Broker.ClientUtil BeamTest.Broker.ProcessUtil
 
 namespace BeamTest.Broker.WorkerRoutingTest
 
@@ -110,5 +111,11 @@ def runAtRunWithReleaseRoutesHandle : IO Unit :=
     expectErrCode (← WorkerFixture.call server (.runWith {
       path := "Main.lean", handle, text := "trivial"
     })) "invalidParams"
+
+def workerCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.lean.workspace-drop-worker-isolation", realWorkspaceDropStopsOnlyItsWorker⟩,
+  ⟨"broker.lean.request-version-routing", versionedBrokerRequestSurface⟩,
+  ⟨"broker.lean.handle-routing", runAtRunWithReleaseRoutesHandle⟩
+]
 
 end BeamTest.Broker.WorkerRoutingTest

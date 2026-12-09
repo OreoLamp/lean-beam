@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.CompilerRevision
 import Beam.Broker.Errors
 import Beam.Cli.Args
@@ -17,18 +18,18 @@ import Beam.Cli.Lock
 import Beam.Daemon.Debug
 import Beam.Daemon.Paths
 import Beam.Path
-import BeamTest.Broker.JsonAssert
-import BeamTest.Broker.TestUtil
+import BeamTest.Assert
+import BeamTest.Fixture
 import BeamTest.PathBoundaryTest
 
 open Lean
-open BeamTest.Broker.JsonAssert (require requireJsonNull requireJsonString requireFieldAbsent)
-open BeamTest.Broker.TestUtil (failureMessage makeSymlink snapshot withScratchDir)
+open BeamTest.Assert (failureMessage require requireFailure requireJsonNull requireJsonString requireFieldAbsent)
+open BeamTest.Fixture (makeSymlink snapshot withScratchDir)
 
 namespace BeamTest.Broker.CliDaemonTest
 
 private def pureRequire (label : String) (condition : Bool) : Except String Unit :=
-  BeamTest.Broker.JsonAssert.Pure.require label condition
+  BeamTest.Assert.Pure.require label condition
 
 private def pureRequireSubstring (label needle haystack : String) : Except String Unit :=
   pureRequire s!"{label}: expected '{needle}' in '{haystack}'"
@@ -98,11 +99,6 @@ private def projectDaemonClientForTest
   workspaceId := Beam.Cli.projectDaemonWorkspaceId
   controlDir
 }
-
-private def expectIoErrorContains (label needle : String) (act : IO α) : IO Unit := do
-  let msg ← failureMessage label act
-  unless msg.contains needle do
-    throw <| IO.userError s!"{label}: expected error containing {needle}, got {msg}"
 
 private def requireSubstring (label needle haystack : String) : IO Unit := do
   require s!"{label}: expected '{needle}' in '{haystack}'" (Beam.Cli.hasSubstring haystack needle)
@@ -363,13 +359,8 @@ private def serveDisconnectCancelledPlainRequest
     let requestJson ← IO.ofExcept <| Json.parse requestText
     let _request : Beam.Broker.Request ← IO.ofExcept <| fromJson? requestJson
     requestObserved.resolve ()
-    let disconnected ←
-      try
-        discard <| Beam.Broker.Transport.recvMsg requestConn
-        pure false
-      catch _ => pure true
-    unless disconnected do
-      throw <| IO.userError "interrupted wrapper request left its connection open"
+    requireFailure "interrupted wrapper request left its connection open" "connection closed"
+      (Beam.Broker.Transport.recvMsg requestConn)
   finally
     Beam.Broker.Transport.closeConnection requestConn
 
@@ -499,7 +490,9 @@ private def serveWrongDaemonGreeting
     let requestSeen ←
       try
         pure (← Beam.Broker.Transport.recvMsgUntil conn deadline).isSome
-      catch _ =>
+      catch error =>
+        -- The client may close as soon as it rejects the greeting; any other failure is real.
+        unless error.toString.contains "connection closed" do throw error
         pure false
     pure requestSeen
   finally
@@ -671,7 +664,7 @@ private def checkClientResponsePresentation : Except String Unit := do
   let semantic := Beam.Broker.Response.success Json.null
   let presented :=
     (Beam.Cli.prepareControlResponse semantic (some "visible-request")).json
-  BeamTest.Broker.JsonAssert.Pure.requireJsonString
+  BeamTest.Assert.Pure.requireJsonString
     "presented response" "client_request_id" "visible-request" presented
   match fromJson? (α := Beam.Broker.Response) presented with
   | .ok response =>
@@ -1030,7 +1023,7 @@ private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
   expectUsageContains "a file root" s!"workspace root is not a directory: {file}"
     (Beam.Cli.parseCliOptions ["--root", file.toString, "status"])
   let loop := scratch / "root-loop"
-  BeamTest.Broker.TestUtil.makeSymlink loop loop
+  BeamTest.Fixture.makeSymlink loop loop
   require "a root loop is not reported as missing"
     ((← expectCliErrorMessage "root loop" (Beam.Cli.parseCliOptions ["--root", loop.toString, "status"])) ==
       s!"workspace root cannot be resolved: {loop}")
@@ -1288,152 +1281,113 @@ private def checkDiagnosticScopeArgs : Except String Unit := do
 
 private def checkDaemonFailureContext : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-failure-context"
-  try
-    IO.FS.createDirAll root
-    discard <| ensureTestControlDir root
-    let registryPath ← Beam.Daemon.registryPath root
-    let entry : Beam.Daemon.SessionDescriptor := {
-      schemaVersion := Beam.Daemon.registrySchemaVersion
-      lifecycle := .live
-      daemonId := "daemon-test"
-      capability := "test-capability"
-      pid := 999999999
-      ownerPid := 999999999
-      port := 42424
-      workspace := {
-        workspaceId := Beam.Cli.projectDaemonWorkspaceId
-        root := root.toString
-        leanCmd := "lean --server"
-        plugin := "/beam-fixture/beam-plugin"
-        toolchain := "leanprover/lean4:test"
-        bundleId := "bundle-test"
-      }
-      configHash := "config-test"
-      daemonBin := "/beam-fixture/beam-daemon-test"
-      installationRoot := root.toString
-      startedAt := "2026-07-02T00:00:00Z"
+  IO.FS.createDirAll root
+  discard <| ensureTestControlDir root
+  let registryPath ← Beam.Daemon.registryPath root
+  let entry : Beam.Daemon.SessionDescriptor := {
+    schemaVersion := Beam.Daemon.registrySchemaVersion
+    lifecycle := .live
+    daemonId := "daemon-test"
+    capability := "test-capability"
+    pid := 999999999
+    ownerPid := 999999999
+    port := 42424
+    workspace := {
+      workspaceId := Beam.Cli.projectDaemonWorkspaceId
+      root := root.toString
+      leanCmd := "lean --server"
+      plugin := "/beam-fixture/beam-plugin"
+      toolchain := "leanprover/lean4:test"
+      bundleId := "bundle-test"
     }
-    IO.FS.writeFile registryPath ((toJson entry).pretty ++ "\n")
-    let startupLog ← Beam.Daemon.daemonStartupLogPath root
-    IO.FS.writeFile startupLog "line 1\nline 2\n"
-    let detail := "synthetic broker transport failure"
-    let failure := brokerTransportFailure detail
-    let msg ← Beam.Cli.daemonFailureMessage root failure
-    requireSubstring "daemon failure context should include registry path" "Beam daemon registry" msg
-    requireSubstring "daemon failure context should include daemon id" "daemonId: daemon-test" msg
-    requireSubstring "daemon failure context should mark persisted pids as diagnostic"
-      "pid: 999999999 (diagnostic only)" msg
-    requireSubstring "daemon failure context should include endpoint" "endpoint: tcp://127.0.0.1:42424" msg
-    requireSubstring "daemon failure context should include toolchain" "toolchain: leanprover/lean4:test" msg
-    requireSubstring "daemon failure context should include bundle id" "bundleId: bundle-test" msg
-    requireSubstring "daemon failure context should include daemon log tail" "Beam daemon log tail" msg
-    requireSubstring "daemon failure context should include log contents" "line 2" msg
-    requireSubstring "daemon failure context should include incident path" "Beam daemon incident:" msg
+    configHash := "config-test"
+    daemonBin := "/beam-fixture/beam-daemon-test"
+    installationRoot := root.toString
+    startedAt := "2026-07-02T00:00:00Z"
+  }
+  IO.FS.writeFile registryPath ((toJson entry).pretty ++ "\n")
+  let startupLog ← Beam.Daemon.daemonStartupLogPath root
+  IO.FS.writeFile startupLog "line 1\nline 2\n"
+  let detail := "synthetic broker transport failure"
+  let failure := brokerTransportFailure detail
+  let msg ← Beam.Cli.daemonFailureMessage root failure
+  requireSubstring "daemon failure context should include registry path" "Beam daemon registry" msg
+  requireSubstring "daemon failure context should include daemon id" "daemonId: daemon-test" msg
+  requireSubstring "daemon failure context should mark persisted pids as diagnostic"
+    "pid: 999999999 (diagnostic only)" msg
+  requireSubstring "daemon failure context should include endpoint" "endpoint: tcp://127.0.0.1:42424" msg
+  requireSubstring "daemon failure context should include toolchain" "toolchain: leanprover/lean4:test" msg
+  requireSubstring "daemon failure context should include bundle id" "bundleId: bundle-test" msg
+  requireSubstring "daemon failure context should include daemon log tail" "Beam daemon log tail" msg
+  requireSubstring "daemon failure context should include log contents" "line 2" msg
+  requireSubstring "daemon failure context should include incident path" "Beam daemon incident:" msg
 
-    let incidentJson ← readSingleDaemonFailureIncidentJson root
-    requireJsonNat "daemon failure incident should use schema version" "schemaVersion" 1 incidentJson
-    requireJsonString "daemon failure incident should classify the typed transport failure"
-      "kind" "brokerTransportFailure" incidentJson
-    requireJsonString "daemon failure incident should retain typed operation context"
-      "detail" failure.detail incidentJson
-    requireJsonString "daemon failure incident should include root"
-      "root" root.toString incidentJson
-    requireJsonString "daemon failure incident should include registry path"
-      "registryPath" registryPath.toString incidentJson
-    let incidentRegistryJson ← IO.ofExcept <| incidentJson.getObjVal? "registry"
-    let incidentRegistry ← IO.ofExcept <| fromJson? (α := Beam.Daemon.SessionDescriptor) incidentRegistryJson
-    require "daemon failure incident should include daemon id"
-      (incidentRegistry.daemonId == "daemon-test")
-    require "daemon failure incident must redact the per-generation capability"
-      (incidentRegistry.capability == "<redacted>")
-    requireJsonString "daemon failure incident should include endpoint summary"
-      "registryEndpoint" "tcp://127.0.0.1:42424" incidentJson
-    requireJsonString "daemon failure incident should include startup log path"
-      "startupLogPath" startupLog.toString incidentJson
-    requireJsonString "daemon failure incident should include startup log tail"
-      "startupLogTail" "line 1\nline 2" incidentJson
-  finally
-    try
-      let control ← Beam.Daemon.controlDir root
-      if ← control.pathExists then
-        IO.FS.removeDirAll control
-    catch _ =>
-      pure ()
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  let incidentJson ← readSingleDaemonFailureIncidentJson root
+  requireJsonNat "daemon failure incident should use schema version" "schemaVersion" 1 incidentJson
+  requireJsonString "daemon failure incident should classify the typed transport failure"
+    "kind" "brokerTransportFailure" incidentJson
+  requireJsonString "daemon failure incident should retain typed operation context"
+    "detail" failure.detail incidentJson
+  requireJsonString "daemon failure incident should include root"
+    "root" root.toString incidentJson
+  requireJsonString "daemon failure incident should include registry path"
+    "registryPath" registryPath.toString incidentJson
+  let incidentRegistryJson ← IO.ofExcept <| incidentJson.getObjVal? "registry"
+  let incidentRegistry ← IO.ofExcept <| fromJson? (α := Beam.Daemon.SessionDescriptor) incidentRegistryJson
+  require "daemon failure incident should include daemon id"
+    (incidentRegistry.daemonId == "daemon-test")
+  require "daemon failure incident must redact the per-generation capability"
+    (incidentRegistry.capability == "<redacted>")
+  requireJsonString "daemon failure incident should include endpoint summary"
+    "registryEndpoint" "tcp://127.0.0.1:42424" incidentJson
+  requireJsonString "daemon failure incident should include startup log path"
+    "startupLogPath" startupLog.toString incidentJson
+  requireJsonString "daemon failure incident should include startup log tail"
+    "startupLogTail" "line 1\nline 2" incidentJson
 
 private def checkDaemonFailureUnreadableStartupLog : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-unreadable-startup-log"
-  try
-    IO.FS.createDirAll root
-    discard <| ensureTestControlDir root
-    let startupLog ← Beam.Daemon.daemonStartupLogPath root
-    IO.FS.createDir startupLog
-    let msg ← Beam.Cli.daemonFailureMessage root <|
-      brokerTransportFailure "Beam daemon connection closed"
-    requireSubstring "unreadable startup log should preserve original daemon failure"
-      "Beam daemon connection closed" msg
-    requireSubstring "unreadable startup log should still write incident path"
-      "Beam daemon incident:" msg
-    require "unreadable startup log should not print daemon log tail"
-      (!Beam.Cli.hasSubstring msg "Beam daemon log tail")
+  IO.FS.createDirAll root
+  discard <| ensureTestControlDir root
+  let startupLog ← Beam.Daemon.daemonStartupLogPath root
+  IO.FS.createDir startupLog
+  let msg ← Beam.Cli.daemonFailureMessage root <|
+    brokerTransportFailure "Beam daemon connection closed"
+  requireSubstring "unreadable startup log should preserve original daemon failure"
+    "Beam daemon connection closed" msg
+  requireSubstring "unreadable startup log should still write incident path"
+    "Beam daemon incident:" msg
+  require "unreadable startup log should not print daemon log tail"
+    (!Beam.Cli.hasSubstring msg "Beam daemon log tail")
 
-    let incidentJson ← readSingleDaemonFailureIncidentJson root
-    requireJsonString "unreadable startup log incident should classify transport failure"
-      "kind" "brokerTransportFailure" incidentJson
-    requireJsonNull "unreadable startup log incident should omit startup log path"
-      "startupLogPath" incidentJson
-    requireJsonNull "unreadable startup log incident should omit startup log tail"
-      "startupLogTail" incidentJson
-  finally
-    try
-      let control ← Beam.Daemon.controlDir root
-      if ← control.pathExists then
-        IO.FS.removeDirAll control
-    catch _ =>
-      pure ()
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  let incidentJson ← readSingleDaemonFailureIncidentJson root
+  requireJsonString "unreadable startup log incident should classify transport failure"
+    "kind" "brokerTransportFailure" incidentJson
+  requireJsonNull "unreadable startup log incident should omit startup log path"
+    "startupLogPath" incidentJson
+  requireJsonNull "unreadable startup log incident should omit startup log tail"
+    "startupLogTail" incidentJson
 
 private def checkTypedDaemonFailureClassification : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-typed-failure"
-  try
-    IO.FS.createDirAll root
-    discard <| ensureTestControlDir root
-    let callbackDetail := "synthetic stream callback failure"
-    let callbackMsg ← Beam.Cli.daemonFailureMessage root <|
-      { cause := .streamCallback (IO.userError callbackDetail) }
-    require "stream callback failure should preserve its detail" (callbackMsg == callbackDetail)
-    require "stream callback failure should not create a daemon incident"
-      (← sortedIncidentEntries root).isEmpty
+  IO.FS.createDirAll root
+  discard <| ensureTestControlDir root
+  let callbackDetail := "synthetic stream callback failure"
+  let callbackMsg ← Beam.Cli.daemonFailureMessage root <|
+    { cause := .streamCallback (IO.userError callbackDetail) }
+  require "stream callback failure should preserve its detail" (callbackMsg == callbackDetail)
+  require "stream callback failure should not create a daemon incident"
+    (← sortedIncidentEntries root).isEmpty
 
-    let invalidDetail := "synthetic invalid response"
-    let invalidMsg ← Beam.Cli.daemonFailureMessage root <|
-      { cause := .invalidResponse invalidDetail }
-    requireSubstring "invalid response should include incident path" "Beam daemon incident:" invalidMsg
-    let incidentJson ← readSingleDaemonFailureIncidentJson root
-    requireJsonString "invalid response incident should retain its typed classification"
-      "kind" "invalidBrokerResponse" incidentJson
-    requireJsonString "invalid response incident should retain its detail"
-      "detail" invalidDetail incidentJson
-  finally
-    try
-      let control ← Beam.Daemon.controlDir root
-      if ← control.pathExists then
-        IO.FS.removeDirAll control
-    catch _ =>
-      pure ()
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  let invalidDetail := "synthetic invalid response"
+  let invalidMsg ← Beam.Cli.daemonFailureMessage root <|
+    { cause := .invalidResponse invalidDetail }
+  requireSubstring "invalid response should include incident path" "Beam daemon incident:" invalidMsg
+  let incidentJson ← readSingleDaemonFailureIncidentJson root
+  requireJsonString "invalid response incident should retain its typed classification"
+    "kind" "invalidBrokerResponse" incidentJson
+  requireJsonString "invalid response incident should retain its detail"
+    "detail" invalidDetail incidentJson
 
 private def testDescriptor (root : System.FilePath) (port : UInt16 := 42424) :
     Beam.Daemon.SessionDescriptor := {
@@ -2003,306 +1957,260 @@ private def checkWrongRootEndpoint : IO Unit := withScratchDir fun scratch => do
 
 private def checkTypedRegistryReads : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "typed-registry-test"
-  try
-    IO.FS.createDirAll root
-    discard <| ensureTestControlDir root
-    let registryPath ← Beam.Daemon.registryPath root
+  IO.FS.createDirAll root
+  discard <| ensureTestControlDir root
+  let registryPath ← Beam.Daemon.registryPath root
 
-    match ← Beam.Daemon.readRegistry root with
-    | .absent => pure ()
-    | state => throw <| IO.userError s!"missing registry was classified as {state.status}"
+  match ← Beam.Daemon.readRegistry root with
+  | .absent => pure ()
+  | state => throw <| IO.userError s!"missing registry was classified as {state.status}"
 
-    IO.FS.writeFile registryPath "{\"daemonId\":\"legacy\"}\n"
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid .missingSchema => pure ()
-    | state => throw <| IO.userError s!"schema-less descriptor was classified as {state.status}"
+  IO.FS.writeFile registryPath "{\"daemonId\":\"legacy\"}\n"
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid .missingSchema => pure ()
+  | state => throw <| IO.userError s!"schema-less descriptor was classified as {state.status}"
 
-    IO.FS.writeFile registryPath "{\"schemaVersion\":999}\n"
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.unsupportedSchema 999) => pure ()
-    | state => throw <| IO.userError s!"unsupported registry was classified as {state.status}"
+  IO.FS.writeFile registryPath "{\"schemaVersion\":999}\n"
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.unsupportedSchema 999) => pure ()
+  | state => throw <| IO.userError s!"unsupported registry was classified as {state.status}"
 
-    IO.FS.writeFile registryPath "{\"schemaVersion\":2}\n"
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.unsupportedSchema 2) => pure ()
-    | state => throw <| IO.userError s!"superseded multi-workspace registry was classified as {state.status}"
+  IO.FS.writeFile registryPath "{\"schemaVersion\":2}\n"
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.unsupportedSchema 2) => pure ()
+  | state => throw <| IO.userError s!"superseded multi-workspace registry was classified as {state.status}"
 
-    IO.FS.writeFile registryPath "{\"schemaVersion\":\"one\"}\n"
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.malformed detail) =>
-        require "mistyped registry schemaVersion should be malformed"
-          (detail.contains "invalid registry schemaVersion")
-    | state => throw <| IO.userError s!"mistyped registry version was classified as {state.status}"
+  IO.FS.writeFile registryPath "{\"schemaVersion\":\"one\"}\n"
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.malformed detail) =>
+      require "mistyped registry schemaVersion should be malformed"
+        (detail.contains "invalid registry schemaVersion")
+  | state => throw <| IO.userError s!"mistyped registry version was classified as {state.status}"
 
-    IO.FS.writeFile registryPath "{"
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.malformed detail) =>
-        require "malformed registry should preserve parse context" (detail.contains "invalid registry JSON")
-    | state => throw <| IO.userError s!"malformed registry was classified as {state.status}"
+  IO.FS.writeFile registryPath "{"
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.malformed detail) =>
+      require "malformed registry should preserve parse context" (detail.contains "invalid registry JSON")
+  | state => throw <| IO.userError s!"malformed registry was classified as {state.status}"
 
-    IO.FS.writeFile registryPath
-      ("{\"schemaVersion\":" ++ toString Beam.Daemon.registrySchemaVersion ++ "}\n")
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.malformed detail) =>
-        require "incomplete current registry should preserve schema context"
-          (detail.contains "invalid registry schema")
-    | state => throw <| IO.userError s!"incomplete registry was classified as {state.status}"
+  IO.FS.writeFile registryPath
+    ("{\"schemaVersion\":" ++ toString Beam.Daemon.registrySchemaVersion ++ "}\n")
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.malformed detail) =>
+      require "incomplete current registry should preserve schema context"
+        (detail.contains "invalid registry schema")
+  | state => throw <| IO.userError s!"incomplete registry was classified as {state.status}"
 
-    writeTestRegistryEntry root
-    match ← Beam.Daemon.readRegistry root with
-    | .current entry =>
-        require "current registry should preserve its generation capability"
-          (entry.capability == "test-capability")
-        checkProbeFailureDispositions root entry
-    | state => throw <| IO.userError s!"current registry was classified as {state.status}"
+  writeTestRegistryEntry root
+  match ← Beam.Daemon.readRegistry root with
+  | .current entry =>
+      require "current registry should preserve its generation capability"
+        (entry.capability == "test-capability")
+      checkProbeFailureDispositions root entry
+  | state => throw <| IO.userError s!"current registry was classified as {state.status}"
 
-    let longGeneration := String.ofList <| List.replicate 100000 'x'
-    match ← (Beam.Cli.recoverProjectDaemon
-        (fun _ _ _ _ => throw <| Beam.Cli.CliFailure.internal
-          (IO.userError "mismatched generation reached ownership admission")) root longGeneration).run with
-    | .ok _ => throw <| IO.userError "long mismatched generation unexpectedly recovered"
-    | .error failure =>
-        require "long recovery generation is a bounded usage failure"
-          (failure.exitCode == 2 && failure.failure.error.code == "invalidParams" &&
-            failure.failure.error.message.length < 1024)
-        let some data := failure.failure.error.data? | throw <| IO.userError "missing recovery argument data"
-        let argument ← IO.ofExcept <| data.getObjVal? "argument"
-        requireJsonString "recovery argument field" "field" "generation" argument
-        let omitted ← IO.ofExcept <| argument.getObjValAs? Nat "omittedChars"
-        require "long recovery generation keeps omitted length" (omitted == 99872)
-        require "local response must not echo the complete recovery generation" ((toJson (Beam.Broker.Response.errorResult failure.failure)).compress.length < 2048)
+  let longGeneration := String.ofList <| List.replicate 100000 'x'
+  match ← (Beam.Cli.recoverProjectDaemon
+      (fun _ _ _ _ => throw <| Beam.Cli.CliFailure.internal
+        (IO.userError "mismatched generation reached ownership admission")) root longGeneration).run with
+  | .ok _ => throw <| IO.userError "long mismatched generation unexpectedly recovered"
+  | .error failure =>
+      require "long recovery generation is a bounded usage failure"
+        (failure.exitCode == 2 && failure.failure.error.code == "invalidParams" &&
+          failure.failure.error.message.length < 1024)
+      let some data := failure.failure.error.data? | throw <| IO.userError "missing recovery argument data"
+      let argument ← IO.ofExcept <| data.getObjVal? "argument"
+      requireJsonString "recovery argument field" "field" "generation" argument
+      let omitted ← IO.ofExcept <| argument.getObjValAs? Nat "omittedChars"
+      require "long recovery generation keeps omitted length" (omitted == 99872)
+      require "local response must not echo the complete recovery generation" ((toJson (Beam.Broker.Response.errorResult failure.failure)).compress.length < 2048)
 
-    let validText ← IO.FS.readFile registryPath
-    let validJson ← IO.ofExcept <| Json.parse validText
-    let eraseObjectField (json : Json) (field : String) : Json :=
-      match json with
-      | .obj fields => .obj (fields.erase field)
-      | other => other
-    let expectMalformedRegistry (label needle : String) (json : Json) : IO Unit := do
-      IO.FS.writeFile registryPath json.compress
-      match ← Beam.Daemon.readRegistry root with
-      | .invalid (.malformed detail) =>
-          require label (detail.contains needle)
-      | state => throw <| IO.userError s!"{label}: descriptor was classified as {state.status}"
-      require s!"{label}: malformed descriptor should be preserved"
-        ((← IO.FS.readFile registryPath) == json.compress)
-
-    expectMalformedRegistry "missing daemon binary should fail the typed boundary"
-      "invalid registry schema" (eraseObjectField validJson "daemonBin")
-    expectMalformedRegistry "missing installation ownership should fail the typed boundary"
-      "invalid registry schema" (eraseObjectField validJson "installationRoot")
-    expectMalformedRegistry "relative installation ownership should fail the typed boundary"
-      "owning installation root must be absolute"
-      (validJson.setObjVal! "installationRoot" (toJson "relative/installation"))
-    let previous := eraseObjectField (validJson.setObjVal! "schemaVersion" (toJson (4 : Nat)))
-      "installationRoot"
-    IO.FS.writeFile registryPath previous.compress
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.unsupportedSchema 4) => pure ()
-    | state => throw <| IO.userError s!"descriptor without typed ownership was classified as {state.status}"
-    require "superseded descriptor remains preserved" ((← IO.FS.readFile registryPath) == previous.compress)
-
-    let workspaceJson ← IO.ofExcept <| validJson.getObjVal? "workspace"
-    for field in #["rocqCmd", "unexpected"] do
-      expectMalformedRegistry s!"workspace descriptor rejects undeclared field {field}"
-        field <| validJson.setObjVal! "workspace" <|
-          workspaceJson.setObjVal! field (toJson "coq-lsp")
-    expectMalformedRegistry "session descriptor rejects undeclared fields"
-      "unexpected" (validJson.setObjVal! "unexpected" (toJson true))
-    expectMalformedRegistry "missing bundle id should fail the typed boundary"
-      "invalid registry schema" <|
-        validJson.setObjVal! "workspace" (eraseObjectField workspaceJson "bundleId")
-    for field in #["leanCmd", "plugin", "toolchain"] do
-      expectMalformedRegistry s!"workspace descriptor requires {field}"
-        field <| validJson.setObjVal! "workspace" (eraseObjectField workspaceJson field)
-      expectMalformedRegistry s!"workspace descriptor rejects null {field}"
-        "invalid registry schema" <| validJson.setObjVal! "workspace" <|
-          workspaceJson.setObjVal! field Json.null
-    expectMalformedRegistry "empty bundle id should fail descriptor validation"
-      "bundle id must not be empty" <|
-        validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "bundleId" (toJson "")
-    expectMalformedRegistry "empty daemon binary should fail descriptor validation"
-      "daemon binary must not be empty" <| validJson.setObjVal! "daemonBin" (toJson "")
-    expectMalformedRegistry "empty Lean command should fail descriptor validation"
-      "Lean command must not be empty" <|
-        validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "leanCmd" (toJson "")
-    expectMalformedRegistry "empty Lean plugin should fail descriptor validation"
-      "Lean plugin must not be empty" <|
-        validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "plugin" (toJson "")
-    expectMalformedRegistry "empty Lean toolchain should fail descriptor validation"
-      "Lean toolchain must not be empty" <|
-        validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "toolchain" (toJson "")
-
-    let missingPortJson :=
-      eraseObjectField validJson "port"
-    IO.FS.writeFile registryPath missingPortJson.compress
+  let validText ← IO.FS.readFile registryPath
+  let validJson ← IO.ofExcept <| Json.parse validText
+  let eraseObjectField (json : Json) (field : String) : Json :=
+    match json with
+    | .obj fields => .obj (fields.erase field)
+    | other => other
+  let expectMalformedRegistry (label needle : String) (json : Json) : IO Unit := do
+    IO.FS.writeFile registryPath json.compress
     match ← Beam.Daemon.readRegistry root with
     | .invalid (.malformed detail) =>
-        require "missing current endpoint should fail the typed boundary"
-          (detail.contains "invalid registry schema")
-    | state => throw <| IO.userError s!"endpoint-less registry was classified as {state.status}"
+        require label (detail.contains needle)
+    | state => throw <| IO.userError s!"{label}: descriptor was classified as {state.status}"
+    require s!"{label}: malformed descriptor should be preserved"
+      ((← IO.FS.readFile registryPath) == json.compress)
 
-    IO.FS.writeFile registryPath <|
-      (validJson.setObjVal! "port" (toJson 65536)).compress
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.malformed detail) =>
-        require "out-of-range current endpoint should fail the typed boundary"
-          (detail.contains "invalid registry schema")
-    | state => throw <| IO.userError s!"out-of-range endpoint was classified as {state.status}"
+  expectMalformedRegistry "missing daemon binary should fail the typed boundary"
+    "invalid registry schema" (eraseObjectField validJson "daemonBin")
+  expectMalformedRegistry "missing installation ownership should fail the typed boundary"
+    "invalid registry schema" (eraseObjectField validJson "installationRoot")
+  expectMalformedRegistry "relative installation ownership should fail the typed boundary"
+    "owning installation root must be absolute"
+    (validJson.setObjVal! "installationRoot" (toJson "relative/installation"))
+  let previous := eraseObjectField (validJson.setObjVal! "schemaVersion" (toJson (4 : Nat)))
+    "installationRoot"
+  IO.FS.writeFile registryPath previous.compress
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.unsupportedSchema 4) => pure ()
+  | state => throw <| IO.userError s!"descriptor without typed ownership was classified as {state.status}"
+  require "superseded descriptor remains preserved" ((← IO.FS.readFile registryPath) == previous.compress)
 
-    expectMalformedRegistry "port zero should fail descriptor validation"
-      "port must be in range 1-65535" <| validJson.setObjVal! "port" (toJson 0)
+  let workspaceJson ← IO.ofExcept <| validJson.getObjVal? "workspace"
+  for field in #["rocqCmd", "unexpected"] do
+    expectMalformedRegistry s!"workspace descriptor rejects undeclared field {field}"
+      field <| validJson.setObjVal! "workspace" <|
+        workspaceJson.setObjVal! field (toJson "coq-lsp")
+  expectMalformedRegistry "session descriptor rejects undeclared fields"
+    "unexpected" (validJson.setObjVal! "unexpected" (toJson true))
+  expectMalformedRegistry "missing bundle id should fail the typed boundary"
+    "invalid registry schema" <|
+      validJson.setObjVal! "workspace" (eraseObjectField workspaceJson "bundleId")
+  for field in #["leanCmd", "plugin", "toolchain"] do
+    expectMalformedRegistry s!"workspace descriptor requires {field}"
+      field <| validJson.setObjVal! "workspace" (eraseObjectField workspaceJson field)
+    expectMalformedRegistry s!"workspace descriptor rejects null {field}"
+      "invalid registry schema" <| validJson.setObjVal! "workspace" <|
+        workspaceJson.setObjVal! field Json.null
+  expectMalformedRegistry "empty bundle id should fail descriptor validation"
+    "bundle id must not be empty" <|
+      validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "bundleId" (toJson "")
+  expectMalformedRegistry "empty daemon binary should fail descriptor validation"
+    "daemon binary must not be empty" <| validJson.setObjVal! "daemonBin" (toJson "")
+  expectMalformedRegistry "empty Lean command should fail descriptor validation"
+    "Lean command must not be empty" <|
+      validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "leanCmd" (toJson "")
+  expectMalformedRegistry "empty Lean plugin should fail descriptor validation"
+    "Lean plugin must not be empty" <|
+      validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "plugin" (toJson "")
+  expectMalformedRegistry "empty Lean toolchain should fail descriptor validation"
+    "Lean toolchain must not be empty" <|
+      validJson.setObjVal! "workspace" <| workspaceJson.setObjVal! "toolchain" (toJson "")
 
-    IO.FS.writeFile registryPath <|
-      (validJson.setObjVal! "workspace" (Json.mkObj [])).compress
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.malformed detail) =>
-        require "incomplete workspace descriptors should fail the typed boundary"
-          (detail.contains "invalid registry schema")
-    | state => throw <| IO.userError s!"empty workspace descriptor was classified as {state.status}"
+  let missingPortJson :=
+    eraseObjectField validJson "port"
+  IO.FS.writeFile registryPath missingPortJson.compress
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.malformed detail) =>
+      require "missing current endpoint should fail the typed boundary"
+        (detail.contains "invalid registry schema")
+  | state => throw <| IO.userError s!"endpoint-less registry was classified as {state.status}"
 
-    IO.FS.writeFile registryPath validText
-    let debug ← Beam.Daemon.daemonDebugContextJson root
-    let debugRegistry ← IO.ofExcept <| debug.getObjVal? "registry"
-    requireJsonString "daemon debug context must redact its capability"
-      "capability" "<redacted>" debugRegistry
+  IO.FS.writeFile registryPath <|
+    (validJson.setObjVal! "port" (toJson 65536)).compress
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.malformed detail) =>
+      require "out-of-range current endpoint should fail the typed boundary"
+        (detail.contains "invalid registry schema")
+  | state => throw <| IO.userError s!"out-of-range endpoint was classified as {state.status}"
 
-    let symlinkTarget := root / "registry-symlink-target.json"
-    let targetText := validText
-    IO.FS.writeFile symlinkTarget targetText
-    IO.FS.removeFile registryPath
-    makeSymlink symlinkTarget registryPath
-    match ← Beam.Daemon.readRegistry root with
-    | .invalid (.unsafeLeaf detail) =>
-        requireSubstring "symlinked registry detail" "symbolic links are not accepted" detail
-    | state => throw <| IO.userError s!"symlinked registry was classified as {state.status}"
-    requireSubstring "stop should reject a symlinked registry"
-      "symbolic links are not accepted"
-      (← expectCliErrorMessage "symlinked stop" <| Beam.Cli.shutdownRegisteredProjectDaemon (fun _ _ _ _ => pure ()) root)
-    requireSubstring "recovery should reject a symlinked registry"
-      "symbolic links are not accepted"
-      (← expectCliErrorMessage "symlinked recover" <| Beam.Cli.recoverProjectDaemon (fun _ _ _ _ => pure ()) root "fixture-generation")
-    require "registry operations must not mutate a symlink target"
-      ((← IO.FS.readFile symlinkTarget) == targetText)
-  finally
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  expectMalformedRegistry "port zero should fail descriptor validation"
+    "port must be in range 1-65535" <| validJson.setObjVal! "port" (toJson 0)
+
+  IO.FS.writeFile registryPath <|
+    (validJson.setObjVal! "workspace" (Json.mkObj [])).compress
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.malformed detail) =>
+      require "incomplete workspace descriptors should fail the typed boundary"
+        (detail.contains "invalid registry schema")
+  | state => throw <| IO.userError s!"empty workspace descriptor was classified as {state.status}"
+
+  IO.FS.writeFile registryPath validText
+  let debug ← Beam.Daemon.daemonDebugContextJson root
+  let debugRegistry ← IO.ofExcept <| debug.getObjVal? "registry"
+  requireJsonString "daemon debug context must redact its capability"
+    "capability" "<redacted>" debugRegistry
+
+  let symlinkTarget := root / "registry-symlink-target.json"
+  let targetText := validText
+  IO.FS.writeFile symlinkTarget targetText
+  IO.FS.removeFile registryPath
+  makeSymlink symlinkTarget registryPath
+  match ← Beam.Daemon.readRegistry root with
+  | .invalid (.unsafeLeaf detail) =>
+      requireSubstring "symlinked registry detail" "symbolic links are not accepted" detail
+  | state => throw <| IO.userError s!"symlinked registry was classified as {state.status}"
+  requireSubstring "stop should reject a symlinked registry"
+    "symbolic links are not accepted"
+    (← expectCliErrorMessage "symlinked stop" <| Beam.Cli.shutdownRegisteredProjectDaemon (fun _ _ _ _ => pure ()) root)
+  requireSubstring "recovery should reject a symlinked registry"
+    "symbolic links are not accepted"
+    (← expectCliErrorMessage "symlinked recover" <| Beam.Cli.recoverProjectDaemon (fun _ _ _ _ => pure ()) root "fixture-generation")
+  require "registry operations must not mutate a symlink target"
+    ((← IO.FS.readFile symlinkTarget) == targetText)
 
 private def checkBrokerConnectionClosedIncident : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "broker-connection-closed-incident"
-  try
-    IO.FS.createDirAll root
-    withClosingBrokerEndpoint fun endpoint => do
-      let port :=
-        match endpoint with
-        | .tcp port => port
-      writeTestRegistryEntry root port
-      let controlDir ← Beam.Daemon.controlDir root
-      let stopped : Beam.Cli.InterruptWatcher := {
-        interrupted := pure true
-        awaitInterrupt := pure ()
-      }
-      let stoppedMsg ← expectCliErrorMessage "a latched stop must survive request handoff" <|
-        Beam.Cli.ensureProjectSession stopped root (projectDaemonClientForTest endpoint controlDir)
-      requireSubstring "latched stop must cancel before consuming the broker connection"
-        "Beam request interrupted" stoppedMsg
-      let msg ← expectCliErrorMessage "broker connection close should surface daemon failure" <|
-        ExceptT.mk <| Beam.Cli.withOwnerInterruptWatcher fun watcher =>
-          (Beam.Cli.ensureProjectSession watcher root (projectDaemonClientForTest endpoint controlDir)).run
-      requireSubstring "broker connection close should preserve transport failure"
-        "Beam daemon receive failed:" msg
-      requireSubstring "broker connection close should include incident path"
-        "Beam daemon incident:" msg
+  IO.FS.createDirAll root
+  withClosingBrokerEndpoint fun endpoint => do
+    let port :=
+      match endpoint with
+      | .tcp port => port
+    writeTestRegistryEntry root port
+    let controlDir ← Beam.Daemon.controlDir root
+    let stopped : Beam.Cli.InterruptWatcher := {
+      interrupted := pure true
+      awaitInterrupt := pure ()
+    }
+    let stoppedMsg ← expectCliErrorMessage "a latched stop must survive request handoff" <|
+      Beam.Cli.ensureProjectSession stopped root (projectDaemonClientForTest endpoint controlDir)
+    requireSubstring "latched stop must cancel before consuming the broker connection"
+      "Beam request interrupted" stoppedMsg
+    let msg ← expectCliErrorMessage "broker connection close should surface daemon failure" <|
+      ExceptT.mk <| Beam.Cli.withOwnerInterruptWatcher fun watcher =>
+        (Beam.Cli.ensureProjectSession watcher root (projectDaemonClientForTest endpoint controlDir)).run
+    requireSubstring "broker connection close should preserve transport failure"
+      "Beam daemon receive failed:" msg
+    requireSubstring "broker connection close should include incident path"
+      "Beam daemon incident:" msg
 
-      let incidentJson ← readSingleDaemonFailureIncidentJson root
-      requireJsonString "broker close incident should classify the typed transport failure"
-        "kind" "brokerTransportFailure" incidentJson
-      requireJsonStringContains "broker close incident should keep transport detail"
-        "detail" "Beam daemon receive failed:" incidentJson
-      requireJsonString "broker close incident should include endpoint summary"
-        "registryEndpoint" (Beam.Daemon.endpointSummary endpoint) incidentJson
-  finally
-    try
-      let control ← Beam.Daemon.controlDir root
-      if ← control.pathExists then
-        IO.FS.removeDirAll control
-    catch _ =>
-      pure ()
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+    let incidentJson ← readSingleDaemonFailureIncidentJson root
+    requireJsonString "broker close incident should classify the typed transport failure"
+      "kind" "brokerTransportFailure" incidentJson
+    requireJsonStringContains "broker close incident should keep transport detail"
+      "detail" "Beam daemon receive failed:" incidentJson
+    requireJsonString "broker close incident should include endpoint summary"
+      "registryEndpoint" (Beam.Daemon.endpointSummary endpoint) incidentJson
 
 private def checkDaemonFailureIncidentRetention : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-incident-retention"
-  try
-    IO.FS.createDirAll root
-    discard <| ensureTestControlDir root
-    let incidentDir ← Beam.Daemon.daemonFailureIncidentDir root
-    Beam.ensurePrivateDir "test Beam daemon incident directory" incidentDir
-    for i in [0:55] do
-      IO.FS.writeFile (incidentDir / s!"000000000000000000{i}.json") "{}\n"
-    let msg ← Beam.Cli.daemonFailureMessage root <|
-      brokerTransportFailure "Beam daemon connection closed"
-    requireSubstring "retention failure should include incident path" "Beam daemon incident:" msg
-    let entries ← sortedIncidentEntries root
-    require s!"daemon incident retention should keep 50 files, got {entries.size}" (entries.size == 50)
-    let newIncidents := entries.filter (fun entry => entry.fileName.contains "brokerTransportFailure")
-    require "daemon incident retention should keep newly written incident"
-      (newIncidents.size == 1)
-    let some newIncident := newIncidents[0]?
-      | throw <| IO.userError "expected retained daemon failure incident entry"
-    require "daemon incident filename should use sortable timestamp prefix"
-      (newIncident.fileName.startsWith "incident-")
-  finally
-    try
-      let control ← Beam.Daemon.controlDir root
-      if ← control.pathExists then
-        IO.FS.removeDirAll control
-    catch _ =>
-      pure ()
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  IO.FS.createDirAll root
+  discard <| ensureTestControlDir root
+  let incidentDir ← Beam.Daemon.daemonFailureIncidentDir root
+  Beam.ensurePrivateDir "test Beam daemon incident directory" incidentDir
+  for i in [0:55] do
+    IO.FS.writeFile (incidentDir / s!"000000000000000000{i}.json") "{}\n"
+  let msg ← Beam.Cli.daemonFailureMessage root <|
+    brokerTransportFailure "Beam daemon connection closed"
+  requireSubstring "retention failure should include incident path" "Beam daemon incident:" msg
+  let entries ← sortedIncidentEntries root
+  require s!"daemon incident retention should keep 50 files, got {entries.size}" (entries.size == 50)
+  let newIncidents := entries.filter (fun entry => entry.fileName.contains "brokerTransportFailure")
+  require "daemon incident retention should keep newly written incident"
+    (newIncidents.size == 1)
+  let some newIncident := newIncidents[0]?
+    | throw <| IO.userError "expected retained daemon failure incident entry"
+  require "daemon incident filename should use sortable timestamp prefix"
+    (newIncident.fileName.startsWith "incident-")
 
 private def checkDoctorDaemonFailureIncidentLines : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "doctor-daemon-incidents"
-  try
-    IO.FS.createDirAll root
-    let absentLines ← Beam.Cli.daemonFailureIncidentDoctorLines root
-    require "doctor should report no daemon incidents when directory is absent"
-      (absentLines == ["daemon incidents: none"])
+  IO.FS.createDirAll root
+  let absentLines ← Beam.Cli.daemonFailureIncidentDoctorLines root
+  require "doctor should report no daemon incidents when directory is absent"
+    (absentLines == ["daemon incidents: none"])
 
-    discard <| ensureTestControlDir root
-    discard <| Beam.Cli.daemonFailureMessage root <|
-      brokerTransportFailure "Beam daemon connection closed"
-    let lines ← Beam.Cli.daemonFailureIncidentDoctorLines root
-    require s!"doctor should report one recent daemon incident, got {lines}"
-      (lines.head? == some "daemon incidents: 1 recent")
-    let some incidentLine := lines.tail?.bind (·.head?)
-      | throw <| IO.userError s!"doctor should include daemon incident path line, got {lines}"
-    requireSubstring "doctor daemon incident line should include prefix"
-      "daemon incident: " incidentLine
-    requireSubstring "doctor daemon incident line should include incident directory"
-      "daemon-failures" incidentLine
-  finally
-    try
-      let control ← Beam.Daemon.controlDir root
-      if ← control.pathExists then
-        IO.FS.removeDirAll control
-    catch _ =>
-      pure ()
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  discard <| ensureTestControlDir root
+  discard <| Beam.Cli.daemonFailureMessage root <|
+    brokerTransportFailure "Beam daemon connection closed"
+  let lines ← Beam.Cli.daemonFailureIncidentDoctorLines root
+  require s!"doctor should report one recent daemon incident, got {lines}"
+    (lines.head? == some "daemon incidents: 1 recent")
+  let some incidentLine := lines.tail?.bind (·.head?)
+    | throw <| IO.userError s!"doctor should include daemon incident path line, got {lines}"
+  requireSubstring "doctor daemon incident line should include prefix"
+    "daemon incident: " incidentLine
+  requireSubstring "doctor daemon incident line should include incident directory"
+    "daemon-failures" incidentLine
 
 /-- Project doctor keeps the session report when Lean setup cannot be inspected, never writes,
 and reports the same diagnostics as text and JSON. -/
@@ -2327,12 +2235,12 @@ private def checkProjectDoctorReport : IO Unit := withScratchDir fun scratch => 
   let control := scratch / "selected-session"
   let registry ← Beam.Daemon.registryPathFor project (some control)
   let incident := control / "daemon-failures" / "20261016-fixture.json"
-  BeamTest.Broker.TestUtil.writeFixtureFile control (registry.fileName.getD "") "{\"schemaVersion\":999}"
-  BeamTest.Broker.TestUtil.writeFixtureFile control "daemon-failures/20261016-fixture.json" "{}\n"
+  BeamTest.Fixture.writeFixtureFile control (registry.fileName.getD "") "{\"schemaVersion\":999}"
+  BeamTest.Fixture.writeFixtureFile control "daemon-failures/20261016-fixture.json" "{}\n"
   for dir in [control, control / "daemon-failures"] do
     IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
   IO.setAccessRights registry { user := { read := true, write := true } }
-  let before ← BeamTest.Broker.TestUtil.snapshot control
+  let before ← BeamTest.Fixture.snapshot control
   let selected := { opts with explicitControlDir? := some control }
   let unresolved : System.FilePath → Beam.Cli.CliM (List String) := fun root =>
     throw <| .setup s!"could not resolve Lean project at {root}"
@@ -2357,27 +2265,20 @@ private def checkProjectDoctorReport : IO Unit := withScratchDir fun scratch => 
       (·.getObjValAs? (List String) "diagnostics")).toOption
     require s!"JSON diagnostics equal the text report: {json}" (diagnostics == some textLines)
     require "the JSON format follows the selection" (decide ((json.trimAscii.toString.splitOn "\n").length > 1) == (format == .pretty))
-  require "doctor never writes the selected session" ((← BeamTest.Broker.TestUtil.snapshot control) == before)
+  require "doctor never writes the selected session" ((← BeamTest.Fixture.snapshot control) == before)
   require "doctor never creates the default session" !(← defaultControl.pathExists)
 
 private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-incident-deleted-root"
-  try
-    IO.FS.createDirAll root
-    let control ← ensureTestControlDir root
-    IO.FS.removeDirAll root
-    let msg ← Beam.Cli.daemonFailureMessage root
-      (brokerTransportFailure "Beam daemon connection closed") (some control)
-    require "incident logging should preserve the original transport detail"
-      (msg.contains "Beam daemon connection closed")
-    require "incident logging must not recreate a deleted project root"
-      (!(← root.pathExists))
-  finally
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  IO.FS.createDirAll root
+  let control ← ensureTestControlDir root
+  IO.FS.removeDirAll root
+  let msg ← Beam.Cli.daemonFailureMessage root
+    (brokerTransportFailure "Beam daemon connection closed") (some control)
+  require "incident logging should preserve the original transport detail"
+    (msg.contains "Beam daemon connection closed")
+  require "incident logging must not recreate a deleted project root"
+    (!(← root.pathExists))
 
 private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "canonical-root"
@@ -2385,73 +2286,49 @@ private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch =>
   let dotdotAlias := scratch / "dotdot-alias"
   let missingUnderRoot := root / "missing" / "session"
   let missingUnderAlias := alias / "missing" / "session"
-  try
-    IO.FS.createDirAll root
-    makeSymlink root alias
-    IO.FS.createDir (root / "existing")
-    makeSymlink (root / "existing") dotdotAlias
-    require "canonical path equality should treat symlinked workspace roots as the same path"
-      (← Beam.sameFilePath root alias)
-    require "missing paths should fall back to exact text equality"
-      (!(← Beam.sameFilePath missingUnderRoot missingUnderAlias))
-    let resolvedBeforeCreation ← Beam.resolvePathForCreation missingUnderAlias
-    let expectedBeforeCreation := (← Beam.resolveExistingPath root) / "missing" / "session"
-    require "creation-path resolution should canonicalize the longest existing ancestor"
-      (resolvedBeforeCreation == expectedBeforeCreation)
-    IO.FS.createDirAll missingUnderAlias
-    let resolvedAfterCreation ← Beam.resolveExistingPath missingUnderAlias
-    require "creation-path identity should remain stable after creating the missing suffix"
-      (resolvedAfterCreation == resolvedBeforeCreation)
-    let missingAfterSymlinkDotdot := dotdotAlias / ".." / "dotdot-missing" / "session"
-    let resolvedAfterSymlinkDotdot ← Beam.resolvePathForCreation missingAfterSymlinkDotdot
-    let expectedAfterSymlinkDotdot :=
-      ((← Beam.resolveExistingPath root) / "dotdot-missing" / "session").normalize
-    require "creation-path resolution should preserve filesystem semantics for symlink followed by dotdot"
-      (resolvedAfterSymlinkDotdot == expectedAfterSymlinkDotdot)
-    IO.FS.createDirAll missingAfterSymlinkDotdot
-    require "symlink-dotdot path identity should remain stable after creation"
-      ((← Beam.resolveExistingPath missingAfterSymlinkDotdot) == resolvedAfterSymlinkDotdot)
-  finally
-    try
-      if ← dotdotAlias.pathExists then
-        IO.FS.removeFile dotdotAlias
-    catch _ =>
-      pure ()
-    try
-      if ← alias.pathExists then
-        IO.FS.removeFile alias
-    catch _ =>
-      pure ()
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  IO.FS.createDirAll root
+  makeSymlink root alias
+  IO.FS.createDir (root / "existing")
+  makeSymlink (root / "existing") dotdotAlias
+  require "canonical path equality should treat symlinked workspace roots as the same path"
+    (← Beam.sameFilePath root alias)
+  require "missing paths should fall back to exact text equality"
+    (!(← Beam.sameFilePath missingUnderRoot missingUnderAlias))
+  let resolvedBeforeCreation ← Beam.resolvePathForCreation missingUnderAlias
+  let expectedBeforeCreation := (← Beam.resolveExistingPath root) / "missing" / "session"
+  require "creation-path resolution should canonicalize the longest existing ancestor"
+    (resolvedBeforeCreation == expectedBeforeCreation)
+  IO.FS.createDirAll missingUnderAlias
+  let resolvedAfterCreation ← Beam.resolveExistingPath missingUnderAlias
+  require "creation-path identity should remain stable after creating the missing suffix"
+    (resolvedAfterCreation == resolvedBeforeCreation)
+  let missingAfterSymlinkDotdot := dotdotAlias / ".." / "dotdot-missing" / "session"
+  let resolvedAfterSymlinkDotdot ← Beam.resolvePathForCreation missingAfterSymlinkDotdot
+  let expectedAfterSymlinkDotdot :=
+    ((← Beam.resolveExistingPath root) / "dotdot-missing" / "session").normalize
+  require "creation-path resolution should preserve filesystem semantics for symlink followed by dotdot"
+    (resolvedAfterSymlinkDotdot == expectedAfterSymlinkDotdot)
+  IO.FS.createDirAll missingAfterSymlinkDotdot
+  require "symlink-dotdot path identity should remain stable after creation"
+    ((← Beam.resolveExistingPath missingAfterSymlinkDotdot) == resolvedAfterSymlinkDotdot)
 
 private def checkLockLifecycle : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "cli-lock-test"
   let lockPath := root / "lock"
-  try
-    Beam.Cli.withLock lockPath do
-      require "lock file should exist while lock is held" (← lockPath.pathExists)
-      expectIoErrorContains "contended kernel lock timeout" "timed out after" <|
-        Beam.Cli.withLockTimeout lockPath 100 do
-          pure ()
-    require "stable lock file should remain after release" (← lockPath.pathExists)
+  Beam.Cli.withLock lockPath do
+    require "lock file should exist while lock is held" (← lockPath.pathExists)
+    requireFailure "contended kernel lock timeout" "timed out after" <|
+      Beam.Cli.withLockTimeout lockPath 100 do
+        pure ()
+  require "stable lock file should remain after release" (← lockPath.pathExists)
 
-    Beam.Cli.withLockTimeout lockPath 100 do
-      require "released kernel lock should be immediately reusable" true
+  Beam.Cli.withLockTimeout lockPath 100 do
+    require "released kernel lock should be immediately reusable" true
 
-    Beam.Cli.withLock lockPath do
-      expectIoErrorContains "second contended kernel lock timeout" "timeout: 100 ms" <|
-        Beam.Cli.withLockTimeout lockPath 100 do
-          pure ()
-  finally
-    try
-      if ← root.pathExists then
-        IO.FS.removeDirAll root
-    catch _ =>
-      pure ()
+  Beam.Cli.withLock lockPath do
+    requireFailure "second contended kernel lock timeout" "timeout: 100 ms" <|
+      Beam.Cli.withLockTimeout lockPath 100 do
+        pure ()
 
 private def checkSdkRuntimeAdmission : Except String Unit := do
   let layout : Beam.Installation.Bundled.Layout := { root := "/sdk" }
@@ -2541,57 +2418,61 @@ private def checkClientReportOutput : IO Unit := do
 /-! Fast case entry points grouped by contract. The registry assigns each a suite by its
 prerequisites, including loopback for daemon-control checks that use a TCP endpoint. -/
 
-def caseArgsRootParsing : IO Unit := checkCliRootParsing
-def caseArgsGlobalArgs : Except String Unit := checkGlobalArgs
-def caseArgsArgumentErrors : Except String Unit := checkArgumentErrors
-def caseArgsProjectRootSelection : IO Unit := checkProjectRootSelection
-def caseArgsProfileArgumentParsing : Except String Unit := checkProfileArgumentParsing
-def caseArgsLeanOperationRequests : Except String Unit := checkLeanOperationRequests
-def caseArgsDiagnosticScope : Except String Unit := checkDiagnosticScopeArgs
-def caseArgsPublicPositions : Except String Unit := checkPublicPositions
-def caseArgsSyncWaitSpecs : Except String Unit := checkSyncWaitSpecs
-def caseArgsRequestSealing : Except String Unit := checkProjectDaemonRequestSealing
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"cli.args.public-positions", fun () => checkPublicPositions⟩,
+  ⟨"cli.args.sync-wait-specs", fun () => checkSyncWaitSpecs⟩,
+  ⟨"cli.args.request-sealing", fun () => checkProjectDaemonRequestSealing⟩,
+  ⟨"cli.args.global-args", fun () => checkGlobalArgs⟩,
+  ⟨"cli.args.argument-errors", fun () => checkArgumentErrors⟩,
+  ⟨"cli.args.profile-argument-parsing", fun () => checkProfileArgumentParsing⟩,
+  ⟨"cli.args.lean-operation-requests", fun () => checkLeanOperationRequests⟩,
+  ⟨"cli.args.diagnostic-scope", fun () => checkDiagnosticScopeArgs⟩,
+  ⟨"cli.presentation.sdk-runtime-admission", fun () => checkSdkRuntimeAdmission⟩,
+  ⟨"cli.presentation.client-response", fun () => checkClientResponsePresentation⟩,
+  ⟨"cli.presentation.workspace-output", fun () => checkWorkspaceOutputPresentation⟩,
+  ⟨"cli.presentation.recovery-hints", fun () => checkCliRecoveryHints⟩,
+  ⟨"cli.presentation.wait-reminders", fun () => checkWaitReminders⟩,
+  ⟨"cli.presentation.stream-diagnostics", fun () => checkStreamDiagnosticLines⟩,
+  ⟨"cli.daemon-control.config-lowering", fun () => checkLeanConfigLowering⟩,
+  ⟨"cli.daemon-control.session-decisions", fun () => checkSessionDecisions⟩
+]
 
-def casePresentationSdkRuntimeAdmission : Except String Unit := checkSdkRuntimeAdmission
-def casePresentationClientDoctorIsolation : IO Unit := checkClientDoctorFailureIsolation
-def casePresentationClientReportOutput : IO Unit := checkClientReportOutput
-def casePresentationClientResponse : Except String Unit := checkClientResponsePresentation
-def casePresentationFinalResponseWrite : IO Unit := checkFinalResponseWriteEvidence
-def casePresentationWorkspaceOutput : Except String Unit := checkWorkspaceOutputPresentation
-def casePresentationRecoveryHints : Except String Unit := checkCliRecoveryHints
-def casePresentationWaitReminders : Except String Unit := checkWaitReminders
-def casePresentationStreamDiagnostics : Except String Unit := checkStreamDiagnosticLines
-def casePresentationProbeFailureNotes : IO Unit := checkProbeFailureNotes
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"cli.args.root-parsing", checkCliRootParsing⟩,
+  ⟨"cli.args.project-root-selection", checkProjectRootSelection⟩,
+  ⟨"cli.presentation.client-doctor-isolation", checkClientDoctorFailureIsolation⟩,
+  ⟨"cli.presentation.client-report-output", checkClientReportOutput⟩,
+  ⟨"cli.presentation.final-response-write", checkFinalResponseWriteEvidence⟩,
+  ⟨"cli.presentation.probe-failure-notes", checkProbeFailureNotes⟩,
+  ⟨"cli.daemon-control.failure-context", checkDaemonFailureContext⟩,
+  ⟨"cli.daemon-control.unreadable-startup-log", checkDaemonFailureUnreadableStartupLog⟩,
+  ⟨"cli.daemon-control.typed-failure-classification", checkTypedDaemonFailureClassification⟩,
+  ⟨"cli.daemon-control.typed-registry-reads", checkTypedRegistryReads⟩,
+  ⟨"cli.daemon-control.incident-retention", checkDaemonFailureIncidentRetention⟩,
+  ⟨"cli.daemon-control.doctor-incident-lines", checkDoctorDaemonFailureIncidentLines⟩,
+  ⟨"cli.daemon-control.project-doctor-report", checkProjectDoctorReport⟩,
+  ⟨"cli.daemon-control.absent-session-commands", checkAbsentSessionCommands⟩,
+  ⟨"cli.daemon-control.descriptor-remedies", checkDescriptorRemedies⟩,
+  ⟨"cli.daemon-control.incident-does-not-recreate-root", checkDaemonFailureIncidentDoesNotRecreateRoot⟩,
+  ⟨"cli.daemon-control.path-canonicalization", checkPathCanonicalization⟩,
+  ⟨"cli.daemon-control.lock-lifecycle", checkLockLifecycle⟩,
+  ⟨"cli.stderr-capture.sink-failure", checkStderrCaptureSurvivesSinkFailure⟩,
+  ⟨"cli.stderr-capture.disable-synchronization", checkStderrSinkDisableIsSynchronized⟩,
+  ⟨"cli.stderr-capture.inherited-pipe", checkStderrCaptureDoesNotJoinInheritedPipe⟩
+]
 
-def caseDaemonControlConfigLowering : Except String Unit := checkLeanConfigLowering
-def caseDaemonControlSessionDecisions : Except String Unit := checkSessionDecisions
-def caseDaemonControlAbsentSessionCommands : IO Unit := checkAbsentSessionCommands
-def caseDaemonControlDescriptorRemedies : IO Unit := checkDescriptorRemedies
-def caseDaemonControlFailureContext : IO Unit := checkDaemonFailureContext
-def caseDaemonControlUnreadableStartupLog : IO Unit := checkDaemonFailureUnreadableStartupLog
-def caseDaemonControlTypedFailureClassification : IO Unit := checkTypedDaemonFailureClassification
-def caseDaemonControlServeDoesNotProbe : IO Unit := checkServeDoesNotProbe
-def caseDaemonControlUnconfirmedShutdown : IO Unit := checkUnconfirmedShutdown
-def caseDaemonControlWrongRootEndpoint : IO Unit := checkWrongRootEndpoint
-def caseDaemonControlTypedRegistryReads : IO Unit := checkTypedRegistryReads
-def caseDaemonControlRecoveryGenerationRecheck : IO Unit := checkRecoveryGenerationRecheck
-def caseDaemonControlIncidentRetention : IO Unit := checkDaemonFailureIncidentRetention
-def caseDaemonControlDoctorIncidentLines : IO Unit := checkDoctorDaemonFailureIncidentLines
-def caseDaemonControlProjectDoctorReport : IO Unit := checkProjectDoctorReport
-def caseDaemonControlIncidentDoesNotRecreateRoot : IO Unit := checkDaemonFailureIncidentDoesNotRecreateRoot
-def caseDaemonControlPathCanonicalization : IO Unit := checkPathCanonicalization
-def caseDaemonControlLockLifecycle : IO Unit := checkLockLifecycle
-
-def caseBrokerClientRequestDeliveryEvidence : IO Unit := checkRequestDeliveryEvidence
-def caseBrokerClientSilentEndpointProbeTimeout : IO Unit := checkSilentEndpointProbeTimeout
-def caseBrokerClientSilentShutdownTimeout : IO Unit := checkSilentShutdownTimeout
-def caseBrokerClientPlainTaskCancellation : IO Unit := checkPlainBrokerTaskCancellation
-def caseBrokerClientSendInterruption : IO Unit := checkBrokerSendInterruption
-def caseBrokerClientWrongGreeting : IO Unit := checkWrongGreetingProtectsRequest
-def caseBrokerClientConnectionClosedIncident : IO Unit := checkBrokerConnectionClosedIncident
-
-def caseStderrCaptureSinkFailure : IO Unit := checkStderrCaptureSurvivesSinkFailure
-def caseStderrCaptureDisableSynchronization : IO Unit := checkStderrSinkDisableIsSynchronized
-def caseStderrCaptureInheritedPipe : IO Unit := checkStderrCaptureDoesNotJoinInheritedPipe
+def loopbackCases : Array (Case (IO Unit)) := #[
+  ⟨"cli.daemon-control.serve-does-not-probe", checkServeDoesNotProbe⟩,
+  ⟨"cli.daemon-control.unconfirmed-shutdown", checkUnconfirmedShutdown⟩,
+  ⟨"cli.daemon-control.wrong-root-endpoint", checkWrongRootEndpoint⟩,
+  ⟨"cli.daemon-control.recovery-generation-recheck", checkRecoveryGenerationRecheck⟩,
+  ⟨"cli.broker-client.request-delivery-evidence", checkRequestDeliveryEvidence⟩,
+  ⟨"cli.broker-client.silent-endpoint-probe-timeout", checkSilentEndpointProbeTimeout⟩,
+  ⟨"cli.broker-client.silent-shutdown-timeout", checkSilentShutdownTimeout⟩,
+  ⟨"cli.broker-client.plain-task-cancellation", checkPlainBrokerTaskCancellation⟩,
+  ⟨"cli.broker-client.send-interruption", checkBrokerSendInterruption⟩,
+  ⟨"cli.broker-client.wrong-greeting", checkWrongGreetingProtectsRequest⟩,
+  ⟨"cli.broker-client.connection-closed-incident", checkBrokerConnectionClosedIncident⟩
+]
 
 end BeamTest.Broker.CliDaemonTest

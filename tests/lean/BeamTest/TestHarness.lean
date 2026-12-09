@@ -21,9 +21,6 @@ structure RequestOutcome where
   errorMessage : String := ""
   deriving Inhabited
 
-def pluginPath : IO System.FilePath := do
-  IO.FS.realPath <| Beam.LSP.Lib.pluginSharedLibPath (System.FilePath.mk ".lake/build/lib")
-
 def errorCodeName : ErrorCode → String
   | .parseError => "parseError"
   | .invalidRequest => "invalidRequest"

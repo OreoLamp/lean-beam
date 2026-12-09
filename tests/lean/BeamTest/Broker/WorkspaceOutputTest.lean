@@ -4,14 +4,16 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.WorkspaceOutput
 import Beam.ProcessJob
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
+import BeamTest.Fixture
 
 namespace BeamTest.Broker.WorkspaceOutputTest
 
 open Beam.WorkspaceOutput
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
 private def borrow (buffer : Buffer) : IO Publisher := do
   let some publisher ← buffer.borrow | throw <| IO.userError "expected a live request"
@@ -137,9 +139,7 @@ private def checkResponsiveConsumer : IO Unit := do
 private def checkPromptCapture (cancel : Bool) : IO Unit := do
   let buffer ← Buffer.create
   let publisher ← borrow buffer
-  let suffix := if System.Platform.isWindows then ".exe" else ""
-  let fixture := (← IO.appPath).parent.getD (System.FilePath.mk ".") /
-    ("beam-daemon-fixture" ++ suffix)
+  let fixture ← BeamTest.Fixture.fixtureExe "beam-daemon-fixture"
   let child ← IO.Process.spawn {
     cmd := fixture.toString
     args := #[if cancel then "workspace-output-flood" else "workspace-output-producer"]
@@ -147,7 +147,6 @@ private def checkPromptCapture (cancel : Bool) : IO Unit := do
     setsid := true
   }
   let captureRef ← IO.mkRef (none : Option Capture)
-  let releasedAt ← IO.mkRef 0
   let completed ← Beam.ProcessJob.withChild child fun scope => do
     captureRef.set (some (← Capture.start child.stdout child.stderr publisher))
     let deadline := (← IO.monoMsNow) + 5000
@@ -164,7 +163,6 @@ private def checkPromptCapture (cancel : Bool) : IO Unit := do
         IO.sleep 1
       | .closed => throw <| IO.userError "output request closed before producer release"
     require "producer exited before its release gate" ((← scope.poll) == .running)
-    releasedAt.set (← IO.monoMsNow)
     child.stdin.putStr "release\n"
     child.stdin.flush
     if cancel then
@@ -193,7 +191,6 @@ private def checkPromptCapture (cancel : Bool) : IO Unit := do
   discard <| IO.ofExcept outputCleanup
   if cancel then
     require "cancelled capture admitted late output" (match ← buffer.poll with | .closed => true | _ => false)
-    IO.println s!"workspace output: active flood cancelled and drained in {(← IO.monoMsNow) - (← releasedAt.get)} ms"
     return
   buffer.seal
   let chunks ← takeAll buffer
@@ -202,7 +199,6 @@ private def checkPromptCapture (cancel : Bool) : IO Unit := do
   require "unconsumed helper output exceeded its budget" (retained.utf8ByteSize ≤ byteLimit)
   require "unconsumed helper output omitted its overflow indication"
     (chunks[0]?.any (·.omittedBefore))
-  IO.println s!"workspace output: {2 * byteLimit}-byte burst drained in {(← IO.monoMsNow) - (← releasedAt.get)} ms"
 
 def retirement : IO Unit := checkRetirement
 
@@ -217,5 +213,15 @@ def responsiveConsumer : IO Unit := checkResponsiveConsumer
 def promptCapture : IO Unit := checkPromptCapture false
 
 def cancellationCapture : IO Unit := checkPromptCapture true
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.workspace-output.retirement", retirement⟩,
+  ⟨"broker.workspace-output.readiness", readiness⟩,
+  ⟨"broker.workspace-output.overflow", overflow⟩,
+  ⟨"broker.workspace-output.forwarded-omission", forwardedOmission⟩,
+  ⟨"broker.workspace-output.responsive-consumer", responsiveConsumer⟩,
+  ⟨"broker.workspace-output.prompt-capture", promptCapture⟩,
+  ⟨"broker.workspace-output.cancellation-capture", cancellationCapture⟩
+]
 
 end BeamTest.Broker.WorkspaceOutputTest

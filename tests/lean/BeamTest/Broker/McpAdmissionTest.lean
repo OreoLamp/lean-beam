@@ -3,12 +3,13 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Options
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Beam.Mcp
 open Beam.Mcp.Admission
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
 namespace BeamTest.Broker.McpAdmissionTest
 
@@ -71,5 +72,10 @@ def checkPoolPrimitives : Except String Unit := do
       (.controlReserve, { ordinary := 3, observationReserve := 2 }),
       (.observationReserve, { ordinary := 3, controlReserve := 1, observationReserve := 1 })] do
     Pure.require s!"release {repr pool} returns only that pool's charge" (full.release pool == released)
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"mcp.admission-classification", fun () => classifications⟩,
+  ⟨"mcp.admission-pools", fun () => checkPoolPrimitives⟩
+]
 
 end BeamTest.Broker.McpAdmissionTest

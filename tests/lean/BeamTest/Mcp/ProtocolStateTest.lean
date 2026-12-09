@@ -3,8 +3,9 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Server
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-!
 Literal transitions for validated MCP events. The runtime suite owns their ordering with
@@ -14,7 +15,7 @@ decoding and their application to the shared transport state.
 namespace BeamTest.Mcp.ProtocolStateTest
 
 open Beam.Mcp Beam.Mcp.Server
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 private def check [BEq α] (label : String)
     (expected : Except (Int × String) (ProtocolState × α))
@@ -103,5 +104,12 @@ def logLevel : Except String Unit := do
         .ok (.legacy { phase := .ready, logLevel := .error }, ())),
       ("legacy log level cannot replace the modern family", .modern, .warning, .error legacyAfterModern)] do
     check label expected (Internal.setLegacyLogLevel level state)
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"mcp.protocol-compatibility", fun () => compatibility⟩,
+  ⟨"mcp.protocol-operations", fun () => operations⟩,
+  ⟨"mcp.legacy-lifecycle", fun () => legacyLifecycle⟩,
+  ⟨"mcp.legacy-log-level", fun () => logLevel⟩
+]
 
 end BeamTest.Mcp.ProtocolStateTest

@@ -4,14 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Pending
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
 open Lean.JsonRpc
 open Lean.Lsp
 open Beam.Broker
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
 namespace BeamTest.Broker.PendingTest
 
@@ -439,7 +440,7 @@ private def observeFileProgress
     | throw <| IO.userError "observeProgress cleared fileProgress"
   pure next
 
-open BeamTest.Broker.JsonAssert.Pure in
+open BeamTest.Assert.Pure in
 private def checkSyncFileProgressDisplay : Except String Unit := do
   require "display includes range and done=false"
     (SyncFileProgress.displayDetails {
@@ -643,5 +644,28 @@ def diagnosticEmitterFailureIsolation : IO Unit := checkDiagnosticEmitterFailure
 def progressEmitterFailureIsolation : IO Unit := checkProgressEmitterFailureIsolation
 
 def progressScopeRouting : IO Unit := checkSetupFileProgressStreamsByScope
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"broker.pending.progress-display", fun () => progressDisplay⟩
+]
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.pending.active-registry", activeRegistry⟩,
+  ⟨"broker.pending.active-registry-close-drain", activeRegistryCloseDrain⟩,
+  ⟨"broker.pending.pending-cancellation-identity", pendingCancellationIdentity⟩,
+  ⟨"broker.pending.pending-store-resolve", pendingStoreResolve⟩,
+  ⟨"broker.pending.pending-store-close", pendingStoreClose⟩,
+  ⟨"broker.pending.pending-store-closed-admission", pendingStoreClosedAdmission⟩,
+  ⟨"broker.pending.pending-store-close-race", pendingStoreCloseRace⟩,
+  ⟨"broker.pending.pending-outcome-precedence", pendingOutcomePrecedence⟩,
+  ⟨"broker.pending.pending-raw-worker-error", pendingRawWorkerError⟩,
+  ⟨"broker.pending.pending-resolve-error", pendingResolveError⟩,
+  ⟨"broker.pending.progress-lines", progressLines⟩,
+  ⟨"broker.pending.progress-version-selection", progressVersionSelection⟩,
+  ⟨"broker.pending.diagnostic-beyond-progress-range", diagnosticBeyondProgressRange⟩,
+  ⟨"broker.pending.diagnostic-emitter-failure-isolation", diagnosticEmitterFailureIsolation⟩,
+  ⟨"broker.pending.progress-emitter-failure-isolation", progressEmitterFailureIsolation⟩,
+  ⟨"broker.pending.progress-scope-routing", progressScopeRouting⟩
+]
 
 end BeamTest.Broker.PendingTest

@@ -4,8 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Workspace.Protocol
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! Workspace result wire receipts, independent of lifecycle dispatch. -/
 
@@ -13,7 +14,7 @@ namespace BeamTest.Broker.WorkspaceResultTest
 
 open Lean
 open Beam.Workspace
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 def checkInitResult : Except String Unit := do
   let root : System.FilePath := "/workspace"
@@ -54,5 +55,11 @@ def checkDropResult : Except String Unit := do
   let actual : DropResult ← expectOk "workspace drop result decoding" (fromJson? raw)
   require "workspace drop result preserves lifecycle state"
     (actual.workspaceId == "fixture" && actual.dropped && actual.invalidatedHandles && actual.reason?.isNone)
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"broker.workspace-init-result-wire", fun () => checkInitResult⟩,
+  ⟨"broker.workspace-list-result-wire", fun () => checkListResult⟩,
+  ⟨"broker.workspace-drop-result-wire", fun () => checkDropResult⟩
+]
 
 end BeamTest.Broker.WorkspaceResultTest

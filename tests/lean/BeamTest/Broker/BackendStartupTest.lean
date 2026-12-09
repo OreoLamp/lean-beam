@@ -4,16 +4,17 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.LakeEnv
 import Beam.Broker.Server
-import BeamTest.Broker.TestUtil
+import BeamTest.Fixture
 import Lean
 
 open Lean
 
 namespace BeamTest.Broker.BackendStartupTest
 
-open BeamTest.Broker.TestUtil
+open BeamTest.Fixture
 
 private def checkWorkspaceFallbackEnv (root : System.FilePath) : IO Unit := do
   let invalidRoot := root / "invalid-workspace"
@@ -50,7 +51,7 @@ private def writeFixtureLakeHelper (root plugin : System.FilePath)
     (leanCommand? : Option System.FilePath := none) : IO System.FilePath := do
   let helper := root / "startup-helper"
   let commandArg := leanCommand?.elim "" (fun cmd => " --lean-cmd " ++ shellQuote cmd.toString)
-  writeExecutable helper <| "#!/bin/sh\nexec " ++ shellQuote (← daemonExe).toString ++
+  writeExecutable helper <| "#!/bin/sh\nexec " ++ shellQuote (← fixtureExe "beam-daemon-fixture").toString ++
     commandArg ++ " --lean-plugin " ++ shellQuote plugin.toString ++ " \"$@\"\n"
   pure helper
 
@@ -206,5 +207,12 @@ def startupAbruptExit : IO Unit := withScratchDir fun root => do
   let abruptExitServer ← writeAbruptExitServer root
   checkStartupFailure root abruptExitServer "stderr-tail-marker"
     (forbidden? := some "stderr-prefix-start") (maxMessageLength? := some 17000)
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.startup.workspace-fallback-environment", workspaceFallbackEnvironment⟩,
+  ⟨"broker.startup.compiler-mismatch", compilerMismatch⟩,
+  ⟨"broker.startup.startup-response-failure", startupResponseFailure⟩,
+  ⟨"broker.startup.startup-abrupt-exit", startupAbruptExit⟩
+]
 
 end BeamTest.Broker.BackendStartupTest

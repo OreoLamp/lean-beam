@@ -5,7 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Install.Construction
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Fixture
 
 private def copy (source destination : System.FilePath) : IO Unit := do
   Beam.Install.Construction.stageOutput source destination
@@ -34,7 +34,7 @@ private def parseExtraArgs : List String → ExtraArgs → Except String ExtraAr
 
 /-- Test setup only: stage already-built artifacts without rebuilding target runtimes. Lake's
 shared-runtime queries get scratch build directories, so the source checkouts stay unwritten. -/
-def main (args : List String) : IO Unit := BeamTest.Broker.TestUtil.withScratchDir fun scratch => do
+def main (args : List String) : IO Unit := BeamTest.Fixture.withScratchDir fun scratch => do
   let (source, destination, lean, selector, commit, extras) ← match args with
     | source :: destination :: lean :: selector :: commit :: rest =>
         let extras ← IO.ofExcept <| (parseExtraArgs rest {}).mapError IO.userError

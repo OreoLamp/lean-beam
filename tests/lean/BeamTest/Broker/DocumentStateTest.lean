@@ -4,14 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.DocumentState
 import Beam.Broker.DocumentAdmission
 import Beam.Broker.StaleDirectDeps
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 import BeamTest.Broker.DocumentFixture
 
 open Beam.Broker
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
 namespace BeamTest.Broker.DocumentStateTest
 
@@ -433,5 +434,21 @@ def markSyncedVersion : IO Unit := checkMarkSyncedVersion
 def markSavedVersion : IO Unit := checkMarkSavedVersion
 
 def saveHashDecision : IO Unit := checkHashBasedNeedsSave
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.document-state.worker-failure-projection", workerFailureProjection⟩,
+  ⟨"broker.document-state.worker-failure-admissions", workerFailureAdmissions⟩,
+  ⟨"broker.document-state.accepted-basis", acceptedBasis⟩,
+  ⟨"broker.document-state.position-bounds", positionBounds⟩,
+  ⟨"broker.document-state.tracked-module-name", trackedModuleName⟩,
+  ⟨"broker.document-state.record-file-progress", recordFileProgress⟩,
+  ⟨"broker.document-state.sync-file-decision-open", syncFileDecisionOpen⟩,
+  ⟨"broker.document-state.sync-file-decision-unchanged", syncFileDecisionUnchanged⟩,
+  ⟨"broker.document-state.sync-file-decision-change", syncFileDecisionChange⟩,
+  ⟨"broker.document-state.line-ending-version", lineEndingVersion⟩,
+  ⟨"broker.document-state.mark-synced-version", markSyncedVersion⟩,
+  ⟨"broker.document-state.mark-saved-version", markSavedVersion⟩,
+  ⟨"broker.document-state.save-hash-decision", saveHashDecision⟩
+]
 
 end BeamTest.Broker.DocumentStateTest

@@ -22,7 +22,10 @@ rejection reserve pauses input. Admitted work and broker cleanup never wait for 
 
 namespace Beam.Mcp.Server
 
-private def outgoingJsonLabel (json : Json) : String :=
+-- Request coordination, exposed for the coordinator's lifetime cases; not an MCP contract.
+namespace Internal
+
+def outgoingJsonLabel (json : Json) : String :=
   let short (value : String) := (value.take 128).toString
   let idLabel := match json.getObjVal? "id" with
     | .ok (.str value) => short value
@@ -57,7 +60,7 @@ private inductive RequestPhase where
   | completed
   deriving BEq
 
-private inductive ClientCancellationPolicy where
+inductive ClientCancellationPolicy where
   | cooperative
   | protectStarted
   deriving BEq
@@ -66,7 +69,7 @@ private structure InFlightState where
   phase : RequestPhase := .queued
   brokerRequest? : Option Beam.Broker.RequestHandle := none
 
-private structure InFlightRequest where
+structure InFlightRequest where
   id : RequestId
   brokerId : String
   cancellationPolicy : ClientCancellationPolicy
@@ -78,7 +81,7 @@ private structure InFlightRequest where
   clientCancelled : IO.Promise Unit
   output : Beam.Mcp.StdioOutput.Slot
 
-private structure RoutingState where
+structure RoutingState where
   nextBrokerId : Nat := 1
   -- `inFlight` is the client-ID routing surface. `admitted` retains exact generations through
   -- terminal output so delivery cleanup retains the exact admission after ID retirement.
@@ -97,7 +100,7 @@ private inductive RequestRegistrationError where
 Nested state locks flow routing → request → output. They perform only bounded in-memory transitions.
 No physical output, broker operation, or wait runs under a coordinator or output lock.
 -/
-private structure Coordinator where
+structure Coordinator where
   state : ServerState
   routing : Std.Mutex RoutingState
   output : Beam.Mcp.StdioOutput.Writer
@@ -135,7 +138,7 @@ private def Coordinator.reserveOutput (coordinator : Coordinator) :
       | some output => pure (some (pool, output))
       | none => coordinator.reserveOutput pools
 
-private def Coordinator.registerRequest
+def Coordinator.registerRequest
     (coordinator : Coordinator)
     (id : RequestId)
     (cancellationPolicy : ClientCancellationPolicy)
@@ -214,7 +217,7 @@ private def Coordinator.finishExecution (coordinator : Coordinator) (request : I
     request.state.atomically do modify fun current => { current with brokerRequest? := none }
     request.executionDone.resolve ()
 
-private def InFlightRequest.isActive (request : InFlightRequest) : IO Bool := do
+def InFlightRequest.isActive (request : InFlightRequest) : IO Bool := do
   request.state.atomically do
     let phase := (← get).phase
     pure (phase == .queued || phase == .executing)
@@ -225,10 +228,10 @@ private def awaitPromise (label : String) (promise : IO.Promise Unit) : IO Unit 
   pure ()
 
 /-- Workspace controls fence execution and cleanup, independently of terminal output. -/
-private def InFlightRequest.awaitExecution (request : InFlightRequest) : IO Unit :=
+def InFlightRequest.awaitExecution (request : InFlightRequest) : IO Unit :=
   awaitPromise s!"in-flight execution {request.id.label}" request.executionDone
 
-private def awaitExecutions (requests : Array InFlightRequest) : IO Unit := do
+def awaitExecutions (requests : Array InFlightRequest) : IO Unit := do
   for request in requests do request.awaitExecution
 
 /--
@@ -241,12 +244,12 @@ private def InFlightRequest.awaitDropFence (request : InFlightRequest) : IO Unit
     | throw <| IO.userError s!"in-flight execution {request.id.label} promise was dropped"
   pure ()
 
-private def Coordinator.currentControlBarrier?
+def Coordinator.currentControlBarrier?
     (coordinator : Coordinator) : IO (Option InFlightRequest) := do
   coordinator.routing.atomically do
     pure (← get).controlBarrier?
 
-private def Coordinator.pushControlBarrier
+def Coordinator.pushControlBarrier
     (coordinator : Coordinator)
     (request : InFlightRequest) : IO (Array InFlightRequest) :=
   coordinator.routing.atomically do
@@ -257,7 +260,7 @@ private def Coordinator.pushControlBarrier
     pure priorRequests
 
 /-- Acquire execution ownership after fences, atomically against EOF and cancellation. -/
-private def Coordinator.startExecution (coordinator : Coordinator) (request : InFlightRequest) : IO Bool :=
+def Coordinator.startExecution (coordinator : Coordinator) (request : InFlightRequest) : IO Bool :=
   coordinator.routing.atomically do
     let closing := (← get).closing
     request.state.atomically do
@@ -294,7 +297,7 @@ private def traceMcpSafely (message : String) : IO Unit := do
     pure ()
 
 /-- Delivery omissions annotate the response, leaving the operation's result and metadata intact. -/
-private def withDiagnosticOmissions (response : Json) (omitted : Nat) : Json := Id.run do
+def withDiagnosticOmissions (response : Json) (omitted : Nat) : Json := Id.run do
   if omitted == 0 then return response
   let output := Json.mkObj [("diagnostics_omitted", toJson omitted)]
   if let .ok result@(.obj _) := response.getObjVal? "result" then
@@ -335,7 +338,7 @@ private def Coordinator.finishDelivery (coordinator : Coordinator) (request : In
   finally
     coordinator.completeRequest request
 
-private def Coordinator.finishRequest
+def Coordinator.finishRequest
     (coordinator : Coordinator)
     (request : InFlightRequest)
     (response : Json) : IO Unit := do
@@ -402,7 +405,7 @@ private def Coordinator.runOwnedRequest
       traceMcpSafely s!"request completion failed id={req.id.label}: {e.toString}"
 
 /-- Project a worker or setup failure through the registered request's single completion path. -/
-private def Coordinator.failOwnedRequest
+def Coordinator.failOwnedRequest
     (coordinator : Coordinator)
     (req : Request)
     (request : InFlightRequest)
@@ -438,7 +441,7 @@ private def InFlightRequest.markClientCancelled
         pure (true, current.brokerRequest?)
     | .clientCancelled | .completed => pure (false, none)
 
-private def InFlightRequest.cancel (request : InFlightRequest) : IO Unit := do
+def InFlightRequest.cancel (request : InFlightRequest) : IO Unit := do
   let (cancelled, brokerRequest?) ← request.markClientCancelled
   if cancelled then
     request.clientCancelled.resolve ()
@@ -462,7 +465,7 @@ private def Coordinator.cancelRequest
   | none => pure ()
   | some request => request.cancel
 
-private def Coordinator.beginClosing
+def Coordinator.beginClosing
     (coordinator : Coordinator) : IO (Array InFlightRequest) := do
   let requests ← coordinator.routing.atomically do
     let routing ← get
@@ -472,7 +475,7 @@ private def Coordinator.beginClosing
   for request in requests do request.cancel
   pure requests
 
-private def Coordinator.closeTransport (coordinator : Coordinator) : IO Unit := do
+def Coordinator.closeTransport (coordinator : Coordinator) : IO Unit := do
   let requests ← coordinator.beginClosing
   -- Backend closure may be what releases outstanding execution; never join execution first.
   try
@@ -630,7 +633,7 @@ private def Coordinator.handleControlToolRequest
               finishReporterSafely req reporter.finish
       coordinator.spawnOwnedRequest req request work
 
-private def Coordinator.reserveRequestId
+def Coordinator.reserveRequestId
     (coordinator : Coordinator)
     (id : RequestId)
     (cancellationPolicy : ClientCancellationPolicy)
@@ -648,7 +651,7 @@ private def Coordinator.reserveRequestId
       coordinator.sendUnowned <| errorResponse id RpcError.serverBusy
       pure none
 
-private def Coordinator.handleInvalidMessage
+def Coordinator.handleInvalidMessage
     (coordinator : Coordinator)
     (json : Json)
     (message : String) : IO Unit := do
@@ -673,7 +676,7 @@ private def Coordinator.handleNotification
   | _ =>
       Beam.Mcp.Server.handleNotification coordinator.state notification
 
-private def Coordinator.handleIncoming
+def Coordinator.handleIncoming
     (coordinator : Coordinator)
     (opts : Options)
     (incoming : Incoming) : IO Unit := do
@@ -747,6 +750,9 @@ private partial def startIdleWorkspaceSweeper
     stopPromise.resolve ()
     Std.Internal.UV.Timer.stop timer
 
+end Internal
+
+open Internal in
 partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Unit := do
   let stdin ← IO.getStdin
   let coordinator ← Coordinator.create limits

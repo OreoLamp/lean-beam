@@ -4,16 +4,17 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Feedback
 import Beam.Feedback.Broker
 import Beam.Daemon.Registry
 import Beam.Version
-import BeamTest.Broker.JsonAssert
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Assert
+import BeamTest.Fixture
 
 open Lean
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withScratchDir)
+open BeamTest.Assert
+open BeamTest.Fixture (withScratchDir)
 
 namespace BeamTest.Broker.FeedbackTest
 
@@ -25,10 +26,10 @@ private def checkBestEffortBrokerWarning : Except String Unit := do
   let warnings := #["existing warning"]
   let (payload, warnings) := Beam.Feedback.clientResponsePayloadOrWarning "stats"
     (.error { cause := .requestTimeout 250 }) warnings
-  BeamTest.Broker.JsonAssert.Pure.requireJsonNull "timed-out feedback broker payload" "payload"
+  BeamTest.Assert.Pure.requireJsonNull "timed-out feedback broker payload" "payload"
     (Json.mkObj [("payload", payload)])
-  BeamTest.Broker.JsonAssert.Pure.require "feedback should preserve existing warnings" (warnings[0]? == some "existing warning")
-  BeamTest.Broker.JsonAssert.Pure.require "feedback should turn a typed timeout into a warning"
+  BeamTest.Assert.Pure.require "feedback should preserve existing warnings" (warnings[0]? == some "existing warning")
+  BeamTest.Assert.Pure.require "feedback should turn a typed timeout into a warning"
     (warnings[1]?.any (fun warning =>
       warning.contains "stats unavailable" && warning.contains "timed out after 250 ms"))
 
@@ -68,20 +69,6 @@ private def inspectZipArchive (path : System.FilePath) : IO Json := do
   if out.exitCode != 0 then
     throw <| IO.userError s!"failed to inspect confidential feedback ZIP\n{out.stderr}"
   expectOk "parse confidential feedback ZIP inspection" <| Json.parse out.stdout
-
-private def expectFailureContaining
-    (label expected : String)
-    (action : IO α) : IO Unit := do
-  let failure? ←
-    try
-      discard <| action
-      pure none
-    catch e =>
-      pure (some e.toString)
-  let some failure := failure?
-    | throw <| IO.userError s!"{label}: expected failure"
-  require s!"{label}: expected error to contain '{expected}', got '{failure}'"
-    (failure.contains expected)
 
 private def sampleInput (home : String) : Beam.Feedback.Input := {
   title := "Daemon startup failure"
@@ -176,7 +163,7 @@ private def checkRenderAndRedaction : IO Unit := do
     require "compact MCP markdown should redact HOME" (!compact.contains home)
     require "redacted report should still show a readable placeholder" (result.markdown.contains "~/project")
 
-open BeamTest.Broker.JsonAssert.Pure in
+open BeamTest.Assert.Pure in
 private def checkInputRoundTrip : Except String Unit := do
   let home := "/fixture/home"
   let input : Beam.Feedback.Input := {
@@ -284,7 +271,7 @@ private def checkConfidentialOutput : IO Unit := do
   require "confidential feedback serialization should restore required redaction"
     (normalized.confidential && normalized.redact)
 
-open BeamTest.Broker.JsonAssert.Pure in
+open BeamTest.Assert.Pure in
 private def checkInputErrorMessages : Except String Unit := do
   match fromJson? (α := Beam.Feedback.Input) Json.null with
   | .ok _ =>
@@ -434,7 +421,7 @@ private def checkEvidencePathBoundary : IO Unit := do
           bundle := .dir
           evidence := #[{ name := "../private.txt", content? := some <| toJson "private" }]
       }
-      expectFailureContaining "path-like evidence name rejection"
+      requireFailure "path-like evidence name rejection"
           "use a simple filename without path separators" <|
         Beam.Feedback.buildResult invalidNameInput (sampleCollection home) {
             root? := some root
@@ -448,7 +435,7 @@ private def checkEvidencePathBoundary : IO Unit := do
           bundle := .dir
           evidence := #[{ name := "private.txt", path? := some outsidePath.toString }]
       }
-      expectFailureContaining "outside evidence rejection"
+      requireFailure "outside evidence rejection"
           "feedback evidence path is outside the allowed roots" <|
         Beam.Feedback.buildResult input (sampleCollection home) {
             root? := some root
@@ -585,5 +572,22 @@ def feedbackConfidentialZipBundle : IO Unit := checkConfidentialBundleWrite .zip
 def feedbackZipBundleRoundTrip : IO Unit := checkZipBundleReportRoundTrip
 
 def feedbackUnredactedBundlePaths : IO Unit := checkUnredactedBundlePaths
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"broker.feedback.warnings", fun () => feedbackWarnings⟩,
+  ⟨"broker.feedback.input-round-trip", fun () => feedbackInputRoundTrip⟩,
+  ⟨"broker.feedback.input-errors", fun () => feedbackInputErrors⟩
+]
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.feedback.rendering", feedbackRendering⟩,
+  ⟨"broker.feedback.confidential-output", feedbackConfidentialOutput⟩,
+  ⟨"broker.feedback.bundle-write", feedbackBundleWrite⟩,
+  ⟨"broker.feedback.evidence-path-boundary", feedbackEvidencePathBoundary⟩,
+  ⟨"broker.feedback.confidential-directory-bundle", feedbackConfidentialDirectoryBundle⟩,
+  ⟨"broker.feedback.confidential-zip-bundle", feedbackConfidentialZipBundle⟩,
+  ⟨"broker.feedback.zip-bundle-round-trip", feedbackZipBundleRoundTrip⟩,
+  ⟨"broker.feedback.unredacted-bundle-paths", feedbackUnredactedBundlePaths⟩
+]
 
 end BeamTest.Broker.FeedbackTest

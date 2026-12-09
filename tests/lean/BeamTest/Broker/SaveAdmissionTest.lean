@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import BeamTest.Broker.WorkerFixture
 import BeamTest.Broker.ClientUtil
 
@@ -11,7 +12,7 @@ import BeamTest.Broker.ClientUtil
 namespace BeamTest.Broker.SaveAdmissionTest
 
 open Beam.Broker
-open BeamTest.Broker.TestUtil
+open BeamTest.Fixture BeamTest.Broker.ClientUtil
 open WorkerFixture (call withWorkerRuntime)
 
 private def buildLakeTarget (root : System.FilePath) (target : String) : IO Unit := do
@@ -51,5 +52,11 @@ def checkStaleSaveTrace : IO Unit :=
     discard <| expectOk (← call server (.syncFile { path }))
     writeSaveWarningFile root "-- broker stream stale trace"
     expectErrCode (← call server (.saveOlean { path })) "saveTraceStale"
+
+def workerCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.save-verdict.nonmodule", checkStandaloneSaveRefusal⟩,
+  ⟨"broker.save-verdict.stale-barrier", checkStaleBarrier⟩,
+  ⟨"broker.save-verdict.stale-trace", checkStaleSaveTrace⟩
+]
 
 end BeamTest.Broker.SaveAdmissionTest

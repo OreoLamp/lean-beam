@@ -3,13 +3,14 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.LSP.RunAt.Profile
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! Worker profile JSON preserves integer endpoints, parent links, and available labels. -/
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.LSP.Requests.RunAt.ProfileWireTest
 
@@ -34,5 +35,9 @@ def codec : Except String Unit := do
   require "worker endpoints/parents/labels survive decoding"
     (outer.startNs == 237 && child.startNs == 374 && outer.stopNs == 49_950_000 && child.stopNs == 49_950_000 &&
       outer.parent?.isNone && child.parent? == some 0 && outer.label? == some "outer" && child.label?.isNone)
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"lsp.profile-wire-codec", fun () => codec⟩
+]
 
 end BeamTest.LSP.Requests.RunAt.ProfileWireTest

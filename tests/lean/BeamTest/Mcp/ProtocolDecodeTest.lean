@@ -3,15 +3,16 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Protocol
 import Beam.Mcp.Stdio
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! Literal-input receipts for MCP JSON-RPC envelopes and method decoders. Errors Beam writes are
 compared whole; errors that come from Lean's derived decoders are matched by their decisive part. -/
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.Mcp.ProtocolDecodeTest
 
@@ -371,5 +372,14 @@ def cancellationParams : Except String Unit := do
       ("cancel undeclared field", some r#"{"requestId":1,"workspace":{}}"#, "notifications/cancelled params accepts no undeclared fields: workspace")] do
     let params? ← source?.mapM (parse label)
     rejectedExactly label (Beam.Mcp.parseCancelledParams params?) expectedError
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"mcp.json-helpers", fun () => jsonHelpers⟩,
+  ⟨"mcp.incoming-and-ids", fun () => incomingAndIds⟩,
+  ⟨"mcp.legacy-method-params", fun () => legacyMethods⟩,
+  ⟨"mcp.modern-method-params", fun () => modernMethods⟩,
+  ⟨"mcp.tool-call-params", fun () => toolCallParams⟩,
+  ⟨"mcp.cancellation-params", fun () => cancellationParams⟩
+]
 
 end BeamTest.Mcp.ProtocolDecodeTest

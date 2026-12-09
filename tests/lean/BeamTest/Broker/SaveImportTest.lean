@@ -5,8 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import Beam.Broker.Server
 import BeamTest.Broker.ClientUtil
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import BeamTest.Broker.WorkerFixture
 import BeamTest.Case
 
@@ -16,7 +16,7 @@ still match the files Lake will trust, and a stale dependency yields an ordered 
 steps, followed literally, recover or stop at a terminal refusal.
 -/
 
-open Lean Beam.Broker BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
+open Lean Beam.Broker BeamTest.Assert BeamTest.Fixture BeamTest.Broker.ClientUtil BeamTest.Broker.ProcessUtil
 
 namespace BeamTest.Broker.SaveImportTest
 
@@ -93,8 +93,8 @@ private def ensureSharedChainTemplate : IO System.FilePath :=
   sharedChainTemplate.atomically do
     if let some existing ← get then
       return existing
-    -- Under the runner, `createTempDir` allocates in its owned TMPDIR, which it removes.
-    let root ← IO.FS.realPath (← IO.FS.createTempDir)
+    -- Shared by cases, so it outlives any one scratch bracket; `cleanupSharedTemplates` owns it.
+    let root ← createScratchDir
     try
       writeFiles root (("lakefile.toml", lakefile) :: sharedChainFiles)
       WorkerFixture.lake root #["build"]
@@ -330,7 +330,7 @@ def recoveryUnsupportedSave : IO Unit := withScratchProject "recovery-unsupporte
   WorkerFixture.withRuntime root fun server => do
     require "a rebuilt dependency did not make the importer save-ready" (← sync server "W/B.lean").readiness.saveReady
 
-def cases : Array (Case (IO Unit)) := #[
+def workerCases : Array (Case (IO Unit)) := #[
   ⟨"broker.save-import.external-rebuild", externalRebuild⟩,
   ⟨"broker.save-import.transitive-unchanged-olean", transitiveUnchangedOlean⟩,
   ⟨"broker.save-import.legacy-private-body", legacyPrivateBody⟩,

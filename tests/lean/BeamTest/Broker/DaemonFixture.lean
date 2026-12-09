@@ -7,8 +7,8 @@ Author: Emilio J. Gallego Arias
 import Beam.Broker.Server
 import Beam.Broker.LakeHelperMain
 import Beam.WorkspaceOutput
-import BeamTest.TestHarness
 import BeamTest.Broker.SaveOwnerTest
+import BeamTest.Fixture
 
 private structure Fixture where
   command : String := "lean"
@@ -115,7 +115,7 @@ def main (args : List String) : IO Unit := do
   let plugin ← fixture.plugin?.mapM Beam.resolveExistingPath
   let plugin ← match plugin with
     | some plugin => pure plugin
-    | none => BeamTest.TestHarness.pluginPath
+    | none => BeamTest.Fixture.pluginPath
   let description : Beam.Runtime.Description := {
     command := fixture.command, plugin, daemonBin := ← IO.appPath
     toolchain := "library fixture", identity := ⟨(← IO.currentDir), "library fixture"⟩

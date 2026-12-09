@@ -4,16 +4,17 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Server
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 
 /-! Own the wrapper daemon capability check and its workspace-operation restrictions. -/
 namespace BeamTest.Broker.WrapperAuthorizationTest
 
 open Beam.Broker
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withFixtureCleanup withScratchDir)
+open BeamTest.Assert
+open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 
 def run : IO Unit := withScratchDir fun base => do
   let rootPath := base / "workspace"
@@ -49,5 +50,9 @@ def run : IO Unit := withScratchDir fun base => do
       }
       discard <| requireError s!"wrapper daemon disables dynamic {payload.op.key}" "invalidParams"
         s!"broker op '{payload.op.key}' is unavailable in wrapper-owned daemon mode" response
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.wrapper-authorization", run⟩
+]
 
 end BeamTest.Broker.WrapperAuthorizationTest

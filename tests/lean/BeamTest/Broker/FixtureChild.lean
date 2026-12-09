@@ -4,31 +4,20 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Fixture
 import Beam.Broker.Server
 import Beam
 
 namespace BeamTest.Broker.FixtureChild
 
 open Beam.Broker
+open BeamTest.Fixture (waitForPath)
 
 /-- Shutdown behavior for a child fixture observed through a broker session. -/
 inductive ShutdownBehavior where
   | exit
   | stall
   deriving BEq
-
-/-- Wait a bounded number of polls for an owned fixture path to appear. -/
-partial def waitForPath
-    (path : System.FilePath)
-    (tries : Nat := 200) : IO Bool := do
-  if ← path.pathExists then
-    pure true
-  else if tries == 0 then
-    pure false
-  else
-    IO.sleep 10
-    waitForPath path (tries - 1)
 
 /-- Reap an owned fixture if it is still running, without waiting indefinitely or re-signalling it. -/
 def cleanupFixtureChild
@@ -55,7 +44,7 @@ def withFixtureChild
       if let some confirmed := exitConfirmed? then confirmed.set true
     pure status?
   let process ← BackendProcess.create (Beam.processChildPid child) tryWait child.kill
-  BeamTest.Broker.TestUtil.withFixtureCleanup (act child process) (cleanupFixtureChild process)
+  BeamTest.Fixture.withFixtureCleanup (act child process) (cleanupFixtureChild process)
 
 def withShutdownObservedSession
     (workspaceId : WorkspaceId)

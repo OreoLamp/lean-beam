@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.System
 import Beam.Cli.Args
 import Beam.Daemon.Registry
@@ -10,14 +11,14 @@ import Beam.Installation.LocalTarget
 import Beam.Install.Construction
 import Beam.Broker.Publication
 import BeamTest.PathBoundaryTest
-import BeamTest.Broker.JsonAssert
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Assert
+import BeamTest.Fixture
 
-open BeamTest.Broker.TestUtil (withScratchDir withFixtureCleanup)
+open BeamTest.Fixture (withScratchDir withFixtureCleanup)
 
 namespace BeamTest.SystemContractTest
 
-open BeamTest.Broker.JsonAssert (require)
+open BeamTest.Assert (require)
 private def rejectedAs (kind : IO.Error → Bool) (action : IO α) (message : String) : IO Unit := do
   match ← action.toBaseIO with
   | .ok _ => throw <| IO.userError s!"{message}: operation unexpectedly succeeded"
@@ -387,5 +388,14 @@ def checkForeignOwner : IO Unit := do
     IO.println "host skip system.exact-leaf.foreign-owner: no existing foreign-owned directory is observable"
   else
     foreignOwner (System.FilePath.mk selected)
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"system.exact-leaf.inspect", checkExactLeaf⟩,
+  ⟨"system.exact-leaf.publication", checkPublicationSafety⟩,
+  ⟨"system.exact-leaf.create-race", checkConcurrentCreation⟩
+] ++
+  -- No foreign-owned directory is observable on Windows.
+  (if System.Platform.isWindows then #[] else #[
+    ⟨"system.exact-leaf.foreign-owner", checkForeignOwner⟩])
 
 end BeamTest.SystemContractTest

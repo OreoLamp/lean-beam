@@ -4,9 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Broker.Server
-import BeamTest.Broker.FixtureUtil
+import BeamTest.Fixture
 import BeamTest.Broker.ProcessUtil
-import BeamTest.TestHarness
 
 namespace BeamTest.Broker.WorkerFixture
 
@@ -17,8 +16,8 @@ def workspaceId : WorkspaceId := "worker-test"
 def runtimeDescription (root : System.FilePath) : IO Beam.Runtime.Description := do
   pure {
     command := "lean"
-    plugin := ← BeamTest.TestHarness.pluginPath
-    daemonBin := ← BeamTest.Broker.TestUtil.daemonExe
+    plugin := ← BeamTest.Fixture.pluginPath
+    daemonBin := ← BeamTest.Fixture.fixtureExe "beam-daemon-fixture"
     toolchain := "test worker"
     identity := ⟨root, "test worker"⟩
   }
@@ -49,12 +48,12 @@ def callWithStream (server : ServerRuntime) (request : Request) :
 def withRuntime (root : System.FilePath) (check : ServerRuntime → IO α) : IO α := do
   let description ← runtimeDescription root
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-  BeamTest.Broker.TestUtil.withFixtureCleanup (check server) server.close
+  BeamTest.Fixture.withFixtureCleanup (check server) server.close
 
 /-- Run one broker case in an owned project with a real Lean worker and no daemon transport. -/
 def withWorkerRuntime (stem : String) (prepare : System.FilePath → IO Unit)
     (check : System.FilePath → ServerRuntime → IO α) : IO α :=
-  BeamTest.Broker.TestUtil.withScratchProject stem fun root => do
+  BeamTest.Fixture.withScratchProject stem fun root => do
     IO.FS.createDirAll root
     prepare root
     unless ← (root / "lakefile.toml").pathExists do
@@ -65,7 +64,7 @@ def withWorkerRuntime (stem : String) (prepare : System.FilePath → IO Unit)
 /-- The broker compiler's own Lake; a copied fixture may declare an older release. -/
 def brokerLake : IO System.FilePath := do
   let selected ← IO.Process.output {
-    cmd := "lean", args := #["--print-prefix"], cwd := (← BeamTest.Broker.TestUtil.repoRoot).toString }
+    cmd := "lean", args := #["--print-prefix"], cwd := (← BeamTest.Fixture.repoRoot).toString }
   unless selected.exitCode == 0 do
     throw <| IO.userError s!"failed to locate the test compiler: {selected.stderr}"
   pure <| System.FilePath.mk selected.stdout.trimAscii.toString / "bin" / "lake"

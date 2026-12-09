@@ -4,8 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Cli.ClientDoctor
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import BeamTest.Installation.PruneLockTest
 import BeamTest.Case
 
@@ -17,7 +17,7 @@ namespace BeamTest.Cli.ClientDoctorTest
 
 open Lean System
 open Beam.Cli.ClientDoctor
-open BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
+open BeamTest.Assert BeamTest.Fixture
 
 private def secret : String := "DOCTOR_SECRET_SENTINEL"
 

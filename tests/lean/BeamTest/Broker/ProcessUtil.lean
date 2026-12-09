@@ -9,19 +9,17 @@ import Beam.Broker.BackendProcess
 import Beam.Broker.Transport
 import Beam.ProcessJob
 import BeamTest.Broker.ClientUtil
-import BeamTest.Broker.FixtureUtil
-import BeamTest.TestHarness
+import BeamTest.Fixture
 
 /-! Own standalone daemon fixture startup and process observation for broker tests. -/
-namespace BeamTest.Broker.TestUtil
+namespace BeamTest.Broker.ProcessUtil
+
+open BeamTest.Broker.ClientUtil BeamTest.Fixture
 
 abbrev nullBrokerStdio : IO.Process.StdioConfig where
   stdin := .null
   stdout := .null
   stderr := .null
-
-def daemonExe : IO System.FilePath := do
-  pure <| (← IO.appPath).parent.getD (System.FilePath.mk ".") / (if System.Platform.isWindows then "beam-daemon-fixture.exe" else "beam-daemon-fixture")
 
 def spawnLeanBrokerWithPlugin
     (portFile root leanPlugin : System.FilePath)
@@ -32,7 +30,7 @@ def spawnLeanBrokerWithPlugin
     (extraArgs : Array String := #[]) : IO (IO.Process.Child stdio) := do
   IO.Process.spawn {
     toStdioConfig := stdio
-    cmd := (← daemonExe).toString
+    cmd := (← fixtureExe "beam-daemon-fixture").toString
     args := #[
       "--port", "0",
       "--bound-port-file", portFile.toString,
@@ -55,7 +53,7 @@ def spawnLeanBroker
     (leanCmd : String := "lean")
     (identity? : Option Beam.Broker.DaemonIdentity := none)
     (stdio : IO.Process.StdioConfig := nullBrokerStdio) : IO (IO.Process.Child stdio) := do
-  spawnLeanBrokerWithPlugin portFile root (← BeamTest.TestHarness.pluginPath) leanCmd identity? stdio
+  spawnLeanBrokerWithPlugin portFile root (← BeamTest.Fixture.pluginPath) leanCmd identity? stdio
 
 def adoptLeanBroker {stdio : IO.Process.StdioConfig}
     (child : IO.Process.Child stdio) : BaseIO Beam.Broker.BackendProcess :=
@@ -87,4 +85,4 @@ def waitForBoundBroker (portFile : System.FilePath) (broker : Beam.Broker.Backen
         awaitPort remaining
   awaitPort ((timeoutMs + 9) / 10)
 
-end BeamTest.Broker.TestUtil
+end BeamTest.Broker.ProcessUtil

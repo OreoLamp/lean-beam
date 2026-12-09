@@ -3,10 +3,11 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
-import BeamTest.Broker.JsonAssert
+import BeamTest.Case
+import BeamTest.Assert
 import BeamTest.Broker.WorkerFixture
 
-open Lean Beam.Broker BeamTest.Broker.JsonAssert BeamTest.Broker.TestUtil
+open Lean Beam.Broker BeamTest.Assert BeamTest.Fixture BeamTest.Broker.ClientUtil BeamTest.Broker.ProcessUtil
 
 namespace BeamTest.Broker.SyncConcurrencyProbe
 
@@ -168,5 +169,13 @@ def activeCancellationSettles : IO Unit :=
     -- the cancellation outcome is required.
     expectErrCode (← IO.ofExcept pending.get) "requestCancelled"
     discard <| expectOk (← WorkerFixture.call server (.syncFile { path := "After.lean" }))
+
+def workerCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.lean.independent-sync-overlap", independentSyncOverlap⟩,
+  ⟨"broker.lean.independent-hover-overlap", independentHoverOverlap⟩,
+  ⟨"broker.lean.same-file-supersession", sameFileSupersession⟩,
+  ⟨"broker.lean.backend-restart", backendRestart⟩,
+  ⟨"broker.lean.active-cancellation-settles", activeCancellationSettles⟩
+]
 
 end BeamTest.Broker.SyncConcurrencyProbe

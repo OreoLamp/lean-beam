@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Errors
 import Beam.Broker.Lean
 import Beam.Broker.Protocol
@@ -12,12 +13,12 @@ import Beam.Broker.StaleDirectDeps
 import Beam.Cli.LeanOperation
 import Beam.Daemon.Startup
 import Beam.JsonPretty
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean
 open Lean.Lsp
 open Beam.Broker
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 /-! Broker response codecs, daemon handshakes, and readiness policy without a running daemon. -/
 
@@ -505,6 +506,23 @@ def staleDirectDepHints : Except String Unit := do
   } : ModuleHistory)
   require "no-op dependency sync after target creates no stale hint"
     (collectStaleDirectDepHints imports 7 noopHistory).isEmpty
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"assert.error-code", fun () => exactErrorAssertions⟩,
+  ⟨"broker.daemon-readiness-wire", fun () => daemonReadiness⟩,
+  ⟨"broker.server-hello-wire", fun () => serverHello⟩,
+  ⟨"broker.response-wire", fun () => responseShapeAndDecode⟩,
+  ⟨"broker.stream-message-wire", fun () => streamMessageCodec⟩,
+  ⟨"broker.save-result-wire", fun () => saveResultCodec⟩,
+  ⟨"json.ordered-pretty", fun () => orderedJsonPretty⟩,
+  ⟨"broker.sync-file-result-wire", fun () => syncFileResultCodec⟩,
+  ⟨"broker.failure-conversions", fun () => failureResponseConversions⟩,
+  ⟨"broker.lake-helper-output-wire", fun () => lakeHelperOutputCodec⟩,
+  ⟨"broker.version-mismatch-data", fun () => versionMismatchErrorData⟩,
+  ⟨"broker.sync-readiness", fun () => readinessBoundary⟩,
+  ⟨"broker.recovery-step-wire", fun () => recoveryStepCodec⟩,
+  ⟨"broker.stale-direct-dependency-hints", fun () => staleDirectDepHints⟩
+]
 
 end BeamTest.Broker.PureProtocolTest
 

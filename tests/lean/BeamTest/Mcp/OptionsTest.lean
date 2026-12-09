@@ -3,11 +3,12 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Options
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Beam.Mcp
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.Mcp.OptionsTest
 
@@ -110,5 +111,11 @@ def evictionFlags : Except String Unit := do
       ("open document cap negative", ["--max-open-docs", "-5"])
     ] do
     rejectOptions label args
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"mcp.admission-limit-flag", fun () => maxUnfinishedRequests⟩,
+  ⟨"mcp.runtime-selection-flags", fun () => runtimeSelectionRejected⟩,
+  ⟨"mcp.eviction-flags", fun () => evictionFlags⟩
+]
 
 end BeamTest.Mcp.OptionsTest

@@ -3,15 +3,16 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Cli.Output
 import Beam.Mcp.Server
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! CLI and MCP adapter receipts, including live MCP reporting. Shared payload and text
 rules have their own tests. -/
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.OutputEnvelopeTest
 
@@ -114,5 +115,13 @@ def mcpSetupDiagnostic : Except String Unit := do
     .setupStatus "lean_sync on Demo.lean: preparing Lean dependencies — ✔ [1/2] Building Demo.Dependency (12s)")
   require "ordinary information stays diagnostic"
     (project {diagnostic with message := "ordinary Lean information"} == .diagnostic)
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"cli.output-envelope", fun () => cli⟩,
+  ⟨"mcp.output-envelope", fun () => mcp⟩,
+  ⟨"mcp.progress-notification", fun () => mcpProgress⟩,
+  ⟨"mcp.tool-status-notification", fun () => mcpToolStatus⟩,
+  ⟨"mcp.setup-diagnostic-routing", fun () => mcpSetupDiagnostic⟩
+]
 
 end BeamTest.OutputEnvelopeTest

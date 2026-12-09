@@ -8,8 +8,8 @@ import BeamTest.Case
 import Beam.Broker.Errors
 import Beam.Broker.Lean
 import Beam.Broker.Server
-import BeamTest.Broker.FixtureUtil
-import BeamTest.Broker.JsonAssert
+import BeamTest.Fixture
+import BeamTest.Assert
 import Beam.Cli.LeanOperation
 import BeamTest.Broker.DocumentFixture
 import BeamTest.Broker.FixtureChild
@@ -20,8 +20,8 @@ namespace BeamTest.Broker.DocumentAdmissionTest
 open Lean
 open Lean.Lsp
 open Beam.Broker
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil (withFixtureCleanup withScratchDir)
+open BeamTest.Assert
+open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
 open BeamTest.Broker.FixtureChild
 
@@ -76,9 +76,7 @@ private def withDocumentAdmissionSession
       let writes ← IO.mkRef (#[] : Array (String × Json))
       let opened ← IO.mkRef (none : Option TextDocumentItem)
       let session := { initial with stdin := { initial.stdin with putStr := fun text => do
-        let [_, body] := text.splitOn "\r\n\r\n"
-          | throw <| IO.userError "document admission fixture expected one complete LSP frame"
-        let message ← IO.ofExcept <| Json.parse body
+        let message ← BeamTest.Fixture.parseLspFrame "document admission fixture" text
         let method ← IO.ofExcept <| message.getObjValAs? String "method"
         writes.modify (·.push (method, message))
         if method == "textDocument/didOpen" then
@@ -191,7 +189,6 @@ private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
           require "source resolution preserves a genuine permission failure"
             (response.error?.any (·.code == "internalError"))
           requireReleasedDocumentScopes "inaccessible source" cold
-          IO.println "source permission fixture: inaccessible ancestor retains internalError"
       | .ok _ =>
           let some binDir := (← IO.appPath).parent
             | throw <| IO.userError "cannot locate the broker protocol test executable directory"
@@ -671,7 +668,7 @@ private def checkRefreshFencesOlderRead : IO Unit := withScratchDir fun root => 
       let some _ ← Beam.waitTaskWithTimeout older 5000
         | throw <| IO.userError "older-read fixture left a source read running"
 
-def cases : Array (Case (IO Unit)) := #[
+def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.document-admission.document-admission", checkDocumentAdmission⟩,
   ⟨"broker.document-admission.document-source-inputs", checkDocumentSourceInputs⟩,
   ⟨"broker.document-admission.source-encoding", checkSourceEncoding⟩,

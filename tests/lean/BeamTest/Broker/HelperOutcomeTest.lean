@@ -3,10 +3,12 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Broker.LakeHelper
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
+import BeamTest.Fixture
 
-open Lean Beam.Broker BeamTest.Broker.JsonAssert
+open Lean Beam.Broker BeamTest.Assert
 
 namespace BeamTest.Broker.HelperOutcomeTest
 
@@ -274,7 +276,7 @@ private def checkInvalidResponse : IO Unit := do
     requireJsonString "decoding error code" "code" "internalError" error
 
 private def checkEarlyOutputRetirement : IO Unit :=
-  IO.FS.withTempDir fun temporary => do
+  BeamTest.Fixture.withScratchDir fun temporary => do
     for cancelled in [false, true] do
       let output ← Beam.WorkspaceOutput.Buffer.create
       let some publisher ← output.borrow | throw <| IO.userError "fixture could not borrow publisher"
@@ -301,5 +303,9 @@ def run : IO Unit := do
   checkHelperOutcomes
   checkInvalidResponse
   checkEarlyOutputRetirement
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.lake-helper.outcomes", run⟩
+]
 
 end BeamTest.Broker.HelperOutcomeTest

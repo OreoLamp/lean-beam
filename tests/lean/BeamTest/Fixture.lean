@@ -4,10 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import Beam.LSP.Lib.NativeLib
 import Beam.System
 import Lean
 
-namespace BeamTest.Broker.TestUtil
+/-! Scratch, fixture-process, and wait primitives shared by every Lean test suite. -/
+
+namespace BeamTest.Fixture
+
+open Lean
 
 def repoRoot : IO System.FilePath := do
   IO.FS.realPath <| System.FilePath.mk "."
@@ -30,13 +35,19 @@ def withFixtureCleanup (check : IO α) (cleanup : IO Unit) : IO α := do
     | .error err => pure #[err.toString]
   finishWithIssues outcome issues
 
-/-- Run `check` in an exclusive, canonical directory created under `TMPDIR`, then remove it.
-Under the test runner `TMPDIR` lies inside the runner's owned scratch, which also covers a killed
-test. A cleanup failure is reported with the check's failure, never instead of it. `check` must
-settle every process it started before it returns. -/
+/-- Create an exclusive, canonical directory under `TMPDIR`. Under the test runner `TMPDIR` lies
+inside the runner's owned scratch, which removes whatever a killed test leaves. Prefer
+`withScratchDir`; only scratch that outlives one bracket, such as a template shared by cases, is
+allocated here and removed by its owner. -/
+def createScratchDir : IO System.FilePath := do
+  IO.FS.realPath (← IO.FS.createTempDir)
+
+/-- Run `check` in a fresh `createScratchDir` directory, then remove it. A cleanup failure is
+reported with the check's failure, never instead of it. `check` must settle every process it
+started before it returns. -/
 def withScratchDir (check : System.FilePath → IO α) : IO α := do
-  let allocated ← IO.FS.createTempDir
-  let outcome ← (do check (← IO.FS.realPath allocated)).toBaseIO
+  let allocated ← createScratchDir
+  let outcome ← (check allocated).toBaseIO
   let issues ← match ← (IO.FS.removeDirAll allocated).toBaseIO with
     | .ok () => pure #[]
     | .error err => pure #[s!"scratch cleanup failed at {allocated}: {err}"]
@@ -47,11 +58,47 @@ by copying a fixture, or keeps it deliberately absent. The stem names the case i
 def withScratchProject (stem : String) (check : System.FilePath → IO α) : IO α :=
   withScratchDir fun scratch => check (scratch / stem)
 
-/-- Return the failure message of an action that must fail. -/
-def failureMessage (label : String) (action : IO α) : IO String := do
-  match ← action.toBaseIO with
-  | .ok _ => throw <| IO.userError s!"{label}: unexpectedly succeeded"
-  | .error error => pure error.toString
+/-- A Lake-built fixture executable beside the running test executable. -/
+def fixtureExe (name : String) : IO System.FilePath := do
+  let file := if System.Platform.isWindows then name ++ ".exe" else name
+  pure <| (← IO.appPath).parent.getD "." / file
+
+/-- The checkout's built Beam LSP plugin. Runners start every test from the repository root. -/
+def pluginPath : IO System.FilePath :=
+  IO.FS.realPath <| Beam.LSP.Lib.pluginSharedLibPath (System.FilePath.mk ".lake/build/lib")
+
+/-- Wait for `signal`. On timeout run `unblock`, which releases what the case holds, then fail. -/
+def awaitSignal (label : String) (signal : IO.Promise Unit) (unblock : IO Unit := pure ())
+    (timeoutMs : Nat := 5000) : IO Unit := do
+  let some (some ()) ← Beam.waitTaskWithTimeout signal.result? timeoutMs
+    | unblock *> throw (IO.userError s!"{label}: signal did not arrive")
+
+/-- Return or rethrow `task`'s outcome. On timeout run `unblock`, give the task as long again to
+settle so it is not leaked into the next case, then fail. -/
+def awaitTask (label : String) (task : Task (Except IO.Error α)) (unblock : IO Unit := pure ())
+    (timeoutMs : Nat := 5000) : IO α := do
+  match ← Beam.waitTaskWithTimeout task timeoutMs with
+  | some (.ok value) => pure value
+  | some (.error error) => throw error
+  | none =>
+    unblock
+    discard <| Beam.waitTaskWithTimeout task timeoutMs
+    throw <| IO.userError s!"{label}: task did not finish"
+
+/-- Poll every 10 ms until `path` exists; false once `timeoutMs` has passed. -/
+def waitForPath (path : System.FilePath) (timeoutMs : Nat := 20000) : IO Bool := do
+  let deadline := (← IO.monoMsNow) + timeoutMs
+  repeat
+    if ← path.pathExists then return true
+    if (← IO.monoMsNow) >= deadline then return false
+    IO.sleep 10
+  pure false
+
+/-- The JSON body of one complete LSP frame that a broker wrote to a fixture backend. -/
+def parseLspFrame (label frame : String) : IO Json := do
+  let [_, body] := frame.splitOn "\r\n\r\n"
+    | throw <| IO.userError s!"{label} expected one complete LSP frame"
+  IO.ofExcept <| Json.parse body
 
 /-- Write `text` at `root / relative`, creating its parent directories. -/
 def writeFixtureFile (root : System.FilePath) (relative text : String) : IO Unit := do
@@ -101,4 +148,4 @@ def saveWarningFileText (marker : String) : String :=
 def writeSaveWarningFile (root : System.FilePath) (marker : String) : IO Unit := do
   IO.FS.writeFile (root / "SaveSmoke" / "B.lean") (saveWarningFileText marker)
 
-end BeamTest.Broker.TestUtil
+end BeamTest.Fixture

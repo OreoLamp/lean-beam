@@ -3,12 +3,13 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Transaction
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 namespace BeamTest.TransactionTest
 
-open BeamTest.Broker.JsonAssert
+open BeamTest.Assert
 
 private inductive Fault where
   | operation | cancelled | recovery (index : Nat)
@@ -81,5 +82,11 @@ def abort : IO Unit := do
   testAbort .cancelled true #[2, 1]
 
 def empty : IO Unit := testEmpty
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"installation.transaction.commit", commit⟩,
+  ⟨"installation.transaction.abort", abort⟩,
+  ⟨"installation.transaction.empty", empty⟩
+]
 
 end BeamTest.TransactionTest

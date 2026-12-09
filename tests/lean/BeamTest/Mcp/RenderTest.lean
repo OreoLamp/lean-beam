@@ -3,11 +3,12 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Render
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.Mcp.RenderTest
 
@@ -526,5 +527,9 @@ def renderContracts : Except String Unit := do
   checkErrors
   checkRecoveryCommands
   pure ()
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"mcp.render.literal-text", fun () => renderContracts⟩
+]
 
 end BeamTest.Mcp.RenderTest

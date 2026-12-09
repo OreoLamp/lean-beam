@@ -3,11 +3,15 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.Broker.Server
+import BeamTest.Assert
+import BeamTest.Fixture
 
 /-! The broker boundary owns admission, callback outcomes, and request-handle lifetime. -/
 
 open Lean Beam.Broker
+open BeamTest.Assert (require)
 
 namespace BeamTest.Broker.RequestHandleTest
 
@@ -20,7 +24,7 @@ private structure Fixture where
 private def sourceName : String := "HandleCase.lean"
 
 private def withFixture (action : Fixture → IO Unit) : IO Unit :=
-  IO.FS.withTempDir fun temporary => do
+  BeamTest.Fixture.withScratchDir fun temporary => do
     let root ← Beam.resolveExistingPath temporary
     let workspaceId : WorkspaceId := "request-handle-workspace"
     let sourceRead ← IO.mkRef false
@@ -48,10 +52,6 @@ private def runAtRequest (fixture : Fixture) (path : String) (clientId : Option 
   clientRequestId? := clientId
 }
 
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do
-    throw <| IO.userError message
-
 private def expectError (label expectedCode : String) (resp : Response) : IO Error := do
   match resp.error? with
   | some err =>
@@ -74,7 +74,7 @@ private def cancelThroughCallback (server : ServerRuntime) (req : Request) (labe
     pure true
   let some (handle, cancelled) ← observed.get
     | throw <| IO.userError s!"{label} callback was not admitted: {(toJson resp).compress}"
-  require cancelled s!"{label} callback could not cancel the admitted request"
+  require s!"{label} callback could not cancel the admitted request" cancelled
   discard <| expectError label "requestCancelled" resp
   pure handle
 
@@ -82,8 +82,8 @@ private def checkHandleCancellation (label : String) (clientId : Option String) 
   withSource fun fixture => do
     let req := runAtRequest fixture sourceName clientId
     let handle ← cancelThroughCallback fixture.server req label
-    require (!(← handle.cancel)) s!"{label} handle remained active after dispatch cleanup"
-    require (!(← fixture.sourceRead.get)) s!"{label} reached source reading after cancellation"
+    require s!"{label} handle remained active after dispatch cleanup" (!(← handle.cancel))
+    require s!"{label} reached source reading after cancellation" (!(← fixture.sourceRead.get))
 
 def testNamedCancel : IO Unit := checkHandleCancellation "named cancellation" (some "named-cancel")
 
@@ -104,15 +104,15 @@ def testSuccessCleanup : IO Unit := withFixture fun fixture => do
   let some (first, duplicate) ← firstRef.get
     | throw <| IO.userError "first successful callback was not admitted"
   let err ← expectError "same-ID dispatch during successful request" "invalidParams" duplicate
-  require (err.message.contains "already active") s!"expected an occupied request ID, got {err.message}"
-  require (!(← first.cancel)) "first successful handle remained active after cleanup"
+  require s!"expected an occupied request ID, got {err.message}" (err.message.contains "already active")
+  require "first successful handle remained active after cleanup" (!(← first.cancel))
 
   let secondAdmitted ← IO.mkRef false
   let secondResp ← fixture.server.dispatchRequestWithHandle req fun _ => do
     secondAdmitted.set true
     pure true
   checkSuccess "second listWorkspaces dispatch with reused ID" secondResp
-  require (← secondAdmitted.get) "same-ID callback was not admitted after successful cleanup"
+  require "same-ID callback was not admitted after successful cleanup" (← secondAdmitted.get)
 
 def testStaleReplacement : IO Unit := withFixture fun fixture => do
   let req := runAtRequest fixture "" (some "stale-replacement")
@@ -122,11 +122,11 @@ def testStaleReplacement : IO Unit := withFixture fun fixture => do
   let replacementResp ← fixture.server.dispatchRequestWithHandle req fun _ => do
     staleCancelled.set (← old.cancel)
     pure true
-  require (!(← staleCancelled.get))
-    "stale handle cancelled a replacement with the same workspace and client ID"
+  require "stale handle cancelled a replacement with the same workspace and client ID"
+    (!(← staleCancelled.get))
   let err ← expectError "replacement empty-path dispatch" "invalidParams" replacementResp
-  require (err.message == "document path must not be empty")
-    s!"expected the live replacement to reach empty-path rejection, got {err.message}"
+  require s!"expected the live replacement to reach empty-path rejection, got {err.message}"
+    (err.message == "document path must not be empty")
 
 def testCallbackVeto : IO Unit := withSource fun fixture => do
   let callbackCalled ← IO.mkRef false
@@ -134,9 +134,9 @@ def testCallbackVeto : IO Unit := withSource fun fixture => do
   let resp ← fixture.server.dispatchRequestWithHandle req fun _ => do
     callbackCalled.set true
     pure false
-  require (← callbackCalled.get) "veto callback was not invoked"
+  require "veto callback was not invoked" (← callbackCalled.get)
   discard <| expectError "before-dispatch veto" "requestCancelled" resp
-  require (!(← fixture.sourceRead.get)) "before-dispatch veto proceeded to source reading"
+  require "before-dispatch veto proceeded to source reading" (!(← fixture.sourceRead.get))
   discard <| cancelThroughCallback fixture.server req "same-key request after veto"
 
 def testCallbackError : IO Unit := withSource fun fixture => do
@@ -145,11 +145,11 @@ def testCallbackError : IO Unit := withSource fun fixture => do
   let resp ← fixture.server.dispatchRequestWithHandle req fun _ => do
     callbackCalled.set true
     throw <| IO.userError "callback-error-marker"
-  require (← callbackCalled.get) "throwing callback was not invoked"
+  require "throwing callback was not invoked" (← callbackCalled.get)
   let err ← expectError "throwing before-dispatch callback" "internalError" resp
-  require (err.message.contains "callback-error-marker")
-    "callback failure response omitted its injected marker"
-  require (!(← fixture.sourceRead.get)) "throwing before-dispatch callback proceeded to source reading"
+  require "callback failure response omitted its injected marker"
+    (err.message.contains "callback-error-marker")
+  require "throwing before-dispatch callback proceeded to source reading" (!(← fixture.sourceRead.get))
   discard <| cancelThroughCallback fixture.server req "same-key request after callback failure"
 
 def testUnrelatedWorkspace : IO Unit := withFixture fun fixture => do
@@ -162,8 +162,8 @@ def testUnrelatedWorkspace : IO Unit := withFixture fun fixture => do
     callbackCalled.set true
     pure true
   discard <| expectError "listWorkspaces with unrelated workspace field" "invalidParams" resp
-  require (!(← callbackCalled.get))
-    "unrelated-workspace field reached before-dispatch callback before typed rejection"
+  require "unrelated-workspace field reached before-dispatch callback before typed rejection"
+    (!(← callbackCalled.get))
 
 def testMismatchedWorkspace : IO Unit := withFixture fun fixture => do
   let callbackCalled ← IO.mkRef false
@@ -185,7 +185,18 @@ def testMismatchedWorkspace : IO Unit := withFixture fun fixture => do
     callbackCalled.set true
     pure true
   discard <| expectError "mismatched workspace handle" "invalidParams" resp
-  require (!(← callbackCalled.get))
-    "mismatched-workspace request invoked before-dispatch callback before admission rejection"
+  require "mismatched-workspace request invoked before-dispatch callback before admission rejection"
+    (!(← callbackCalled.get))
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"request-handle.named-cancel", testNamedCancel⟩,
+  ⟨"request-handle.success-cleanup", testSuccessCleanup⟩,
+  ⟨"request-handle.stale-replacement", testStaleReplacement⟩,
+  ⟨"request-handle.anonymous-cancel", testAnonymousCancel⟩,
+  ⟨"request-handle.callback-veto", testCallbackVeto⟩,
+  ⟨"request-handle.callback-error", testCallbackError⟩,
+  ⟨"request-handle.unrelated-workspace", testUnrelatedWorkspace⟩,
+  ⟨"request-handle.mismatched-workspace", testMismatchedWorkspace⟩
+]
 
 end BeamTest.Broker.RequestHandleTest

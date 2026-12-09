@@ -4,15 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Mcp.Server
 import Beam.Mcp.Options
-import BeamTest.Broker.JsonAssert
-import BeamTest.Broker.TestUtil
-import BeamTest.TestHarness
+import BeamTest.Assert
+import BeamTest.Fixture
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert
-open BeamTest.Broker.TestUtil
+open BeamTest.Assert
+open BeamTest.Fixture
 
 namespace BeamTest.Broker.McpProtocolTest
 
@@ -352,13 +352,12 @@ private def requireDiagnosticSeverityForPath
       s!"expected {label} {severity} diagnostic for {path}, got {(toJson diagnostics).compress}"
 
 private def mcpOptionsWithPlugin : IO Beam.Mcp.Server.Options := do
-  let plugin ← BeamTest.TestHarness.pluginPath
+  let plugin ← BeamTest.Fixture.pluginPath
   let installation ← IO.currentDir
   pure {
     resolveRuntime := fun _ _ => do return .ok {
       command := "lean", plugin
-      daemonBin := (← IO.appPath).parent.getD "." /
-        (if System.Platform.isWindows then "beam-daemon-fixture.exe" else "beam-daemon-fixture")
+      daemonBin := ← fixtureExe "beam-daemon-fixture"
       toolchain := "library fixture", identity := ⟨installation, "library fixture"⟩
     }
     admitRuntime := fun _ _ _ => pure (.ok ())
@@ -859,5 +858,20 @@ def checkEvictionPolicy : IO Unit := do
       requireJsonBool "rootB was already evicted by idle sweeper" "dropped" false dropBPayload
     finally
       state.closeRuntime
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"mcp.dispatch.workspace-root", checkWorkspaceRootValidation⟩,
+  ⟨"mcp.dispatch.modern", checkModernProtocol⟩,
+  ⟨"mcp.dispatch.legacy", checkServerBasics⟩,
+  ⟨"mcp.dispatch.document-admission", checkDocumentAdmission⟩
+]
+
+def workerCases : Array (Case (IO Unit)) := #[
+  ⟨"mcp.dispatch.runtime-admission", checkRuntimeAdmissionPolicy⟩,
+  ⟨"mcp.dispatch.idempotent-lifecycle", checkIdempotentLifecycleTools⟩,
+  ⟨"mcp.dispatch.diagnostic-logs", checkDiagnosticLogForwarding⟩,
+  ⟨"mcp.dispatch.compact", checkCompactDispatch⟩,
+  ⟨"mcp.dispatch.eviction", checkEvictionPolicy⟩
+]
 
 end BeamTest.Broker.McpProtocolTest

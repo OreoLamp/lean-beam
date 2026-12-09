@@ -4,16 +4,17 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.Errors
 import Beam.Broker.Readiness
 import Beam.Broker.StaleDirectDeps
 import Beam.Output
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 
 /-! Literal oracles for the shared broker-to-public output boundary. -/
 
 open Lean Lean.Json
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.OutputTest
 
@@ -1150,5 +1151,43 @@ def checkProfileLabelOmission : Except String Unit := do
 def checkTenthsFormatting : Except String Unit := do
   for (ticks, expected) in [(0, "0"), (5, "0.5"), (10, "1"), (123, "12.3"), (1000, "100")] do
     require s!"tenths {ticks}: expected {expected}" (Beam.Output.formatTenthsMs ticks == expected)
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"output.run-at", fun () => checkRunAtNormalization⟩,
+  ⟨"output.progress", fun () => checkProgress⟩,
+  ⟨"output.failure-evidence", fun () => checkProjectionFailureEvidence⟩,
+  ⟨"output.scope", fun () => checkExplicitResultScope⟩,
+  ⟨"output.sync", fun () => checkSyncNormalization⟩,
+  ⟨"output.save-receipt", fun () => checkSaveReceipt⟩,
+  ⟨"output.blocking-diagnostics", fun () => checkBlockingDiagnostics⟩,
+  ⟨"output.hover", fun () => checkHoverContents⟩,
+  ⟨"output.empty-hover", fun () => checkEmptyHover⟩,
+  ⟨"output.definition-location", fun () => checkDefinitionLocation⟩,
+  ⟨"output.definition-targets", fun () => checkDefinitionTargets⟩,
+  ⟨"output.references", fun () => checkReferenceReceipts⟩,
+  ⟨"output.multiline-goal", fun () => checkMultilineGoal⟩,
+  ⟨"output.todo", fun () => checkTodoNormalization⟩,
+  ⟨"output.code-action-resolve", fun () => checkCodeActionResolveNormalization⟩,
+  ⟨"output.todo-code-actions", fun () => checkTodoCodeActions⟩,
+  ⟨"output.broker-failure-codes", fun () => checkBrokerFailureCodes⟩,
+  ⟨"output.save-imports-changed", fun () => checkSaveImportsChangedProjection⟩,
+  ⟨"output.error-fallbacks", fun () => checkErrorProjectionFallbacks⟩,
+  ⟨"output.document-change-errors", fun () => checkTypedErrorDataProjection⟩,
+  ⟨"output.stale-sync-error", fun () => checkStaleSyncError⟩,
+  ⟨"output.recovery-command-quoting", fun () => checkRecoveryCommandQuoting⟩,
+  ⟨"output.sync-error-receipts", fun () => checkSyncErrorReceipts⟩,
+  ⟨"output.committed-save-error", fun () => checkCommittedSaveError⟩,
+  ⟨"output.worker-recovery-error", fun () => checkWorkerRecoveryError⟩,
+  ⟨"output.helper-error-evidence", fun () => checkHelperErrorEvidence⟩,
+  ⟨"output.opaque-operation-evidence", fun () => checkOpaqueOperationEvidence⟩,
+  ⟨"output.unconfirmed-delivery", fun () => checkUnconfirmedDelivery⟩,
+  ⟨"output.control-errors", fun () => checkControlProjectionCatalog⟩,
+  ⟨"output.control-fallbacks", fun () => checkControlProjectionFallbacks⟩,
+  ⟨"output.profile", fun () => checkProfileProjection⟩,
+  ⟨"output.profile-timing", fun () => checkProfileTimingBoundaries⟩,
+  ⟨"output.profile-summary", fun () => checkProfileSummaryReceipts⟩,
+  ⟨"output.profile-labels", fun () => checkProfileLabelOmission⟩,
+  ⟨"output.tenths", fun () => checkTenthsFormatting⟩
+]
 
 end BeamTest.OutputTest

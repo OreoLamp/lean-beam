@@ -4,19 +4,21 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.BackendProcess
 import Beam.StderrCapture
 import Beam.Broker.Protocol
 import Beam.Daemon.Protocol
 import BeamTest.Broker.ClientUtil
-import BeamTest.Broker.TestUtil
+import BeamTest.Fixture
+import BeamTest.Broker.ProcessUtil
 import Lean
 
 open Lean
 
 namespace BeamTest.Broker.StreamContractTest
 
-open BeamTest.Broker.TestUtil
+open BeamTest.Fixture BeamTest.Broker.ClientUtil BeamTest.Broker.ProcessUtil
 
 private abbrev capturedBrokerStdio : IO.Process.StdioConfig where
   stdin := .null
@@ -121,7 +123,7 @@ private def withBrokerFailureEvidence
       throw <| IO.userError s!"{error}{details}"
 
 private def expectErrorCode (label code : String) (response : Beam.Broker.Response) : IO Unit :=
-  discard <| IO.ofExcept (JsonAssert.Pure.requireErrorCode label code response)
+  discard <| IO.ofExcept (BeamTest.Assert.Pure.requireErrorCode label code response)
 
 private def syncVersion
     (endpoint : Beam.Broker.Endpoint)
@@ -624,5 +626,19 @@ def checkDaemonStream : IO Unit :=
     let closeDiagnostics ← requireAnyStreamDiagnostics "close-save" closeStream.messages
     expectNonErrorDiagnosticsForPath "close-save" "SaveSmoke/B.lean" closeDiagnostics
 
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.fixture.startup-evidence", checkStartupFailureEvidence⟩,
+  ⟨"broker.fixture.capture-startup-evidence", checkCaptureStartupFailureEvidence⟩,
+  ⟨"broker.fixture.unconfirmed-cleanup-evidence", checkUnconfirmedCleanupEvidence⟩
+]
+
+def loopbackCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.daemon.request-rejection", checkRequestRejection⟩,
+  ⟨"broker.daemon.generation", checkGeneration⟩,
+  ⟨"broker.daemon.shutdown-acknowledgement", checkShutdownAcknowledgement⟩,
+  ⟨"broker.daemon.shutdown-after-reset", checkShutdownAfterReset⟩,
+  ⟨"broker.daemon.oversized-delivery", checkOversizedDelivery⟩,
+  ⟨"broker.daemon.live-stream", checkDaemonStream⟩
+]
 
 end BeamTest.Broker.StreamContractTest

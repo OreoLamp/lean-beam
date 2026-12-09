@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.System
 
 open Std.Time
@@ -40,5 +41,13 @@ def wallClock : IO Unit := do
   unless before.val.toSeconds ≤ actualSeconds && actualSeconds ≤ after.val.toSeconds do
     throw <| IO.userError
       s!"UTC timestamp is outside the independently sampled wall-clock interval: {text}"
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"system-time.format-utc", formatUtc⟩
+]
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"system-time.wall-clock", wallClock⟩
+]
 
 end BeamTest.SystemTimeTest

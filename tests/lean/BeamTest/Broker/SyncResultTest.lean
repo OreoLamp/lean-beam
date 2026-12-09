@@ -4,14 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.Broker.SyncResult
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 import Lean
 
 open Lean
 open Lean.Lsp
 open Beam.Broker
-open BeamTest.Broker.JsonAssert.Pure
+open BeamTest.Assert.Pure
 
 namespace BeamTest.Broker.SyncResultTest
 
@@ -141,5 +142,13 @@ def effectiveSeverityCounts : Except String Unit := checkEffectiveSeverityCounts
 def diagnosticReadinessPrecedence : Except String Unit := checkDiagnosticErrorsDoNotOverrideReadiness
 
 def saveBlockingProjection : Except String Unit := checkSaveBlockingEvidenceProjection
+
+def pureCases : Array (Case (Unit → Except String Unit)) := #[
+  ⟨"broker.sync-result.first-sync-projection", fun () => firstSyncProjection⟩,
+  ⟨"broker.sync-result.readiness-evidence", fun () => readinessEvidence⟩,
+  ⟨"broker.sync-result.effective-severity-counts", fun () => effectiveSeverityCounts⟩,
+  ⟨"broker.sync-result.diagnostic-readiness-precedence", fun () => diagnosticReadinessPrecedence⟩,
+  ⟨"broker.sync-result.save-blocking-projection", fun () => saveBlockingProjection⟩
+]
 
 end BeamTest.Broker.SyncResultTest

@@ -5,18 +5,18 @@ Author: Emilio J. Gallego Arias
 -/
 
 import BeamTest.Case
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
 import Beam.Broker.Output
 import Beam.Broker.Errors
 import Beam.ProcessJob
 import BeamTest.Broker.ClientUtil
 
 open Lean Beam.Broker
-open BeamTest.Broker.TestUtil (receiveSocketBytes requirePeerEof)
+open BeamTest.Broker.ClientUtil (receiveSocketBytes requirePeerEof)
 
 namespace BeamTest.Broker.OutputTest
 
-open BeamTest.Broker.JsonAssert (require)
+open BeamTest.Assert (require requireFailure)
 private def withOutputPeer
     (act : Transport.Connection → Transport.Connection → IO α) : IO α := do
   let listener ← Transport.bindAndListen (.tcp 0)
@@ -435,20 +435,16 @@ private def checkPartialFrameFailure : IO Unit :=
     let phase ← IO.mkRef Output.FramePhase.betweenFrames
     let message := StreamMessage.fileProgress none { updates := 1, done := false }
     let partialSent ← IO.mkRef false
-    let failed ←
-      try
-        Output.writeMessage phase message fun _ => do
-          let .tcp socket _ := peer
-          -- Emit only half the declared body, then fail the send callback deterministically.
-          let sent ← Std.Internal.UV.TCP.Socket.send socket #["8\n{\"ok".toUTF8]
-          let some result ← IO.wait sent.result?
-            | throw <| IO.userError "partial-frame fixture lost its send result"
-          discard <| IO.ofExcept result
-          partialSent.set true
-          throw <| IO.userError "controlled partial frame failure"
-        pure false
-      catch _ => pure true
-    require "partial-frame fixture did not fail" failed
+    requireFailure "partial-frame fixture did not fail" "controlled partial frame failure" <|
+      Output.writeMessage phase message fun _ => do
+        let .tcp socket _ := peer
+        -- Emit only half the declared body, then fail the send callback deterministically.
+        let sent ← Std.Internal.UV.TCP.Socket.send socket #["8\n{\"ok".toUTF8]
+        let some result ← IO.wait sent.result?
+          | throw <| IO.userError "partial-frame fixture lost its send result"
+        discard <| IO.ofExcept result
+        partialSent.set true
+        throw <| IO.userError "controlled partial frame failure"
     require "partial-frame fixture failed before emitting its bytes" (← partialSent.get)
     require "failed notification lost its uncertain phase" ((← phase.get) == .sendingNotification)
     let reported ← Output.tryReportFailure phase peer none
@@ -524,7 +520,7 @@ private def checkRecoveryObservesStop : IO Unit := do
   require "recovery completion lost its frame phase"
     ((← phase.get) == if reported then .terminalComplete else .sendingTerminal)
 
-def cases : Array (Case (IO Unit)) := #[
+def loopbackCases : Array (Case (IO Unit)) := #[
   ⟨"broker.output.codec", checkCodec⟩,
   ⟨"broker.output.eof-rejects-suffix", checkEofRejectsSuffix⟩,
   ⟨"broker.output.completed-tail", checkCompletedTail⟩,

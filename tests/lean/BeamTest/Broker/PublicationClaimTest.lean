@@ -5,31 +5,18 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import BeamTest.Case
 import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
-import BeamTest.Broker.JsonAssert
+import BeamTest.Assert
+import BeamTest.Fixture
 
-open Lean Lean.Lsp System Beam.Broker BeamTest.Broker.JsonAssert
+open Lean Lean.Lsp System Beam.Broker BeamTest.Assert
+open BeamTest.Fixture (awaitSignal awaitTask withScratchDir)
 
 namespace BeamTest.Broker.PublicationClaimTest
 
 private def source := "def publicationValue : Nat := 7\n"
 
-private def awaitTask (label : String) (task : Task (Except IO.Error α))
-    (unblock : IO Unit := pure ()) : IO α := do
-  match ← Beam.waitTaskWithTimeout task 5000 with
-  | some (.ok value) => pure value
-  | some (.error error) => throw error
-  | none =>
-    unblock
-    discard <| Beam.waitTaskWithTimeout task 5000
-    throw <| IO.userError s!"{label}: task did not finish"
-
 private def bounded (label : String) (action : IO α) (unblock : IO Unit) : IO α := do
   awaitTask label (← IO.asTask (prio := .dedicated) action) unblock
-
-private def awaitSignal (label : String) (signal : IO.Promise Unit)
-    (unblock : IO Unit) : IO Unit := do
-  let some (some ()) ← Beam.waitTaskWithTimeout signal.result? 5000
-    | unblock *> throw (IO.userError s!"{label}: signal did not arrive")
 
 /-- A controlled backend with immediate typed replies; artifact publication uses real files. -/
 private def installSession (server : ServerRuntime) (id : WorkspaceId) (root : FilePath) : IO Session := do
@@ -43,9 +30,7 @@ private def installSession (server : ServerRuntime) (id : WorkspaceId) (root : F
   let exitCode ← IO.mkRef (none : Option UInt32)
   let proc ← BackendProcess.create 0 exitCode.get (exitCode.set (some 0))
   let stdin := { stream with flush := pure (), putStr := fun frame => do
-    let [_, body] := frame.splitOn "\r\n\r\n"
-      | throw <| IO.userError "publication fixture expected one complete LSP frame"
-    let message ← IO.ofExcept <| Json.parse body
+    let message ← BeamTest.Fixture.parseLspFrame "publication fixture" frame
     let method ← IO.ofExcept <| message.getObjValAs? String "method"
     if method == "shutdown" then exitCode.set (some 0)
     if let .ok requestId := message.getObjValAs? JsonRpc.RequestID "id" then
@@ -81,7 +66,7 @@ private def installSession (server : ServerRuntime) (id : WorkspaceId) (root : F
     pure session
 
 private def withFixture (action : ServerRuntime → Session → Session → IO Unit) : IO Unit :=
-  IO.FS.withTempDir fun root => do
+  withScratchDir fun root => do
     let server ← ServerRuntime.create { root := root / "a" } "a"
     try
       let .ok _ ← server.initWorkspaceWithConfig "b" { root := root / "b" }
@@ -334,7 +319,7 @@ private def checkPublicationRecord : IO Unit := withFixture fun server owner _ =
   require s!"publication record did not advance: {first} then {second}, next {next}"
     (first < second && second < next)
 
-def cases : Array (Case (IO Unit)) := #[
+def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.publication-claim.before-claim", checkBeforeClaim⟩,
   ⟨"broker.publication-claim.publication-record", checkPublicationRecord⟩,
   ⟨"broker.publication-claim.closing-reservation", checkClosingReservation⟩,

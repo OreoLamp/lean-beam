@@ -11,6 +11,7 @@ import Beam.LSP.Todo
 import Beam.LSP.Save
 import Beam.LSP.Lib.Goal
 import BeamTest.TestHarness
+import BeamTest.Fixture
 
 open Lean
 open Lean.Lsp
@@ -308,7 +309,7 @@ partial def main (args : List String) : IO Unit := do
   let some (path : String) := args[0]?
     | throw <| IO.userError "usage: lake exe beam-lsp-test <test-file.lean>"
   let uri := s!"file:///{path}"
-  let pluginArg := s!"--plugin={← BeamTest.TestHarness.pluginPath}"
+  let pluginArg := s!"--plugin={← BeamTest.Fixture.pluginPath}"
   Ipc.runWith "lean" #["--server", pluginArg, "-DstderrAsMessages=false", "-Dexperimental.module=true"] do
     initializeServer
     let text ← IO.FS.readFile path

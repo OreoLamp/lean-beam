@@ -3,15 +3,16 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import BeamTest.Case
 import Beam.ProcessJob
+import BeamTest.Fixture
+import BeamTest.Assert
 
 namespace BeamTest.Broker.ProcessScopeTest
 
 /-- The sibling fixture executable built with `beam-fast-test`. -/
-private def exitChild : IO System.FilePath := do
-  pure <| (← IO.appPath).parent.getD (System.FilePath.mk ".") /
-    (if System.Platform.isWindows then "beam-lake-helper-client-fixture.exe"
-     else "beam-lake-helper-client-fixture")
+private def exitChild : IO System.FilePath :=
+  BeamTest.Fixture.fixtureExe "beam-lake-helper-client-fixture"
 
 private def awaitExited (scope : Beam.ProcessJob.Scope) : IO Unit := do
   let deadline := (← IO.monoMsNow) + 5000
@@ -46,8 +47,8 @@ def run : IO Unit := do
     discard <| IO.ofExcept completed.cleanup
     let scope ← IO.ofExcept completed.operation
     -- An escaped observation cannot touch the old PID after scope teardown.
-    let rejected ← try scope.poll *> pure false catch _ => pure true
-    unless rejected do throw <| IO.userError "closed process scope still allowed observation"
+    BeamTest.Assert.requireFailure "closed process scope still allowed observation"
+      "process-job scope is closed" scope.poll
   if !System.Platform.isWindows then
     let child ← IO.Process.spawn {
       cmd := (← exitChild).toString, args := #["--process-job-exit"]
@@ -74,5 +75,9 @@ def run : IO Unit := do
   match completed.operation with
   | .error (.userError "fixture action failed") => pure ()
   | _ => throw <| IO.userError "process scope lost its action failure"
+
+def runtimeCases : Array (Case (IO Unit)) := #[
+  ⟨"system.process-scope.lifetimes", run⟩
+]
 
 end BeamTest.Broker.ProcessScopeTest

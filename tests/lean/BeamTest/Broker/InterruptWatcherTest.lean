@@ -5,7 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Cli.Commands
-import BeamTest.TestHarness
+import BeamTest.Fixture
 
 namespace BeamTest.Broker.InterruptWatcherTest
 
@@ -83,12 +83,11 @@ private def holdOwnerScope : IO Unit :=
 
 -- Resolve behind an explicit gate so cancellation is latched before acquisition returns.
 -- The task owns the real daemon; join it before asserting or disposing of its control directory.
-private def cancelledOwnerAcquisition : IO UInt32 := IO.FS.withTempDir fun temporary => do
+private def cancelledOwnerAcquisition : IO UInt32 := BeamTest.Fixture.withScratchDir fun temporary => do
   let root ← IO.currentDir
-  let suffix := if System.Platform.isWindows then ".exe" else ""
   let runtime : Beam.Runtime.Description := {
-    command := "lean", plugin := ← BeamTest.TestHarness.pluginPath
-    daemonBin := root / ".lake/build/bin" / ("beam-daemon-fixture" ++ suffix)
+    command := "lean", plugin := ← BeamTest.Fixture.pluginPath
+    daemonBin := ← BeamTest.Fixture.fixtureExe "beam-daemon-fixture"
     toolchain := "library fixture", identity := ⟨root, "library fixture"⟩
   }
   let control := temporary / "session"

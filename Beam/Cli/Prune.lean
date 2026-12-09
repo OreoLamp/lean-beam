@@ -63,19 +63,20 @@ private def releaseInstallLock (lockDir : System.FilePath) : IO Unit := do
     IO.FS.removeFile pidPath
   IO.FS.removeDir lockDir
 
-private inductive InstallLockFailure where
+/-- Exposed for the lock's fault cases; not a CLI contract. -/
+inductive Internal.InstallLockFailure where
   | ioError (error : IO.Error)
   | operationAndCleanup (operation cleanup : IO.Error)
 
-private def InstallLockFailure.toIOError : InstallLockFailure → IO.Error
+def Internal.InstallLockFailure.toIOError : Internal.InstallLockFailure → IO.Error
   | .ioError error => error
   | .operationAndCleanup operation cleanup =>
       IO.userError s!"{operation}\nfailed to release Beam install lock after prune failure:\n{cleanup}"
 
-private def withInstallLockTimeout
+def Internal.withInstallLockTimeout
     (lockDir : System.FilePath)
     (timeoutMs : Nat)
-    (act : IO α) : EIO InstallLockFailure α := do
+    (act : IO α) : EIO Internal.InstallLockFailure α := do
   let startedNanos ← IO.monoNanosNow
   (acquireInstallLockUntil lockDir startedNanos
     (startedNanos + timeoutMs * 1000000) timeoutMs).toEIO .ioError
@@ -239,7 +240,7 @@ def runPrune (home : System.FilePath) (args : List String) (lockTimeoutMs : Nat 
     return
   let ctx ← resolvePruneContext home
   let lockDir := ctx.installRoot / ".install-lock"
-  let operation : IO Unit := EIO.toIO InstallLockFailure.toIOError <| withInstallLockTimeout lockDir lockTimeoutMs do
+  let operation : IO Unit := EIO.toIO Internal.InstallLockFailure.toIOError <| Internal.withInstallLockTimeout lockDir lockTimeoutMs do
     let selfPid ← IO.Process.getPID
     IO.FS.writeFile (lockDir / "pid") s!"{selfPid}\n"
     validatePruneContext ctx

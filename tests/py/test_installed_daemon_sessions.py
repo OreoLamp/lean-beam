@@ -34,7 +34,7 @@ from beam_test.process_tree import Process, descendants, still_running
 
 pytestmark = pytest.mark.integration
 
-HOLD = """import Lean
+HOLD = """import Lean.Elab.Command
 open Lean Elab Command
 
 /-- Hold the running request until `release` exists or the request is cancelled. -/

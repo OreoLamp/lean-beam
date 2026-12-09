@@ -76,6 +76,7 @@ structure Session where
   document stays tracked. Temporary with the import basis check (issue #370). -/
   publishedModules : Std.TreeMap String Nat := {}
   docs : Std.TreeMap String DocState := {}
+  shutdownTimeoutMs : Nat := 1000
 
 structure SessionState where
   nextEpoch : Nat := 1
@@ -108,6 +109,7 @@ structure State where
   currentClientRequestId? : Option String := none
   private nextPublicationToken : Nat := 1
   private publication? : Option PublicationClaim := none
+  private shutdownTimeoutMs : Nat := 1000
 
 abbrev M := StateRefT State IO
 
@@ -291,11 +293,12 @@ private def backendCleanupFailure?
   | failures => some <| IO.userError <| String.intercalate "\n" failures
 
 private def startBackendStderrCaptureOrTerminate
-    (proc : BackendProcess) (stderr : IO.FS.Handle) : IO BackendStderrCapture := do
+    (proc : BackendProcess) (stderr : IO.FS.Handle)
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO BackendStderrCapture := do
   try
     startBackendStderrCapture stderr
   catch err =>
-    let termination ← proc.terminate sessionShutdownReplyTimeoutMs
+    let termination ← proc.terminate shutdownTimeoutMs
     let cleanupFailure? := backendCleanupFailure? termination none
     throw <| IO.userError <|
       s!"Lean backend failed during startup before stderr capture: {err}" ++
@@ -304,9 +307,10 @@ private def startBackendStderrCaptureOrTerminate
 private def terminateBackendFailure
     (phase cause : String)
     (proc : BackendProcess)
-    (capture : BackendStderrCapture) : IO (String × BackendTermination) := do
-  let termination ← proc.terminate sessionShutdownReplyTimeoutMs
-  let captureOutcome ← capture.awaitCompletion
+    (capture : BackendStderrCapture)
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO (String × BackendTermination) := do
+  let termination ← proc.terminate shutdownTimeoutMs
+  let captureOutcome ← capture.awaitCompletion shutdownTimeoutMs
   let message ← backendFailureMessage phase cause capture
   let message := message ++
     ((backendCleanupFailure? termination (some captureOutcome)).map (fun error => s!"\n{error}")).getD ""
@@ -323,10 +327,12 @@ private def mkWorkspaceState
 private def mkInitialState
     (config : BrokerConfig)
     (workspaceId : WorkspaceId)
-    (startMonoNanos : Nat) : State := {
+    (startMonoNanos : Nat)
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : State := {
   bootstrapConfig := config
   startMonoNanos
   workspaces := Std.TreeMap.empty.insert workspaceId (mkWorkspaceState config 1)
+  shutdownTimeoutMs
 }
 
 private def validWorkspaceId (workspaceId : WorkspaceId) : Bool :=
@@ -536,7 +542,7 @@ partial def sessionReaderLoop (session : Session) : IO Unit := do
   catch e =>
     let (message, termination) ←
       terminateBackendFailure "after startup" e.toString
-        session.proc session.stderrCapture
+        session.proc session.stderrCapture session.shutdownTimeoutMs
     let exitConfirmed := match termination with
       | .exited _ => true
       | .unconfirmed .. => false
@@ -609,7 +615,7 @@ private def requestSessionShutdown (session : Session) : IO Bool := do
   try
     let (_, pending) ←
       startRequestJsonTrackedDetailed session "shutdown" Json.null
-    match ← Beam.waitTaskWithTimeout pending.promise.result? sessionShutdownReplyTimeoutMs with
+    match ← Beam.waitTaskWithTimeout pending.promise.result? session.shutdownTimeoutMs with
     | some (some (.ok _)) =>
         writeLspNotification session.stdin
           ({ method := "exit", param := Json.null : Lean.JsonRpc.Notification Json })
@@ -625,7 +631,7 @@ private def settleSessionTermination (session : Session) (termination : BackendT
     code := .workerExited
     message := backendTerminationMessage termination
   }
-  let captureOutcome ← session.stderrCapture.awaitCompletion
+  let captureOutcome ← session.stderrCapture.awaitCompletion session.shutdownTimeoutMs
   if let .pipeStillOpen := captureOutcome then
     -- A descendant can retain the pipe after the backend leader is reaped. This is an explicit
     -- bounded resource outcome, not a reason to make an otherwise completed shutdown fail.
@@ -639,16 +645,16 @@ private def shutdownSession (session : Session) : IO Unit := do
     | none => do
         let exit? ←
           if ← requestSessionShutdown session then
-            session.proc.waitForExit sessionShutdownReplyTimeoutMs
+            session.proc.waitForExit session.shutdownTimeoutMs
           else pure none
         match exit? with
         | some exit => pure exit.toTermination
-        | none => session.proc.terminate sessionShutdownReplyTimeoutMs
+        | none => session.proc.terminate session.shutdownTimeoutMs
   settleSessionTermination session termination
 
 /-- Uncertain writes cannot be followed by a graceful protocol exchange on the same pipe. -/
 private def terminateSession (session : Session) : IO Unit := do
-  settleSessionTermination session (← session.proc.terminate sessionShutdownReplyTimeoutMs)
+  settleSessionTermination session (← session.proc.terminate session.shutdownTimeoutMs)
 
 def sendRequestJsonTrackedDetailed
     (session : Session)
@@ -711,7 +717,8 @@ private def acquireBackendSession
     (config : BrokerConfig)
     (epoch : Nat)
     (cancelRef? : Option (IO.Ref Bool))
-    (output? : Option Beam.WorkspaceOutput.Buffer) : IO (Except BrokerFailure Session) := do
+    (output? : Option Beam.WorkspaceOutput.Buffer)
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO (Except BrokerFailure Session) := do
   let root := config.root
   let (cmd, args, env) ← match ← leanCommand config (← requestHelperControl cancelRef? output?) with
     | .error failure => return .error failure
@@ -724,7 +731,7 @@ private def acquireBackendSession
     cwd := root.toString
   }
   let proc ← BackendProcess.create (Beam.processChildPid child) child.tryWait child.kill
-  let stderrCapture ← startBackendStderrCaptureOrTerminate proc child.stderr
+  let stderrCapture ← startBackendStderrCaptureOrTerminate proc child.stderr shutdownTimeoutMs
   let (session, initializeTask) ←
     try
       let stdin := IO.FS.Stream.ofHandle child.stdin
@@ -742,6 +749,7 @@ private def acquireBackendSession
         stdout
         stderrCapture
         pending
+        shutdownTimeoutMs
       }
       writeLspRequest stdin
         ({ id := 0, method := "initialize", param := initializeParams root
@@ -750,7 +758,8 @@ private def acquireBackendSession
         awaitInitializeResponse stdout
       pure (session, initializeTask)
     catch err =>
-      let (message, _) ← terminateBackendFailure "during startup" err.toString proc stderrCapture
+      let (message, _) ←
+        terminateBackendFailure "during startup" err.toString proc stderrCapture shutdownTimeoutMs
       throw <| IO.userError message
   try
     match ← Beam.waitTaskWithTimeout initializeTask backendInitializeTimeoutMs with
@@ -770,8 +779,8 @@ private def acquireBackendSession
   catch err =>
     IO.cancel initializeTask
     let (message, _) ←
-      terminateBackendFailure "during startup" err.toString proc stderrCapture
-    discard <| Beam.waitTaskWithTimeout initializeTask sessionShutdownReplyTimeoutMs
+      terminateBackendFailure "during startup" err.toString proc stderrCapture shutdownTimeoutMs
+    discard <| Beam.waitTaskWithTimeout initializeTask shutdownTimeoutMs
     throw <| IO.userError message
 
 private def ensureSession (workspaceId : WorkspaceId)
@@ -788,7 +797,8 @@ private def ensureSession (workspaceId : WorkspaceId)
   | some session => pure (.ok session)
   | none =>
       let acquired ← try
-        acquireBackendSession workspaceId workspace.generation config sessionState.nextEpoch cancelRef? output?
+        acquireBackendSession workspaceId workspace.generation config sessionState.nextEpoch
+          cancelRef? output? state.shutdownTimeoutMs
       catch error => pure <| .error { code := .internalError, message := error.toString }
       let session ← match acquired with
         | .error failure => return .error failure.toResponseFailure
@@ -1272,14 +1282,15 @@ def ServerRuntime.create
     (workspaceId : WorkspaceId)
     (mode : ServerMode := .standalone none)
     (admission? : Option WorkspaceAdmission := none)
-    (readSource : System.FilePath → IO ByteArray := IO.FS.readBinFile) : IO ServerRuntime := do
+    (readSource : System.FilePath → IO ByteArray := IO.FS.readBinFile)
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO ServerRuntime := do
   unless validWorkspaceId workspaceId do
     throw <| IO.userError "workspace id must be non-empty"
   match mode.validate with
   | .ok () => pure ()
   | .error err => throw <| IO.userError err
   let startMonoNanos ← IO.monoNanosNow
-  let state := mkInitialState config workspaceId startMonoNanos
+  let state := mkInitialState config workspaceId startMonoNanos shutdownTimeoutMs
   pure {
     state := ← Std.Mutex.new state
     mode
@@ -3342,7 +3353,8 @@ private def reportClientFailure
 private def handleClient
     (server : ServerRuntime)
     (transport : DaemonTransport)
-    (client : Transport.Connection) : IO Unit := do
+    (client : Transport.Connection)
+    (initialRequestTimeoutMs : Nat := 5000) : IO Unit := do
   let abandoned ← IO.mkRef false
   let framePhase ← IO.mkRef Output.FramePhase.awaitingRequest
   let deliveryFailure ← IO.mkRef (none : Option IO.Error)
@@ -3354,9 +3366,9 @@ private def handleClient
   try
     if let some identity := server.mode.wrapperIdentity? then
       Output.writeHello framePhase (ServerHello.current identity) (Transport.sendFrame client)
-    let deadlineNanos := (← IO.monoNanosNow) + 5000 * 1000000
+    let deadlineNanos := (← IO.monoNanosNow) + initialRequestTimeoutMs * 1000000
     let some msg ← Transport.recvMsgUntil client deadlineNanos
-      | throw <| IO.userError "Beam daemon initial request timed out after 5000 ms"
+      | throw <| IO.userError s!"Beam daemon initial request timed out after {initialRequestTimeoutMs} ms"
     let request : Except ResponseFailure Request := do
       let json ← (Json.parse msg).mapError fun error =>
         responseFailureFor .invalidParams s!"invalid request json: {error}"
@@ -3439,7 +3451,8 @@ private def handleClient
 
 private partial def acceptLoop
     (server : ServerRuntime)
-    (transport : DaemonTransport) : IO Unit := do
+    (transport : DaemonTransport)
+    (initialRequestTimeoutMs : Nat := 5000) : IO Unit := do
   if ← transport.stop.get then
     pure ()
   else
@@ -3450,7 +3463,7 @@ private partial def acceptLoop
       if ← transport.clientPermits.tryAcquire then
         let serve := do
           try
-            handleClient server transport client
+            handleClient server transport client initialRequestTimeoutMs
           catch e =>
             IO.eprintln s!"broker client task failed: {e.toString}"
         let _ ← IO.asTask (prio := Task.Priority.dedicated) do
@@ -3460,7 +3473,7 @@ private partial def acceptLoop
             transport.clientPermits.release
       else
         Transport.closeConnection client
-      acceptLoop server transport
+      acceptLoop server transport initialRequestTimeoutMs
 
 private structure CliOptions where
   endpoint : Transport.Endpoint := .tcp 8765
@@ -3602,7 +3615,8 @@ private def emitWrapperReady
 
 /-- Shipped applications must supply installation admission; argv cannot select components. -/
 def runDaemon (resolve : System.FilePath → IO (BrokerConfig × String))
-    (args : List String) (onBound : Transport.Endpoint → IO Unit := fun _ => pure ()) : IO Unit := do
+    (args : List String) (onBound : Transport.Endpoint → IO Unit := fun _ => pure ())
+    (initialRequestTimeoutMs : Nat := 5000) : IO Unit := do
   let opts ← IO.ofExcept <| parseCliOptions {} args
   let some root := opts.root?
     | throw <| IO.userError "missing Beam daemon --root PATH"
@@ -3645,6 +3659,6 @@ def runDaemon (resolve : System.FilePath → IO (BrokerConfig × String))
     | .wrapper identity _ => emitWrapperReady resources.transport identity
     | .standalone _ => pure ()
     onBound resources.transport.endpoint
-    acceptLoop resources.runtime resources.transport
+    acceptLoop resources.runtime resources.transport initialRequestTimeoutMs
 
 end Beam.Broker

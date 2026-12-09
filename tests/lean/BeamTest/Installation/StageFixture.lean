@@ -11,14 +11,27 @@ private def copy (source destination : System.FilePath) : IO Unit := do
   let access : IO.AccessRight := { read := true, execution := true }
   IO.setAccessRights destination ⟨{ access with write := true }, access, access⟩
 
-/-- Test setup only: stage already-built same-compiler artifacts without building target runtimes. -/
+private structure ExtraTargetBuild where
+  selector : String
+  lean : System.FilePath
+  workspace : System.FilePath
+
+private def parseExtraArgs : List String → Except String (Option String × Array ExtraTargetBuild)
+  | [] => pure (none, #[])
+  | "--target-build" :: selector :: lean :: workspace :: rest => do
+      let (extraLean?, builds) ← parseExtraArgs rest
+      pure (extraLean?, #[{ selector, lean := System.FilePath.mk lean, workspace := System.FilePath.mk workspace }] ++ builds)
+  | [extraLean] => pure (some extraLean, #[])
+  | rest => throw s!"unexpected stage fixture arguments: {repr rest}"
+
+/-- Test setup only: stage already-built artifacts without rebuilding target runtimes. -/
 def main (args : List String) : IO Unit := do
-  let (source, destination, lean, selector, commit, extraLean?) ← match args with
-    | [source, destination, lean, selector, commit] =>
-        pure (source, destination, lean, selector, commit, none)
-    | [source, destination, lean, selector, commit, extraLean] =>
-        pure (source, destination, lean, selector, commit, some extraLean)
-    | _ => throw <| IO.userError "expected SOURCE STAGING LEAN SELECTOR COMMIT [EXTRA_LEAN]"
+  let (source, destination, lean, selector, commit, extraLean?, extraBuilds) ← match args with
+    | source :: destination :: lean :: selector :: commit :: rest =>
+        let (extraLean?, extraBuilds) ← IO.ofExcept <| (parseExtraArgs rest).mapError IO.userError
+        pure (source, destination, lean, selector, commit, extraLean?, extraBuilds)
+    | _ =>
+        throw <| IO.userError "expected SOURCE STAGING LEAN SELECTOR COMMIT [EXTRA_LEAN | --target-build SELECTOR LEAN WORKSPACE ...]"
   let source ← Beam.resolveExistingPath source
   let root := System.FilePath.mk destination
   let suffix := if System.Platform.isWindows then ".exe" else ""
@@ -44,10 +57,12 @@ def main (args : List String) : IO Unit := do
     leanPrefix := compilerRoot.toString, leanLibDir := (compilerRoot / "lib/lean").toString
     compilerRevision := Beam.compiledCompilerRevision
   }
-  Beam.Install.Construction.stageFrontendSharedLibraries source root (source / ".beam/stage-fixture-build") fingerprint
+  unless Beam.compilerRevisionsMatch Beam.compiledCompilerRevision Lean.githash fingerprint.compilerRevision do
+    throw <| IO.userError "frontend build, loaded runtime, and construction compiler revisions differ"
   let libraries ← Beam.Install.buildSharedRuntimePaths (source / ".beam/stage-fixture-build") source fingerprint
-  Beam.Install.Construction.stageSharedLibraries (libraries.map (fun path => source / ".lake/build" / System.FilePath.mk path))
-    (root / "runtimes/0") "bin"
+  let sharedLibPaths := libraries.map (fun path => source / ".lake/build" / System.FilePath.mk path)
+  Beam.Install.Construction.stageSharedLibraries sharedLibPaths root "libexec"
+  Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / "runtimes/0") "bin"
   let target : Beam.Installation.Target := {
     lean := (← Beam.resolveExistingPath lean).toString, daemon, plugin, toolchain := selector
     compilerRevision := Beam.compiledCompilerRevision
@@ -55,17 +70,40 @@ def main (args : List String) : IO Unit := do
   }
   let mut targets := #[target]
   if let some extraLean := extraLean? then
-    let extraDaemon := "runtimes/1/bin/beam-daemon" ++ suffix
-    let extraPlugin := "runtimes/1/" ++ pluginName
+    let idx := targets.size
+    let extraDaemon := s!"runtimes/{idx}/bin/beam-daemon" ++ suffix
+    let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
     copy (root / daemon) (root / extraDaemon)
     copy (root / plugin) (root / extraPlugin)
-    Beam.Install.Construction.stageSharedLibraries
-      (libraries.map (fun path => source / ".lake/build" / System.FilePath.mk path))
-      (root / "runtimes/1") "bin"
+    Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / s!"runtimes/{idx}") "bin"
     targets := targets.push { target with
       lean := (← Beam.resolveExistingPath extraLean).toString
       toolchain := "unrelated-fixture"
       daemon := extraDaemon, plugin := extraPlugin }
+  for extra in extraBuilds do
+    let idx := targets.size
+    let targetWorkspace ← Beam.resolveExistingPath extra.workspace
+    let targetLean ← Beam.resolveExistingPath extra.lean
+    let targetRoot := (targetLean.parent >>= System.FilePath.parent).getD targetLean
+    let targetFingerprint ← Beam.Install.fingerprintLeanInstallation targetRoot
+    let extraDaemon := s!"runtimes/{idx}/bin/beam-daemon" ++ suffix
+    let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
+    copy (targetWorkspace / ".lake/build/bin" / ("beam-daemon" ++ suffix)) (root / extraDaemon)
+    copy (Beam.LSP.Lib.pluginSharedLibPath (targetWorkspace / ".lake/build/lib")) (root / extraPlugin)
+    let targetLibs ← Beam.Install.buildSharedRuntimePaths (targetWorkspace / ".beam/stage-fixture-build")
+      targetWorkspace targetFingerprint
+    Beam.Install.Construction.stageSharedLibraries
+      (targetLibs.map (fun path => targetWorkspace / ".lake/build" / System.FilePath.mk path))
+      (root / s!"runtimes/{idx}") "bin"
+    targets := targets.push {
+      lean := targetLean.toString
+      daemon := extraDaemon
+      plugin := extraPlugin
+      toolchain := extra.selector
+      compilerRevision := targetFingerprint.compilerRevision
+      leanVersion := targetFingerprint.leanVersion
+      lakeVersion := targetFingerprint.lakeVersion
+    }
   let manifest ← Beam.Install.Construction.finalize root (some commit) {
     frontends := { cli, mcp, compilerRevision := Beam.compiledCompilerRevision }
     license := "LICENSE", targets

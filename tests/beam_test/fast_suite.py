@@ -18,6 +18,8 @@ BUILD_TARGETS = (
     "beam-fast-test",
     "beam-installation-construction-fixture",
     "beam-installation-stage-fixture",
+    "Beam.LSP:shared",
+    "BeamPrivateSaveGate:shared",
 )
 
 
@@ -29,30 +31,31 @@ def fast_steps(ctx) -> list[Step]:
         steps.append(Step(name, action, needs=tuple(needs)))
 
     add("fast.build", lambda: ctx.build(*BUILD_TARGETS), "sdk.repo")
-    add("fast.plugin", lambda: ctx.build("Beam.LSP:shared"), "sdk.repo")
-    add("fast.save-gate", lambda: ctx.build("BeamPrivateSaveGate:shared"), "fast.plugin")
     add("lean.pure", lambda: ctx.lean_cases("pure"), "fast.build")
     add("lean.runtime", lambda: ctx.lean_cases("runtime"), "fast.build")
     # Live-stream and oversized-delivery observe real execution across the daemon socket.
-    add("lean.loopback", lambda: ctx.lean_cases("loopback"), "fast.build", "loopback", "fast.plugin")
-    add("lean.worker", lambda: ctx.lean_cases("worker"), "fast.build", "fast.plugin")
-
-    # Component cases run checkout build products; cases needing TCP request the `loopback` fixture.
-    def component() -> None:
-        try:
-            ctx.pytest("component", "-q", "--durations", "5")
-        except BaseException:
-            # Each failed case's tmp_path holds its evidence (save finalization keeps its gates there).
-            ctx.retain()
-            raise
-
-    add("python.component", component, "fast.build", "fast.plugin", "fast.save-gate")
+    add("lean.loopback", lambda: ctx.lean_cases("loopback"), "fast.build", "loopback")
+    add("lean.worker", lambda: ctx.lean_cases("worker"), "fast.build")
 
     def stage_installation() -> None:
         installation = ctx.work / "installation"
         stage(installation, repo=ctx.repo, admitted=(ctx.selector, ctx.sdk), build_env=ctx.env("construction"))
 
-    add("fast.stage", stage_installation, "fast.build", "fast.plugin")
+    add("fast.stage", stage_installation, "fast.build")
+
+    # Component cases run checkout build products; cases needing TCP request the `loopback` fixture.
+    # Reuse `fast.stage` when available, without blocking component tests if staging fails.
+    def component() -> None:
+        installation = ctx.work / "installation"
+        overrides = {"BEAM_TEST_STAGED_CHECKOUT": installation} if (installation / "manifest.json").is_file() else None
+        try:
+            ctx.pytest("component", "-q", "--durations", "5", overrides=overrides)
+        except BaseException:
+            # Each failed case's tmp_path holds its evidence (save finalization keeps its gates there).
+            ctx.retain()
+            raise
+
+    add("python.component", component, "fast.build")
 
     # Integration cases run the staged installation's own processes; owners listen on loopback.
     def integration() -> None:

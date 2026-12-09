@@ -46,7 +46,7 @@ TEMPLATE = {
         "module\n\n@[noinline] public def moduleBVal : Nat := 1\n\nprivate def moduleBPrivateVal : Nat := 4\n"
     ),
     "S.lean": "import S.Uses\n",
-    "S/Option.lean": """import Lean
+    "S/Option.lean": """import Lean.Data.Options
 
 register_option structuredSetup : Bool := {
   defValue := false
@@ -54,7 +54,8 @@ register_option structuredSetup : Bool := {
 }
 """,
     # The declaration exists only if Lake's `leanOptions` reached the elaborator.
-    "S/Uses.lean": """import S.Option
+    "S/Uses.lean": """import Lean.Elab.Command
+import S.Option
 
 open Lean Elab Command
 
@@ -122,6 +123,23 @@ def built_template(multi_toolchain_runtime, tmp_path_factory, toolchain):
     return template.root
 
 
+@pytest.fixture(scope="module")
+def toolchain_context(multi_toolchain_runtime, tmp_path_factory, toolchain):
+    """Query the toolchain's Lake/Lean versions once per toolchain instead of per case."""
+    probe = multi_toolchain_runtime.project(tmp_path_factory.mktemp("replay-context"), toolchain=toolchain)
+    probe.root.mkdir(parents=True, exist_ok=True)
+
+    def observe(*args):
+        return probe.lake_run(*args).stdout.strip()
+
+    return {
+        "toolchain": toolchain,
+        "lake": observe("--version"),
+        "lean": observe("env", "lean", "--version"),
+        "leanRevision": observe("env", "lean", "--githash"),
+    }
+
+
 @pytest.fixture
 def copy(multi_toolchain_runtime, built_template, toolchain, tmp_path):
     return lambda name: multi_toolchain_runtime.project(tmp_path / name, toolchain=toolchain, template=built_template)
@@ -144,16 +162,7 @@ def lake_jobs(project, case, log):
     return set(re.findall(pattern, result.stdout + result.stderr))
 
 
-def record_context(project, installation, packet):
-    def observe(*args):
-        return project.lake_run(*args).stdout.strip()
-
-    context = {
-        "toolchain": project.toolchain,
-        "lake": observe("--version"),
-        "lean": observe("env", "lean", "--version"),
-        "leanRevision": observe("env", "lean", "--githash"),
-    }
+def record_context(context, installation, packet):
     (packet / "context.json").write_text(json.dumps(context, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(installation / "manifest.json", packet / "installation-manifest.json")
 
@@ -182,11 +191,13 @@ def record_outputs(project, case, destination):
 
 
 @pytest.mark.parametrize("kind", CASES)
-def test_lake_replays_a_beam_save_instead_of_rebuilding(multi_toolchain_runtime, copy, failure_evidence, kind):
+def test_lake_replays_a_beam_save_instead_of_rebuilding(
+    multi_toolchain_runtime, toolchain_context, copy, failure_evidence, kind
+):
     case, packet = CASES[kind], failure_evidence
 
     control = copy("control")
-    record_context(control, multi_toolchain_runtime.root, packet)
+    record_context(toolchain_context, multi_toolchain_runtime.root, packet)
     edit(control, case)
     jobs = lake_jobs(control, case, packet / "control.log")
     assert jobs & {"Built", "Building"} and "Replayed" not in jobs, ("plain Lake did not rebuild the edit", jobs)

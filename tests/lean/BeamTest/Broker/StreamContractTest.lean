@@ -279,7 +279,7 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
   let text := String.join (List.replicate 4352 (String.ofList (List.replicate 4096 'x')))
   IO.FS.writeFile (root / "LargeHover.lean")
     s!"/-- {text} -/\ndef largeDoc : Nat := 1\n#check largeDoc\n"
-  IO.FS.writeFile (root / "FrameLimitControl.lean") "import Lean\n\ndef control : Nat := 42\n"
+  IO.FS.writeFile (root / "FrameLimitControl.lean") "import Lean.Elab.Command\n\ndef control : Nat := 42\n"
   let version ← syncVersion endpoint "LargeHover.lean"
   let controlVersion ← syncVersion endpoint "FrameLimitControl.lean"
   let before ← backendCounters endpoint
@@ -462,7 +462,8 @@ def checkUnconfirmedCleanupEvidence : IO Unit := withScratchDir fun root => do
 
 private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
     (check : System.FilePath → Beam.Broker.DaemonIdentity → Beam.Broker.Endpoint →
-      Beam.Broker.BackendProcess → IO Unit) : IO Unit :=
+      Beam.Broker.BackendProcess → IO Unit)
+    (extraArgs : Array String := #[]) : IO Unit :=
   withScratchDir fun scratch => do
     let root := scratch / stem
     if needsWorker then
@@ -481,13 +482,14 @@ private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
       let plugin := scratch / "unused-plugin"
       IO.FS.writeFile plugin ""
       spawnLeanBrokerWithPlugin portFile root plugin (leanCmd := (root / "unexpected-lean").toString)
-        (identity? := some identity) (stdio := capturedBrokerStdio)
+        (identity? := some identity) (stdio := capturedBrokerStdio) (extraArgs := extraArgs)
     withBrokerFailureEvidence spawn fun broker => do
       let endpoint ← waitForBoundBroker portFile broker
       check root identity endpoint broker
 
 def checkRequestRejection : IO Unit :=
-  withStandaloneDaemon "daemon-request-rejection" false fun _ _ endpoint _ => do
+  withStandaloneDaemon "daemon-request-rejection" false (extraArgs := #["--initial-request-timeout-ms", "600"])
+      fun _ _ endpoint _ => do
     checkInitialRequestErrors endpoint
     checkOversizedValidationError endpoint
 

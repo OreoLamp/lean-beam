@@ -14,7 +14,16 @@ REPO = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 
 
-def stage(root, *, repo=REPO, admitted=None, build_env=None, constructor_overrides=None, extra_target=None):
+def stage(
+    root,
+    *,
+    repo=REPO,
+    admitted=None,
+    build_env=None,
+    constructor_overrides=None,
+    extra_target=None,
+    extra_target_builds=(),
+):
     """Stage built artifacts, optionally consuming admission and env owned by an orchestrator."""
     repo = Path(repo).resolve()
     if admitted is None:
@@ -62,6 +71,9 @@ def stage(root, *, repo=REPO, admitted=None, build_env=None, constructor_overrid
             env=stage_env,
             timeout=15,
         ).stdout.strip()
+        extra_args = [*([extra_target] if extra_target is not None else [])]
+        for extra_selector, extra_lean, extra_workspace in extra_target_builds:
+            extra_args.extend(["--target-build", str(extra_selector), str(extra_lean), str(extra_workspace)])
         result = subprocess.run(
             [
                 repo / ".lake/build/bin" / ("beam-installation-stage-fixture" + EXE),
@@ -70,7 +82,7 @@ def stage(root, *, repo=REPO, admitted=None, build_env=None, constructor_overrid
                 compiler,
                 selector,
                 commit,
-                *([extra_target] if extra_target is not None else []),
+                *extra_args,
             ],
             cwd=repo,
             capture_output=True,

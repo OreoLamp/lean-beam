@@ -13,7 +13,7 @@ namespace BeamTest.Broker.WorkerRoutingTest
 
 private def writeProject (root : System.FilePath) : IO Unit := do
   IO.FS.writeFile (root / "Main.lean") <| String.intercalate "\n" [
-    "import Lean",
+    "-- routing fixture",
     "def versionedAnswer : Nat := 42",
     "def versionedCall : Nat := Nat.add 1 2",
     "example : True := by",

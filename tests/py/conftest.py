@@ -196,7 +196,12 @@ def loopback():
 
 @pytest.fixture(scope="session")
 def checkout_installation(pytestconfig, tmp_path_factory, repo_selector, repo_sdk):
-    """Stage the checkout build once, for component cases whose contract is the installed layout."""
+    """Stage the checkout build once (or reuse Fast's staged installation), for component cases."""
+    staged = os.environ.get("BEAM_TEST_STAGED_CHECKOUT")
+    if staged:
+        root = Path(staged)
+        if (root / "manifest.json").is_file():
+            return root
     root = tmp_path_factory.mktemp("checkout-installation") / "installation"
     stage(root, repo=pytestconfig.rootpath, admitted=(repo_selector, repo_sdk))
     return root

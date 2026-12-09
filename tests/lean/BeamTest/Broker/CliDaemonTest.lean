@@ -267,7 +267,7 @@ private def checkRequestDeliveryEvidence : IO Unit := do
       try
         let outcome ← Beam.Broker.sendRequestWithStreamTimeoutResult endpoint
           { payload := .saveOlean { path := "Main.lean" } }
-          2000
+          100
           (fun _ => if mode == "callback" then throw <| IO.userError "controlled terminal callback" else pure ())
           (.wrapper identity)
         let .error failure := outcome
@@ -315,10 +315,10 @@ private def checkSilentEndpointProbeTimeout : IO Unit := withScratchDir fun root
       }
       match ← Beam.Daemon.daemonGenerationStatus endpoint
           Beam.Cli.projectDaemonWorkspaceId root identity
-          "test-capability" with
+          "test-capability" 50 with
       | .probeFailed { cause := .requestTimeout timeoutMs, .. } =>
           require "silent endpoint should preserve its typed request timeout"
-            (timeoutMs == 2000)
+            (timeoutMs == 50)
       | .probeFailed failure =>
           throw <| IO.userError s!"silent endpoint reported {repr failure}"
       | status =>
@@ -596,29 +596,40 @@ private def checkStderrSinkDisableIsSynchronized : IO Unit := withScratchDir fun
     if ← path.pathExists then
       IO.FS.removeFile path
 
-private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := do
+private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := withScratchDir fun scratch => do
+  let release := scratch / "release"
   let proc ← IO.Process.spawn {
     toStdioConfig := stderrDescendantStdio
-    cmd := "/bin/sh"
-    args := #["-c", "sleep 1 &"]
+    cmd := "python3"
+    args := #[
+      "-c",
+      "import pathlib, subprocess, sys\n" ++
+      "child = 'import pathlib, sys, time\\np = pathlib.Path(sys.argv[1])\\n" ++
+      "while not p.exists(): time.sleep(0.01)\\n'\n" ++
+      "subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])\n",
+      release.toString
+    ]
     setsid := true
   }
   let capture ← Beam.StderrCapture.start proc.stderr 1024
-  discard <| proc.wait
-  let started ← IO.monoNanosNow
-  match ← capture.awaitCompletion 50 with
-  | .pipeStillOpen => pure ()
-  | .drained | .sourceFailed _ =>
-      throw <| IO.userError "an inherited stderr pipe should remain unreaped before its writer exits"
-  let elapsedMs := ((← IO.monoNanosNow) - started) / 1000000
-  require "stderr finalization must remain bounded while a descendant owns the pipe"
-    (elapsedMs < 500)
-  IO.sleep 1100
-  match ← capture.awaitCompletion with
-  | .drained => pure ()
-  | .sourceFailed err => throw err
-  | .pipeStillOpen =>
-      throw <| IO.userError "stderr capture did not drain after the descendant exited"
+  try
+    discard <| proc.wait
+    let started ← IO.monoNanosNow
+    match ← capture.awaitCompletion 50 with
+    | .pipeStillOpen => pure ()
+    | .drained | .sourceFailed _ =>
+        throw <| IO.userError "an inherited stderr pipe should remain unreaped before its writer exits"
+    let elapsedMs := ((← IO.monoNanosNow) - started) / 1000000
+    require "stderr finalization must remain bounded while a descendant owns the pipe"
+      (elapsedMs < 500)
+    IO.FS.writeFile release ""
+    match ← capture.awaitCompletion 2000 with
+    | .drained => pure ()
+    | .sourceFailed err => throw err
+    | .pipeStillOpen =>
+        throw <| IO.userError "stderr capture did not drain after the descendant exited"
+  finally
+    try IO.FS.writeFile release "" catch _ => pure ()
 
 private def sampleBrokerHandle : Beam.Broker.Handle := {
   workspaceId := Beam.Cli.projectDaemonWorkspaceId

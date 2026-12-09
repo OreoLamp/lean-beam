@@ -37,7 +37,8 @@ removes it. A crashed installer therefore fails closed and requires explicit ope
 -/
 private partial def acquireInstallLockUntil
     (lockDir : System.FilePath)
-    (startedNanos deadlineNanos timeoutMs : Nat) : IO Unit := do
+    (startedNanos deadlineNanos timeoutMs : Nat)
+    (pollMs : Nat := 5) : IO Unit := do
   let acquired ←
     try
       IO.FS.createDir lockDir
@@ -52,8 +53,9 @@ private partial def acquireInstallLockUntil
     let waitedMs := (now - startedNanos) / 1000000
     throw <| IO.userError <|
       s!"timed out after {waitedMs} ms waiting for Beam lock {lockDir}; timeout: {timeoutMs} ms"
-  IO.sleep installLockPollMs.toUInt32
-  acquireInstallLockUntil lockDir startedNanos deadlineNanos timeoutMs
+  let remainingMs := (deadlineNanos - now + 999999) / 1000000
+  IO.sleep (min pollMs (max remainingMs 1)).toUInt32
+  acquireInstallLockUntil lockDir startedNanos deadlineNanos timeoutMs (min installLockPollMs (pollMs * 2))
 
 private def releaseInstallLock (lockDir : System.FilePath) : IO Unit := do
   let pidPath := lockDir / "pid"
@@ -230,14 +232,14 @@ private def applyPrune (ctx : PruneContext) (plan : PrunePlan) : IO Nat := do
       IO.println s!"removed runtime: {path}"
   pure removed
 
-def runPrune (home : System.FilePath) (args : List String) : CliM Unit := do
+def runPrune (home : System.FilePath) (args : List String) (lockTimeoutMs : Nat := 1000) : CliM Unit := do
   let opts ← ExceptT.mk <| pure ((parsePruneOptions args).mapError (fun message => CliFailure.usage message (some pruneUsage)))
   if opts.help then
     IO.println pruneHelp
     return
   let ctx ← resolvePruneContext home
   let lockDir := ctx.installRoot / ".install-lock"
-  let operation : IO Unit := EIO.toIO InstallLockFailure.toIOError <| withInstallLockTimeout lockDir 1000 do
+  let operation : IO Unit := EIO.toIO InstallLockFailure.toIOError <| withInstallLockTimeout lockDir lockTimeoutMs do
     let selfPid ← IO.Process.getPID
     IO.FS.writeFile (lockDir / "pid") s!"{selfPid}\n"
     validatePruneContext ctx

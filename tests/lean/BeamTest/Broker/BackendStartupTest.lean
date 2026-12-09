@@ -104,7 +104,7 @@ private def writeResponseErrorServer (root : System.FilePath) : IO System.FilePa
     "err='{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32603,\"message\":\"initialize failed\"}}'",
     "frame \"$notif\"",
     "frame \"$err\"",
-    "sleep 5"
+    "exec sleep 5"
   ] ++ "\n"
   IO.FS.writeFile script body
   let out ← IO.Process.output {
@@ -161,7 +161,7 @@ private def checkStartupFailure
     toolchain := "startup fixture"
     identity := ⟨root, "startup fixture"⟩
   }
-  let runtime ← Beam.Broker.ServerRuntime.create config "startup-fixture"
+  let runtime ← Beam.Broker.ServerRuntime.create config "startup-fixture" (shutdownTimeoutMs := 50)
   try
     let resp ← runtime.dispatchRequest
       { Beam.Broker.Request.ensure with workspaceId? := some "startup-fixture" }

@@ -48,6 +48,128 @@ private inductive SourceFault where
   | missing
   | invalidUtf8
 
+/-- Fast in-memory LSP session for synthetic worker-error cases that never need a real worker. -/
+private def installSyntheticSession (server : ServerRuntime) (root : System.FilePath) : IO Unit := do
+  IO.FS.writeFile (root / "transport") ""
+  let handle ← IO.FS.Handle.mk (root / "transport") .readWrite
+  let stream := IO.FS.Stream.ofHandle handle
+  let capture ← startBackendStderrCapture (← IO.FS.Handle.mk (root / "transport") .read)
+  let pending ← PendingRequestStore.create
+  let exitCode ← IO.mkRef (none : Option UInt32)
+  let proc ← BackendProcess.create 0 exitCode.get (exitCode.set (some 0))
+  let texts ← IO.mkRef ({} : Std.TreeMap String String)
+  let liveHandles ← IO.mkRef ({} : Std.TreeMap String (Std.HashSet Nat))
+  let nextHandle ← IO.mkRef (1 : Nat)
+  let stdin := { stream with flush := pure (), putStr := fun frame => do
+    let [_, body] := frame.splitOn "\r\n\r\n"
+      | throw <| IO.userError "synthetic recovery session expected one complete LSP frame"
+    let message ← IO.ofExcept <| Json.parse body
+    let method ← IO.ofExcept <| message.getObjValAs? String "method"
+    if method == "textDocument/didOpen" then
+      let params ← IO.ofExcept <| message.getObjVal? "params"
+      let td ← IO.ofExcept <| params.getObjVal? "textDocument"
+      let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
+      let text ← IO.ofExcept <| td.getObjValAs? String "text"
+      texts.modify (·.insert uri text)
+      liveHandles.modify (·.insert uri {})
+      return
+    if method == "textDocument/didChange" then
+      let params ← IO.ofExcept <| message.getObjVal? "params"
+      let td ← IO.ofExcept <| params.getObjVal? "textDocument"
+      let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
+      let changes ← IO.ofExcept <| params.getObjValAs? (Array Json) "contentChanges"
+      if let some first := changes[0]? then
+        if let .ok text := first.getObjValAs? String "text" then
+          texts.modify (·.insert uri text)
+      return
+    if method == "textDocument/didClose" then
+      let params ← IO.ofExcept <| message.getObjVal? "params"
+      let td ← IO.ofExcept <| params.getObjVal? "textDocument"
+      let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
+      texts.modify (·.erase uri)
+      liveHandles.modify (·.erase uri)
+      return
+    if method == "textDocument/didSave" then return
+    if method == "shutdown" then exitCode.set (some 0)
+    if let .ok requestId := message.getObjValAs? JsonRpc.RequestID "id" then
+      let some request ← PendingRequestStore.remove pending requestId
+        | if method == importBasisCaptureMethod then return
+          throw <| IO.userError s!"synthetic recovery session request was not registered: {method}"
+      if method == runWithMethod then
+        let params ← IO.ofExcept <| message.getObjVal? "params"
+        let td ← IO.ofExcept <| params.getObjVal? "textDocument"
+        let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
+        let rawHandle ← IO.ofExcept <| params.getObjValAs? Nat "handle"
+        let live := (← liveHandles.get).getD uri {}
+        if live.contains rawHandle then
+          request.resolveResponse <| Json.mkObj [("success", toJson true), ("messages", toJson (#[] : Array Json))]
+        else
+          request.resolveError .contentModified "unknown handle after worker restart"
+        return
+      let result ← if method == diagnosticsBarrierMethod then do
+        let params ← IO.ofExcept <| message.getObjValAs? Lean.Lsp.WaitForDiagnosticsParams "params"
+        let text := (← texts.get).getD params.uri ""
+        request.progressRef.set (some { updates := 1, done := true })
+        pure <| toJson ({
+          version := params.version, hasFatalSnapshot := false,
+          saveReadiness := { version := params.version, textHash := hash text }
+          : DiagnosticsBarrierResult })
+      else if method == importBasisCheckMethod then
+        pure <| toJson ({ status := .current } : Beam.LSP.ImportBasis.CheckResult)
+      else if method == runAtMethod then do
+        let params ← IO.ofExcept <| message.getObjVal? "params"
+        let td ← IO.ofExcept <| params.getObjVal? "textDocument"
+        let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
+        let id ← nextHandle.modifyGet fun n => (n, n + 1)
+        if (params.getObjValAs? Bool "storeHandle").toOption == some true then
+          liveHandles.modify fun m => m.insert uri ((m.getD uri {}).insert id)
+        pure <| Json.mkObj [("success", toJson true), ("handle", toJson id), ("messages", toJson (#[] : Array Json))]
+      else if method == "shutdown" then pure Json.null
+      else throw <| IO.userError s!"unexpected synthetic recovery session request: {method}"
+      request.resolveResponse result
+  }
+  server.withState do
+    let state ← get
+    let some workspace := state.workspaces.get? workspaceId
+      | throw <| IO.userError "synthetic recovery session workspace missing"
+    let session : Session := {
+      workspaceId, workspaceGeneration := workspace.generation, root, epoch := 1,
+      sessionToken := "synthetic-worker-recovery", proc, stdin, stdout := stream, stderrCapture := capture,
+      pending, shutdownTimeoutMs := 25
+    }
+    set { state with workspaces := state.workspaces.insert workspaceId {
+      workspace with lean := { nextEpoch := 2, session? := some session } } }
+
+/-- Write synthetic prior checkpoint files and mark `Main.lean` checkpointed at its current version. -/
+private def seedSyntheticCheckpoint (server : ServerRuntime) (root : System.FilePath) :
+    IO (Array System.FilePath × Array ByteArray × Nat) := do
+  let uri := sessionUri (root / "Main.lean")
+  let current ← doc server uri
+  let libDir := root / ".lake" / "build" / "lib" / "lean"
+  let irDir := root / ".lake" / "build" / "ir"
+  IO.FS.createDirAll libDir
+  IO.FS.createDirAll irDir
+  let paths := #[libDir / "Main.olean", libDir / "Main.ilean", irDir / "Main.c", libDir / "Main.trace"]
+  for path in paths do
+    IO.FS.writeFile path s!"prior-checkpoint:{path.fileName.getD ""}\n"
+  let checkpoint ← paths.mapM IO.FS.readBinFile
+  server.withState do
+    let state ← get
+    let some workspace := state.workspaces.get? workspaceId
+      | throw <| IO.userError "missing recovery workspace"
+    let some currentSession := workspace.lean.session?
+      | throw <| IO.userError "missing recovery backend"
+    let marked := DocumentState.markSavedVersion currentSession.docs currentSession.moduleHistory
+      uri current.version "Main.lean" currentSession.nextEventSeq
+    set { state with workspaces := state.workspaces.insert workspaceId {
+      workspace with lean := { workspace.lean with session? := some {
+        currentSession with
+        docs := marked.docs
+        moduleHistory := marked.moduleHistory
+        nextEventSeq := currentSession.nextEventSeq + 1
+      } } } }
+  pure (paths, checkpoint, current.version)
+
 private def runCase (description : Beam.Runtime.Description) (root : System.FilePath)
     (code : JsonRpc.ErrorCode) (cancelled : Bool) (recovery : Recovery)
     (sourceFault? : Option SourceFault := none) : IO Unit := do
@@ -56,7 +178,9 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
+    (shutdownTimeoutMs := 25)
   try
+    installSyntheticSession server root
     let main ← result (← call server (.syncFile { path := "Main.lean" }))
     let version : Nat ← IO.ofExcept <| main.getObjValAs? Nat "version"
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
@@ -66,15 +190,12 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
-    let saved : SaveOleanResult ← IO.ofExcept <| fromJson?
-      (← result (← call server (.saveOlean { path := "Main.lean" })))
+    let (paths, checkpoint, _) ← seedSyntheticCheckpoint server root
     let mainSeed ← result (← call server (.runAt {
       path := "Main.lean", version? := some version, line := 0, character := 0
       text := "def oldWorkerProbe : Nat := 7", storeHandle? := some true
     }))
     let mainHandle : Handle ← IO.ofExcept <| mainSeed.getObjValAs? Handle "handle"
-    let paths := #[saved.olean, saved.ilean, saved.c, saved.trace].map System.FilePath.mk
-    let checkpoint ← paths.mapM IO.FS.readBinFile
     let original ← session server
     let uri := sessionUri (root / "Main.lean")
     let siblingUri := sessionUri (root / "Other.lean")
@@ -215,7 +336,7 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
 
 private def runRealExit (description : Beam.Runtime.Description) (root : System.FilePath) : IO Unit := do
   IO.FS.createDirAll root
-  IO.FS.writeFile (root / "Main.lean") "import Lean\n\ndef mainValue : Nat := 42\n"
+  IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
   try
@@ -234,7 +355,7 @@ private def runRealExit (description : Beam.Runtime.Description) (root : System.
     let before ← doc server uri
     let siblingBefore ← doc server siblingUri
     let failed ← call server (.runAt {
-      path := "Main.lean", version? := some version, line := 2, character := 0
+      path := "Main.lean", version? := some version, line := 0, character := 0
       text := "#eval (IO.Process.forceExit 3 : IO Unit)"
     })
     require "real worker exit returns its typed cause"
@@ -249,7 +370,7 @@ private def runRealExit (description : Beam.Runtime.Description) (root : System.
       (DocumentState.basis (← doc server siblingUri) == DocumentState.basis siblingBefore)
     requireJsonBool "new request reaches the restarted worker" "success" true
       (← result (← call server (.runAt {
-        path := "Main.lean", version? := some version, line := 2, character := 0, text := "#check Nat"
+        path := "Main.lean", version? := some version, line := 0, character := 0, text := "#check Nat"
       })))
     requireJsonBool "real exit preserves sibling continuation" "success" true
       (← result (← call server (.runWith { path := "Other.lean", handle, text := "trivial" })))
@@ -339,7 +460,7 @@ failed speculative request stays failed, and close-save reserves only the reopen
 private def runSaveRecovery (description : Beam.Runtime.Description) (root : System.FilePath)
     (closeAfter edited : Bool) : IO Unit := do
   IO.FS.createDirAll root
-  let source (value : Nat) := s!"import Lean\n\ndef mainValue : Nat := {value}\n"
+  let source (value : Nat) := s!"def mainValue : Nat := {value}\n"
   IO.FS.writeFile (root / "lakefile.toml") "name = \"Main\"\n[[lean_lib]]\nname = \"Main\"\n"
   IO.FS.writeFile (root / "Main.lean") (source 42)
   IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"
@@ -362,7 +483,7 @@ private def runSaveRecovery (description : Beam.Runtime.Description) (root : Sys
     let before ← doc server uri
     let siblingBefore ← doc server siblingUri
     let failed ← call server (.runAt {
-      path := "Main.lean", version? := some prior.version, line := 2, character := 0
+      path := "Main.lean", version? := some prior.version, line := 0, character := 0
       text := "#eval (IO.Process.forceExit 3 : IO Unit)"
     })
     require "save recovery starts from an observed worker crash"
@@ -437,15 +558,18 @@ private inductive Replacement where
   | reopen
   | workspace
   | change
+  deriving BEq
 
 private def runLateError (description : Beam.Runtime.Description) (root : System.FilePath)
     (replacement : Replacement) : IO Unit := do
   IO.FS.createDirAll root
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let config := BrokerConfig.ofRuntime root description
-  let server ← ServerRuntime.create config workspaceId
+  let server ← ServerRuntime.create config workspaceId (shutdownTimeoutMs := 25)
   let held ← IO.mkRef (none : Option PendingRequest)
   try
+    if replacement != .workspace then
+      installSyntheticSession server root
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     let original ← session server
     server.withState do
@@ -508,9 +632,11 @@ private def runQueuedReply (description : Beam.Runtime.Description) (root : Syst
   IO.FS.createDirAll root
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
+    (shutdownTimeoutMs := 25)
   let held ← IO.mkRef (#[] : Array PendingRequest)
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Response)))
   try
+    installSyntheticSession server root
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     let original ← session server
     server.withState do
@@ -569,13 +695,13 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
   IO.FS.writeFile (root / "lakefile.toml") "name = \"Main\"\n[[lean_lib]]\nname = \"Main\"\n"
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
+    (shutdownTimeoutMs := 25)
   let held ← IO.mkRef (#[] : Array PendingRequest)
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Response)))
   try
-    let saved : SaveOleanResult ← IO.ofExcept <| fromJson?
-      (← result (← call server (.saveOlean { path := "Main.lean" })))
-    let paths := #[saved.olean, saved.ilean, saved.c, saved.trace].map System.FilePath.mk
-    let checkpoint ← paths.mapM IO.FS.readBinFile
+    installSyntheticSession server root
+    discard <| result (← call server (.syncFile { path := "Main.lean" }))
+    let (paths, checkpoint, savedVersion) ← seedSyntheticCheckpoint server root
     let original ← session server
     let uri := sessionUri (root / "Main.lean")
     let closes ← IO.mkRef (0 : Nat)
@@ -599,7 +725,7 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
     let ordinary ← IO.asTask (prio := .dedicated) <| call server (.runAt {
-      path := "Main.lean", version? := some saved.version, line := 0, character := 0, text := "#check Nat"
+      path := "Main.lean", version? := some savedVersion, line := 0, character := 0, text := "#check Nat"
     })
     tasks.modify (·.push ordinary)
     waitUntil "ordinary request before close-save" ((fun entries => entries.size == 1) <$> held.get)

@@ -15,6 +15,7 @@ private structure Fixture where
   plugin? : Option System.FilePath := none
   configHash : String := "fixture"
   boundPortFile? : Option System.FilePath := none
+  initialRequestTimeoutMs : Nat := 5000
   args : List String := []
 
 private def extract (fixture : Fixture) : List String → Except String Fixture
@@ -23,6 +24,10 @@ private def extract (fixture : Fixture) : List String → Except String Fixture
   | "--lean-plugin" :: plugin :: rest => extract { fixture with plugin? := some plugin } rest
   | "--bound-port-file" :: path :: rest =>
       extract { fixture with boundPortFile? := some (System.FilePath.mk path) } rest
+  | "--initial-request-timeout-ms" :: raw :: rest => do
+      let some ms := raw.toNat?
+        | throw s!"invalid --initial-request-timeout-ms '{raw}'"
+      extract { fixture with initialRequestTimeoutMs := ms } rest
   | "--config-hash" :: value :: rest =>
       extract { fixture with configHash := value, args := fixture.args ++ ["--config-hash", value] } rest
   | arg :: rest => extract { fixture with args := fixture.args ++ [arg] } rest
@@ -70,6 +75,35 @@ private def produceOutput (flood : Bool) : IO Unit := do
   stdout.write (ByteArray.mk #[255, 226])
   stdout.flush
 
+/-- Fast stub prepare-save for synthetic-reply owner cases that never invoke a real Lean worker. -/
+private def runFakePrepareSave (directory : System.FilePath) : IO Unit := do
+  let stdin ← IO.getStdin
+  unless (← stdin.getLine).trimAscii == "go" do Beam.ProcessJob.parentLost
+  let owner ← IO.asTask (prio := Task.Priority.dedicated) do
+    try discard <| stdin.readToEnd finally Beam.ProcessJob.parentLost
+  let response : Except Beam.Broker.BrokerFailure Lean.Json ← try
+    Beam.requirePrivateDir "target Lake helper job directory" directory
+      (← Beam.observePrivateDir directory)
+    let json ← Beam.Broker.LakeHelperJob.readJson (Beam.Broker.LakeHelperJob.requestPath directory)
+    let request : Beam.Broker.LakeHelperSaveRequest ← IO.ofExcept <| Lean.fromJson? json
+    let root := System.FilePath.mk request.root
+    let libDir := root / ".lake" / "build" / "lib" / "lean"
+    let irDir := root / ".lake" / "build" / "ir"
+    let spec : Beam.Broker.LeanSaveSpec := {
+      moduleName := "Main"
+      oleanPath := libDir / "Main.olean"
+      ileanPath := libDir / "Main.ilean"
+      cPath := irDir / "Main.c"
+      tracePath := libDir / "Main.trace"
+      traceMetadata := Lean.toJson (Lake.BuildMetadata.ofStub (Lake.Hash.ofNat 0))
+    }
+    pure <| .ok (Lean.toJson spec)
+  catch error => pure <| .error {
+    code := .internalError, message := error.toString
+  }
+  Beam.Broker.LakeHelperJob.publish directory response
+  discard <| IO.wait owner
+
 /-- Explicit component fixtures are confined to this non-shipped test executable. -/
 def main (args : List String) : IO Unit := do
   -- Output producers need neither a runtime description nor the checkout's plugin.
@@ -90,15 +124,20 @@ def main (args : List String) : IO Unit := do
   | ["save-owner-test", case, root] =>
       BeamTest.Broker.SaveOwnerTest.run description (← Beam.resolveExistingPath root) case
   | "lake-helper" :: helperArgs =>
+      if (← IO.getEnv "BEAM_TEST_FAKE_PREPARE_SAVE") == some "1" then
+        if let ["prepare-save", directory] := helperArgs then
+          runFakePrepareSave (System.FilePath.mk directory)
+          return
       Beam.Broker.LakeHelperMain.main (do
         gateHelper helperArgs
         pure fun _ => pure description) helperArgs
   | _ =>
       Beam.Broker.runDaemon (fun root =>
         pure (Beam.Broker.BrokerConfig.ofRuntime root description, fixture.configHash)) fixture.args
-        fun endpoint => do
+        (fun endpoint => do
           if let some path := fixture.boundPortFile? then
             let .tcp port := endpoint
             let pending := path.addExtension "tmp"
             IO.FS.writeFile pending (toString port)
-            IO.FS.rename pending path
+            IO.FS.rename pending path)
+        fixture.initialRequestTimeoutMs

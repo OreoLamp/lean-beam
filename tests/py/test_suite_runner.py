@@ -255,11 +255,11 @@ def test_unit_options_keep_their_defaults_when_omitted():
         ("sdk", "fast.build", "daemon-safety"),
         ("stage", "python.integration", "python.component"),
         ("loopback", "lean.loopback", "lean.worker"),
-        ("plugin", "lean.worker", "lean.runtime"),
+        ("build", "lean.worker", "daemon-safety"),
     ],
 )
 def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsys, fault, blocked, independent):
-    fault_names = {"sdk": "SDK admission", "stage": "staging", "loopback": "loopback", "plugin": "plugin"}
+    fault_names = {"sdk": "SDK admission", "stage": "staging", "loopback": "loopback", "build": "build"}
 
     def admit(selector, source):
         if fault == "sdk":
@@ -277,8 +277,8 @@ def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(cli, "admit_pinned_sdk", admit)
 
     def run(ctx, *command, **kwargs):
-        if fault == "plugin" and command[1:] == ("build", "Beam.LSP:shared"):
-            raise OSError("test plugin error")
+        if fault == "build" and command[1:2] == ("build",):
+            raise OSError("test build error")
 
     monkeypatch.setattr(cli, "require_loopback", loopback)
     monkeypatch.setattr("beam_test.fast_suite.stage", stage)

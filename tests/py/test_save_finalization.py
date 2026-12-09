@@ -62,7 +62,8 @@ OWNER_LIFECYCLE_CASES = ["workspace-replace", "backend-restart", "distinct-runti
 OWNER_ADMISSION_CASES = ["delayed-admission", "uncertain-close", "late-private-completion", "rejected-close"]
 # These owner cases need the worker gate; the rest are held at the helper's prepare-save gate or ungated.
 WORKER_GATED = {*CANCEL_CASES, *OWNER_LIFECYCLE_CASES, "uncertain-close", "late-private-completion"}
-HELPER_GATED = {*REPLY_CASES, *WRITE_CASES, "preparation-cleanup-failure"}
+HELPER_GATED = {*WRITE_CASES, "preparation-cleanup-failure"}
+SYNTHETIC_REPLY = set(REPLY_CASES)
 
 
 @dataclass(frozen=True)
@@ -468,7 +469,15 @@ def run_owner_case(tools, base, case, *, extra_env=None):
     write_project(
         project, tools, worker_gate=worker_gate, source=source, toolchain=(tools.cwd / "lean-toolchain").read_text()
     )
-    env = gate_environment(tools, base, operation=operation, worker_gate=worker_gate, phase=phase, **(extra_env or {}))
+    env = gate_environment(
+        tools,
+        base,
+        operation=operation,
+        worker_gate=worker_gate,
+        phase=phase,
+        **({"BEAM_TEST_FAKE_PREPARE_SAVE": "1"} if case in SYNTHETIC_REPLY else {}),
+        **(extra_env or {}),
+    )
     result = run_with_watchdog(
         [
             str(tools.daemon),

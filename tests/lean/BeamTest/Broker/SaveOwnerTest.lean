@@ -208,12 +208,88 @@ private def rejectedClose (description : Beam.Runtime.Description) (root : Syste
   finally
     server.close
 
+/-- Install a fast in-memory LSP session for synthetic-reply cases that never need a real worker. -/
+private def installSyntheticSession (server : ServerRuntime) (root : System.FilePath) : IO Unit := do
+  IO.FS.writeFile (root / "transport") ""
+  let handle ← IO.FS.Handle.mk (root / "transport") .readWrite
+  let stream := IO.FS.Stream.ofHandle handle
+  let capture ← startBackendStderrCapture (← IO.FS.Handle.mk (root / "transport") .read)
+  let pending ← PendingRequestStore.create
+  let exitCode ← IO.mkRef (none : Option UInt32)
+  let proc ← BackendProcess.create 0 exitCode.get (exitCode.set (some 0))
+  let texts ← IO.mkRef ({} : Std.TreeMap String String)
+  let nextHandle ← IO.mkRef (1 : Nat)
+  let stdin := { stream with flush := pure (), putStr := fun frame => do
+    let [_, body] := frame.splitOn "\r\n\r\n"
+      | throw <| IO.userError "synthetic save session expected one complete LSP frame"
+    let message ← IO.ofExcept <| Json.parse body
+    let method ← IO.ofExcept <| message.getObjValAs? String "method"
+    if method == "textDocument/didOpen" then
+      let params ← IO.ofExcept <| message.getObjVal? "params"
+      let td ← IO.ofExcept <| params.getObjVal? "textDocument"
+      let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
+      let text ← IO.ofExcept <| td.getObjValAs? String "text"
+      texts.modify (·.insert uri text)
+      return
+    if method == "textDocument/didClose" then
+      let params ← IO.ofExcept <| message.getObjVal? "params"
+      let td ← IO.ofExcept <| params.getObjVal? "textDocument"
+      let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
+      texts.modify (·.erase uri)
+      return
+    if method == "shutdown" then exitCode.set (some 0)
+    if let .ok requestId := message.getObjValAs? JsonRpc.RequestID "id" then
+      let some request ← PendingRequestStore.remove pending requestId
+        | if method == importBasisCaptureMethod then return
+          throw <| IO.userError s!"synthetic save session request was not registered: {method}"
+      let result ← if method == diagnosticsBarrierMethod then do
+        let params ← IO.ofExcept <| message.getObjValAs? Lean.Lsp.WaitForDiagnosticsParams "params"
+        let text := (← texts.get).getD params.uri ""
+        request.progressRef.set (some { updates := 1, done := true })
+        pure <| toJson ({
+          version := params.version, hasFatalSnapshot := false,
+          saveReadiness := { version := params.version, textHash := hash text }
+          : DiagnosticsBarrierResult })
+      else if method == importBasisCheckMethod then
+        pure <| toJson ({ status := .current } : Beam.LSP.ImportBasis.CheckResult)
+      else if method == runAtMethod then do
+        let id ← nextHandle.modifyGet fun n => (n, n + 1)
+        pure <| Json.mkObj [("success", toJson true), ("handle", toJson id), ("messages", toJson (#[] : Array Json))]
+      else if method == runWithMethod then
+        pure <| Json.mkObj [("success", toJson true), ("messages", toJson (#[] : Array Json))]
+      else if method == saveArtifactsMethod then do
+        let params ← IO.ofExcept <| message.getObjValAs? Beam.LSP.Save.SaveArtifactsParams "params"
+        for path in workerArtifactPaths params do
+          if let some parent := path.parent then IO.FS.createDirAll parent
+          IO.FS.writeFile path s!"synthetic-artifact:{path.fileName.getD ""}\n"
+        let text := (← texts.get).getD params.textDocument.uri ""
+        pure <| toJson (Beam.LSP.Save.SaveArtifactsCompletion.success {
+          version := params.expectedVersion, textHash := hash text
+        })
+      else if method == "shutdown" then pure Json.null
+      else throw <| IO.userError s!"unexpected synthetic save session request: {method}"
+      request.resolveResponse result
+  }
+  server.withState do
+    let state ← get
+    let some workspace := state.workspaces.get? workspaceId
+      | throw <| IO.userError "synthetic save session workspace missing"
+    let session : Session := {
+      workspaceId, workspaceGeneration := workspace.generation, root, epoch := 1,
+      sessionToken := "synthetic-save-owner", proc, stdin, stdout := stream, stderrCapture := capture,
+      pending, shutdownTimeoutMs := 25
+    }
+    set { state with workspaces := state.workspaces.insert workspaceId {
+      workspace with lean := { nextEpoch := 2, session? := some session } } }
+
 /-- Inject router replies at the existing stream boundary, before a worker task is launched. -/
-private def completionReply (description : Beam.Runtime.Description) (root gate : System.FilePath)
+private def completionReply (description : Beam.Runtime.Description) (root _gate : System.FilePath)
     (case : String) (closeAfter : Bool) : IO Unit := do
   let workerCrash := case == "remote-worker-crashed" || case == "cancelled-remote-worker-crashed"
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
+    (shutdownTimeoutMs := 25)
   try
+    installSyntheticSession server root
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
@@ -229,86 +305,77 @@ private def completionReply (description : Beam.Runtime.Description) (root gate 
     let original ← session server
     let uri := sessionUri (root / "Main.lean")
     let before ← doc server uri
-    IO.FS.writeFile (gate / "enabled") ""
-    let pending ← IO.asTask (prio := .dedicated) <|
-      server.dispatchRequest {
-        payload := if closeAfter then .close { path := "Main.lean", saveArtifacts? := some true }
-          else .saveOlean { path := "Main.lean" }
-        workspaceId? := some workspaceId, clientRequestId? := some "completion-reply"
-      }
-    try
-      waitForGate gate
-      let intercepted ← IO.mkRef false
-      server.withState do
-        let state ← get
-        let some workspace := state.workspaces.get? workspaceId
-          | throw <| IO.userError "missing fixture workspace"
-        let some current := workspace.lean.session?
-          | throw <| IO.userError "missing fixture backend"
-        let current := { current with stdin := { current.stdin with putStr := fun text => do
-          if !text.contains saveArtifactsMethod then
-            current.stdin.putStr text
-            return
-          intercepted.set true
-          let entries ← current.pending.snapshotEntries
-          require "save reply fixture expects one pending request" (entries.size == 1)
-          let some (id, request) := entries[0]?
-            | throw <| IO.userError "missing intercepted save request"
-          discard <| current.pending.remove id
-          if case == "cancelled-handler-failure" || case == "cancelled-remote-owner-loss" ||
-              case == "cancelled-remote-worker-crashed" then
-            let some _ ← ActiveRequestRegistry.markCancelled server.activeRequests
-                (some workspaceId) "completion-reply"
-              | throw <| IO.userError "missing save caller cancellation identity"
-            pure ()
-          if case == "remote-invalid-params" then
-            request.resolveError .invalidParams "bare remote parameter rejection"
-          else if workerCrash then
-            request.resolveError .workerCrashed "worker crashed during private save completion"
-          else if case == "remote-owner-loss" || case == "cancelled-remote-owner-loss" then
-            request.resolveError .contentModified "file worker terminated"
-          else if case == "remote-cancelled" then
-            request.resolveError .requestCancelled "completion acknowledgement suppressed"
-          else if case == "malformed-completion" then
-            -- An old success payload is not a completion acknowledgement.
-            request.resolveResponse <| toJson ({ version := 1, textHash := 0 } :
-              Beam.LSP.Save.SaveArtifactsResult)
-          else
-            request.resolveResponse <| toJson (Beam.LSP.Save.SaveArtifactsCompletion.failure
-              .internalError "completed handler failure")
-        }}
-        set { state with workspaces := state.workspaces.insert workspaceId {
-          workspace with lean := { workspace.lean with session? := some current } } }
-      IO.FS.writeFile (gate / "release") ""
-      let response ← IO.ofExcept pending.get
-      require "fixture did not intercept the save reply" (← intercepted.get)
-      let some error := response.error? | throw <| IO.userError "injected save failure succeeded"
-      let expected := if case == "remote-invalid-params" then "invalidParams"
-        else if case == "remote-owner-loss" then "contentModified"
-        else if case == "remote-worker-crashed" then "workerCrashed"
-        else if case == "cancelled-handler-failure" || case == "cancelled-remote-owner-loss" ||
-            case == "cancelled-remote-worker-crashed" || case == "remote-cancelled" then "requestCancelled"
-        else "internalError"
-      require "save reply preserves public error presentation" (error.code == expected)
-      require "save failure preserves barrier progress" (response.fileProgress?.any (·.done))
-      let settled := case == "handler-failure" || case == "cancelled-handler-failure"
-      require "private preparation reply preserves the backend"
-        ((← session server).epoch == original.epoch)
-      require "private preparation reply preserves the accepted document"
-        (DocumentState.basis (← doc server uri) == DocumentState.basis before)
-      if workerCrash then
-        let error? := (← doc server uri).workerError?
-        require "private save records worker failure before cancellation presentation"
-          (error?.map (·.code) == some "workerCrashed" &&
-           error?.map (·.message) == some "worker crashed during private save completion")
-      requireCheckpointUnchanged prior
-      requirePrivateRetention saved (!settled)
-      requireNoAdmissions server
-      requireJsonBool "unrelated continuation survives private preparation reply" "success" true
-        (← result (← call server (.runWith { path := "Other.lean", handle, text := "trivial" })))
-    finally
-      IO.FS.writeFile (gate / "release") ""
-      discard <| IO.ofExcept pending.get
+    let intercepted ← IO.mkRef false
+    server.withState do
+      let state ← get
+      let some workspace := state.workspaces.get? workspaceId
+        | throw <| IO.userError "missing fixture workspace"
+      let some current := workspace.lean.session?
+        | throw <| IO.userError "missing fixture backend"
+      let current := { current with stdin := { current.stdin with putStr := fun text => do
+        if !text.contains saveArtifactsMethod then
+          current.stdin.putStr text
+          return
+        intercepted.set true
+        let entries ← current.pending.snapshotEntries
+        require "save reply fixture expects one pending request" (entries.size == 1)
+        let some (id, request) := entries[0]?
+          | throw <| IO.userError "missing intercepted save request"
+        discard <| current.pending.remove id
+        if case == "cancelled-handler-failure" || case == "cancelled-remote-owner-loss" ||
+            case == "cancelled-remote-worker-crashed" then
+          let some _ ← ActiveRequestRegistry.markCancelled server.activeRequests
+              (some workspaceId) "completion-reply"
+            | throw <| IO.userError "missing save caller cancellation identity"
+          pure ()
+        if case == "remote-invalid-params" then
+          request.resolveError .invalidParams "bare remote parameter rejection"
+        else if workerCrash then
+          request.resolveError .workerCrashed "worker crashed during private save completion"
+        else if case == "remote-owner-loss" || case == "cancelled-remote-owner-loss" then
+          request.resolveError .contentModified "file worker terminated"
+        else if case == "remote-cancelled" then
+          request.resolveError .requestCancelled "completion acknowledgement suppressed"
+        else if case == "malformed-completion" then
+          -- An old success payload is not a completion acknowledgement.
+          request.resolveResponse <| toJson ({ version := 1, textHash := 0 } :
+            Beam.LSP.Save.SaveArtifactsResult)
+        else
+          request.resolveResponse <| toJson (Beam.LSP.Save.SaveArtifactsCompletion.failure
+            .internalError "completed handler failure")
+      }}
+      set { state with workspaces := state.workspaces.insert workspaceId {
+        workspace with lean := { workspace.lean with session? := some current } } }
+    let response ← server.dispatchRequest {
+      payload := if closeAfter then .close { path := "Main.lean", saveArtifacts? := some true }
+        else .saveOlean { path := "Main.lean" }
+      workspaceId? := some workspaceId, clientRequestId? := some "completion-reply"
+    }
+    require "fixture did not intercept the save reply" (← intercepted.get)
+    let some error := response.error? | throw <| IO.userError "injected save failure succeeded"
+    let expected := if case == "remote-invalid-params" then "invalidParams"
+      else if case == "remote-owner-loss" then "contentModified"
+      else if case == "remote-worker-crashed" then "workerCrashed"
+      else if case == "cancelled-handler-failure" || case == "cancelled-remote-owner-loss" ||
+          case == "cancelled-remote-worker-crashed" || case == "remote-cancelled" then "requestCancelled"
+      else "internalError"
+    require "save reply preserves public error presentation" (error.code == expected)
+    require "save failure preserves barrier progress" (response.fileProgress?.any (·.done))
+    let settled := case == "handler-failure" || case == "cancelled-handler-failure"
+    require "private preparation reply preserves the backend"
+      ((← session server).epoch == original.epoch)
+    require "private preparation reply preserves the accepted document"
+      (DocumentState.basis (← doc server uri) == DocumentState.basis before)
+    if workerCrash then
+      let error? := (← doc server uri).workerError?
+      require "private save records worker failure before cancellation presentation"
+        (error?.map (·.code) == some "workerCrashed" &&
+         error?.map (·.message) == some "worker crashed during private save completion")
+    requireCheckpointUnchanged prior
+    requirePrivateRetention saved (!settled)
+    requireNoAdmissions server
+    requireJsonBool "unrelated continuation survives private preparation reply" "success" true
+      (← result (← call server (.runWith { path := "Other.lean", handle, text := "trivial" })))
   finally
     server.close
 

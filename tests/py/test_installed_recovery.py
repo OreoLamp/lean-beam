@@ -120,11 +120,17 @@ def follow_the_plan(project, call):
     assert output(olean) == saved, "the refresh rebuilt W/A instead of using the save"
 
 
+@pytest.fixture(scope="module")
+def built_template(installed_runtime, tmp_path_factory, repo_selector):
+    """One `lake build` shared by both recovery cases; cases copy it and never mutate it."""
+    template = installed_runtime.project(tmp_path_factory.mktemp("recovery-template"), toolchain=repo_selector)
+    template.project({"W.lean": "import W.B\n", **FILES})
+    return template.root
+
+
 @pytest.fixture
-def project(installed_runtime, tmp_path, repo_selector):
-    case = installed_runtime.project(tmp_path, toolchain=repo_selector)
-    case.project({"W.lean": "import W.B\n", **FILES})
-    return case
+def project(installed_runtime, tmp_path, repo_selector, built_template):
+    return installed_runtime.project(tmp_path, toolchain=repo_selector, template=built_template)
 
 
 def test_following_the_cli_plan_recovers_save_readiness(project):

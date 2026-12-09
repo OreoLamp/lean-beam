@@ -28,7 +28,8 @@ def spawnLeanBrokerWithPlugin
     (leanCmd : String := "lean")
     (identity? : Option Beam.Broker.DaemonIdentity := none)
     (stdio : IO.Process.StdioConfig := nullBrokerStdio)
-    (env : Array (String × Option String) := #[]) : IO (IO.Process.Child stdio) := do
+    (env : Array (String × Option String) := #[])
+    (extraArgs : Array String := #[]) : IO (IO.Process.Child stdio) := do
   IO.Process.spawn {
     toStdioConfig := stdio
     cmd := (← daemonExe).toString
@@ -39,7 +40,7 @@ def spawnLeanBrokerWithPlugin
       "--workspace-id", testWorkspaceId,
       "--lean-cmd", leanCmd,
       "--lean-plugin", leanPlugin.toString
-    ] ++ match identity? with
+    ] ++ extraArgs ++ match identity? with
       | some identity => #[
           "--daemon-id", identity.daemonId,
           "--config-hash", identity.configHash

@@ -15,7 +15,7 @@ private def writeHeldSource (root : System.FilePath) (name : String) :
   let started := root / s!"{name}.started"
   let release := root / s!"{name}.release"
   let lines := [
-    "import Lean",
+    "import Lean.Elab.Command",
     "open Lean Elab Command",
     "elab \"hold_worker_probe\" : command => do",
     s!"  IO.FS.writeFile {toJson started.toString |>.compress} \"started\"",

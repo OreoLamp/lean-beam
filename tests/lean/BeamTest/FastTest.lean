@@ -502,8 +502,11 @@ def main (args : List String) : IO UInt32 := do
         IO.eprintln "Set LEAN_ABORT_ON_PANIC=1 before launching beam-fast-test."
         return 2
       let mut failed := #[]
-      for (suite, cases) in selected do
-        failed := failed ++ (← runCases stdout suite cases)
+      try
+        for (suite, cases) in selected do
+          failed := failed ++ (← runCases stdout suite cases)
+      finally
+        Broker.SaveImportTest.cleanupSharedTemplates
       if failed.isEmpty then
         return 0
       IO.eprintln s!"Failed cases ({failed.size})"

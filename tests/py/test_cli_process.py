@@ -9,12 +9,13 @@ descriptor remedies by `cli.daemon-control`, and signal disposition by `test_cli
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from beam_test.fixture_files import link_or_copy
 from beam_test.host_skips import host_skip
-from beam_test.installation_fixture import stage
 from beam_test.json_wire import decode_json, decode_matching_json
 
 pytestmark = pytest.mark.component
@@ -102,11 +103,10 @@ def test_human_commands_report_root_failures_without_json(cli, command):
     assert result.stderr == f"beam: workspace root does not exist: {missing}\n"
 
 
-def test_version_reads_its_installation_record(execution_env, repo_sdk, tmp_path, pytestconfig):
+def test_version_reads_its_installation_record(checkout_installation, execution_env, tmp_path):
     """`--version` is a human command; a corrupt installation record is a human error."""
     installation = tmp_path / "installation"
-    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-    stage(installation, repo=pytestconfig.rootpath, admitted=(selector, repo_sdk))
+    shutil.copytree(checkout_installation, installation, symlinks=True, copy_function=link_or_copy)
 
     def version():
         return subprocess.run(
@@ -120,7 +120,10 @@ def test_version_reads_its_installation_record(execution_env, repo_sdk, tmp_path
 
     result = version()
     assert result.returncode == 0 and result.stdout and result.stderr == "", result
-    (installation / "manifest.json").write_text("invalid installation record")
+    manifest = installation / "manifest.json"
+    # Replace the file rather than mutating a hard-linked inode shared with `checkout_installation`.
+    manifest.unlink()
+    manifest.write_text("invalid installation record")
     human_error(version(), exit_code=1)
 
 

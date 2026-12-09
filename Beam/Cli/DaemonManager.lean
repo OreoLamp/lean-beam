@@ -625,7 +625,8 @@ private partial def waitForDaemonReadyUntil
     (started : StartedDaemon)
     (identity : DaemonIdentity)
     (readyTask : Task (Except IO.Error String))
-    (deadlineNanos : Nat) : IO (Except String Transport.Endpoint) := do
+    (deadlineNanos : Nat)
+    (pollMs : Nat := 2) : IO (Except String Transport.Endpoint) := do
   if ← IO.hasFinished readyTask then
     let result ← IO.wait readyTask
     match result with
@@ -636,8 +637,8 @@ private partial def waitForDaemonReadyUntil
   else if (← IO.monoNanosNow) >= deadlineNanos then
     pure <| .error "Beam daemon did not report readiness before timeout"
   else
-    IO.sleep 50
-    waitForDaemonReadyUntil started identity readyTask deadlineNanos
+    IO.sleep pollMs.toUInt32
+    waitForDaemonReadyUntil started identity readyTask deadlineNanos (min 50 (pollMs * 2))
 
 private def waitForDaemonReady
     (started : StartedDaemon)

@@ -160,10 +160,11 @@ private def daemonProbe
     (endpoint : Transport.Endpoint)
     (workspaceId : WorkspaceId)
     (server : ServerExpectation)
-    (capability? : Option String := none) : IO (Except BrokerClientFailure DaemonProbe) := do
+    (capability? : Option String := none)
+    (requestTimeoutMs : Nat := daemonProbeRequestTimeoutMs) : IO (Except BrokerClientFailure DaemonProbe) := do
   match ← sendRequestWithStreamTimeoutResult endpoint
       { Request.stats with workspaceId? := some workspaceId, daemonCapability? := capability? }
-      daemonProbeRequestTimeoutMs (fun _ => pure ())
+      requestTimeoutMs (fun _ => pure ())
       server with
   | .ok resp => pure <| daemonProbeOfResponse resp
   | .error failure => pure <| .error failure
@@ -181,8 +182,9 @@ private def daemonGenerationStatusUsing
     (root : System.FilePath)
     (identity : DaemonIdentity)
     (capability? : Option String)
-    (server : ServerExpectation) : IO DaemonGenerationStatus := do
-  match ← daemonProbe endpoint workspaceId server capability? with
+    (server : ServerExpectation)
+    (requestTimeoutMs : Nat := daemonProbeRequestTimeoutMs) : IO DaemonGenerationStatus := do
+  match ← daemonProbe endpoint workspaceId server capability? requestTimeoutMs with
   | .error failure => pure <| .probeFailed failure
   | .ok probe =>
       unless ← Beam.sameFilePath (System.FilePath.mk probe.root) root do
@@ -198,15 +200,18 @@ def daemonGenerationStatus
     (workspaceId : WorkspaceId)
     (root : System.FilePath)
     (identity : DaemonIdentity)
-    (capability : String) : IO DaemonGenerationStatus := do
+    (capability : String)
+    (requestTimeoutMs : Nat := daemonProbeRequestTimeoutMs) : IO DaemonGenerationStatus := do
   daemonGenerationStatusUsing endpoint workspaceId root identity (some capability) (.wrapper identity)
+    requestTimeoutMs
 
 /-- Classify an internal standalone broker, which deliberately has no wrapper greeting. -/
 def standaloneDaemonGenerationStatus
     (endpoint : Transport.Endpoint)
     (workspaceId : WorkspaceId)
     (root : System.FilePath)
-    (identity : DaemonIdentity) : IO DaemonGenerationStatus := do
-  daemonGenerationStatusUsing endpoint workspaceId root identity none .standalone
+    (identity : DaemonIdentity)
+    (requestTimeoutMs : Nat := daemonProbeRequestTimeoutMs) : IO DaemonGenerationStatus := do
+  daemonGenerationStatusUsing endpoint workspaceId root identity none .standalone requestTimeoutMs
 
 end Beam.Daemon

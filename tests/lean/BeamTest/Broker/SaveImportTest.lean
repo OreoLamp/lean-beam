@@ -71,6 +71,40 @@ private def untrusted (root : System.FilePath) (module : String) : IO Unit := do
 private def chain (a b : String) : List (String × String) :=
   [("W.lean", "import W.B\n"), ("W/A.lean", a), ("W/B.lean", b)]
 
+/-- Shared built template for the common `W.A` -> `W.B` project (built once, copied per case). -/
+initialize sharedChainTemplate : IO.Ref (Option System.FilePath) ← IO.mkRef none
+
+private def sharedChainFiles : List (String × String) :=
+  [("W.lean", "import W.B\nimport W.ProofB\n"), ("W/A.lean", "def a : Nat := 1\n"),
+    ("W/B.lean", "import W.A\ndef b : Nat := a\n"),
+    ("W/ProofB.lean", "import W.A\n\ntheorem ta : a = 1 := by\n  rfl\n")]
+
+private def copyTree (src dest : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dest
+  let out ← IO.Process.output {
+    cmd := "cp"
+    args := #["-a", s!"{src}/.", dest.toString]
+  }
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"failed to copy template {src} -> {dest}:\n{out.stderr}"
+
+private def ensureSharedChainTemplate : IO System.FilePath := do
+  if let some existing ← sharedChainTemplate.get then
+    return existing
+  let root ← IO.FS.realPath (← IO.FS.createTempDir)
+  writeFiles root (("lakefile.toml", lakefile) :: sharedChainFiles)
+  WorkerFixture.lake root #["build"]
+  sharedChainTemplate.set (some root)
+  pure root
+
+def cleanupSharedTemplates : IO Unit := do
+  if let some existing ← sharedChainTemplate.swap none then
+    try IO.FS.removeDirAll existing catch _ => pure ()
+
+private def withSharedChain (stem : String) (check : System.FilePath → ServerRuntime → IO Unit) : IO Unit := do
+  let template ← ensureSharedChainTemplate
+  WorkerFixture.withWorkerRuntime stem (fun root => copyTree template root) check
+
 /-- An import rebuilt outside Beam refuses the importer until a refresh reloads it. -/
 def externalRebuild : IO Unit :=
   withProject "external-rebuild" (chain "def double (n : Nat) : Nat := n + n\n"
@@ -141,32 +175,30 @@ def splitNamespace : IO Unit :=
 
 /-- A refused close-save keeps the previous checkpoint, the document, and its proof handles. -/
 def rejectedCloseSave : IO Unit :=
-  withProject "rejected-close-save" (chain "def a : Nat := 1\n" "import W.A\n\ntheorem ta : a = 1 := by\n  rfl\n")
-    fun root server => do
-      let version := (← sync server "W/B.lean").version
+  withSharedChain "rejected-close-save" fun root server => do
+      let version := (← sync server "W/ProofB.lean").version
       let minted ← ok server (.runAt {
-        path := "W/B.lean", version? := some version, line := 3, character := 2, text := "skip"
+        path := "W/ProofB.lean", version? := some version, line := 3, character := 2, text := "skip"
         storeHandle? := some true })
       let handle : Handle ← IO.ofExcept <| minted.getObjValAs? Handle "handle"
-      let outputs := ["olean", "ilean", "trace"].map (root / ".lake/build/lib/lean/W" / s!"B.{·}")
+      let outputs := ["olean", "ilean", "trace"].map (root / ".lake/build/lib/lean/W" / s!"ProofB.{·}")
       let before ← outputs.mapM IO.FS.readBinFile
       writeFixtureFile root "W/A.lean" "def a : Nat := 1\ndef a2 : Nat := 2\n"
       WorkerFixture.lake root #["build", "W.A"]
       discard <| refused "close-save" (← WorkerFixture.call server
-        (.close { path := "W/B.lean", saveArtifacts? := some true })) "W/B.lean" #["W.A"]
+        (.close { path := "W/ProofB.lean", saveArtifacts? := some true })) "W/ProofB.lean" #["W.A"]
       require "a refused close-save replaced the previous checkpoint" ((← outputs.mapM IO.FS.readBinFile) == before)
       let files ← IO.ofExcept <| (← ok server .openDocs).getObjVal? "session" >>= (·.getObjValAs? (Array Json) "files")
       require "a refused close-save closed its document"
-        (files.any fun file => (file.getObjValAs? String "path").toOption == some "W/B.lean")
-      let continued ← ok server (.runWith { path := "W/B.lean", handle, text := "rfl" })
+        (files.any fun file => (file.getObjValAs? String "path").toOption == some "W/ProofB.lean")
+      let continued ← ok server (.runWith { path := "W/ProofB.lean", handle, text := "rfl" })
       require "a refused close-save invalidated its proof handle"
         ((continued.getObjValAs? Bool "success").toOption == some true)
 
 /-- An importer saved after Beam saved its dependency recovers through refresh. T8-2 pins which
 refusal the save receives before the refresh. -/
 def beamSavedDependency : IO Unit :=
-  withProject "beam-saved-dependency" (chain "def a : Nat := 1\n" "import W.A\n\ntheorem ta : a = 1 := rfl\n")
-    fun root server => do
+  withSharedChain "beam-saved-dependency" fun root server => do
       discard <| sync server "W/B.lean"
       writeFixtureFile root "W/A.lean" "def a : Nat := 1\ndef a2 : Nat := 2\n"
       discard <| ok server (.saveOlean { path := "W/A.lean" })
@@ -180,8 +212,7 @@ def beamSavedDependency : IO Unit :=
 /-- Once Beam has saved the changed dependency, a plain sync of the open importer reloads it by
 itself, reports that it did, and is save-ready; the next sync is an ordinary one. -/
 def autoRefresh : IO Unit :=
-  withProject "auto-refresh" (chain "def a : Nat := 1\n" "import W.A\n\ntheorem ta : a = 1 := rfl\n")
-    fun root server => do
+  withSharedChain "auto-refresh" fun root server => do
       require "the first sync of the importer reported a refresh" (!(← sync server "W/B.lean").refreshed)
       writeFixtureFile root "W/A.lean" "def a : Nat := 1\ndef a2 : Nat := 2\n"
       discard <| ok server (.saveOlean { path := "W/A.lean" })
@@ -194,8 +225,7 @@ def autoRefresh : IO Unit :=
 
 /-- Repeated saves with unchanged imports are each accepted. -/
 def unchangedImports : IO Unit :=
-  withProject "unchanged-imports" (chain "def a : Nat := 1\n" "import W.A\n\ntheorem ta : a = 1 := rfl\n")
-    fun root server => do
+  withSharedChain "unchanged-imports" fun root server => do
       for index in [0:3] do
         writeFixtureFile root "W/B.lean"
           s!"import W.A\n\ntheorem ta : a = 1 := rfl\ntheorem t{index} : a + {index} = {index + 1} := rfl\n"
@@ -254,7 +284,7 @@ private def followPlan (server : ServerRuntime) (plan : Array RecoveryStep) : IO
   pure responses
 
 def recoveryRegular : IO Unit :=
-  withProject "recovery-regular" goodFiles fun root server => do
+  withSharedChain "recovery-regular" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := 2\n")
     let #[saved, refreshed] := completed | throw <| IO.userError s!"plan did not run both steps: {completed.size}"
     discard <| expectOk saved
@@ -262,7 +292,7 @@ def recoveryRegular : IO Unit :=
     require "the planned refresh did not restore save readiness" refreshed.readiness.saveReady
 
 def recoveryUpstreamError : IO Unit :=
-  withProject "recovery-upstream-error" goodFiles fun root server => do
+  withSharedChain "recovery-upstream-error" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := \"bad\"\n")
     let #[saved] := completed | throw <| IO.userError s!"plan did not stop at the failed save: {completed.size}"
     expectErrCode saved "invalidParams"
@@ -271,8 +301,8 @@ def recoveryUpstreamError : IO Unit :=
 
 /-- An unsupported dependency setup is a terminal refusal; after cleanup, a rebuild recovers. -/
 def recoveryUnsupportedSave : IO Unit := withScratchProject "recovery-unsupported-save" fun root => do
-  writeFiles root (("lakefile.lean", "import Lake\nopen Lake DSL\npackage w\nlean_lib W where\n" ++
-    "  moreLeanArgs := #[\"-Dpp.universes=true\"]\n") :: goodFiles)
+  let config := lakefile ++ "moreLeanArgs = [\"-Dpp.universes=true\"]\n"
+  writeFiles root (("lakefile.toml", config) :: goodFiles)
   WorkerFixture.lake root #["build", "W.B"]
   WorkerFixture.withRuntime root fun server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := 2\n")

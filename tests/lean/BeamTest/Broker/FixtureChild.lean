@@ -62,14 +62,18 @@ def withShutdownObservedSession
     (root sentinel : System.FilePath)
     (behavior : ShutdownBehavior)
     (act : Session → IO α)
-    (exitConfirmed? : Option (IO.Ref Bool) := none) : IO α :=
+    (exitConfirmed? : Option (IO.Ref Bool) := none)
+    (shutdownTimeoutMs : Nat := 25) : IO α :=
   withFixtureChild (exitConfirmed? := exitConfirmed?) {
     toStdioConfig := brokerStdio
     cmd := "python3"
     args := #[
       "-c",
-      "import signal, sys, time\n" ++
+      "import os, signal, sys, time\n" ++
       "if sys.argv[3] == 'stall': signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" ++
+      "ready = f'{sys.argv[1]}.{os.getpid()}.ready'\n" ++
+      "open(ready + '.tmp', 'w').close()\n" ++
+      "os.replace(ready + '.tmp', ready)\n" ++
       "sys.stdin.buffer.readline()\n" ++
       "with open(sys.argv[1], 'a') as stream:\n" ++
       " stream.write(sys.argv[2] + '\\n')\n" ++
@@ -80,6 +84,10 @@ def withShutdownObservedSession
       (match behavior with | .exit => "exit" | .stall => "stall")
     ]
   } fun child proc => do
+    let readyPath := System.FilePath.mk s!"{sentinel}.{proc.pid}.ready"
+    unless ← waitForPath readyPath do
+      throw <| IO.userError s!"shutdown-observed fixture child for {workspaceId} did not become ready"
+    try IO.FS.removeFile readyPath catch _ => pure ()
     let pending ← PendingRequestStore.create
     let stderrCapture ← startBackendStderrCapture child.stderr
     act {
@@ -93,6 +101,7 @@ def withShutdownObservedSession
       stdout := IO.FS.Stream.ofHandle child.stdout
       stderrCapture
       pending
+      shutdownTimeoutMs
     }
 
 end BeamTest.Broker.FixtureChild

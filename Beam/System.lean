@@ -76,15 +76,16 @@ partial def waitTaskWithTimeout
     (task : Task α)
     (timeoutMs : Nat)
     (pollMs : Nat := 50) : IO (Option α) := do
-  let rec loop (remainingMs : Nat) : IO (Option α) := do
+  let maxPoll := max pollMs 1
+  let rec loop (remainingMs stepMs : Nat) : IO (Option α) := do
     if ← IO.hasFinished task then
       return some (← IO.wait task)
     if remainingMs == 0 then
       return none
-    let sleepMs := min (max pollMs 1) remainingMs
+    let sleepMs := min stepMs remainingMs
     IO.sleep sleepMs.toUInt32
-    loop (remainingMs - sleepMs)
-  loop timeoutMs
+    loop (remainingMs - sleepMs) (min maxPoll (stepMs * 2))
+  loop timeoutMs (min maxPoll 1)
 
 /-- Native tags are decoded here; Windows ACL failures never masquerade as POSIX mode bits. -/
 @[extern "lean_beam_observe_private_dir"]

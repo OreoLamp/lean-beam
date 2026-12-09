@@ -65,17 +65,18 @@ def BackendProcess.observe (process : BackendProcess) : IO (Option BackendObserv
 partial def BackendProcess.waitForExit
     (process : BackendProcess) (timeoutMs : Nat) (pollMs : Nat := 50) :
     IO (Option BackendObservation) := do
-  let rec loop (remainingMs : Nat) : IO (Option BackendObservation) := do
+  let maxPoll := max pollMs 1
+  let rec loop (remainingMs stepMs : Nat) : IO (Option BackendObservation) := do
     match ← process.observe with
     | some exit => pure (some exit)
     | none =>
         if remainingMs == 0 then
           pure none
         else
-          let sleepMs := min (max pollMs 1) remainingMs
+          let sleepMs := min stepMs remainingMs
           IO.sleep sleepMs.toUInt32
-          loop (remainingMs - sleepMs)
-  loop timeoutMs
+          loop (remainingMs - sleepMs) (min maxPoll (stepMs * 2))
+  loop timeoutMs (min maxPoll 1)
 
 /--
 Observe and signal in one critical section: another caller cannot reap between these operations.

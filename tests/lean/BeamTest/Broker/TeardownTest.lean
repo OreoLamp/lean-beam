@@ -380,6 +380,7 @@ private def exitedSessionWithInheritedStdio
     stdout := IO.FS.Stream.ofHandle child.stdout
     stderrCapture
     pending
+    shutdownTimeoutMs := 25
   }
 
 private def runLifecycleTeardown
@@ -1053,6 +1054,7 @@ private def checkExitedSessionCleanupFailure
         stdout := IO.FS.Stream.ofHandle child.stdout
         stderrCapture := capture
         pending := ← PendingRequestStore.create
+        shutdownTimeoutMs := 25
       }
       let pending : PendingRequest := {
         promise := ← IO.Promise.new

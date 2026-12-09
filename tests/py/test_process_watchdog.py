@@ -223,7 +223,7 @@ def test_timeout_covers_inherited_pipes_partial_output_and_compatibility_cli(tmp
     script.write_text(code)
     with (tmp_path / "out").open("w+b") as out, (tmp_path / "err").open("w+b") as err:
         result = subprocess.run(
-            [sys.executable, str(HELPER), "--timeout", "2", "--", sys.executable, str(script), str(pid_file)],
+            [sys.executable, str(HELPER), "--timeout", "0.2", "--", sys.executable, str(script), str(pid_file)],
             cwd=tmp_path,
             env=prepare_execution_environment(tmp_path / "watchdog-env"),
             stdout=out,
@@ -237,7 +237,7 @@ def test_timeout_covers_inherited_pipes_partial_output_and_compatibility_cli(tmp
         assert b"partial response" in out.read()
         stderr = err.read()
         assert b"diagnostic before stall" in stderr
-        assert b"external watchdog expired after 2 seconds" in stderr
+        assert b"external watchdog expired after 0.2 seconds" in stderr
         assert b"watchdog cleanup failed" not in stderr
     pid = int(pid_file.read_text())
     assert not watchdog.process_is_running(pid), "watchdog left its same-group descendant running"

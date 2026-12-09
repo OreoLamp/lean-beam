@@ -186,9 +186,10 @@ private def withInstall (check : Install → IO Unit) : IO Unit := withScratchDi
   makeSymlink install.current (root / "current")
   check install
 
-private def prune (home : System.FilePath) (args : List String) : IO (String × Except String Unit) :=
+private def prune (home : System.FilePath) (args : List String) (lockTimeoutMs : Nat := 1000) :
+    IO (String × Except String Unit) :=
   IO.FS.withIsolatedStreams do
-    match ← (Beam.Cli.runPrune home args).run.toBaseIO with
+    match ← (Beam.Cli.runPrune home args lockTimeoutMs).run.toBaseIO with
     | .ok (.ok ()) => pure (.ok ())
     | .ok (.error failure) => pure (.error s!"usage failure: {failure.failure.error.message}")
     | .error error => pure (.error error.toString)
@@ -323,11 +324,14 @@ def lockTimeout : IO Unit := withInstall fun install => do
   let lock := install.root / ".install-lock"
   IO.FS.createDir lock
   IO.FS.writeFile (lock / "pid") "another owner\n"
-  refused install ["--apply"] "timed out after "
-  let (_, result) ← prune install.current ["--apply"]
+  let before ← snapshot install.root
+  let (output, result) ← prune install.current ["--apply"] (lockTimeoutMs := 50)
   let .error message := result | throw <| IO.userError "prune ignored a held install lock"
+  require s!"lock timeout refused with unexpected prefix: {message}" (message.startsWith "timed out after ")
   require s!"lock timeout lost its lock path or timeout: {message}"
-    (message.contains s!" ms waiting for Beam lock {lock}; timeout: 1000 ms")
+    (message.contains s!" ms waiting for Beam lock {lock}; timeout: 50 ms")
+  require s!"refused prune printed a plan: {output}" (output.isEmpty)
+  require "refused prune changed the installation" ((← snapshot install.root) == before)
 
 /-- Failing to create the install lock is reported as that failure, not as contention. -/
 def lockCreationError : IO Unit := withInstall fun install => do

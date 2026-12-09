@@ -35,6 +35,16 @@ def test_continuous_and_deadline_reads_share_buffer():
             assert reader.read_line(deadline=time.monotonic() + 5) == b"third\n"
 
 
+def test_an_expired_deadline_still_returns_a_buffered_line():
+    """Only waiting is bounded: a complete buffered line is never reported as a timeout."""
+    with pipe() as (reader, writer):
+        os.write(writer, b"first\nsecond\n")
+        assert reader.read_line() == b"first\n"
+        assert reader.read_line(deadline=time.monotonic() - 1) == b"second\n"
+        with pytest.raises(TimeoutError):
+            reader.read_line(deadline=time.monotonic() - 1)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="deadline pipe readiness is POSIX-only")
 def test_incomplete_line_survives_timeout():
     with pipe() as (reader, writer):
@@ -58,12 +68,3 @@ def test_eof_returns_unterminated_tail_once():
         assert reader.read_line() == b"tail"
         assert reader.read_line() == b""
         assert reader.read_line() == b""
-
-
-def test_expired_deadline_does_not_consume_pending_line():
-    with pipe() as (reader, writer):
-        os.write(writer, b"first\nsecond\n")
-        assert reader.read_line() == b"first\n"
-        with pytest.raises(TimeoutError):
-            reader.read_line(deadline=time.monotonic() - 1)
-        assert reader.read_line() == b"second\n"

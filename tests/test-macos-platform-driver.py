@@ -83,8 +83,12 @@ class PlatformDriverTest(unittest.TestCase):
         records = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertTrue(records, result)
         self.assertIsNone(records[0]["session_root"], result)
-        session_root = Path(records[1]["session_root"])
-        self.assertFalse(session_root.parent.exists(), result)
+        for record in records[1:]:
+            if ".lake/build/bin/beam-fast-test" in record["args"]:
+                # beam-fast-test refuses a session root: its cases own their sessions.
+                self.assertIsNone(record["session_root"], record)
+            else:
+                self.assertFalse(Path(record["session_root"]).parent.exists(), result)
         return result, records
 
     def test_platform_boundaries_and_owned_cleanup(self):

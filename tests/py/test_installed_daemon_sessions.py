@@ -266,14 +266,11 @@ def test_a_paused_daemon_is_not_treated_as_dead(case):
     with case.owner() as owner:
         daemon = daemon_of(owner)
         before = owner.descriptor.read_bytes()
-        os.kill(daemon.pid, signal.SIGSTOP)
-        try:
+        with daemon.paused():
             # The probe reaches a real socket that accepts but never answers.
             assert case.ok("status")["state"] == "unresponsive"
             assert owner.process.poll() is None and daemon.running(), owner.evidence()
             assert owner.descriptor.read_bytes() == before
-        finally:
-            os.kill(daemon.pid, signal.SIGCONT)
         assert case.ok("stats")
 
 
@@ -288,16 +285,17 @@ def test_owner_cleanup_after_drain_began_reaps_the_daemon_and_backends(case, hel
         daemon = daemon_of(owner)
         request = held()
         processes = [daemon, *backends_of(daemon)]
-        # A paused daemon cannot finish the drain the interrupted owner starts.
-        os.kill(daemon.pid, signal.SIGSTOP)
-        owner.process.send_signal(signal.SIGINT)
-        draining = await_lifecycle(owner.descriptor, "draining")
-        if daemon_fate == "killed":
-            os.kill(daemon.pid, signal.SIGKILL)
-        else:
-            assert_descriptor_outlives(owner.descriptor, processes, timeout=60)
-        owner.process.wait(timeout=60)
-        assert not still_running(processes, 10)
+        # A paused daemon cannot finish the drain the interrupted owner starts. Leaving the block
+        # resumes a daemon that a failed assertion left running, so teardown need not wait it out.
+        with daemon.paused():
+            owner.process.send_signal(signal.SIGINT)
+            draining = await_lifecycle(owner.descriptor, "draining")
+            if daemon_fate == "killed":
+                daemon.kill()
+            else:
+                assert_descriptor_outlives(owner.descriptor, processes, timeout=60)
+            owner.process.wait(timeout=60)
+            assert not still_running(processes, 10)
         if daemon_fate == "killed":
             assert owner.descriptor.read_bytes() == draining
         status, _ = request.finish()

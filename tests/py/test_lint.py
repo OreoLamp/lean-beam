@@ -149,3 +149,77 @@ def test_parse_args_rejects_duplicate_targets():
     with pytest.raises(SystemExit) as error:
         lint.parse_args(["python", "python"])
     assert error.value.code == 2
+
+
+def _write(root: Path, files: dict[str, str]) -> Path:
+    for relative, text in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_daemon_safety_rejects_exits_and_unpinned_lake_configs(tmp_path):
+    clean = "def load := do\n  let cfg : LoadConfig := { updateToolchain := false, x := 1 }\n  pure cfg\n"
+    assert lint.check_daemon_safety(repo=_write(tmp_path / "clean", {"Beam/Broker/A.lean": clean})).ok
+    repo = _write(
+        tmp_path / "faulty",
+        {
+            "Beam/Broker/A.lean": "def stop : IO Unit := IO.Process.exit 1\n",
+            "Beam/Broker/B.lean": "def cfg : LoadConfig := { x := { y := 1 } }\n",
+            "Beam/Broker/C.lean": "def cfg := { updateToolchain := true }\n",
+        },
+    )
+    result = lint.check_daemon_safety(repo=repo)
+    assert not result.ok
+    assert "Beam/Broker/A.lean:1: daemon/importable broker code must not call process-wide exit APIs" in result.output
+    assert "Beam/Broker/B.lean:1: broker LoadConfig must set updateToolchain := false" in result.output
+    assert "Beam/Broker/C.lean:1: daemon/importable broker code must not enable Lake toolchain updates" in result.output
+
+
+def test_task_priority_requires_dedicated_direct_tasks(tmp_path):
+    repo = _write(
+        tmp_path,
+        {
+            "Beam/A.lean": (
+                "def a := IO.asTask (prio := .dedicated) act\n"
+                "def b := ServerTask.BaseIO.asTask act\n"
+                "def c := BaseIO.asTask act\n"
+            ),
+            "tests/lean/BeamTest/T.lean": "def d := EIO.asTask act Task.Priority.dedicated\n",
+        },
+    )
+    result = lint.check_task_priority(repo=repo)
+    assert not result.ok
+    assert result.output.splitlines()[0] == "Beam/A.lean:3: def c := BaseIO.asTask act"
+    assert len(result.output.splitlines()) == 2
+
+
+def test_markdown_reports_targets_anchors_payload_escapes_and_map_gaps(tmp_path):
+    repo = _write(
+        tmp_path,
+        {
+            "docs/INDEX.md": "# Index\n\n## Documentation\n\n- [Index](INDEX.md)\n- [Guide](GUIDE.md)\n",
+            "docs/GUIDE.md": "# Guide\n\n## Real Heading\n\n[ok](#real-heading) [bad](#missing) [gone](NOPE.md)\n",
+            "docs/UNMAPPED.md": "# Unmapped\n",
+            "skills/lean-beam/SKILL.md": "[out](../../docs/GUIDE.md)\n",
+        },
+    )
+    files = ["docs/INDEX.md", "docs/GUIDE.md", "docs/UNMAPPED.md", "skills/lean-beam/SKILL.md"]
+    assert lint.markdown_failures(repo, files, []) == [
+        "docs/GUIDE.md: missing markdown anchor: #missing",
+        "docs/GUIDE.md: missing link target: NOPE.md",
+        "skills/lean-beam/SKILL.md: link leaves installed skill payload: ../../docs/GUIDE.md",
+        "docs/INDEX.md: docs file missing from documentation map: docs/UNMAPPED.md",
+    ]
+
+
+def test_bash32_guard_rejects_raw_array_expansions_only(tmp_path):
+    script = _write(tmp_path, {"a.sh": 'echo ${args[@]+"${args[@]}"}\necho "${args[@]}"\n'}) / "a.sh"
+    assert lint.bash32_array_violations([script], tmp_path) == ["a.sh:2: ${args[@]}"]
+
+
+def test_shell_reports_a_missing_shellcheck(tmp_path):
+    _write(tmp_path, {"scripts/a.sh": "#!/bin/sh\n"})
+    result = lint.check_shell(repo=tmp_path, shellcheck=str(tmp_path / "no-such-shellcheck"))
+    assert not result.ok and "missing required tool" in result.output

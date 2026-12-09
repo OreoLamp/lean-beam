@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
-from .process_watchdog import LeakedProcesses, run_with_watchdog
+from .process_watchdog import UnsettledGroup, run_with_watchdog
 from .test_env import apply_overrides, prepare_construction_environment, prepare_execution_environment
 
 # Every step is bounded so a hang ends as a labelled failure with its output tail. The defaults
@@ -178,7 +178,7 @@ class SuiteContext:
         except subprocess.TimeoutExpired as error:
             _output(error.stdout, error.stderr)
             raise CommandFailed(f"{command[0]} exceeded {error.timeout:g}s") from error
-        except LeakedProcesses as error:
+        except UnsettledGroup as error:
             _output(error.result.stdout, error.result.stderr)
             raise CommandFailed(f"{command[0]}: {error}") from error
         except KeyboardInterrupt as error:

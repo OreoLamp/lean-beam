@@ -50,7 +50,7 @@ def require_pointer(pointer: str) -> None:
     text = path.read_text(encoding="utf-8")
     if path.suffix == ".lean":
         pattern = re.compile(rf"\bdef\s+{re.escape(anchor)}\b")
-        if pattern.search(text) is None and anchor not in text:
+        if pattern.search(text) is None:
             fail(f"pointer anchor not found: {pointer}")
     elif anchor not in text:
         fail(f"pointer anchor not found: {pointer}")

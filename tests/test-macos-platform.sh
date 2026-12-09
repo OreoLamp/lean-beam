@@ -25,11 +25,11 @@ beam_test_configure_env execution "$platform_state_root"
 export BEAM_SESSION_ROOT="$platform_state_root/sessions"
 export LEAN_ABORT_ON_PANIC=1
 for prefix in cli.args. cli.presentation. cli.daemon-control. cli.broker-client. cli.stderr-capture. broker.output.; do
-  run_step "Lean ${prefix%.}" python3 tests/lib/process_watchdog.py \
+  run_step "Lean ${prefix%.}" env -u BEAM_SESSION_ROOT python3 tests/lib/process_watchdog.py \
     --timeout 90 -- .lake/build/bin/beam-fast-test --filter "$prefix"
 done
 run_step "installed entrypoints" python3 -m pytest -c pyproject.toml -p no:cacheprovider -m component tests/py/test_installation_entrypoints.py
 # Slow already runs the focused shell installation publication checks. Keep prune's planning and
 # refusal cases in this PR profile; the exhaustive installer suite owns the one real prune.
-run_step "Lean installation.prune" python3 tests/lib/process_watchdog.py \
+run_step "Lean installation.prune" env -u BEAM_SESSION_ROOT python3 tests/lib/process_watchdog.py \
   --timeout 90 -- .lake/build/bin/beam-fast-test --filter installation.prune.

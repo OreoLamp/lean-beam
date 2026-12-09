@@ -5,6 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Install.Construction
+import BeamTest.Broker.FixtureUtil
 
 private def copy (source destination : System.FilePath) : IO Unit := do
   Beam.Install.Construction.stageOutput source destination
@@ -16,22 +17,31 @@ private structure ExtraTargetBuild where
   lean : System.FilePath
   workspace : System.FilePath
 
-private def parseExtraArgs : List String → Except String (Option String × Array ExtraTargetBuild)
-  | [] => pure (none, #[])
-  | "--target-build" :: selector :: lean :: workspace :: rest => do
-      let (extraLean?, builds) ← parseExtraArgs rest
-      pure (extraLean?, #[{ selector, lean := System.FilePath.mk lean, workspace := System.FilePath.mk workspace }] ++ builds)
-  | [extraLean] => pure (some extraLean, #[])
-  | rest => throw s!"unexpected stage fixture arguments: {repr rest}"
+private structure ExtraArgs where
+  extraLean? : Option String := none
+  builds : Array ExtraTargetBuild := #[]
 
-/-- Test setup only: stage already-built artifacts without rebuilding target runtimes. -/
-def main (args : List String) : IO Unit := do
-  let (source, destination, lean, selector, commit, extraLean?, extraBuilds) ← match args with
+private def parseExtraArgs : List String → ExtraArgs → Except String ExtraArgs
+  | [], parsed => pure parsed
+  | "--extra-lean" :: lean :: rest, parsed => do
+      if parsed.extraLean?.isSome then throw "--extra-lean was given more than once"
+      parseExtraArgs rest { parsed with extraLean? := some lean }
+  | "--target-build" :: selector :: lean :: workspace :: rest, parsed =>
+      let build : ExtraTargetBuild :=
+        { selector, lean := System.FilePath.mk lean, workspace := System.FilePath.mk workspace }
+      parseExtraArgs rest { parsed with builds := parsed.builds.push build }
+  | rest, _ => throw s!"unexpected stage fixture arguments: {repr rest}"
+
+/-- Test setup only: stage already-built artifacts without rebuilding target runtimes. Lake's
+shared-runtime queries get scratch build directories, so the source checkouts stay unwritten. -/
+def main (args : List String) : IO Unit := BeamTest.Broker.TestUtil.withScratchDir fun scratch => do
+  let (source, destination, lean, selector, commit, extras) ← match args with
     | source :: destination :: lean :: selector :: commit :: rest =>
-        let (extraLean?, extraBuilds) ← IO.ofExcept <| (parseExtraArgs rest).mapError IO.userError
-        pure (source, destination, lean, selector, commit, extraLean?, extraBuilds)
+        let extras ← IO.ofExcept <| (parseExtraArgs rest {}).mapError IO.userError
+        pure (source, destination, lean, selector, commit, extras)
     | _ =>
-        throw <| IO.userError "expected SOURCE STAGING LEAN SELECTOR COMMIT [EXTRA_LEAN | --target-build SELECTOR LEAN WORKSPACE ...]"
+        throw <| IO.userError
+          "expected SOURCE STAGING LEAN SELECTOR COMMIT [--extra-lean LEAN] [--target-build SELECTOR LEAN WORKSPACE ...]"
   let source ← Beam.resolveExistingPath source
   let root := System.FilePath.mk destination
   let suffix := if System.Platform.isWindows then ".exe" else ""
@@ -58,7 +68,7 @@ def main (args : List String) : IO Unit := do
     compilerRevision := Beam.compiledCompilerRevision
   }
   let sharedLibPaths ← Beam.Install.Construction.stageFrontendSharedLibraries source root
-    (source / ".beam/stage-fixture-build") fingerprint
+    (scratch / "frontend-build") fingerprint
   Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / "runtimes/0") "bin"
   let target : Beam.Installation.Target := {
     lean := (← Beam.resolveExistingPath lean).toString, daemon, plugin, toolchain := selector
@@ -66,7 +76,7 @@ def main (args : List String) : IO Unit := do
     leanVersion := "same-compiler test fixture", lakeVersion := "same-compiler test fixture"
   }
   let mut targets := #[target]
-  if let some extraLean := extraLean? then
+  if let some extraLean := extras.extraLean? then
     let idx := targets.size
     let extraDaemon := s!"runtimes/{idx}/bin/beam-daemon" ++ suffix
     let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
@@ -77,7 +87,7 @@ def main (args : List String) : IO Unit := do
       lean := (← Beam.resolveExistingPath extraLean).toString
       toolchain := "unrelated-fixture"
       daemon := extraDaemon, plugin := extraPlugin }
-  for extra in extraBuilds do
+  for extra in extras.builds do
     let idx := targets.size
     let targetWorkspace ← Beam.resolveExistingPath extra.workspace
     let targetLean ← Beam.resolveExistingPath extra.lean
@@ -87,7 +97,7 @@ def main (args : List String) : IO Unit := do
     let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
     copy (targetWorkspace / ".lake/build/bin" / ("beam-daemon" ++ suffix)) (root / extraDaemon)
     copy (Beam.LSP.Lib.pluginSharedLibPath (targetWorkspace / ".lake/build/lib")) (root / extraPlugin)
-    let targetLibs ← Beam.Install.buildSharedRuntimePaths (targetWorkspace / ".beam/stage-fixture-build")
+    let targetLibs ← Beam.Install.buildSharedRuntimePaths (scratch / s!"target-build-{idx}")
       targetWorkspace targetFingerprint
     Beam.Install.Construction.stageSharedLibraries
       (targetLibs.map (fun path => targetWorkspace / ".lake/build" / System.FilePath.mk path))

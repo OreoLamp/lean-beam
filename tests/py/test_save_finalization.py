@@ -26,12 +26,11 @@ from pathlib import Path
 
 import pytest
 from beam_test.cleanup import cleanup_on_exit
-from beam_test.host_skips import host_skip
+from beam_test.installation_fixture import PLUGIN
 from beam_test.process_watchdog import run_with_watchdog
 from beam_test.standalone_broker import request as broker_request
 from beam_test.standalone_broker import stop_standalone_broker
 from beam_test.test_env import apply_overrides
-from mcp_test_util import shared_lib_name
 
 pytestmark = pytest.mark.component
 
@@ -78,7 +77,7 @@ class SaveTools:
 
 @pytest.fixture
 def save_tools(checkout_binary, repo_sdk, execution_env, pytestconfig):
-    plugin = pytestconfig.rootpath / ".lake/build/lib" / shared_lib_name()
+    plugin = pytestconfig.rootpath / ".lake/build/lib" / PLUGIN
     gate_plugin = plugin.with_name(plugin.name.replace("Beam_LSP", "BeamPrivateSaveGate"))
     for required in (plugin, gate_plugin):
         if not required.is_file():
@@ -525,13 +524,11 @@ def test_owner_guards_closure_against_stale_admission_and_late_completion(save_t
     run_owner_case(save_tools, tmp_path, case)
 
 
-def test_preparation_cleanup_failure_is_reported_without_losing_the_checkpoint(save_tools, tmp_path, capsys):
+def test_preparation_cleanup_failure_is_reported_without_losing_the_checkpoint(
+    save_tools, tmp_path, require_unprivileged
+):
     # A real chmod-based removal failure needs an unprivileged account; root ignores the permission.
-    if os.geteuid() == 0:
-        reason = "run as an unprivileged POSIX user"
-        with capsys.disabled():
-            host_skip("preparation-cleanup-failure", reason)
-        pytest.skip(reason)
+    require_unprivileged("preparation-cleanup-failure")
     helper_temporary = tmp_path / "helper-temporary"
     helper_temporary.mkdir()
     run_owner_case(

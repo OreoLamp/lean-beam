@@ -52,15 +52,23 @@ def process_is_running(pid):
     return bool(state) and not state.startswith("Z")
 
 
-class LeakedProcesses(RuntimeError):
+class UnsettledGroup(RuntimeError):
+    """A successful leader's process group was not shown to be empty; `result` keeps its receipt."""
+
+    def __init__(self, result, message):
+        super().__init__(message)
+        self.result = result
+
+
+class LeakedProcesses(UnsettledGroup):
     """A successful leader left same-group processes running; the watchdog killed them."""
 
     def __init__(self, result, survivors):
         super().__init__(
+            result,
             f"{len(survivors)} same-group process(es) outlived the successful leader and were killed: "
-            + ", ".join(survivors)
+            + ", ".join(survivors),
         )
-        self.result = result
         self.survivors = survivors
 
 
@@ -96,12 +104,16 @@ def _settle_group(proc, deadline=5.0):
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         return survivors
+    _await_group_exit(proc.pid, deadline)
+    return survivors
+
+
+def _await_group_exit(pgid, deadline=5.0):
     end = time.monotonic() + deadline
-    while remaining := _live_group_members(proc.pid):
+    while remaining := _live_group_members(pgid):
         if time.monotonic() >= end:
             raise RuntimeError(f"same-group processes survived SIGKILL: {', '.join(remaining)}")
         time.sleep(0.02)
-    return survivors
 
 
 def _read_at(stream, count, offset):
@@ -146,6 +158,8 @@ def _terminate_tree(proc):
             raise cleanup_error
         return
     proc.wait(timeout=5)
+    # Non-leader members keep the group ID reserved until they exit, so this cannot match a reuse.
+    _await_group_exit(proc.pid)
 
 
 def _scratch_directory(scratch):
@@ -248,7 +262,7 @@ def run_with_watchdog(
             cleanup_message = ""
             try:
                 _terminate_tree(proc)
-            except (OSError, subprocess.TimeoutExpired) as cleanup:
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as cleanup:
                 cleanup_message = f"\nwatchdog cleanup failed: {cleanup}\n"
             if isinstance(failure, subprocess.TimeoutExpired):
                 try:
@@ -261,11 +275,13 @@ def run_with_watchdog(
             raise
         cleanup_message = ""
         survivors = []
+        settle_error = None
         if os.name == "posix":
             # The leader owns its group: no member may outlive it, whatever its exit status.
             try:
                 survivors = _settle_group(proc)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as cleanup:
+                settle_error = cleanup
                 cleanup_message = f"\nwatchdog cleanup failed: {cleanup}\n"
         _observe(observe, out, err)
         if survivors and proc.returncode != 0:
@@ -273,6 +289,8 @@ def run_with_watchdog(
         result = subprocess.CompletedProcess(command, proc.returncode, _tail(out), _tail(err) + cleanup_message)
         if survivors and proc.returncode == 0:
             raise LeakedProcesses(result, survivors)
+        if settle_error is not None and proc.returncode == 0:
+            raise UnsettledGroup(result, f"watchdog could not settle the leader's process group: {settle_error}")
         return result
 
 
@@ -320,7 +338,7 @@ def main():
         sys.stderr.write(error.stderr or "")
         sys.stderr.write(f"\nexternal watchdog expired after {args.timeout:g} seconds\n")
         return 124
-    except LeakedProcesses as error:
+    except UnsettledGroup as error:
         sys.stdout.write(error.result.stdout)
         sys.stderr.write(error.result.stderr)
         sys.stderr.write(f"\nexternal watchdog: {error}\n")

@@ -1,24 +1,30 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
+import ast
 import contextlib
 import ctypes
 import filecmp
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
+import psutil
 import pytest
 from beam_test.fixture_files import link_or_copy
 from beam_test.host_skips import host_skip, require_loopback
-from beam_test.installation_fixture import EXE, stage
+from beam_test.installation_fixture import EXE, PLUGIN, stage
 from beam_test.installed_project import StagedInstallation
 from beam_test.mcp_client import McpClient
+from beam_test.mcp_scenarios import LIVE_ENVIRONMENT_ROOTS
 from beam_test.preflight import REPO_TOOLCHAIN_MARKER, SLOW_TOOLCHAIN_MARKERS, admit_pinned_sdk, read_selector
+from beam_test.process_tree import CASE_MARKER, marked_processes
 from beam_test.test_env import prepare_execution_environment, require_unoptimized_python, startup_environment
 
 # `failure_evidence` and the report hook that tells it a case failed.
@@ -52,102 +58,195 @@ def adopt_fixture_descendants():
             raise OSError(ctypes.get_errno(), "could not restore child subreaper status")
 
 
+TIERS = ("unit", "component", "integration", "slow")
+# Fenced for Phase 3 deletion; these still skip directly (review/TODO.md).
+RAW_SKIP_ALLOWED = frozenset({"test_installation_construction.py", "test_installation_manifest.py"})
+
+
 def _children():
-    children = set()
-    for path in Path("/proc/self/task").glob("*/children"):
-        try:
-            children.update(map(int, path.read_text().split()))
-        except FileNotFoundError:
-            continue
-    return children
+    """PIDs of this process's direct children (on Linux, including adopted orphans)."""
+    with contextlib.suppress(psutil.NoSuchProcess):
+        return {child.pid for child in psutil.Process().children()}
+    return set()
 
 
-def _running_children(baseline, settle=5.0):
-    """Reap exited descendants this subreaper adopted; return new children still running after a bounded settle.
+def _running(pid):
+    """Whether `pid` still runs; reap it if it is an exited child of this process."""
+    try:
+        if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+            return True
+    except psutil.NoSuchProcess:
+        return False
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+    return False
+
+
+def _running_children(baseline, settle):
+    """Reap exited children this subreaper adopted; return new children still running after `settle` seconds.
 
     A fixture's helpers can outlive it briefly and are reparented here: an installed owner's daemon and
     backends once the owner exits, and a fixture killed by its own signal cannot reap its signalling child.
-    A zombie has settled; only a running process is a leak. Unit cases get neither allowance: any new
-    child of theirs is a leak.
+    A zombie has settled; only a running process is a leak.
     """
-    if sys.platform != "linux":
-        return []
     deadline = time.monotonic() + settle
     while True:
-        running = []
-        for pid in _children() - baseline:
-            try:
-                state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
-            except FileNotFoundError:
-                continue
-            if state == "Z":
-                with contextlib.suppress(ChildProcessError):
-                    os.waitpid(pid, os.WNOHANG)
-            else:
-                running.append(pid)
+        running = sorted(pid for pid in _children() - baseline if _running(pid))
         if not running or time.monotonic() >= deadline:
-            return sorted(running)
+            return running
         time.sleep(0.05)
 
 
-def _process_resources():
+def _kill(pids):
+    """Kill leaked processes so they cannot poison later cases' baselines."""
+    processes = []
+    for pid in pids:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            process = psutil.Process(pid)
+            process.kill()
+            processes.append(process)
+    psutil.wait_procs(processes, timeout=5)
+    for pid in pids:
+        _running(pid)
+
+
+def _open_descriptors():
     if sys.platform != "linux":
-        return set(), set()
-    # Query only this process and its children. The directory used to enumerate FDs
-    # has already closed by the time its transient entry is read.
-    children = _children()
+        return set()
+    # The directory used to enumerate FDs has already closed by the time its transient entry is read.
     descriptors = set()
     for name in os.listdir("/proc/self/fd"):
-        try:
+        with contextlib.suppress(FileNotFoundError):
             descriptors.add((int(name), os.readlink(f"/proc/self/fd/{name}")))
-        except FileNotFoundError:
-            continue
-    return children, descriptors
+    return descriptors
 
 
 @pytest.fixture(autouse=True)
 def settled_resources(request, tmp_path, tmp_path_factory, monkeypatch):
-    """Detect test leaks after dependent fixture teardown, in every marked tier."""
-    if not any(request.node.get_closest_marker(marker) for marker in ("unit", "component", "integration", "slow")):
-        yield
-        return
+    """Detect test leaks after dependent fixture teardown; the collection guard makes every case marked."""
     request.getfixturevalue("adopt_fixture_descendants")
+    unit = request.node.get_closest_marker("unit") is not None
     # Keep automatic allocations separate from the case's declared tmp_path inputs.
     temp = tmp_path_factory.mktemp("ambient-temp")
     monkeypatch.setenv("TMPDIR", str(temp))
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
-    children_before, fds_before = _process_resources()
+    marker = f"{os.getpid()}-{uuid.uuid4().hex}"
+    monkeypatch.setenv(CASE_MARKER, marker)
+    children_before, fds_before = _children(), _open_descriptors()
     threads_before = set(threading.enumerate())
     yield
-    if request.node.get_closest_marker("unit"):
-        remaining = sorted(_children() - children_before)
-    else:
-        remaining = _running_children(children_before)
-    _, fds = _process_resources()
+    # Unit cases get no allowance: any new child of theirs, even an unreaped one, is a leak.
+    leaked = sorted(_children() - children_before) if unit else _running_children(children_before, 5.0)
+    if sys.platform != "linux" and not unit:
+        leaked = sorted(set(leaked) | set(marked_processes(marker)))
+    _kill(leaked)
+    fds = _open_descriptors()
     threads = set(threading.enumerate()) - threads_before
     problems = []
-    if remaining:
-        problems.append(f"fixture children still present: {remaining}")
+    if leaked:
+        problems.append(f"fixture processes still running (killed): {leaked}")
     if remaining := sorted(fds - fds_before):
         problems.append(f"file descriptors still open: {remaining}")
     if threads:
         problems.append(f"threads still running: {sorted(thread.name for thread in threads)}")
     if leftovers := sorted(path.name for path in temp.iterdir()):
         problems.append(f"TMPDIR entries still present: {leftovers}")
-    if roots := sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("beam-mcp-environment-*")):
+    if roots := sorted(map(str, LIVE_ENVIRONMENT_ROOTS)):
+        LIVE_ENVIRONMENT_ROOTS.clear()
         problems.append(f"MCP environment roots still present: {roots}")
     if problems:
         pytest.fail("\n".join(problems), pytrace=False)
 
 
+def _raw_skips(path):
+    """Line numbers of direct `pytest.skip(...)` calls in one test module."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "skip"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "pytest"
+    ]
+
+
+def pytest_collection_modifyitems(config, items):
+    """Every case selects one tier, and host skips leave a receipt through `skip_on_host`."""
+    problems = [item.nodeid for item in items if not any(item.get_closest_marker(tier) for tier in TIERS)]
+    problems = [f"{nodeid}: no tier marker ({', '.join(TIERS)})" for nodeid in problems]
+    for path in sorted({item.path for item in items}):
+        if path.name not in RAW_SKIP_ALLOWED and (lines := _raw_skips(path)):
+            problems += [f"{path.name}:{line}: use `skip_on_host` or `skipif`, not pytest.skip" for line in lines]
+    if problems:
+        raise pytest.UsageError("test collection guard:\n" + "\n".join(problems))
+
+
+def _checkout_entries(root):
+    """Checkout paths a run could add: git's status entries (ignored directories collapsed) and `.beam/`."""
+    status = subprocess.run(
+        ["git", "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
+        cwd=root,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout
+    entries = {entry[3:].decode(errors="replace") for entry in status.split(b"\0") if entry}
+    entries.update(str(path.relative_to(root)) for path in (root / ".beam").rglob("*"))
+    # Bytecode caches belong to the interpreter, not to any case.
+    return {entry for entry in entries if "__pycache__" not in entry.split("/")}
+
+
+def pytest_sessionstart(session):
+    session.stash[CHECKOUT_BEFORE] = _checkout_entries(session.config.rootpath)
+
+
+def pytest_sessionfinish(session):
+    before = session.stash.get(CHECKOUT_BEFORE, None)
+    if before is None:
+        return
+    if added := sorted(_checkout_entries(session.config.rootpath) - before):
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        reporter.write_line(
+            "checkout guard: the run added checkout paths; cases must write only under their own roots:\n  "
+            + "\n  ".join(added),
+            red=True,
+        )
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+CHECKOUT_BEFORE = pytest.StashKey[set]()
+
+
 @pytest.fixture
-def require_host_tool(capsys):
+def skip_on_host(capsys):
+    """Skip for an unsupported host premise, leaving a runner receipt; CI forbids host skips."""
+
+    def skip(case, reason):
+        with capsys.disabled():
+            host_skip(case, reason)
+        pytest.skip(reason)
+
+    return skip
+
+
+@pytest.fixture
+def require_unprivileged(skip_on_host):
+    """Permission-bit faults need an unprivileged POSIX account; root ignores the bits."""
+
+    def require(case):
+        if os.name == "posix" and os.geteuid() == 0:
+            skip_on_host(case, "run as an unprivileged POSIX user")
+
+    return require
+
+
+@pytest.fixture
+def require_host_tool(skip_on_host):
     def require(tool, case):
         if shutil.which(tool) is None:
-            reason = f"install {tool} and put it on PATH"
-            with capsys.disabled():
-                host_skip(case, reason)
-            pytest.skip(reason)
+            skip_on_host(case, f"install {tool} and put it on PATH")
 
     return require
 
@@ -204,16 +303,18 @@ def checkout_installation(pytestconfig, tmp_path_factory, repo_selector, repo_sd
     """
     if staged := os.environ.get("BEAM_TEST_STAGED_CHECKOUT"):
         root = Path(staged)
-        build = pytestconfig.rootpath / ".lake/build/bin"
+        build = pytestconfig.rootpath / ".lake/build"
         stale = [
-            name
-            for name, installed in (
-                ("beam-cli", "libexec/beam-cli"),
-                ("lean-beam-mcp", "libexec/lean-beam-mcp"),
-                ("beam-daemon", "runtimes/0/bin/beam-daemon"),
+            installed
+            for built, installed in (
+                ("bin/beam-cli" + EXE, "libexec/beam-cli" + EXE),
+                ("bin/lean-beam-mcp" + EXE, "libexec/lean-beam-mcp" + EXE),
+                ("bin/beam-daemon" + EXE, "runtimes/0/bin/beam-daemon" + EXE),
+                ("lib/" + PLUGIN, "runtimes/0/" + PLUGIN),
             )
-            if not (root / (installed + EXE)).is_file()
-            or not filecmp.cmp(build / (name + EXE), root / (installed + EXE), shallow=False)
+            if not (build / built).is_file()
+            or not (root / installed).is_file()
+            or not filecmp.cmp(build / built, root / installed, shallow=False)
         ]
         if stale or not (root / "manifest.json").is_file():
             pytest.fail(

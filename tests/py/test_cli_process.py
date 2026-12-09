@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 from beam_test.fixture_files import link_or_copy
-from beam_test.host_skips import host_skip
 from beam_test.json_wire import decode_json, decode_matching_json
 
 pytestmark = pytest.mark.component
@@ -221,9 +220,8 @@ def test_named_input_missing_file_names_option_and_path(cli):
 
 
 @POSIX
-def test_named_input_unreadable_file_is_refused(cli):
-    if os.geteuid() == 0:
-        pytest.skip("root reads files without permission bits")
+def test_named_input_unreadable_file_is_refused(cli, require_unprivileged):
+    require_unprivileged("named-input-permissions")
     target = cli.workspace / "unreadable-named-input"
     target.write_text("{}")
     target.chmod(0)
@@ -256,19 +254,22 @@ def test_named_input_loop_is_refused_and_regular_symlink_admitted(cli):
     link.symlink_to(target)
     (_, text_args), (_, handle_args) = named_input_commands(link)
     # Admitted inputs reach the next check: project selection, then handle decoding.
-    assert "Lean" in failure(cli("--root", cli.workspace, *text_args), "invalidParams", 2)["message"]
-    assert "invalid handle payload" in failure(cli(*handle_args), "invalidParams", 2)["message"]
+    text_error = failure(cli("--root", cli.workspace, *text_args), "invalidParams", 2)["message"]
+    assert text_error.startswith("workspace root is not a Lean/Lake project: "), text_error
+    assert failure(cli(*handle_args), "invalidParams", 2)["message"].startswith("invalid handle payload: ")
 
 
 def test_stdin_and_dash_handle_stream(cli):
     text = cli("--root", cli.workspace, "run-at", "Main.lean", "1", "1", "0", "--stdin", input="#check Nat")
-    assert "Lean" in failure(text, "invalidParams", 2)["message"]
+    assert failure(text, "invalidParams", 2)["message"].startswith("workspace root is not a Lean/Lake project: ")
     handle = cli("run-with", "Main.lean", "-", "simp", input="{}")
-    assert "invalid handle payload" in failure(handle, "invalidParams", 2)["message"]
+    assert failure(handle, "invalidParams", 2)["message"].startswith("invalid handle payload: ")
 
 
 def test_invalid_inline_handle_has_one_usage_response(cli):
-    assert "handle" in failure(cli("run-with", "Main.lean", "{invalid", "simp"), "invalidParams", 2)["message"]
+    error = failure(cli("run-with", "Main.lean", "{invalid", "simp"), "invalidParams", 2)
+    assert error["message"].startswith("invalid handle json: "), error
+    assert error["data"]["argument"]["field"] == "handle json", error
 
 
 def test_argument_control_characters_are_escaped_on_stderr(cli):
@@ -378,14 +379,12 @@ def test_symlinked_session_root_reports_its_canonical_session_dir_and_stays_empt
 
 
 @POSIX
-def test_status_at_the_filesystem_root_cannot_infer_a_project(cli, capsys):
+def test_status_at_the_filesystem_root_cannot_infer_a_project(cli, skip_on_host):
     root = Path("/")
     markers = [marker for marker in ("lean-toolchain", "lakefile.toml", "lakefile.lean") if (root / marker).exists()]
     if markers:
         reason = f"the filesystem root carries project markers {markers}, so root discovery succeeds there"
-        with capsys.disabled():
-            host_skip("filesystem-root-discovery", reason)
-        pytest.skip(reason)
+        skip_on_host("filesystem-root-discovery", reason)
     result = cli("status", cwd=root)
     error = failure(result, "invalidParams", 2)
     assert error["message"] == "could not infer project root; use --root PATH"

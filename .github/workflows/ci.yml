@@ -65,11 +65,11 @@ jobs:
 
       - name: Shell Lint
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        run: bash scripts/lint-shell.sh
+        run: uv run lint --check shell
 
       - name: Beam Fast Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && (needs.toolchains.result != 'success' || needs.toolchains.outputs.macos-profile != 'platform') }}
-        run: ./scripts/beam-test.sh fast
+        run: python3 scripts/beam-test.py fast
 
       - name: Native Platform PR Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' }}
@@ -77,7 +77,7 @@ jobs:
 
       - name: LSP Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        run: ./scripts/beam-test.sh lsp
+        run: python3 scripts/beam-test.py lsp
 
       - name: Beam Slow Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
@@ -85,7 +85,7 @@ jobs:
           BEAM_TEST_EVIDENCE_ROOT: ${{ github.workspace }}/.beam/test-failures
           BEAM_MCP_STDIO_ITERATIONS: ${{ needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' && '1' || '4' }}
           BEAM_MCP_STDIO_RESTART_CYCLES: ${{ needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' && '1' || '3' }}
-        run: ./scripts/beam-test.sh slow
+        run: python3 scripts/beam-test.py slow
 
       - name: Pinned Lean Toolchain Compatibility Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
@@ -231,7 +231,7 @@ jobs:
         run: uv tool install ruff
 
       - name: Shell Lint
-        run: ./scripts/beam-test.sh lint
+        run: python3 scripts/beam-test.py lint
 
   lsp:
     name: lsp (${{ matrix.os }})
@@ -246,7 +246,7 @@ jobs:
       - uses: ./.github/actions/lean-ci-setup
 
       - name: Test
-        run: ./scripts/beam-test.sh lsp
+        run: python3 scripts/beam-test.py lsp
 
   beam-fast:
     name: beam-fast (${{ matrix.os }})
@@ -261,7 +261,7 @@ jobs:
       - uses: ./.github/actions/lean-ci-setup
 
       - name: Beam Fast Test
-        run: ./scripts/beam-test.sh fast
+        run: python3 scripts/beam-test.py fast
 
       - name: Retain test failure evidence
         if: always()
@@ -284,7 +284,7 @@ jobs:
       - name: Beam Slow Test
         env:
           BEAM_TEST_EVIDENCE_ROOT: ${{ github.workspace }}/.beam/test-failures
-        run: ./scripts/beam-test.sh slow
+        run: python3 scripts/beam-test.py slow
 
       - name: Retain test failure evidence
         if: always()

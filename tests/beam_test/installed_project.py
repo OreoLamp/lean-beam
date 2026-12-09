@@ -19,7 +19,7 @@ from .mcp_scenarios import launch_mcp_client
 from .preflight import admit_installation
 from .process_tree import descendants, still_running
 from .process_watchdog import run_json_command, run_with_watchdog
-from .test_env import prepare_execution_environment
+from .test_env import apply_overrides, prepare_execution_environment
 
 _EXE = ".exe" if os.name == "nt" else ""
 
@@ -101,11 +101,14 @@ def foreground_owner(command, *, session_dir, cwd, env, logs, stop, ready_timeou
         survivors = still_running(tracked, 15)
         for survivor in survivors:
             survivor.kill()
-        assert not survivors, ("owner left processes running; killed them", survivors)
+        unkilled = still_running(survivors, 5)
+        assert not survivors, ("owner left processes running; killed them", survivors, "unkilled", unkilled)
 
     with cleanup_on_exit(settle):
         deadline = time.monotonic() + ready_timeout
         while not (line := stdout_path.read_bytes()).endswith(b"\n"):
+            # Track while waiting: a `serve` that exits early orphans what it already started.
+            tracked.update(descendants(process.pid))
             evidence = (stdout_path.read_bytes(), stderr_path.read_text(encoding="utf-8", errors="replace"))
             assert process.poll() is None, ("serve exited before readiness", process.returncode, evidence)
             assert time.monotonic() < deadline, ("serve readiness timed out", evidence)
@@ -199,7 +202,7 @@ class InstalledProject:
             command,
             session_dir=self.session_dir,
             cwd=self.root,
-            env={**self.env, **overrides},
+            env=apply_overrides(dict(self.env), overrides),
             logs=self.root.parent / "owner",
             stop=stop,
         ) as owner:

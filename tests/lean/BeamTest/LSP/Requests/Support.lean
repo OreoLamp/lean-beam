@@ -21,8 +21,8 @@ def expectFileExists (label : String) (path : System.FilePath) : ScenarioM Unit 
 
 def requireSingleGoalTarget (label expectedNeedle : String) (state : Beam.LSP.Lib.ProofState) :
     ScenarioM Unit := do
-  let some goal := state.goals[0]?
-    | throw <| IO.userError s!"{label}: expected one goal"
+  let #[goal] := state.goals
+    | throw <| IO.userError s!"{label}: expected one goal, got {state.goals.size}"
   unless goal.target.contains expectedNeedle do
     throw <| IO.userError s!"{label}: expected target to contain '{expectedNeedle}', got '{goal.target}'"
 

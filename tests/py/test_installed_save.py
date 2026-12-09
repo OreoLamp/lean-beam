@@ -91,18 +91,27 @@ def test_a_checkpoint_invalidates_output_hashes_before_an_unchanged_consumer_bui
 
 def test_a_save_under_an_inherited_search_path_is_trusted_by_lake(project):
     """*Catches* an inherited `LEAN_PATH` changing the import basis a save records, as under
-    `lake env lean-beam serve`, where Lake prepends the project's own library directory again."""
+    `lake env lean-beam serve`, where Lake prepends the project's own library directory again.
+    The edit makes the template's `W.B` outputs stale, so only the saved checkpoint satisfies
+    `--no-build`."""
+    olean = project.root / ".lake/build/lib/lean/W/B.olean"
+    olean_before = digests([olean])
+    project.write({"W/B.lean": "import W.A\ndef b : Nat := a + 1\n"})
     with project.owner(LEAN_PATH=str(project.root / ".lake/build/lib/lean")):
         project.ok("save", "W/B.lean")
         project.ok("refresh", "W/B.lean")
-        project.ok("save", "W/B.lean")
+        saved = project.ok("save", "W/B.lean")
+    assert saved["olean"] == str(olean) and digests([olean]) != olean_before, saved
     project.lake_run("build", "--no-build", "W.B")
 
 
 def test_the_cli_edit_loop_syncs_saves_and_reopens(project):
     """*Catches* a broken composition of the installed CLI edit loop: a probe that reads a stale
-    version, a sync that bumps an unchanged file, or a close that loses the saved text."""
+    version, a sync that bumps an unchanged file, a save that writes no checkpoint, or a reopen
+    after close that reads stale text. Lake trusting the checkpoint is `test_save_replay.py`'s."""
     path = "W/Value.lean"
+    olean = project.root / ".lake/build/lib/lean/W/Value.olean"
+    olean_before = digests([olean])
 
     def probe(version):
         result = project.ok("run-at", path, str(version), "1", "2", "#eval bVal")
@@ -117,6 +126,7 @@ def test_the_cli_edit_loop_syncs_saves_and_reopens(project):
         assert probe(synced["version"]) == ["2"]
         saved = project.ok("save", path)
         assert saved["version"] == synced["version"], saved
+        assert saved["olean"] == str(olean) and digests([olean]) != olean_before, saved
         project.write({path: "def bVal : Nat := 3\n"})
         edited = project.ok("sync", path)["version"]
         assert edited == synced["version"] + 1

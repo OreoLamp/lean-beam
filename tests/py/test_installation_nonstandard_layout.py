@@ -17,7 +17,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from beam_test.host_skips import host_skip
 from beam_test.json_wire import decode_json
 from beam_test.test_env import apply_overrides, prepare_construction_environment
 
@@ -147,7 +146,7 @@ def test_launcher_script_lake_is_refused_before_building(tmp_path, repo_sdk, fix
 
 
 def test_nonstandard_layout_builds_and_stages_a_target_through_one_relocated_lake_file(
-    tmp_path, repo_sdk, fixture_binary, construction_env, capsys
+    tmp_path, repo_sdk, fixture_binary, construction_env, skip_on_host
 ):
     if is_launcher_script(repo_sdk / "bin/lake"):
         # The adaptation premise is a relocatable Lake executable; this SDK cannot supply one.
@@ -155,9 +154,7 @@ def test_nonstandard_layout_builds_and_stages_a_target_through_one_relocated_lak
             f"host SDK {repo_sdk / 'bin/lake'} is a launcher script (for example a Nix-patched "
             "toolchain), so it cannot model a nonstandard development SDK"
         )
-        with capsys.disabled():
-            host_skip("nonstandard-sdk-adapter", reason)
-        pytest.skip(reason)
+        skip_on_host("nonstandard-sdk-adapter", reason)
     sdk, modules = prepare_sdk(tmp_path, repo_sdk)
     assert modules.resolve() != (sdk / "lib/lean").resolve()
     assert not (sdk / "lib/lean/Lake.olean").exists()

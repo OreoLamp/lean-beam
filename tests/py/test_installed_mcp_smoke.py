@@ -166,6 +166,7 @@ def test_rejected_reply_still_settles_the_server(tmp_path):
             [],
             modern=False,
             server_trace=False,
+            timeout=5,
         )
 
 
@@ -176,9 +177,12 @@ def run_adapter(tmp_path, mode, *options):
     server.chmod(0o755)
     project = tmp_path / "project"
     project.mkdir()
-    env = prepare_execution_environment(tmp_path / "environment", overrides={"BEAM_MCP_SMOKE_TIMEOUT": "5"})
-    command = [sys.executable, ADAPTER, server, project, *options]
-    return run_with_watchdog(command, env=env, timeout=30, scratch=tmp_path)
+    env = prepare_execution_environment(tmp_path / "environment")
+    command = [sys.executable, ADAPTER, server, project, "--timeout", "5", *options]
+    result = run_with_watchdog(command, env=env, timeout=30, scratch=tmp_path)
+    # The adapter's client is out of reach of the in-process root registry.
+    assert not list(Path(env["TMPDIR"]).glob("beam-mcp-environment-*")), result
+    return result
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX server launcher")

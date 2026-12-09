@@ -37,19 +37,20 @@ def fast_steps(ctx) -> list[Step]:
     add("lean.loopback", lambda: ctx.lean_cases("loopback"), "fast.build", "loopback")
     add("lean.worker", lambda: ctx.lean_cases("worker"), "fast.build")
 
+    staged: list = []
+
     def stage_installation() -> None:
         installation = ctx.work / "installation"
         stage(installation, repo=ctx.repo, admitted=(ctx.selector, ctx.sdk), build_env=ctx.env("construction"))
+        staged.append(installation)
 
     add("fast.stage", stage_installation, "fast.build")
 
     # Component cases run checkout build products; cases needing TCP request the `loopback` fixture.
-    # Reuse `fast.stage` when it succeeded; otherwise the tier stages its own, so a staging failure
+    # Reuse `fast.stage` once it has succeeded; otherwise the tier stages its own, so a staging failure
     # does not block it. The runner always sets or clears the variable: a caller's value is never used.
     def component() -> None:
-        installation = ctx.work / "installation"
-        staged = installation if (installation / "manifest.json").is_file() else None
-        overrides = {"BEAM_TEST_STAGED_CHECKOUT": staged}
+        overrides = {"BEAM_TEST_STAGED_CHECKOUT": staged[0] if staged else None}
         try:
             ctx.pytest("component", "-q", "--durations", "5", overrides=overrides)
         except BaseException:

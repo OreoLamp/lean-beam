@@ -13,10 +13,10 @@ from beam_test.mcp_scenarios import trace_phase, wait_for_status_log, wait_for_t
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize(
+    "manual", [False, pytest.param(True, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX pipe readiness"))]
+)
 def test_missing_status_fails_at_stdout_eof(mcp_child, manual):
-    if manual and os.name != "posix":
-        pytest.skip("manual reads use POSIX pipe readiness")
     with mcp_child("sys.stdin.read()", drain_stdout=not manual) as client:
         request = client.send_request("fixture")
         client.close_input()

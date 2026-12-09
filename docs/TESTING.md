@@ -16,10 +16,11 @@ qualification command when a broader local signal is useful. [Suites and Entry
 Points](#suites-and-entry-points) lists each suite's steps. The [CI map](#ci-map) lists the suites
 run by each job.
 
-Run `./scripts/beam-test.sh <suite>` from the checkout. The launcher selects its own checkout and
-clears inherited uv project selectors and startup hooks before it invokes `uv run beam-test`.
-With ordinary project settings, `uv run beam-test <suite>` from the checkout also works.
-Name several suites to run them in one invocation, such as `./scripts/beam-test.sh install slow`.
+Run `python3 scripts/beam-test.py <suite>`. The stdlib-only launcher selects its own checkout and
+clears inherited uv project selectors and shell and Python startup hooks before it invokes
+`uv run beam-test`. With ordinary project settings, `uv run beam-test <suite>` from the checkout also
+works. Name several suites to run them in one invocation, such as
+`python3 scripts/beam-test.py install slow`.
 Checks shared by the selected suites run once, and the final summary covers all of them.
 
 | Suite | Coverage |
@@ -46,23 +47,23 @@ and runs its pure cases.
 
 | Change | While iterating | Qualification command |
 | --- | --- | --- |
-| Plugin requests, positions, cancellation, or handles | `./scripts/beam-test.sh lsp` | `./scripts/beam-test.sh all` |
-| Broker protocol, streams, barriers, or MCP projection | `./scripts/beam-test.sh fast` | `./scripts/beam-test.sh all` |
-| MCP stdio lifecycle or workspace routing | `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60` | `./scripts/beam-test.sh all` |
-| Save replay | `pytest -m slow tests/py/test_save_replay.py` | `./scripts/beam-test.sh all` |
-| Wrapper or installation lookup | `./scripts/beam-test.sh slow` | `./scripts/beam-test.sh all` |
-| Installer or runtime layout | `./scripts/beam-test.sh install` | `./scripts/beam-test.sh all` |
+| Plugin requests, positions, cancellation, or handles | `python3 scripts/beam-test.py lsp` | `python3 scripts/beam-test.py all` |
+| Broker protocol, streams, barriers, or MCP projection | `python3 scripts/beam-test.py fast` | `python3 scripts/beam-test.py all` |
+| MCP stdio lifecycle or workspace routing | `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60` | `python3 scripts/beam-test.py all` |
+| Save replay | `pytest -m slow tests/py/test_save_replay.py` | `python3 scripts/beam-test.py all` |
+| Wrapper or installation lookup | `python3 scripts/beam-test.py slow` | `python3 scripts/beam-test.py all` |
+| Installer or runtime layout | `python3 scripts/beam-test.py install` | `python3 scripts/beam-test.py all` |
 | A bundled distribution for any release or nightly SDK | — | `python3 tests/test-native-toolchain.py /path/to/SDK` |
 | Standalone admission for a particular Lean version | — | `bash tests/test-beam-toolchain-compat.sh TOOLCHAIN` |
-| Maintainer workflow helpers | `./scripts/beam-test.sh maintainer` | `./scripts/beam-test.sh all` |
-| Shell scripts | `bash scripts/lint-shell.sh` | `bash scripts/lint-shell.sh` |
+| Maintainer workflow helpers | `python3 scripts/beam-test.py maintainer` | `python3 scripts/beam-test.py all` |
+| Shell scripts | `uv run lint --check shell` | `uv run beam-test lint` |
 
 The focused stdio script and `pytest -m slow` need `BEAM_TEST_INSTALLATION`; see
 [Persistent test installations](#persistent-test-installations). A relative installation path is
 resolved from the directory where you invoke the script. These workflows require IPv4 loopback and
 an installation that contains the runtimes named by their fixtures. For risky installation or
 wrapper validation, the defensive wrapper runs in a cloned checkout with fake homes. By default it
-runs `./scripts/beam-test.sh install slow` there; pass `-- <command...>` to run something else. The
+runs `python3 scripts/beam-test.py install slow` there; pass `-- <command...>` to run something else. The
 clone and its nested scratch use `/tmp` by default. Select a disk-backed root for a cold build on
 hosts with a small `/tmp`.
 
@@ -85,7 +86,7 @@ with its own checkout, cleanup, and reporting behavior.
 | `slow` | `slow.install-publication` and `slow.install-lock` (only when `install` is not selected); `slow.build`; `slow.stage`; `python.slow`; `slow.mcp-stdio`; `slow.mcp-multi-toolchain` |
 | `lsp` | `lsp.inventory`, `lsp.metadata`, `lsp.build`, then one step per `lsp.interactive.*`, `lsp.scenario.*` and `lsp.programmatic.*` case |
 | `install` | `install` ([tests/test-beam-install.sh](../tests/test-beam-install.sh)) |
-| `maintainer` | `maintainer.macos-profile`, `maintainer.macos-platform-driver`, `codex-harness` |
+| `maintainer` | `maintainer.macos-profile`, `maintainer.macos-platform-driver` |
 
 ### Lean cases
 
@@ -108,7 +109,8 @@ daemon process.
 
 For focused execution from the repository root, use the fixture-owned scratch paths described in
 [Test Environments](#test-environments) and set `LEAN_ABORT_ON_PANIC=1` after applying the
-environment policy. Listing works with the variable unset.
+environment policy, with `BEAM_SESSION_ROOT` unset: each case places its sessions under its own
+scratch root, so `beam-fast-test` refuses a session root. Listing works with either variable set.
 
 ```sh
 lake build beam-fast-test
@@ -205,13 +207,13 @@ fixture_root="$(mktemp -d)" &&
   python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60
 ```
 
-`./scripts/beam-test.sh slow` stages its own two-toolchain installation before invoking these
+`python3 scripts/beam-test.py slow` stages its own two-toolchain installation before invoking these
 scripts. It does not run the installer or Beam's target construction: it stages the checkout's
 build for the repository toolchain and, for the save-project toolchain, the build kept
 incrementally in `.lake/slow-target-cache/<toolchain>` (about 360 MB, safe to delete). Real
 construction and qualification of each target belong to the `install` suite.
-For focused same-compiler checks, `python3 tests/installation_fixture.py <DIR>` stages the already
-built repository SDK artifacts. Fast's `fast.stage` uses the same staging helper.
+For focused same-compiler checks, `uv run python -m beam_test.installation_fixture <DIR>` stages the
+already built repository SDK artifacts. Fast's `fast.stage` uses the same staging helper.
 
 ## Test Environments
 
@@ -228,7 +230,7 @@ The launcher suppresses shell startup hooks before starting Bash. The shared pol
 and Python startup variables before launching children. For a focused Bash script, clear
 `BASH_ENV` and `ENV` before invoking `bash` if the caller sets them.
 For a direct system-Python runner, `python3 -E tests/test-mcp-stdio.py …` ignores Python startup
-variables before importing the harness. Run the combined unit suite with `./scripts/beam-test.sh unit`.
+variables before importing the harness. Run the combined unit suite with `python3 scripts/beam-test.py unit`.
 The Python test entrypoints reject optimized execution because it removes test assertions.
 Owned environments carry `BEAM_TEST_ENV_ROOT`. A legacy Python runner applies its declared phase
 at entry. Under an aggregate it allocates its root inside the aggregate's temporary directory.
@@ -239,9 +241,9 @@ overrides in `extra_env`, not a copy of the caller's environment.
 The installer suite and its publication and lock scripts create their temporary trees under
 `/tmp`. Where `/tmp` is a small tmpfs, set `BEAM_TEST_TMP_ROOT` to an existing absolute directory
 outside any Git checkout, for example
-`BEAM_TEST_TMP_ROOT=/var/tmp ./scripts/beam-test.sh install`. On a host with little memory,
+`BEAM_TEST_TMP_ROOT=/var/tmp python3 scripts/beam-test.py install`. On a host with little memory,
 Lake can fail with `ENOMEM` while it starts Lean compiler processes for Slow's second toolchain.
-The policy passes `LEAN_NUM_THREADS` through, so `LEAN_NUM_THREADS=4 ./scripts/beam-test.sh slow`
+The policy passes `LEAN_NUM_THREADS` through, so `LEAN_NUM_THREADS=4 python3 scripts/beam-test.py slow`
 limits that parallelism. The cleanup
 guards in [tmp-guards.sh](../tests/lib/tmp-guards.sh) accept only that root's owned
 trees registered at allocation. Missing Elan SDKs cause the install and slow fixture seeding
@@ -333,11 +335,17 @@ cleanup helpers, which also verify resolved parent paths when removing a descend
 read toolchain registries through [toolchain-registry.sh](../tests/lib/toolchain-registry.sh),
 which matches the installer's parsing and stops on a read failure.
 
-**Python resources.** The autouse `settled_resources` fixture fails a case that leaves a running
-child, an open descriptor, a thread or a temporary file. On Linux it adopts orphaned fixture
-descendants so it can detect them after their original parent exits; the non-unit tiers give
-adopted descendants a bounded settle, and those that already exited are reaped. Fast and Unit run
-the unit selection under a suite-owned pytest temporary base.
+**Python resources.** Collection fails for a case without a tier marker, and for a direct
+`pytest.skip` call: a host premise skips through the `skip_on_host` (or `require_unprivileged`,
+`require_host_tool`) fixture, which leaves a runner receipt, and a platform gate uses `skipif`. The
+autouse `settled_resources` fixture fails a case that leaves a running process, an open
+descriptor (Linux), a thread, a temporary file or an MCP client environment root, and kills the
+leaked processes first so they cannot poison later cases. On Linux it adopts orphaned fixture
+descendants so it can detect them after their original parent exits; elsewhere, non-unit cases also
+find orphans by the per-case `BEAM_TEST_CASE_MARKER` their environments inherit. The non-unit tiers
+give leftover processes a bounded settle, and those that already exited are reaped. A session that
+adds paths to the checkout, including under ignored `.beam/`, fails. Fast and Unit run the unit
+selection under a suite-owned pytest temporary base.
 
 **Installed processes.** Staged cases request `installed_runtime` or `multi_toolchain_runtime` from
 [conftest.py](../tests/py/conftest.py). These fixtures admit an existing staged installation and
@@ -346,8 +354,8 @@ requesting case with the admission's recovery message. The shared `foreground_ow
 [installed_project.py](../tests/beam_test/installed_project.py) decodes the stdout readiness
 receipt and, on exit, requires owner exit 0 and that the daemon and every process the owner started
 are gone; survivors are killed and the case fails. `InstalledProject` always passes an explicit
-`--session-dir`. [process_tree.py](../tests/beam_test/process_tree.py) identifies Linux processes by
-PID and kernel start time so a reused PID is never signalled. The session `second_installation`
+`--session-dir`. [process_tree.py](../tests/beam_test/process_tree.py) identifies processes by
+PID and creation time (through `psutil`) so a reused PID is never signalled. The session `second_installation`
 fixture is a hard-linked copy of the staged installation. Save replay runs each project's Lake from
 the installation target its `lean-toolchain` selects, never an ambient or Elan-resolved command, so
 the SDK used to build Beam cannot choose the oracle.
@@ -549,38 +557,31 @@ set `BEAM_MCP_STDIO_SERVER_TRACE=0` only when intentionally checking the quiet s
 `--timeout 30` for local repro attempts unless you are specifically checking the CI budget.
 
 The installed MCP smoke (`tests/lib/installed-mcp-smoke.py` for the installer and native suites,
-`tests/beam_test/installed_mcp_smoke.py` for Fast) reads `BEAM_MCP_SMOKE_TIMEOUT` per request (60
-seconds by default) and `BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT` for completion (30 seconds by default).
-The suites run it under `tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS`
-defaulting to 600 seconds; this external watchdog covers stalls beyond those individual waits,
-including blocked I/O.
+`tests/beam_test/installed_mcp_smoke.py` for Fast) bounds each request by its `--timeout` argument
+(60 seconds by default) and completion by 30 seconds. The suites run it under
+`tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS` defaulting to 600 seconds;
+this external watchdog covers stalls beyond those individual waits, including blocked I/O.
 
 ## Maintainer Surface
 
-Run `./scripts/beam-test.sh maintainer` for local workflow helpers.
+Run `python3 scripts/beam-test.py maintainer` for local workflow helpers.
 Its component checks are listed here for focused debugging, not as additional required commands:
 
-- [tests/test-codex-harness.sh](../tests/test-codex-harness.sh)
 - [tests/test-validate-defensive.sh](../tests/test-validate-defensive.sh): under the runner, its
   outside and fixture roots are allocated in the runner-owned `TMPDIR`, so runner cleanup also
   covers a watchdog kill
 - [tests/test-ci-macos.py](../tests/test-ci-macos.py) and
   [tests/test-macos-platform-driver.py](../tests/test-macos-platform-driver.py) check the macOS workflow.
 
-Fast also runs defensive isolation. The Python unit selection owns offline extended-CI and
+Fast also runs defensive isolation. The Python unit selection owns the offline
 toolchain-compatibility ownership checks.
 
-The aggregate maintainer runner skips [tests/test-codex-harness.sh](../tests/test-codex-harness.sh) when the current checkout has tracked edits, because that harness regression intentionally verifies that new task worktrees start from a clean primary checkout.
-
-Run these when the change touches [scripts/codex-harness.sh](../scripts/codex-harness.sh),
-[scripts/codex-session-start.sh](../scripts/codex-session-start.sh),
-[scripts/validate-defensive.sh](../scripts/validate-defensive.sh), or
-[scripts/extended-ci.py](../scripts/extended-ci.py).
+Run these when the change touches [scripts/validate-defensive.sh](../scripts/validate-defensive.sh)
+or the macOS workflow scripts.
 
 ## CI Map
 
-This section describes the fork's current workflow. The inherited upstream pull-request process
-is recorded separately in [Extended Fork CI](#extended-fork-ci).
+This section describes the fork's current workflow.
 
 The GitHub Actions repository variable `BEAM_FULL_MACOS_CI` selects the macOS layout for pull
 requests, `main` pushes, and manual runs:
@@ -686,61 +687,16 @@ The current GitHub Actions workflow maps to the testing surfaces like this:
 - `native-toolchain`: [tests/test-native-toolchain.py](../tests/test-native-toolchain.py), including
   the portable `broker.backend-process.`, `broker.workspace-output.`, and `broker.transport.`
   selections from `beam-fast-test` under a 30-second watchdog per group.
-- `lsp`: `./scripts/beam-test.sh lsp`
-- `beam-fast`: `./scripts/beam-test.sh fast`
-- `beam-slow`: `./scripts/beam-test.sh slow`
+- `lsp`: `python3 scripts/beam-test.py lsp`
+- `beam-fast`: `python3 scripts/beam-test.py fast`
+- `beam-slow`: `python3 scripts/beam-test.py slow`
 - `beam-install`: [tests/test-beam-install.sh](../tests/test-beam-install.sh)
 - `beam-toolchain-compat`: [tests/test-beam-toolchain-compat.sh](../tests/test-beam-toolchain-compat.sh)
   `<toolchain>` for the latest stable point of each supported stable line plus the pinned RC before
   its stable release, on Linux and in full
   macOS mode. Combined macOS mode qualifies the repository-pinned version.
   Other RCs and superseded stable points qualify locally instead of receiving dedicated CI jobs.
-- `shell-lint`: `./scripts/beam-test.sh lint`, with uv-only setup
-
-## Extended Fork CI
-
-Inherited from upstream and not maintained on this fork; see the [CI map](#ci-map) note.
-
-For macOS-sensitive changes that need the complete per-version and per-suite matrix, maintainers
-and Codex can request CI on the dedicated [test fork](https://github.com/ejgallego/lean-beam-ci-macos):
-
-```bash
-# Run from a clean, committed task worktree. Requires authenticated gh and SSH push access.
-python3 scripts/extended-ci.py --wait
-```
-
-[scripts/extended-ci.py](../scripts/extended-ci.py) verifies the fork's exact repository name,
-upstream relationship, active `ci.yml` workflow, and `BEAM_FULL_MACOS_CI=true` setting. It pushes
-`HEAD` to `extended-ci/<full-commit-sha>`, dispatches CI there, and prints the commit and run URL.
-It preserves local remotes and the fork's default branch. Existing runs for the same revision are
-reused; failed runs must be rerun explicitly through GitHub. Without `--wait`, the command returns
-after finding the run. With `--wait`, it exits unsuccessfully if CI fails.
-
-Use `--repo OWNER/REPO` for another fork configured as above. That fork must already have an
-enabled `ci.yml` supporting `workflow_dispatch` on its default branch. Redirects are rejected:
-`ejgallego/lean-beam` redirects to upstream and must not be used as a testing fork.
-
-For a fork that already has the workflow on its default branch, the one-time configuration is:
-
-```bash
-gh variable set BEAM_FULL_MACOS_CI --repo OWNER/REPO --body true
-gh workflow enable ci.yml --repo OWNER/REPO
-```
-
-If GitHub disables workflows on a newly created fork, enable them in that fork's Actions tab first,
-as described in [GitHub's fork workflow guidance](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories).
-
-To inspect or retry a failed run, use its numeric ID from the reported run URL:
-
-```bash
-gh run view RUN_ID --repo OWNER/REPO --log-failed
-gh run rerun RUN_ID --repo OWNER/REPO --failed
-```
-
-Compare the reported commit with the PR head before marking a PR ready. Changes made afterward
-need another run. Share the run URL in review coordination; routine results belong in CI rather
-than in the public PR description. A fork run is additional evidence and does not replace required
-upstream PR checks.
+- `shell-lint`: `python3 scripts/beam-test.py lint`, with uv-only setup
 
 ## Coverage Gaps
 

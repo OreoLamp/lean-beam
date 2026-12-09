@@ -21,7 +21,6 @@ from types import SimpleNamespace
 
 import pytest
 from beam_test.broker_wire import encode_frame
-from beam_test.host_skips import host_skip
 from beam_test.json_wire import decode_json, same_json_scalar
 from beam_test.pipe_lines import PipeLineReader
 
@@ -34,14 +33,11 @@ needs_signals = pytest.mark.usefixtures("default_signals")
 
 
 @pytest.fixture
-def default_signals(capsys):
+def default_signals(skip_on_host):
     """Children inherit this process's dispositions; a fixture that expects death needs them enabled."""
     ignored = [name for name, number in SIGNAL_NAMES.items() if signal.getsignal(number) == signal.SIG_IGN]
     if ignored:
-        reason = f"launch this fixture with SIG{', SIG'.join(ignored)} enabled"
-        with capsys.disabled():
-            host_skip("cli-signals", reason)
-        pytest.skip(reason)
+        skip_on_host("cli-signals", f"launch this fixture with SIG{', SIG'.join(ignored)} enabled")
 
 
 @pytest.fixture

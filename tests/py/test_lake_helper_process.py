@@ -21,7 +21,6 @@ import time
 from pathlib import Path
 
 import pytest
-from beam_test.host_skips import host_skip
 from beam_test.json_wire import decode_json
 from beam_test.pid_receipts import read_helper_pids
 from beam_test.process_watchdog import process_is_running
@@ -219,13 +218,9 @@ CLEANUP_RESPONSES = {
 @pytest.mark.skipif(os.name != "posix", reason="the cleanup fault is a POSIX permission fault")
 @pytest.mark.parametrize("response", CLEANUP_RESPONSES.values(), ids=CLEANUP_RESPONSES)
 def test_failed_helper_cleanup_keeps_the_operations_own_response(
-    tmp_path, owner, checkout_binary, capsys, request, response
+    tmp_path, owner, checkout_binary, require_unprivileged, request, response
 ):
-    if os.geteuid() == 0:
-        reason = "run as an unprivileged POSIX user"
-        with capsys.disabled():
-            host_skip("helper-cleanup-permissions", reason)
-        pytest.skip(reason)
+    require_unprivileged("helper-cleanup-permissions")
     root = tmp_path / "cleanup-receipt"
     root.mkdir()
     marker, receipt = root / "operation-finished", root / "job-receipt.json"

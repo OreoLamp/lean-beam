@@ -63,10 +63,10 @@ unfilled-placeholder lookup, diagnostics compatibility).
 - **Daemon runtime safety:** Daemon/importable broker code embeds Lean/Lake as libraries and must
   never call exit-capable Lean/Lake APIs (such as `runBuild` with `noBuild := true` or
   `Lake.loadWorkspace` with `updateToolchain := true`). Guarded by
-  [scripts/check-daemon-safety.sh](../scripts/check-daemon-safety.sh).
+  the `daemon-safety` check in [tests/beam_test/lint.py](../tests/beam_test/lint.py).
 - **Task priority:** Blocking or long-lived I/O tasks (pipe readers, client handlers, signal watchers,
   streaming loops) must use `Task.Priority.dedicated`. Guarded by
-  [scripts/check-task-priority.sh](../scripts/check-task-priority.sh).
+  the `task-priority` check in [tests/beam_test/lint.py](../tests/beam_test/lint.py).
 - **Locking and teardown:** Never hold `ServerRuntime.state` across backend shutdown — detach
   sessions under the lock and terminate them afterward. Note that cold Lake configuration loading and
   backend initialization still currently hold the broker state lock, and `savePublicationMutex`
@@ -117,8 +117,5 @@ support:
 
 ## Optional Local Scripts
 
-- `scripts/codex-harness.sh` / `scripts/codex-session-start.sh`: optional worktree helper
 - `scripts/validate-defensive.sh`: slower guarded validation in a cloned sandbox under
   `BEAM_TEST_TMP_ROOT` (default `/tmp`)
-- `scripts/check-markdown-links.sh`: validates internal links, repo-internal GitHub URLs, and
-  `docs/INDEX.md` documentation-map completeness

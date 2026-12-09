@@ -19,10 +19,8 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
-from beam_test.host_skips import host_skip
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.process_tree import descendants, still_running
@@ -40,7 +38,7 @@ LEASE_NAMES = ("*.lease", "*.revoked", "*retir*")
 
 
 @pytest.fixture
-def bwrap(capsys):
+def bwrap(skip_on_host):
     """The `bwrap` executable on a host that permits PID namespaces, or a recorded host skip."""
     path = shutil.which("bwrap") if sys.platform == "linux" else None
     reason = "install bubblewrap (bwrap) on Linux and put it on PATH"
@@ -49,9 +47,7 @@ def bwrap(capsys):
         if probe.returncode == 0:
             return path
         reason = f"run on a Linux host that permits bwrap PID namespaces ({probe.stderr.strip()})"
-    with capsys.disabled():
-        host_skip("sandbox-namespaces", reason)
-    pytest.skip(reason)
+    skip_on_host("sandbox-namespaces", reason)
 
 
 @pytest.fixture
@@ -75,16 +71,9 @@ def client(bwrap, case, *args):
     return result.returncode, response
 
 
-def executable(process):
-    try:
-        return Path(os.readlink(f"/proc/{process.pid}/exe")).name
-    except FileNotFoundError:
-        return None
-
-
 def contained_process(owner, name):
     """The one running process named `name` inside the owner's namespace, by its host PID."""
-    (found,) = [process for process in descendants(owner.process.pid) if executable(process) == name]
+    (found,) = [process for process in descendants(owner.process.pid) if process.executable() == name]
     return found
 
 
@@ -125,14 +114,11 @@ def test_a_client_in_another_namespace_attaches_to_the_owners_session(bwrap, cas
 def test_a_paused_holder_keeps_the_session_usable(bwrap, case, sandboxed_owner):
     owner, _ = sandboxed_owner
     holder = contained_process(owner, "beam-cli")
-    os.kill(holder.pid, signal.SIGSTOP)
-    try:
+    with holder.paused():
         # Longer than the owner's own poll; nothing renews ownership while the holder is stopped.
         time.sleep(3)
         status, response = client(bwrap, case, "stats")
         assert status == 0 and response["ok"] is True, response
-    finally:
-        os.kill(holder.pid, signal.SIGCONT)
     assert lease_artifacts(case) == []
 
 

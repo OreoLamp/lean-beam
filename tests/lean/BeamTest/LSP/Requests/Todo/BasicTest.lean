@@ -186,9 +186,6 @@ def checkTodoRequestWithMixedConcurrency : ScenarioM Unit := do
     requireSingleGoalTarget "todo mixed concurrency incomplete proof" "True" proofState
   for req in goalsPrevReqs do
     let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    unless goalsPrev.goals.size == 1 do
-      throw <| IO.userError
-        s!"todo mixed concurrency goalsPrev: expected one goal, got {goalsPrev.goals.size}"
     requireSingleGoalTarget "todo mixed concurrency goalsPrev" "True" goalsPrev
   for req in goalsAfterReqs do
     let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs req

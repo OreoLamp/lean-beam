@@ -20,7 +20,7 @@ from .preflight import (
     read_selector,
     require_installation,
 )
-from .runner import BUILD_TIMEOUT, Runner, Skipped, Step, SuiteContext
+from .runner import BUILD_TIMEOUT, Runner, Step, SuiteContext
 from .test_env import require_unoptimized_python, startup_environment, validate_scratch_base
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,19 +92,6 @@ def _admit(ctx, name, marker):
     if sdk is None:
         sdk = admit_pinned_sdk(selector, ctx.source)
     ctx.sdks[name] = (selector, sdk)
-
-
-def _codex_harness(ctx):
-    status = ctx.run("git", "status", "--short", "--untracked-files=no", quiet=True, timeout=30)
-    if status.stdout:
-        ctx.run(
-            sys.executable,
-            "tests/beam_test/host_skips.py",
-            "codex-harness",
-            "use a clean checkout to exercise task creation",
-        )
-        raise Skipped("tracked changes in checkout")
-    ctx.run("bash", "tests/test-codex-harness.sh")
 
 
 def _sync_target_sources(source: Path, workspace: Path) -> None:
@@ -297,25 +284,16 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
             steps.append(Step("sdk.fixture", lambda: _admit(ctx, "fixture", FIXTURE_TOOLCHAIN_MARKER)))
         if selected & {"fast", "slow"}:
             steps.append(Step("loopback", require_loopback))
+
+        def lint_step(name, check):
+            return Step(name, lambda: ctx.run(sys.executable, "-m", "beam_test.lint", "--check", check))
+
         if "lint" in selected:
-            steps.extend(
-                [
-                    Step(
-                        "shell-lint",
-                        lambda: ctx.run("bash", "scripts/lint-shell.sh", overrides={"SHELLCHECK_FORMAT": "gcc"}),
-                    ),
-                    Step("python-lint", lambda: ctx.run(sys.executable, "-m", "beam_test.lint", "--check", "python")),
-                ]
-            )
+            steps += [lint_step("shell-lint", "shell"), lint_step("python-lint", "python")]
         if selected & {"fast", "lint"}:
-            steps.append(Step("markdown", lambda: ctx.run("bash", "scripts/check-markdown-links.sh")))
+            steps.append(lint_step("markdown", "markdown"))
         if selected & {"unit", "fast", "lint"}:
-            steps.extend(
-                [
-                    Step("daemon-safety", lambda: ctx.run("bash", "scripts/check-daemon-safety.sh")),
-                    Step("task-priority", lambda: ctx.run("bash", "scripts/check-task-priority.sh")),
-                ]
-            )
+            steps += [lint_step("daemon-safety", "daemon-safety"), lint_step("task-priority", "task-priority")]
         if selected & {"fast", "maintainer"}:
             steps.append(Step("defensive-isolation", lambda: ctx.run("bash", "tests/test-validate-defensive.sh")))
         if "maintainer" in selected:
@@ -326,7 +304,6 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
                         "maintainer.macos-platform-driver",
                         lambda: ctx.run(sys.executable, "tests/test-macos-platform-driver.py"),
                     ),
-                    Step("codex-harness", lambda: _codex_harness(ctx)),
                 ]
             )
         if selected & {"unit", "fast"}:
@@ -380,6 +357,5 @@ def main(argv=None):
         print(f"beam-test: {error}", file=sys.stderr)
         return 2
     source = startup_environment()
-    for key in ("BEAM_TEST_INSTALLATION", "SHELLOPTS", "BASHOPTS"):
-        source.pop(key, None)
+    source.pop("BEAM_TEST_INSTALLATION", None)
     return run_suite(args.suites, args, ROOT, base, source)

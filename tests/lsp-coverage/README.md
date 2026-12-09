@@ -1,6 +1,6 @@
 # LSP Coverage Registry
 
-This directory contains metadata for the LSP surface tested by `./scripts/beam-test.sh lsp`.
+This directory contains metadata for the LSP surface tested by `python3 scripts/beam-test.py lsp`.
 
 - `methods.json` lists each Beam or Lean LSP method registered by `Beam/LSP/Plugin.lean`,
   where the method name is defined, the request family, and the coverage tags required for that

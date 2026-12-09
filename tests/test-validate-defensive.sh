@@ -121,7 +121,7 @@ fi
 uv_project="$fixture_root/uv-probe-project"
 git -c init.defaultBranch=fixture init -q "$uv_project"
 mkdir -p "$uv_project/scripts" "$uv_project/tests/lib" "$uv_project/tests/beam_test"
-cp scripts/validate-defensive.sh scripts/beam-test.sh "$uv_project/scripts/"
+cp scripts/validate-defensive.sh scripts/beam-test.py "$uv_project/scripts/"
 cp tests/lib/test-env.sh tests/lib/tmp-guards.sh "$uv_project/tests/lib/"
 cp tests/beam_test/test_env.py "$uv_project/tests/beam_test/"
 cat > "$uv_project/pyproject.toml" <<'TOML'
@@ -207,7 +207,7 @@ if ! probe_root="$(BEAM_TEST_TMP_ROOT="$outside_root" \
   UV_PYTHON="$system_python" \
   PATH="$uv_probe_bin:$PATH" \
   bash "$uv_project/scripts/validate-defensive.sh" --print-root -- bash -eu -c '
-    ./scripts/beam-test.sh slow
+    ./scripts/beam-test.py slow
     [ -s "$BEAM_VALIDATION_ROOT/uv-effective.json" ]
   ')"; then
   echo "expected the controlled defensive launcher to preserve effective uv paths" >&2
@@ -378,7 +378,7 @@ set -eu
 [ "$*" = "build beam-cli" ]
 printf '%s\n' lake >> "$BEAM_DEFENSIVE_RECEIPT"
 SH
-cat > "$fixture_checkout/scripts/beam-test.sh" <<'SH'
+cat > "$fixture_checkout/scripts/beam-test.py" <<'SH'
 #!/usr/bin/env bash
 set -eu
 [ "$PWD" = "$BEAM_VALIDATION_ROOT/clone" ]
@@ -389,7 +389,7 @@ SH
 chmod +x "$fixture_checkout/scripts/lint-shell.sh" \
   "$fixture_checkout/tests/test-beam-install.sh" \
   "$fake_bin/lake" \
-  "$fixture_checkout/scripts/beam-test.sh"
+  "$fixture_checkout/scripts/beam-test.py"
 PATH="$fake_bin:$PATH" BEAM_DEFENSIVE_RECEIPT="$default_receipt" \
   bash "$fixture_checkout/scripts/validate-defensive.sh"
 cat > "$fixture_root/default-expected.txt" <<'EOF'

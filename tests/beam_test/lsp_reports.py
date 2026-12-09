@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
+
+from .json_wire import decode_json, same_json_scalar
 
 
 def _require(condition: bool, label: str, actual: Any) -> None:
@@ -16,7 +17,7 @@ def _require(condition: bool, label: str, actual: Any) -> None:
 
 def _equal(report: dict[str, Any], key: str, expected: Any, *, label: str | None = None) -> None:
     actual = report.get(key)
-    _require(type(actual) is type(expected) and actual == expected, label or key, actual)
+    _require(same_json_scalar(actual, expected), label or key, actual)
 
 
 def _minimum(report: dict[str, Any], key: str, minimum: int, *, label: str | None = None) -> None:
@@ -27,8 +28,8 @@ def _minimum(report: dict[str, Any], key: str, minimum: int, *, label: str | Non
 def validate_search_workload(output: str) -> None:
     """Check the JSON on stdout against the suite's fixed 48-playout workload."""
     try:
-        report = json.loads(output)
-    except json.JSONDecodeError as error:
+        report = decode_json(output.encode())
+    except ValueError as error:
         # The runner does not echo stdout from a successful quiet command, so show it here.
         raise ValueError(f"search-workload: invalid JSON on stdout: {error}; stdout was {output[:2000]!r}") from error
     if not isinstance(report, dict):

@@ -61,6 +61,10 @@ def with_modern_metadata(params=OMITTED, *, log_level=None):
     return {**params, "_meta": {**meta, **generated}}
 
 
+# Roots of launched clients whose environment cleanup has not run; the pytest leak check reads it.
+LIVE_ENVIRONMENT_ROOTS: set[Path] = set()
+
+
 def launch_mcp_client(
     command,
     *,
@@ -86,8 +90,10 @@ def launch_mcp_client(
         raise ValueError(f"server_trace=False conflicts with extra_env keys: {keys}")
 
     environment_root = Path(tempfile.mkdtemp(prefix="beam-mcp-environment-")).resolve()
+    LIVE_ENVIRONMENT_ROOTS.add(environment_root)
 
     cleanup = ExitStack()
+    cleanup.callback(LIVE_ENVIRONMENT_ROOTS.discard, environment_root)
     cleanup.callback(shutil.rmtree, environment_root)
     with cleanup_on_exit(cleanup.close):
         env = prepare_execution_environment(environment_root, overrides=overrides)

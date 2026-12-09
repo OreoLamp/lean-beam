@@ -568,9 +568,6 @@ def checkSaveRequestsWithMixedConcurrency : ScenarioM Unit := do
     requireSavedArtifacts "saveArtifacts mixed concurrency" artifactDir saved
   for req in goalsPrevReqs do
     let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    if goalsPrev.goals.size != 1 then
-      throw <| IO.userError
-        s!"save mixed concurrency goalsPrev: expected one goal, got {goalsPrev.goals.size}"
     requireSingleGoalTarget "save mixed concurrency goalsPrev" "True" goalsPrev
   for req in goalsAfterReqs do
     let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs req

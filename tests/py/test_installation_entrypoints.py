@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from beam_test.host_skips import host_skip
 from beam_test.installation_fixture import EXE, stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
@@ -410,7 +409,7 @@ def test_source_checkout_without_a_compiler_is_unavailable_not_runtimeless(
 
 @pytest.mark.parametrize("entry", ["cli", "mcp", "daemon"])
 def test_each_executable_carries_its_own_shared_library_closure(
-    installations, env, tmp_path, capsys, require_host_tool, entry
+    installations, env, tmp_path, skip_on_host, require_host_tool, entry
 ):
     core = "libleanshared" + (".dylib" if sys.platform == "darwin" else ".so")
     executable, arguments, library_root = {
@@ -431,9 +430,7 @@ def test_each_executable_carries_its_own_shared_library_closure(
                 f"{', '.join(shadowing)}; Beam's own entry is first, so an intact installation "
                 "still loads its own copy, but removing that copy cannot fail here"
             )
-            with capsys.disabled():
-                host_skip(f"shared-library-closure:{executable.name}", reason)
-            pytest.skip(reason)
+            skip_on_host(f"shared-library-closure:{executable.name}", reason)
     parked = library.with_name(library.name + ".parked")
     library.rename(parked)
     try:

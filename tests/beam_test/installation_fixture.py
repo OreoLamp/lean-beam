@@ -4,6 +4,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -12,6 +13,8 @@ from .test_env import apply_overrides, prepare_construction_environment, prepare
 
 REPO = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
+# The checkout's `Beam.LSP:shared` build product, as staged beside each target's daemon.
+PLUGIN = {"darwin": "libbeam_Beam_LSP.dylib", "win32": "beam_Beam_LSP.dll"}.get(sys.platform, "libbeam_Beam_LSP.so")
 
 
 def stage(
@@ -71,7 +74,7 @@ def stage(
             env=stage_env,
             timeout=15,
         ).stdout.strip()
-        extra_args = [*([extra_target] if extra_target is not None else [])]
+        extra_args = ["--extra-lean", str(extra_target)] if extra_target is not None else []
         for extra_selector, extra_lean, extra_workspace in extra_target_builds:
             extra_args.extend(["--target-build", str(extra_selector), str(extra_lean), str(extra_workspace)])
         result = subprocess.run(

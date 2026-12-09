@@ -45,7 +45,7 @@ def test_missing_installation_names_persistent_and_temporary_recovery():
     assert str(error.value) == (
         "Set BEAM_TEST_INSTALLATION to a complete installation built for fixture-sdk. "
         "See docs/TESTING.md#persistent-test-installations for persistent test installations. "
-        "To run the Slow workflows with a temporary installation, use `./scripts/beam-test.sh slow`."
+        "To run the Slow workflows with a temporary installation, use `python3 scripts/beam-test.py slow`."
     )
 
 

@@ -31,7 +31,7 @@ Usage:
   bash scripts/validate-defensive.sh [--keep-root] [--print-root] -- <command...>
 
 Default validation command:
-  ./scripts/beam-test.sh install slow
+  ./scripts/beam-test.py install slow
 
 This script is a maintainer safety wrapper. It clones the current checkout into an owned scratch
 root selected by BEAM_TEST_TMP_ROOT (or /tmp),
@@ -416,7 +416,7 @@ fi
 if [ "${#custom_command[@]}" -gt 0 ]; then
   run_step "running custom command" ${custom_command[@]+"${custom_command[@]}"}
 else
-  run_step "./scripts/beam-test.sh install slow" ./scripts/beam-test.sh install slow
+  run_step "./scripts/beam-test.py install slow" ./scripts/beam-test.py install slow
 fi
 
 log "validation completed"

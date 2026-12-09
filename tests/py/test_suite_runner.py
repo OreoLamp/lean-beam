@@ -85,6 +85,7 @@ def test_pytest_failure_or_empty_selection_fails_its_step(tmp_path, body, exit_c
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux launch boundary")
 def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path):
+    """The launcher runs before uv resolves anything, so only its own cleanup protects that choice."""
     fake_uv = tmp_path / "uv"
     fake_uv.write_text(
         "#!/bin/sh\n"
@@ -124,7 +125,7 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path):
         "ENV": str(hook),
     }
     launch = subprocess.run(
-        [REPO / "scripts/beam-test.sh", "unit", "-q"],
+        [REPO / "scripts/beam-test.py", "unit", "-q"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -173,7 +174,6 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
         "maintainer.macos-profile",
         "maintainer.macos-platform-driver",
         "defensive-isolation",
-        "codex-harness",
         "shell-lint",
         "python-lint",
         "install",
@@ -368,20 +368,6 @@ def test_forbidden_host_skip_is_failure_without_a_skip_receipt(tmp_path):
     assert runner.outcomes["required"].skips == ()
 
 
-def test_failed_git_status_is_failure_even_if_stdout_is_empty(tmp_path, monkeypatch):
-    runner = Runner()
-    with SuiteContext("maintainer", REPO, tmp_path, {}, runner, {}) as ctx:
-
-        def run(*command, **kwargs):
-            assert command == ("git", "status", "--short", "--untracked-files=no")
-            raise CommandFailed("git exited 128")
-
-        monkeypatch.setattr(ctx, "run", run)
-        runner.execute([Step("codex-harness", lambda: cli._codex_harness(ctx))])
-    assert runner.outcomes["codex-harness"].status == "failed"
-    assert runner.outcomes["codex-harness"].skips == ()
-
-
 def test_fast_retains_component_failure_and_runs_later_steps(tmp_path, monkeypatch, capsys):
     def run(ctx, *command, **kwargs):
         if command[1:3] == ("-m", "pytest") and "component" in command:
@@ -421,16 +407,16 @@ def test_lint_runs_markdown_after_shell_lint_fails(tmp_path, monkeypatch, capsys
 
     def run(self, *command, **kwargs):
         invoked.append(command)
-        if command == ("bash", "scripts/lint-shell.sh"):
+        if command == (sys.executable, "-m", "beam_test.lint", "--check", "shell"):
             raise CommandFailed("shell lint exited 1")
 
     monkeypatch.setattr(SuiteContext, "run", run)
     assert cli.run_suite(["lint"], None, REPO, tmp_path, {}) == 1
     assert invoked == [
-        ("bash", "scripts/lint-shell.sh"),
+        (sys.executable, "-m", "beam_test.lint", "--check", "shell"),
         (sys.executable, "-m", "beam_test.lint", "--check", "python"),
-        ("bash", "scripts/check-markdown-links.sh"),
-        ("bash", "scripts/check-daemon-safety.sh"),
-        ("bash", "scripts/check-task-priority.sh"),
+        (sys.executable, "-m", "beam_test.lint", "--check", "markdown"),
+        (sys.executable, "-m", "beam_test.lint", "--check", "daemon-safety"),
+        (sys.executable, "-m", "beam_test.lint", "--check", "task-priority"),
     ]
     assert "[beam-test] passed markdown in " in capsys.readouterr().out

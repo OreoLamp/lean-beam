@@ -26,9 +26,7 @@ class PipeLineReader:
 
     def read_line(self, *, deadline=None):
         while True:
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                raise TimeoutError("pipe line deadline expired")
+            # A complete buffered line is returned even after the deadline; only waiting is bounded.
             newline = self._pending.find(b"\n", self._scanned)
             size = len(self._pending) if newline == -1 else newline + 1
             if self.max_bytes is not None and size > self.max_bytes:
@@ -44,6 +42,9 @@ class PipeLineReader:
                 self._scanned = 0
                 return line
             self._scanned = size
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise TimeoutError("pipe line deadline expired")
             if remaining is not None:
                 ready, _, _ = select.select([self.stream], [], [], remaining)
                 if not ready:

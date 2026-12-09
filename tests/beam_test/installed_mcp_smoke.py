@@ -9,7 +9,6 @@ stdin EOF. `tests/lib/installed-mcp-smoke.py` is the standalone entry point for 
 native toolchain suites; `test_installed_mcp.py` calls `protocol_families` directly.
 """
 
-import os
 import sys
 import tempfile
 from functools import partial
@@ -59,17 +58,15 @@ def check_source_error(failure, label, path, reason=None, *, modern):
     require(path in message, f"{label} error omitted path {path!r}: {failure}")
 
 
-def smoke(command, project_root, source, unsupported_sources, *, modern, server_trace):
-    timeout = float(os.environ.get("BEAM_MCP_SMOKE_TIMEOUT", "60"))
-    shutdown_timeout = float(os.environ.get("BEAM_MCP_SMOKE_SHUTDOWN_TIMEOUT", "30"))
+def smoke(command, project_root, source, unsupported_sources, *, modern, server_trace, timeout):
     client = launch_mcp_client(
         command,
         cwd=project_root,
         timeout=timeout,
         label="installed-mcp-smoke",
-        shutdown_timeout=min(shutdown_timeout, 5),
+        shutdown_timeout=5,
         server_trace=server_trace,
-        diagnostics_watchdog_ms=os.environ.get("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "10000"),
+        diagnostics_watchdog_ms="10000",
     )
     try:
         with client:
@@ -89,7 +86,7 @@ def smoke(command, project_root, source, unsupported_sources, *, modern, server_
             check_source_error(sync(MISSING_SOURCE), "missing-file", MISSING_SOURCE, modern=modern)
             for path, reason in unsupported_sources:
                 check_source_error(sync(path), "unsupported-source", path, reason, modern=modern)
-            client.finish(timeout=shutdown_timeout)
+            client.finish(timeout=30)
     except Exception:
         # close() has joined the stderr reader; traced failures still need its diagnostic tail.
         if client.server_trace and client.stderr_lines:
@@ -98,8 +95,10 @@ def smoke(command, project_root, source, unsupported_sources, *, modern, server_
     return progress_summary
 
 
-def protocol_families(command, project_root, source, *, server_trace=False):
+def protocol_families(command, project_root, source, *, server_trace=False, timeout=60):
     """Run the smoke once per protocol family and return each family's sync progress summary.
+
+    `timeout` bounds each request in seconds.
 
     Unsupported inputs are created in a temporary directory under `project_root`, which must
     already contain `source`.
@@ -114,6 +113,6 @@ def protocol_families(command, project_root, source, *, server_trace=False):
             (str((inputs / "Directory.lean").relative_to(root)), "not a regular source file"),
         ]
         return {
-            family: smoke(command, root, source, unsupported, modern=modern, server_trace=server_trace)
+            family: smoke(command, root, source, unsupported, modern=modern, server_trace=server_trace, timeout=timeout)
             for family, modern in [("modern", True), ("legacy", False)]
         }

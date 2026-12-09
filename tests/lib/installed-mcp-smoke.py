@@ -28,8 +28,11 @@ def main():
     parser.add_argument("project_root", type=Path)
     parser.add_argument("source", nargs="?", default="PositionEmptyLine.lean")
     parser.add_argument("--server-trace", action="store_true")
+    parser.add_argument("--timeout", type=float, default=60, help="seconds per request")
     args = parser.parse_args()
-    progress = protocol_families([args.server], args.project_root, args.source, server_trace=args.server_trace)
+    progress = protocol_families(
+        [args.server], args.project_root, args.source, server_trace=args.server_trace, timeout=args.timeout
+    )
     print(json.dumps({"ok": True, "progress": progress}, sort_keys=True))
 
 

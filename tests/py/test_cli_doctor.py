@@ -41,11 +41,9 @@ def project_doctor(checkout_installation, execution_env, tmp_path):
         BEAM_TEST_ELAN_LOG=str(log),
     )
 
-    def run(*args, root=project):
+    def run(*args):
         return subprocess.run(
-            [checkout_installation / "libexec/beam-cli", *args[:-1], "--root", root, args[-1]]
-            if args and args[-1] == "doctor"
-            else [checkout_installation / "libexec/beam-cli", *args],
+            [checkout_installation / "libexec/beam-cli", *args],
             env=env,
             cwd=tmp_path,
             capture_output=True,
@@ -60,7 +58,7 @@ def project_doctor(checkout_installation, execution_env, tmp_path):
 
 
 def test_project_doctor_failure_is_one_text_report(project_doctor):
-    result = project_doctor("doctor")
+    result = project_doctor("--root", project_doctor.project, "doctor")
     assert result.returncode == 1 and result.stdout == "", result
     assert result.stderr.count("unavailable locally") == 1, result.stderr
     assert "daemon status: absent" in result.stderr and "daemon incidents: none" in result.stderr
@@ -82,7 +80,8 @@ def test_project_doctor_argument_errors_follow_the_selected_format(project_docto
         assert decode_json(result.stdout.encode())["error"]["code"] == "invalidParams"
         assert (result.stdout.count("\n") > 1) == pretty, result.stdout
     missing = project_doctor(*selectors, "--root", project_doctor.project / "missing", "doctor")
-    assert missing.returncode == 2 and missing.stdout == "" and missing.stderr.startswith("beam: "), missing
+    assert missing.returncode == 2 and missing.stdout == "", missing
+    assert missing.stderr.startswith("beam: ") and "workspace root does not exist" in missing.stderr, missing
 
 
 @pytest.mark.parametrize("stream", ["stdout-fails", "stdout-flush-fails"])

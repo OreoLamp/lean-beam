@@ -1,7 +1,7 @@
 # Documentation Index
 
 Single map of tracked documentation in this fork. Every file under `docs/` must appear here
-(checked by [check-markdown-links.sh](../scripts/check-markdown-links.sh)).
+(checked by the `markdown` check in [lint.py](../tests/beam_test/lint.py)).
 
 ## Documentation
 

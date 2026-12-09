@@ -167,7 +167,6 @@ private structure DocState where
 
 private structure ReqState where
   requestID : RequestID
-  params : Json
   outcome? : Option RequestOutcome := none
 
 private structure State where
@@ -218,23 +217,20 @@ private def sendRequest (method : String) (params : Json) : ScenarioM RequestID 
   modify fun s => { s with nextRequestNo := s.nextRequestNo + 1 }
   pure id
 
-private def registerRequest (requestID : RequestID) (params : Json) : ScenarioM ReqHandle := do
+private def registerRequest (requestID : RequestID) : ScenarioM ReqHandle := do
   let s ← get
   let req : ReqHandle := { id := s.nextReqHandle }
   set {
     s with
     nextReqHandle := s.nextReqHandle + 1
-    requests := s.requests.insert req.id {
-      requestID
-      params
-    }
+    requests := s.requests.insert req.id { requestID }
   }
   pure req
 
 /-- Send JSON unchanged so request tests can exercise malformed or omitted fields. -/
 def sendRawRequest (method : String) (params : Json) : ScenarioM ReqHandle := do
   let requestID ← sendRequest method params
-  registerRequest requestID params
+  registerRequest requestID
 
 private partial def waitForRequestOutcome (expectedID : RequestID) : ScenarioM RequestOutcome := do
   if let some outcome ← takeQueuedResponse? expectedID then
@@ -450,7 +446,7 @@ def sendRunAt (doc : DocHandle) (spec : SendRunAtSpec) : ScenarioM ReqHandle := 
     profile? := if spec.profile then some true else none
   }
   let requestID ← sendRequest Beam.LSP.RunAt.method (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def runWithHandle (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle) (spec : RunWithSpec) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
@@ -463,7 +459,7 @@ def runWithHandle (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle) (spec : Run
     profile? := if spec.profile then some true else none
   }
   let requestID ← sendRequest Beam.LSP.RunAt.runWithMethod (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendGoals (doc : DocHandle) (spec : GoalsSpec) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
@@ -473,7 +469,7 @@ def sendGoals (doc : DocHandle) (spec : GoalsSpec) : ScenarioM ReqHandle := do
   }
   let method := if spec.useAfter then Beam.LSP.Goals.afterMethod else Beam.LSP.Goals.prevMethod
   let requestID ← sendRequest method (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendTodo (doc : DocHandle) (spec : TodoSpec) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
@@ -486,7 +482,7 @@ def sendTodo (doc : DocHandle) (spec : TodoSpec) : ScenarioM ReqHandle := do
     kinds? := spec.kinds?
   }
   let requestID ← sendRequest Beam.LSP.Todo.method (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 /-- A todo request without a range, which covers the whole document. -/
 def sendTodoWholeDocument
@@ -498,7 +494,7 @@ def sendTodoWholeDocument
     kinds?
   }
   let requestID ← sendRequest Beam.LSP.Todo.method (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendSaveArtifacts (doc : DocHandle) (spec : SaveArtifactsSpec) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
@@ -513,7 +509,7 @@ def sendSaveArtifacts (doc : DocHandle) (spec : SaveArtifactsSpec) : ScenarioM R
     bcFile? := spec.bcFile?
   }
   let requestID ← sendRequest Beam.LSP.Save.saveArtifactsMethod (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendSaveReadiness (doc : DocHandle) (spec : SaveReadinessSpec := {}) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
@@ -523,13 +519,13 @@ def sendSaveReadiness (doc : DocHandle) (spec : SaveReadinessSpec := {}) : Scena
     expectedTextHash := spec.expectedTextHashOverride?.getD (hash docState.text)
   }
   let requestID ← sendRequest Beam.LSP.Save.saveReadinessMethod (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendDiagnosticsBarrier (doc : DocHandle) (spec : DiagnosticsBarrierSpec := {}) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
   let params := WaitForDiagnosticsParams.mk docState.uri (spec.version?.getD (docState.versionNo - 1))
   let requestID ← sendRequest Beam.LSP.DiagnosticsBarrier.method (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendSearch (doc : DocHandle) (spec : SearchSpec) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
@@ -541,13 +537,13 @@ def sendSearch (doc : DocHandle) (spec : SearchSpec) : ScenarioM ReqHandle := do
     limit? := spec.limit?
   }
   let requestID ← sendRequest Beam.LSP.Search.method (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendImportBasisCapture (doc : DocHandle) (eventSeq : Nat := 0) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
   let params : Beam.LSP.ImportBasis.CaptureParams := { textDocument := { uri := docState.uri }, eventSeq }
   let requestID ← sendRequest Beam.LSP.ImportBasis.captureMethod (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendImportBasisCheck (doc : DocHandle) (version? : Option Nat := none)
     (publishedModules : Array Beam.LSP.ImportBasis.PublishedModule := #[]) :
@@ -558,7 +554,7 @@ def sendImportBasisCheck (doc : DocHandle) (version? : Option Nat := none)
     publishedModules
   }
   let requestID ← sendRequest Beam.LSP.ImportBasis.checkMethod (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def sendReleaseHandle (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle) : ScenarioM ReqHandle := do
   let docState ← getDocState doc
@@ -567,7 +563,7 @@ def sendReleaseHandle (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle) : Scena
     handle
   }
   let requestID ← sendRequest Beam.LSP.RunAt.releaseHandleMethod (toJson params)
-  registerRequest requestID (toJson params)
+  registerRequest requestID
 
 def releaseHandle (doc : DocHandle) (handle : Beam.LSP.RunAt.Handle) : ScenarioM Unit := do
   let req ← sendReleaseHandle doc handle

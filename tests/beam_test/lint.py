@@ -5,7 +5,8 @@
 
 Default mode silently applies safe Ruff fixes and formatting, then runs read-only checks across
 Python (Ruff), Shell (ShellCheck + Bash 3.2 guard), Markdown (link & doc-map check), and Lean
-static guards (daemon safety, task priority) with concise filtered output.
+static guards (daemon safety, task priority) with concise filtered output. `CHECKS` is the one
+table that both this command and the `beam-test` lint steps run.
 
 Pass `--check` for strictly read-only verification (also used by `beam-test lint` and CI).
 """
@@ -13,6 +14,8 @@ Pass `--check` for strictly read-only verification (also used by `beam-test lint
 from __future__ import annotations
 
 import argparse
+import functools
+import html
 import os
 import re
 import subprocess
@@ -20,9 +23,9 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGETS = ("python", "shell", "markdown", "lean")
 PYTHON_PATHS = ("tests", "scripts")
 
 _RUFF_NOISE_RE = re.compile(
@@ -114,47 +117,264 @@ def check_python(*, repo: Path = ROOT, check_only: bool = False, ruff: str = "ru
     return CheckResult("python", ok, "\n".join(part for part in diagnostics if part))
 
 
-def check_shell(*, repo: Path = ROOT) -> CheckResult:
-    """Run ShellCheck (concise gcc format) and the Bash 3.2 array guard via `scripts/lint-shell.sh`."""
-    env = {**os.environ, "SHELLCHECK_FORMAT": "gcc"}
-    result = _run(["bash", "scripts/lint-shell.sh"], cwd=repo, env=env)
+SHELL_GLOBS = ("scripts/*.sh", "scripts/lean-beam", "scripts/lean-beam-search", "tests/*.sh", "tests/lib/*.sh")
+_SAFE_ARRAY_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\+"\$\{\1\[@\]\}"\}')
+_RAW_ARRAY_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}")
+
+
+def _shellcheck() -> str:
+    """Prefer the ShellCheck installed beside this interpreter (the `shellcheck-py` dev dependency)."""
+    sibling = Path(sys.executable).parent / ("shellcheck" + (".exe" if os.name == "nt" else ""))
+    return str(sibling) if sibling.is_file() else "shellcheck"
+
+
+def bash32_array_violations(paths: Sequence[Path], repo: Path) -> list[str]:
+    """Raw `${array[@]}` expansions, which trip `set -u` on an empty array under macOS's Bash 3.2."""
+    failures = []
+    for path in paths:
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            safe_spans = [match.span() for match in _SAFE_ARRAY_RE.finditer(line)]
+            for match in _RAW_ARRAY_RE.finditer(line):
+                if not any(start <= match.start() and match.end() <= end for start, end in safe_spans):
+                    failures.append(f"{path.relative_to(repo)}:{line_no}: {match.group(0)}")
+    return failures
+
+
+def check_shell(*, repo: Path = ROOT, shellcheck: str | None = None, **_options) -> CheckResult:
+    """Run ShellCheck (concise gcc format) and the Bash 3.2 array guard on the remaining shell scripts."""
+    paths = sorted({path for pattern in SHELL_GLOBS for path in repo.glob(pattern) if path.is_file()})
+    if not paths:
+        return CheckResult("shell", True)
+    diagnostics = []
+    result = _run(
+        [shellcheck or _shellcheck(), "-x", "-f", "gcc", *(str(path.relative_to(repo)) for path in paths)], cwd=repo
+    )
     if isinstance(result, str):
         return CheckResult("shell", False, result)
     if result.returncode != 0:
-        return CheckResult(
-            "shell", False, _combine(result.stdout, result.stderr) or f"lint-shell.sh exited {result.returncode}"
-        )
-    return CheckResult("shell", True)
+        diagnostics.append(_combine(result.stdout, result.stderr) or f"shellcheck exited {result.returncode}")
+    if violations := bash32_array_violations(paths, repo):
+        diagnostics += [
+            *violations,
+            'Shell scripts must not use raw "${array[@]}" expansions: macOS ships Bash 3.2, where an empty array '
+            'still trips `set -u`. Use the Bash-3.2-safe form "${array[@]+"${array[@]}"}".',
+        ]
+    return CheckResult("shell", not diagnostics, "\n".join(diagnostics))
 
 
-def check_markdown(*, repo: Path = ROOT) -> CheckResult:
-    """Validate internal Markdown links and `docs/INDEX.md` map completeness."""
-    result = _run(["bash", "scripts/check-markdown-links.sh"], cwd=repo)
-    if isinstance(result, str):
-        return CheckResult("markdown", False, result)
-    if result.returncode != 0:
-        return CheckResult(
-            "markdown",
-            False,
-            _combine(result.stdout, result.stderr) or f"check-markdown-links.sh exited {result.returncode}",
-        )
-    return CheckResult("markdown", True)
+_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_REPO_BLOB_RE = re.compile(
+    r"https://github\.com/(?:OreoLamp/lean-beam/blob/mcp-redesign|leanprover/lean-beam/blob/main)/([^)\s\"'<>`]+)"
+)
 
 
-def check_lean(*, repo: Path = ROOT) -> CheckResult:
-    """Run static Lean guards (daemon safety and task priority)."""
-    diagnostics: list[str] = []
-    ok = True
-    for script in ("scripts/check-daemon-safety.sh", "scripts/check-task-priority.sh"):
-        result = _run(["bash", script], cwd=repo)
-        if isinstance(result, str):
-            ok = False
-            diagnostics.append(result)
+def _heading_slug(heading: str) -> str:
+    heading = html.unescape(re.sub(r"<[^>]*>", "", heading)).replace("`", "").lower()
+    heading = "".join(
+        character for character in heading if character.isalnum() or character.isspace() or character in "-_"
+    )
+    return re.sub(r"\s", "-", heading.strip())
+
+
+@functools.cache
+def _markdown_anchors(path: Path) -> frozenset[str]:
+    anchors: set[str] = set()
+    slug_counts: dict[str, int] = {}
+    fence: tuple[str, int] | None = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if fence_match := re.match(r"^\s*(`{3,}|~{3,})", line):
+            marker = fence_match.group(1)
+            if fence is None:
+                fence = (marker[0], len(marker))
+            elif marker[0] == fence[0] and len(marker) >= fence[1]:
+                fence = None
             continue
-        if result.returncode != 0:
-            ok = False
-            diagnostics.append(_combine(result.stdout, result.stderr) or f"{script} exited {result.returncode}")
-    return CheckResult("lean", ok, "\n".join(diagnostics))
+        if fence is not None:
+            continue
+        heading_match = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if not heading_match or not (slug := _heading_slug(heading_match.group(1))):
+            continue
+        count = slug_counts.get(slug, 0)
+        anchors.add(slug if count == 0 else f"{slug}-{count}")
+        slug_counts[slug] = count + 1
+    return frozenset(anchors)
+
+
+def _tracked(repo: Path, *patterns: str) -> list[str]:
+    return subprocess.run(
+        ["git", "ls-files", *patterns], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+
+
+def markdown_failures(repo: Path, md_files: Sequence[str], lean_files: Sequence[str]) -> list[str]:
+    """Broken internal links and anchors, repo GitHub URLs, payload escapes, and `docs/INDEX.md` map gaps."""
+    repo = repo.resolve()
+    skill_payload = repo / "skills" / "lean-beam"
+    failures: list[str] = []
+
+    def check_repo_target(source: str, raw_target: str, repo_rel: str) -> None:
+        target_text, separator, raw_anchor = repo_rel.partition("#")
+        dest = (repo / unquote(target_text.split("?", 1)[0]).rstrip(".,;:")).resolve(strict=False)
+        if not dest.is_relative_to(repo):
+            failures.append(f"{source}: GitHub URL leaves repository: {raw_target}")
+        elif not dest.exists():
+            failures.append(f"{source}: missing GitHub URL target: {raw_target}")
+        elif separator and raw_anchor and dest.suffix.lower() == ".md":
+            anchor = unquote(raw_anchor).rstrip(".,;:")
+            if anchor and anchor not in _markdown_anchors(dest):
+                failures.append(f"{source}: missing GitHub URL anchor: {raw_target}")
+
+    for rel in md_files:
+        path = repo / rel
+        if not path.exists():
+            continue
+        for match in _LINK_RE.finditer(path.read_text(encoding="utf-8")):
+            raw_target = match.group(1).strip()
+            if raw_target.startswith("<") and raw_target.endswith(">"):
+                raw_target = raw_target[1:-1]
+            if not raw_target:
+                continue
+            if gh_match := _REPO_BLOB_RE.fullmatch(raw_target):
+                check_repo_target(rel, raw_target, gh_match.group(1))
+                continue
+            if raw_target.startswith("//") or _SCHEME_RE.match(raw_target):
+                continue
+            target_text, separator, raw_anchor = raw_target.partition("#")
+            target = unquote(target_text.split("?", 1)[0])
+            if not target:
+                dest = path
+            elif target.startswith("/"):
+                dest = repo / target.lstrip("/")
+            else:
+                dest = path.parent / target
+            dest = dest.resolve(strict=False)
+            if path.is_relative_to(skill_payload) and (
+                target.startswith("/") or not dest.is_relative_to(skill_payload)
+            ):
+                failures.append(f"{rel}: link leaves installed skill payload: {raw_target}")
+            elif not dest.is_relative_to(repo):
+                failures.append(f"{rel}: link leaves repository: {raw_target}")
+            elif not dest.exists():
+                failures.append(f"{rel}: missing link target: {raw_target}")
+            elif (
+                separator
+                and raw_anchor
+                and dest.suffix.lower() == ".md"
+                and unquote(raw_anchor) not in _markdown_anchors(dest)
+            ):
+                failures.append(f"{rel}: missing markdown anchor: {raw_target}")
+
+    # Repo-internal GitHub URLs embedded in Lean sources (for example error guidance).
+    for rel in lean_files:
+        if (path := repo / rel).exists():
+            for match in _REPO_BLOB_RE.finditer(path.read_text(encoding="utf-8")):
+                check_repo_target(rel, match.group(0), match.group(1))
+
+    # Every tracked docs/*.md appears in the `## Documentation` section of docs/INDEX.md.
+    doc_index = repo / "docs" / "INDEX.md"
+    if doc_index.exists():
+        index_text = doc_index.read_text(encoding="utf-8")
+        section = re.search(r"^## Documentation\n(.*?)(?=^## |\Z)", index_text, re.MULTILINE | re.DOTALL)
+        if section is None:
+            failures.append("docs/INDEX.md: missing '## Documentation' section with the documentation map")
+        else:
+            mapped = set()
+            for match in _LINK_RE.finditer(section.group(1)):
+                target = unquote(match.group(1).split("#", 1)[0])
+                if target and not target.startswith("//") and not _SCHEME_RE.match(target):
+                    dest = (doc_index.parent / target).resolve(strict=False)
+                    if dest.is_relative_to(repo):
+                        mapped.add(dest.relative_to(repo).as_posix())
+            failures += [
+                f"docs/INDEX.md: docs file missing from documentation map: {rel}"
+                for rel in md_files
+                if rel.startswith("docs/") and rel not in mapped
+            ]
+    return failures
+
+
+def check_markdown(*, repo: Path = ROOT, **_options) -> CheckResult:
+    """Validate internal Markdown links and `docs/INDEX.md` map completeness."""
+    try:
+        failures = markdown_failures(repo, _tracked(repo, "*.md"), _tracked(repo, "Beam/*.lean", "Beam/**/*.lean"))
+    except (OSError, subprocess.CalledProcessError) as error:
+        return CheckResult("markdown", False, f"could not list tracked files: {error}")
+    return CheckResult("markdown", not failures, "\n".join(failures))
+
+
+def _lean_lines(paths: Sequence[Path]):
+    for root in paths:
+        for path in sorted(root.rglob("*.lean")) if root.is_dir() else [root]:
+            for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                yield path, line_no, line
+
+
+_DAEMON_FORBIDDEN = (
+    (
+        "must not call process-wide exit APIs",
+        re.compile(r"\b(IO\.Process\.exit|IO\.exit|Process\.exit|exitIfErrorCode)\b"),
+    ),
+    ("must not use Lake noBuild configs directly", re.compile(r"noBuild\s*:=\s*true|runBuild.*noBuild")),
+    ("must not enable Lake toolchain updates", re.compile(r"updateToolchain\s*:=\s*true")),
+)
+
+
+def check_daemon_safety(*, repo: Path = ROOT, **_options) -> CheckResult:
+    """Importable broker code never exits the process, skips builds, or updates toolchains."""
+    broker = repo / "Beam" / "Broker"
+    failures = [
+        f"{path.relative_to(repo)}:{line_no}: daemon/importable broker code {rule}: {line.strip()}"
+        for path, line_no, line in _lean_lines([broker])
+        for rule, pattern in _DAEMON_FORBIDDEN
+        if pattern.search(line)
+    ]
+    for path in sorted(broker.rglob("*.lean")):
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"LoadConfig\s*:=\s*\{", text):
+            depth, index = 1, match.end()
+            while index < len(text) and depth:
+                depth += {"{": 1, "}": -1}.get(text[index], 0)
+                index += 1
+            line_no = text.count("\n", 0, match.start()) + 1
+            if depth:
+                failures.append(f"{path.relative_to(repo)}:{line_no}: unterminated LoadConfig literal")
+            elif "updateToolchain := false" not in text[match.end() : index - 1]:
+                failures.append(
+                    f"{path.relative_to(repo)}:{line_no}: broker LoadConfig must set updateToolchain := false"
+                )
+    return CheckResult("daemon-safety", not failures, "\n".join(failures))
+
+
+_DIRECT_AS_TASK = re.compile(r"\b(?:IO|BaseIO|EIO)\.asTask\b")
+_DEDICATED = re.compile(r"(?:Task\.Priority\.dedicated|prio\s*:=\s*\.dedicated)")
+
+
+def check_task_priority(*, repo: Path = ROOT, **_options) -> CheckResult:
+    """Direct `asTask` calls choose dedicated priority, so blocking tasks never hold Lean's worker pool."""
+    failures = []
+    for path, line_no, line in _lean_lines([repo / "Beam", repo / "tests/lean/BeamTest"]):
+        match = _DIRECT_AS_TASK.search(line)
+        # `ServerTask.BaseIO.asTask` and friends are already dedicated wrappers.
+        if match and not (match.start() > 0 and line[match.start() - 1] == ".") and not _DEDICATED.search(line):
+            failures.append(f"{path.relative_to(repo)}:{line_no}: {line.strip()}")
+    if failures:
+        failures.append(
+            "direct IO/BaseIO/EIO.asTask calls must choose dedicated priority explicitly; "
+            "blocking or long-lived tasks must not consume Lean's bounded worker pool."
+        )
+    return CheckResult("task-priority", not failures, "\n".join(failures))
+
+
+# One table for `uv run lint` and the `beam-test` lint steps.
+CHECKS = {
+    "python": check_python,
+    "shell": check_shell,
+    "markdown": check_markdown,
+    "daemon-safety": check_daemon_safety,
+    "task-priority": check_task_priority,
+}
+TARGETS = tuple(CHECKS)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -181,13 +401,10 @@ def run_lint(
     targets: Sequence[str] = TARGETS, *, check_only: bool = False, repo: Path = ROOT, ruff: str = "ruff"
 ) -> list[CheckResult]:
     selected = tuple(targets) if targets else TARGETS
-    dispatch = {
-        "python": lambda: check_python(repo=repo, check_only=check_only, ruff=ruff),
-        "shell": lambda: check_shell(repo=repo),
-        "markdown": lambda: check_markdown(repo=repo),
-        "lean": lambda: check_lean(repo=repo),
-    }
-    return [dispatch[name]() for name in selected]
+    return [
+        check_python(repo=repo, check_only=check_only, ruff=ruff) if name == "python" else CHECKS[name](repo=repo)
+        for name in selected
+    ]
 
 
 def main(argv: Sequence[str] | None = None) -> int:

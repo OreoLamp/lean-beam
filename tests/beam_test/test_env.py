@@ -17,7 +17,9 @@ OWNED_ROOT = "BEAM_TEST_ENV_ROOT"
 _STARTUP = frozenset(
     {
         "BASH_ENV",
+        "BASHOPTS",
         "ENV",
+        "SHELLOPTS",
         "PYTHONHOME",
         "PYTHONPATH",
         "PYTHONOPTIMIZE",
@@ -264,7 +266,8 @@ def _write_shell_delta(before, after):
     """Encode the changed assignments without asking Bash to evaluate generated text."""
     out = sys.stdout.buffer
     for key in sorted(before.keys() | after.keys()):
-        if before.get(key) == after.get(key):
+        # Bash makes these readonly; a shell caller un-exports them with `export -n` instead.
+        if before.get(key) == after.get(key) or key in ("SHELLOPTS", "BASHOPTS"):
             continue
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key):
             raise ValueError(f"unsupported shell environment name: {key!r}")

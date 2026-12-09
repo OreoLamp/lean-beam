@@ -209,6 +209,22 @@ sys.exit(int(sys.argv[2]))
     assert os.waitstatus_to_exitcode(reap()) == -signal.SIGKILL
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group settlement")
+@pytest.mark.parametrize("status", [0, 9], ids=["successful-leader", "failed-leader"])
+def test_unproven_settlement_never_passes_a_successful_leader(run_child, status):
+    """A successful leader whose group could not be shown empty fails; a failed one keeps its status."""
+    command = [sys.executable, "-c", f"import sys; print('leader finished'); sys.exit({status})"]
+    with patch.object(watchdog, "_settle_group", side_effect=RuntimeError("ps unavailable")):
+        if status == 0:
+            with pytest.raises(watchdog.UnsettledGroup, match=r"could not settle.*ps unavailable") as raised:
+                run_child(command, timeout=5)
+            result = raised.value.result
+        else:
+            result = run_child(command, timeout=5)
+    assert result.returncode == status and result.stdout == "leader finished\n"
+    assert "watchdog cleanup failed: ps unavailable" in result.stderr
+
+
 @linux_only
 def test_timeout_covers_inherited_pipes_partial_output_and_compatibility_cli(tmp_path, adopted_child):
     pid_file, reap = adopted_child

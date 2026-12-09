@@ -4,6 +4,7 @@
 
 """The compatibility suite's explicit session owner starts fresh and always settles."""
 
+import contextlib
 import os
 import shlex
 import signal
@@ -66,10 +67,8 @@ print_toolchain_context() {{ echo "$*" >&2; }}
         proc.wait(timeout=5)
     finally:
         # Every fake owner belongs to this case's process group.
-        try:
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
         out, err = proc.communicate()
     assert proc.returncode == expected, out + err
 

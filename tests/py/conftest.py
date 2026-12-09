@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
+import contextlib
 import ctypes
 import os
 import shutil
@@ -76,10 +77,8 @@ def _running_children(baseline, settle=5.0):
             except FileNotFoundError:
                 continue
             if state == "Z":
-                try:
+                with contextlib.suppress(ChildProcessError):
                     os.waitpid(pid, os.WNOHANG)
-                except ChildProcessError:
-                    pass
             else:
                 running.append(pid)
         if not running or time.monotonic() >= deadline:

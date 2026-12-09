@@ -50,7 +50,7 @@ def violations_for(roots, forbidden):
             if source.is_file():
                 imports = re.findall(r"^(?:public[ \t]+)?import[ \t]+([^\n]+)", source.read_text(), re.MULTILINE)
                 for line in imports:
-                    pending.extend((name, chain + [name]) for name in line.split("--", 1)[0].split())
+                    pending.extend((name, [*chain, name]) for name in line.split("--", 1)[0].split())
     return failures
 
 

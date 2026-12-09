@@ -102,7 +102,8 @@ function(execute_process)
       set(value "${fixture_version}")
     endif()
   elseif(ARGV2 STREQUAL "toolchain-build-info")
-    set(value "{\\"leanGithash\\":\\"${fixture_compiled}\\",\\"compiledLeanRevision\\":\\"${fixture_compiled}\\",\\"loadedLeanRevision\\":\\"${fixture_revision}\\",\\"buildId\\":\\"${BEAM_BUILD_ID}\\",\\"sourceRevision\\":\\"${SOURCE_COMMIT}\\"}")
+    set(value "{\\"leanGithash\\":\\"${fixture_compiled}\\",\\"compiledLeanRevision\\":\\"${fixture_compiled}\\","""
+            """\\"loadedLeanRevision\\":\\"${fixture_revision}\\",\\"buildId\\":\\"${BEAM_BUILD_ID}\\",\\"sourceRevision\\":\\"${SOURCE_COMMIT}\\"}")
   elseif(ARGV2 STREQUAL "--githash" AND NOT ARGV1 STREQUAL "${LEAN_PREFIX}/bin/lean${EXE}")
     set(value "${fixture_destination_revision}")
   else()
@@ -399,7 +400,9 @@ string(JSON record SET "${record}" artifacts 1 destination "\\\"${path}\\\"")"""
             "empty targets": 'string(JSON record SET "${record}" components targets "[]")',
             "duplicate target": """string(JSON target GET "${record}" components targets 0)
 string(JSON record SET "${record}" components targets 1 "${target}")""",
-            "foreign helper": 'string(JSON record SET "${record}" components targets 0 daemon "\\"/other/beam-daemon\\"")',
+            "foreign helper": (
+                'string(JSON record SET "${record}" components targets 0 daemon "\\"/other/beam-daemon\\"")'
+            ),
         }
         for field in ["toolchain", "leanVersion", "lakeVersion"]:
             mutations["empty " + field] = f'string(JSON record SET "${{record}}" components targets 0 {field} "\\"\\"")'
@@ -595,9 +598,11 @@ class NativeQualificationReportTest(unittest.TestCase):
             self.assertEqual(report["lean_githash"], "compiler-fixture-commit")
             raise failure
 
-        with mock.patch.object(self.native, "qualify", side_effect=fail_qualification):
-            with self.assertRaises(RuntimeError) as raised:
-                self.invoke()
+        with (
+            mock.patch.object(self.native, "qualify", side_effect=fail_qualification),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            self.invoke()
         self.assertIs(raised.exception, failure)
         with mock.patch.object(self.native, "qualify"):
             self.invoke("--build-only", "--native-system-include-dir", "SDK headers")
@@ -640,18 +645,18 @@ class NativeQualificationReportTest(unittest.TestCase):
         with (
             mock.patch.object(self.native, "qualify", side_effect=failure),
             mock.patch.object(self.native, "write_report", side_effect=[None, OSError("storage unavailable")]),
+            self.assertRaises(RuntimeError) as raised,
         ):
-            with self.assertRaises(RuntimeError) as raised:
-                self.invoke()
+            self.invoke()
         self.assertIs(raised.exception, failure)
 
     def test_success_without_a_final_report_is_a_failure(self):
         with (
             mock.patch.object(self.native, "qualify"),
             mock.patch.object(self.native, "write_report", side_effect=[None, OSError("storage unavailable")]),
+            self.assertRaisesRegex(OSError, "storage unavailable"),
         ):
-            with self.assertRaisesRegex(OSError, "storage unavailable"):
-                self.invoke()
+            self.invoke()
 
     def test_failed_report_publication_preserves_previous_record(self):
         path = self.scratch / "qualification.json"
@@ -661,18 +666,20 @@ class NativeQualificationReportTest(unittest.TestCase):
             with (
                 self.subTest(operation=operation),
                 mock.patch.object(Path, operation, side_effect=OSError("storage unavailable")),
+                self.assertRaisesRegex(OSError, "storage unavailable"),
             ):
-                with self.assertRaisesRegex(OSError, "storage unavailable"):
-                    self.native.write_report(path, {"result": "passed"})
+                self.native.write_report(path, {"result": "passed"})
             self.assertEqual(json.loads(path.read_text()), previous)
 
     def test_timeout_retains_compiler_output(self):
         failure = subprocess.TimeoutExpired(
             ["lake", "build"], 600, output="compiler output λ\n".encode(), stderr=b"compiler stderr\n"
         )
-        with mock.patch.object(self.native, "qualify", side_effect=failure):
-            with self.assertRaises(subprocess.TimeoutExpired) as raised:
-                self.invoke()
+        with (
+            mock.patch.object(self.native, "qualify", side_effect=failure),
+            self.assertRaises(subprocess.TimeoutExpired) as raised,
+        ):
+            self.invoke()
         self.assertIs(raised.exception, failure)
         (report,) = self.reports()
         self.assertEqual(report["result"], "failed")

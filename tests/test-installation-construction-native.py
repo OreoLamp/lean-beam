@@ -208,6 +208,8 @@ def qualify(validation):
 
 
 if __name__ == "__main__":
-    with legacy_python_environment("construction"):
-        with tempfile.TemporaryDirectory(prefix="beam-construction-native-") as validation:
-            qualify(Path(validation).resolve())
+    with (
+        legacy_python_environment("construction"),
+        tempfile.TemporaryDirectory(prefix="beam-construction-native-") as validation,
+    ):
+        qualify(Path(validation).resolve())

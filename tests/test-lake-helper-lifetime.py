@@ -7,6 +7,7 @@ The direct helper scenarios and cleanup receipts are `tests/py/test_lake_helper_
 script keeps the installed CLI and MCP scenarios until T7-4d moves them to an integration module."""
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -63,6 +64,10 @@ def project(base, compiler, label, stall=True, abrupt=False):
         + "    time.sleep(0.5)\n",
         encoding="utf-8",
     )
+
+    def lean_string(path):
+        return json.dumps(str(path), ensure_ascii=False)
+
     (root / "lakefile.lean").write_text(
         "import Lake\nopen Lake DSL\nrun_cmd do\n"
         + '  (← IO.getStdout).putStr "helper stdout α"\n'
@@ -70,15 +75,15 @@ def project(base, compiler, label, stall=True, abrupt=False):
         + '  (← IO.getStderr).putStr "helper stderr β"\n'
         + "  (← IO.getStderr).flush\n"
         + '  Lean.logWarning "helper configuration warning"\n'
-        + f"  IO.FS.writeFile {json.dumps(str(root / 'helper.pid.tmp'), ensure_ascii=False)} (toString (← IO.Process.getPID))\n"
-        + f"  IO.FS.rename {json.dumps(str(root / 'helper.pid.tmp'), ensure_ascii=False)} {json.dumps(str(root / 'helper.pid'), ensure_ascii=False)}\n"
+        + f"  IO.FS.writeFile {lean_string(root / 'helper.pid.tmp')} (toString (← IO.Process.getPID))\n"
+        + f"  IO.FS.rename {lean_string(root / 'helper.pid.tmp')} {lean_string(root / 'helper.pid')}\n"
         + "  discard <| IO.Process.spawn {\n"
         + f"    cmd := {json.dumps(sys.executable, ensure_ascii=False)}\n"
-        + f"    args := #[{json.dumps(str(descendant), ensure_ascii=False)}]\n"
+        + f"    args := #[{lean_string(descendant)}]\n"
         + "    stdin := .null, stdout := .inherit, stderr := .inherit\n  }\n"
-        + f"  while !(← (System.FilePath.mk {json.dumps(str(root / 'descendant.pid'), ensure_ascii=False)}).pathExists) do IO.sleep 10\n"
+        + f"  while !(← (System.FilePath.mk {lean_string(root / 'descendant.pid')}).pathExists) do IO.sleep 10\n"
         + (
-            f"  while !(← (System.FilePath.mk {json.dumps(str(root / 'release'), ensure_ascii=False)}).pathExists) do IO.sleep 10\n"
+            f"  while !(← (System.FilePath.mk {lean_string(root / 'release')}).pathExists) do IO.sleep 10\n"
             if stall
             else ""
         )
@@ -111,7 +116,7 @@ def entered(root, owner=None):
 
 def stopped(pids):
     for pid in pids:
-        wait_for(lambda: not process_is_running(pid), f"owned helper/descendant {pid} still running", seconds=5)
+        wait_for(lambda pid=pid: not process_is_running(pid), f"owned helper/descendant {pid} still running", seconds=5)
 
 
 def hold_helper(pids, label, assert_pending):
@@ -176,7 +181,7 @@ def through_cli(base, compiler, cli, dependency=None):
             return response
 
         with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
-            owner = subprocess.Popen(command + ["serve"], stdout=stdout, stderr=stderr, env=environment)
+            owner = subprocess.Popen([*command, "serve"], stdout=stdout, stderr=stderr, env=environment)
             pids = []
             try:
                 pids = entered(root, owner)
@@ -222,7 +227,7 @@ def through_cli(base, compiler, cli, dependency=None):
                     ]
                     assert waits and waits[-1] >= 25, "quiet held serve must resume waiting reminders"
                     assert waits[0] >= 5, waits
-                    assert all(later - earlier >= 5 for earlier, later in zip(waits, waits[1:])), waits
+                    assert all(later - earlier >= 5 for earlier, later in itertools.pairwise(waits)), waits
                     (root / "release").touch()
 
                     def ready():

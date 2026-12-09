@@ -214,9 +214,11 @@ class PlatformDriverTest(unittest.TestCase):
 class NativeSourceChecksTest(unittest.TestCase):
     def test_failure_stops_and_preserves_exception(self):
         failure = RuntimeError("portable source check failed")
-        with mock.patch.object(native, "run", side_effect=[None, None, failure]) as run:
-            with self.assertRaises(RuntimeError) as raised:
-                native.run_ordinary_source_checks(Path("SDK"), {})
+        with (
+            mock.patch.object(native, "run", side_effect=[None, None, failure]) as run,
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            native.run_ordinary_source_checks(Path("SDK"), {})
         self.assertIs(raised.exception, failure)
         self.assertEqual(run.call_count, 3)
 
@@ -230,9 +232,9 @@ class NativeSourceChecksTest(unittest.TestCase):
             mock.patch.object(native, "require_loopback"),
             mock.patch.object(native, "run", return_value=completed) as run,
             mock.patch.object(native, "run_ordinary_source_checks", side_effect=reached) as checks,
+            self.assertRaises(RuntimeError) as raised,
         ):
-            with self.assertRaises(RuntimeError) as raised:
-                native.qualify(SimpleNamespace(skip_build=False), sdk, Path(scratch).resolve())
+            native.qualify(SimpleNamespace(skip_build=False), sdk, Path(scratch).resolve())
         self.assertIs(raised.exception, reached)
         checks.assert_called_once()
         ordinary_build = run.call_args_list[-1]

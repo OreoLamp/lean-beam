@@ -97,7 +97,8 @@ class Checkout:
 
 # External tools of the writer, replaced by fixed answers. The Lake build itself is skipped (no
 # OUTPUT_VARIABLE), because the fixture supplies the built artifacts.
-WRITER_DRIVER = r"""
+WRITER_DRIVER = (
+    r"""
 function(execute_process)
   list(FIND ARGV OUTPUT_VARIABLE index)
   if(index EQUAL -1)
@@ -114,7 +115,8 @@ function(execute_process)
       set(value "${FIXTURE_VERSION}")
     endif()
   elseif(ARGV2 STREQUAL "toolchain-build-info")
-    set(value "{\"leanGithash\":\"${FIXTURE_REVISION}\",\"compiledLeanRevision\":\"${FIXTURE_REVISION}\",\"loadedLeanRevision\":\"${FIXTURE_REVISION}\",\"buildId\":\"${BEAM_BUILD_ID}\",\"sourceRevision\":\"${SOURCE_COMMIT}\"}")
+    set(value "{\"leanGithash\":\"${FIXTURE_REVISION}\",\"compiledLeanRevision\":\"${FIXTURE_REVISION}\","""
+    r"""\"loadedLeanRevision\":\"${FIXTURE_REVISION}\",\"buildId\":\"${BEAM_BUILD_ID}\",\"sourceRevision\":\"${SOURCE_COMMIT}\"}")
   else()
     set(value "${FIXTURE_REVISION}")
   endif()
@@ -122,6 +124,7 @@ function(execute_process)
 endfunction()
 include("${SCRIPT}")
 """
+)
 
 DIGEST_SCRIPT = r"""
 include("${MANIFEST_SCRIPT}")

@@ -18,7 +18,7 @@ def request(port, message, *, timeout):
         while True:
             event = connection.read()
             if not isinstance(event, dict) or not isinstance(event.get("payload"), dict):
-                raise ValueError("invalid broker stream event: expected an object with an object payload")  # noqa: TRY004
+                raise ValueError("invalid broker stream event: expected an object with an object payload")
             if not same_json_scalar(event.get("clientRequestId", missing), request_id):
                 raise ValueError(f"broker stream event has the wrong request ID: {event.get('clientRequestId')!r}")
             kind = event.get("kind")

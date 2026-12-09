@@ -157,7 +157,7 @@ def test_trace_only_stderr_rejects_an_evicted_violation(mcp_child):
         f"sys.stdin.read(); os.write(2, {stderr!r})", server_trace=True, trace_only_stderr=True, drain_stdout=False
     ) as client:
         client.proc.stdout.close()
-        with pytest.raises(RuntimeError, match="unexpected non-trace stderr.*first non-trace record"):
+        with pytest.raises(RuntimeError, match=r"unexpected non-trace stderr.*first non-trace record"):
             client.finish(stdout_closed=True)
         assert "first non-trace record" not in client.stderr_lines
 
@@ -190,9 +190,11 @@ def test_stderr_receipt_failure_leaves_the_pipe_draining(mcp_child, tmp_path, mo
 )
 def test_oversized_unterminated_record_fails_before_eof(mcp_child, monkeypatch, fd, limit, stream):
     monkeypatch.setattr(mcp_client, limit, 64)
-    with mcp_child(f"sys.stdin.readline(); os.write({fd}, b'x' * 65); sys.stdin.read()") as client:
-        with pytest.raises(RuntimeError, match=f"failed reading lean-beam-mcp {stream}: pipe line exceeds 64 bytes"):
-            client.request("fixture")
+    with (
+        mcp_child(f"sys.stdin.readline(); os.write({fd}, b'x' * 65); sys.stdin.read()") as client,
+        pytest.raises(RuntimeError, match=f"failed reading lean-beam-mcp {stream}: pipe line exceeds 64 bytes"),
+    ):
+        client.request("fixture")
 
 
 @pytest.mark.parametrize("limit", ["_NOTIFICATION_COUNT", "_NOTIFICATION_BYTES"])

@@ -7,6 +7,7 @@ A `Process` is a PID together with its kernel start time, so a case never mistak
 the process it observed, and never signals one. A zombie has exited: it counts as not running.
 """
 
+import contextlib
 import os
 import signal
 import time
@@ -50,10 +51,8 @@ class Process:
     def kill(self):
         """Send SIGKILL only if this exact process still runs."""
         if self.running():
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.kill(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
 
 
 def children(pid):

@@ -111,7 +111,7 @@ def test_lsp_inventory_matches_the_fixture_folders(tmp_path):
         repo = REPO
 
     lsp_suite._inventory_check(Context)
-    for folder, suffix in (("tests/interactive", ".lean"), ("tests/scenario", ".scn")):
+    for folder in ("tests/interactive", "tests/scenario"):
         (tmp_path / folder).mkdir(parents=True)
     for name in lsp_suite.INTERACTIVE_CASES:
         (tmp_path / "tests/interactive" / f"{name}.lean").touch()

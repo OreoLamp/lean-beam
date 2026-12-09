@@ -305,7 +305,7 @@ def test_owner_cleanup_after_drain_began_reaps_the_daemon_and_backends(case, hel
         assert not still_running(processes, 10)
         if daemon_fate == "killed":
             assert owner.descriptor.read_bytes() == draining
-        status, _response = request.finish()
+        status, _ = request.finish()
         assert status != 0, request.evidence()
 
 

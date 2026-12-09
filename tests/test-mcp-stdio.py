@@ -2,6 +2,7 @@
 
 import argparse
 import concurrent.futures
+import itertools
 import json
 import os
 import shutil
@@ -157,7 +158,8 @@ def expect_reply_diagnostic(sync, *, path, range_text, severity, message):
     lines = section.split("\n")
     require(
         any(
-            heading == f"{range_text}: {severity}" and body == f"  {message}" for heading, body in zip(lines, lines[1:])
+            heading == f"{range_text}: {severity}" and body == f"  {message}"
+            for heading, body in itertools.pairwise(lines)
         ),
         f"{path}: missing {severity} at {range_text} with message {message!r}: {section}",
     )
@@ -1312,7 +1314,7 @@ def run_concurrent_first_use(repo_root, fixture_root, timeout, server_trace=None
             ]
             for request_id, params in requests:
                 client.send_request("tools/call", params, request_id=request_id)
-            for request_id, _params in reversed(requests):
+            for request_id, _ in reversed(requests):
                 response = client.read_response(request_id)
                 result = expect_result(response)
                 structured = tool_payload(result, "concurrent first-use sync")
@@ -1335,7 +1337,7 @@ def run_concurrent_workspace_updates(client, roots, label):
             request_id=request_id,
         )
         pending.append((request_id, root))
-    for request_id, root in reversed(pending):
+    for request_id, _ in reversed(pending):
         result = expect_result(client.read_response(request_id))
         structured = tool_payload(result, f"{label} sync")
         require(structured.version is not None, f"{label} sync returned no version: {structured}")
@@ -1387,7 +1389,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
         (roots[1] / "lean-toolchain").write_text(current_toolchain + "\n", encoding="utf-8")
         expected_toolchains = [fixture_toolchain, current_toolchain]
         configs = [recorded_test_runtime(selector) for selector in expected_toolchains]
-        for root, expected_toolchain, config in zip(roots, expected_toolchains, configs):
+        for root, expected_toolchain, config in zip(roots, expected_toolchains, configs, strict=True):
             require(
                 config.get("toolchain") == expected_toolchain,
                 f"beam-cli selected the wrong toolchain for {root}: {config}",
@@ -1412,8 +1414,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
                     "server-env",
                 ],
                 input=json.dumps({"root": str(root)}),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 encoding="utf-8",
                 timeout=timeout,
@@ -1430,13 +1431,7 @@ def run_multi_toolchain_workspaces(repo_root, fixture_root, timeout, server_trac
                 f"target Lake helper omitted moreGlobalServerArgs for {root}: {helper_result}",
             )
             version = subprocess.run(
-                [lean_cmd, "--version"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                timeout=timeout,
-                check=False,
+                [lean_cmd, "--version"], capture_output=True, text=True, encoding="utf-8", timeout=timeout, check=False
             )
             require(
                 version.returncode == 0 and expected_toolchain.rsplit(":v", 1)[-1] in version.stdout,
@@ -1759,7 +1754,7 @@ def run_stateless_workspace_matrix(repo_root, fixture_root, timeout):
                     request_id=request_id,
                 )
                 parallel.append((request_id, root))
-            for request_id, root in reversed(parallel):
+            for request_id, _ in reversed(parallel):
                 result = expect_result(client.read_response(request_id))
                 structured = tool_payload(result, f"parallel workspace sync {request_id}")
                 require(structured.version is not None, f"parallel workspace sync missing version: {structured}")
@@ -2716,8 +2711,13 @@ def main():
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument(
         "--scenario",
-        choices=["full", CONCURRENT_DISPATCH_SCENARIO, MULTI_TOOLCHAIN_SCENARIO, PARALLEL_PROGRESS_SMOKE_SCENARIO]
-        + sorted(FOCUSED_SYNC_SCENARIOS),
+        choices=[
+            "full",
+            CONCURRENT_DISPATCH_SCENARIO,
+            MULTI_TOOLCHAIN_SCENARIO,
+            PARALLEL_PROGRESS_SMOKE_SCENARIO,
+            *sorted(FOCUSED_SYNC_SCENARIOS),
+        ],
         default="full",
         help="run the full smoke suite or a focused repro scenario",
     )

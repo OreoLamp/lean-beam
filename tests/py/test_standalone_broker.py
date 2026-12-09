@@ -57,7 +57,7 @@ def test_shutdown_requires_a_boolean_success_receipt(monkeypatch, daemon, respon
 def test_shutdown_transport_failure_keeps_exit_evidence(monkeypatch, daemon):
     monkeypatch.setattr(standalone_broker, "request", Mock(side_effect=EOFError("truncated final frame")))
     daemon.wait.return_value = 7
-    with pytest.raises(RuntimeError, match="truncated final frame.*daemon exited with status 7"):
+    with pytest.raises(RuntimeError, match=r"truncated final frame.*daemon exited with status 7"):
         stop_standalone_broker(daemon, 123, log="daemon.log")
 
 
@@ -80,7 +80,7 @@ def test_reap_is_attempted_even_if_kill_fails(monkeypatch, daemon):
     monkeypatch.setattr(standalone_broker, "request", request)
     daemon.kill.side_effect = PermissionError("fixture could not send kill")
     daemon.wait.side_effect = subprocess.TimeoutExpired("fixture", 5)
-    with pytest.raises(RuntimeError, match="fixture could not send kill.*Cleanup also failed") as failure:
+    with pytest.raises(RuntimeError, match=r"fixture could not send kill.*Cleanup also failed") as failure:
         stop_standalone_broker(daemon, None, log="daemon.log")
     assert "timed out after 5 seconds" in str(failure.value)
     request.assert_not_called()

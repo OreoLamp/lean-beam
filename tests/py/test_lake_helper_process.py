@@ -168,7 +168,9 @@ def entered(root, process):
 
 def stopped(pids):
     for pid in pids:
-        wait_for(lambda: not process_is_running(pid), f"owned helper/descendant {pid} still running", STOP_SECONDS)
+        wait_for(
+            lambda pid=pid: not process_is_running(pid), f"owned helper/descendant {pid} still running", STOP_SECONDS
+        )
 
 
 @pytest.mark.parametrize("scenario", ["success", "abrupt", "cancel", "parent-loss"])

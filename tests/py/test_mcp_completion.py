@@ -71,7 +71,7 @@ def test_stalled_eof_requires_forced_disposal(mcp_child, tmp_path, monkeypatch):
         assert client.request("fixture")["result"] == "reply"
         client.close_input()
         wait_for_marker(tmp_path / "eof")
-        with pytest.raises(RuntimeError, match="waiting .* for lean-beam-mcp to exit after EOF"):
+        with pytest.raises(RuntimeError, match=r"waiting .* for lean-beam-mcp to exit after EOF"):
             client.finish(timeout=0)
 
         # Expire the first disposal wait on demand. The wait after kill must reap the child.
@@ -133,9 +133,11 @@ def test_known_reader_error_takes_precedence_over_a_deadline_or_reply(mcp_child,
     ],
 )
 def test_finish_checks_stderr_health_and_quietness_separately(mcp_child, data, trace, failure):
-    with mcp_child(f"sys.stdin.read(); os.write(2, {data!r})", server_trace=trace) as client:
-        with pytest.raises(RuntimeError, match=failure):
-            client.finish()
+    with (
+        mcp_child(f"sys.stdin.read(); os.write(2, {data!r})", server_trace=trace) as client,
+        pytest.raises(RuntimeError, match=failure),
+    ):
+        client.finish()
 
 
 @pytest.mark.parametrize("trace", [False, True])
@@ -200,7 +202,7 @@ while not Path("release").exists() and time.monotonic() < deadline:
             client.finish(timeout=0)
         disposal_started = True
         monkeypatch.setattr(client, "shutdown_timeout", 0)
-        with pytest.raises(RuntimeError, match="cleanup unconfirmed.*stdout") as failure:
+        with pytest.raises(RuntimeError, match=r"cleanup unconfirmed.*stdout") as failure:
             client.close()
     assert not client.stdout_thread.is_alive()
     with pytest.raises(RuntimeError) as repeated:
@@ -304,7 +306,9 @@ def test_reader_start_failure_disposes_the_child_before_the_environment(mcp_chil
 
 def test_disposal_failure_annotates_the_primary_error(mcp_child):
     cleanup = Mock(side_effect=OSError("could not remove fixture environment"))
-    with pytest.raises(AssertionError, match="scenario failed") as failure:
-        with mcp_child("sys.stdin.read()", take_environment_cleanup=lambda: cleanup):
-            raise AssertionError("scenario failed")
+    with (
+        pytest.raises(AssertionError, match="scenario failed") as failure,
+        mcp_child("sys.stdin.read()", take_environment_cleanup=lambda: cleanup),
+    ):
+        raise AssertionError("scenario failed")
     assert failure.value.__notes__ == ["Cleanup also failed: could not remove fixture environment"]

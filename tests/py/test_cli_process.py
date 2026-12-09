@@ -251,7 +251,7 @@ def test_named_input_loop_is_refused_and_regular_symlink_admitted(cli):
     target.write_text("{}")
     link = cli.workspace / "regular-input-link"
     link.symlink_to(target)
-    (text, text_args), (_, handle_args) = named_input_commands(link)
+    (_, text_args), (_, handle_args) = named_input_commands(link)
     # Admitted inputs reach the next check: project selection, then handle decoding.
     assert "Lean" in failure(cli("--root", cli.workspace, *text_args), "invalidParams", 2)["message"]
     assert "invalid handle payload" in failure(cli(*handle_args), "invalidParams", 2)["message"]

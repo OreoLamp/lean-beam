@@ -388,16 +388,18 @@ def exchange(fixture_cli, execution_env, loopback):
         env = dict(
             execution_env, BEAM_PROGRESS="1" if event_kind == "fileProgress" else "0", BEAM_REQUEST_ID="writer-test"
         )
-        with fake_broker(script) as broker:
-            with fixture_cli.spawn("--blocked-output", stream, str(broker.port), env=env) as child:
-                try:
-                    if stream.startswith("stderr-"):
-                        marker = read_line(PipeLineReader(child.stdout), "stderr failure acknowledgement")
-                        assert marker == b"fixture stderr failed\n"
-                    failed.set()
-                    stdout, stderr = child.communicate(timeout=10)
-                finally:
-                    failed.set()
+        with (
+            fake_broker(script) as broker,
+            fixture_cli.spawn("--blocked-output", stream, str(broker.port), env=env) as child,
+        ):
+            try:
+                if stream.startswith("stderr-"):
+                    marker = read_line(PipeLineReader(child.stdout), "stderr failure acknowledgement")
+                    assert marker == b"fixture stderr failed\n"
+                failed.set()
+                stdout, stderr = child.communicate(timeout=10)
+            finally:
+                failed.set()
         request = broker.requests[0]
         assert (request["clientRequestId"], request["op"], request["path"]) == (
             "writer-test",

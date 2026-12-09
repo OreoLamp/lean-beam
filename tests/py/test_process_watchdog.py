@@ -3,6 +3,7 @@
 
 """Watchdog output, status, deadlines, and process ownership contracts."""
 
+import contextlib
 import os
 import signal
 import stat
@@ -37,10 +38,8 @@ def adopted_child(tmp_path):
         nonlocal settled
         pid = int(pid_file.read_text())
         if force:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             waited, status = os.waitpid(pid, os.WNOHANG)

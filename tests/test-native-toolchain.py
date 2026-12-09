@@ -459,7 +459,7 @@ def qualify(args, lean_prefix, scratch):
     # Apply runtime isolation before exercising any installed entrypoint. Native build tools
     # belong to construction; the bundled Windows runtime needs only the SDK and OS commands.
     if os.name == "nt":
-        env["PATH"] = os.pathsep.join([str(relocated / "bin"), str(Path(os.environ["SystemRoot"]) / "System32")])
+        env["PATH"] = os.pathsep.join([str(relocated / "bin"), str(Path(os.environ["SYSTEMROOT"]) / "System32")])
     else:
         shim = scratch / "shim"
         shim.mkdir()

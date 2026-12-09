@@ -75,7 +75,7 @@ class Runner:
                 status, detail = "skipped", str(error)
             except SystemExit as error:
                 status, detail = ("passed", "") if error.code in (0, None) else ("failed", str(error))
-            except Exception as error:  # noqa: BLE001 - independent test steps still have to run
+            except Exception as error:
                 status, detail = "failed", f"{type(error).__name__}: {error}"
             else:
                 status, detail = "passed", ""

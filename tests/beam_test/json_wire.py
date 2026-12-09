@@ -60,14 +60,14 @@ def _same_ordered_json(actual, expected):
             and len(actual) == len(expected)
             and all(
                 key == other_key and _same_ordered_json(value, other_value)
-                for (key, value), (other_key, other_value) in zip(actual.items(), expected.items())
+                for (key, value), (other_key, other_value) in zip(actual.items(), expected.items(), strict=True)
             )
         )
     if type(actual) is list:
         return (
             type(expected) is list
             and len(actual) == len(expected)
-            and all(_same_ordered_json(value, other_value) for value, other_value in zip(actual, expected))
+            and all(_same_ordered_json(value, other_value) for value, other_value in zip(actual, expected, strict=True))
         )
     return same_json_scalar(actual, expected)
 

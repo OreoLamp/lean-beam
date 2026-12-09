@@ -23,7 +23,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
 sys.stdin.read()
 """
     client = launch_mcp_client([sys.executable, "-c", child], cwd=tmp_path, timeout=3)
-    with pytest.raises(RuntimeError, match="negotiated unexpected protocol version.*1900-01-01"), client:
+    with pytest.raises(RuntimeError, match=r"negotiated unexpected protocol version.*1900-01-01"), client:
         initialize(client)
     assert client.proc.returncode == 0
 

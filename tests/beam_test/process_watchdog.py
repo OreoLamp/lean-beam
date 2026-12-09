@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import io
 import math
@@ -120,10 +121,8 @@ def _tail(stream, limit=1024 * 1024):
 
 def _terminate_tree(proc):
     if os.name == "posix":
-        try:
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
     else:
         # Scope cleanup to the process this watchdog started and its descendants.
         cleanup_error = None
@@ -254,7 +253,7 @@ def run_with_watchdog(
             if isinstance(failure, subprocess.TimeoutExpired):
                 try:
                     _observe(observe, out, err)
-                except Exception as observation_error:  # noqa: BLE001 - retain the original timeout
+                except Exception as observation_error:
                     cleanup_message += f"\nwatchdog output observation failed: {observation_error}\n"
             # Interrupted callers report the same bounded evidence as timed-out ones.
             failure.output = _tail(out)

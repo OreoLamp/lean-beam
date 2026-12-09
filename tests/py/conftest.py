@@ -17,7 +17,7 @@ from beam_test.host_skips import host_skip, require_loopback
 from beam_test.installation_fixture import EXE, stage
 from beam_test.installed_project import StagedInstallation
 from beam_test.mcp_client import McpClient
-from beam_test.preflight import admit_pinned_sdk
+from beam_test.preflight import REPO_TOOLCHAIN_MARKER, SLOW_TOOLCHAIN_MARKERS, admit_pinned_sdk, read_selector
 from beam_test.test_env import prepare_execution_environment, require_unoptimized_python, startup_environment
 
 # `failure_evidence` and the report hook that tells it a case failed.
@@ -167,7 +167,7 @@ def checkout_binary(pytestconfig):
 @pytest.fixture(scope="session")
 def repo_selector(pytestconfig):
     """The checkout's own toolchain selector, from its `lean-toolchain`."""
-    return (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
+    return read_selector(pytestconfig.rootpath, REPO_TOOLCHAIN_MARKER)
 
 
 @pytest.fixture(scope="session")
@@ -211,10 +211,7 @@ def installed_runtime(repo_selector):
 @pytest.fixture(scope="session")
 def multi_toolchain_runtime(pytestconfig):
     """Use Slow's staged repository and save-project SDKs."""
-    selectors = [
-        (pytestconfig.rootpath / marker).read_text(encoding="utf-8").strip()
-        for marker in ("lean-toolchain", "tests/save_olean_project/lean-toolchain")
-    ]
+    selectors = [read_selector(pytestconfig.rootpath, marker) for marker in SLOW_TOOLCHAIN_MARKERS]
     if selectors[0] == selectors[1]:
         pytest.fail("multi-toolchain tests require distinct repository and save-project selectors", pytrace=False)
     return _admit_staged(selectors)

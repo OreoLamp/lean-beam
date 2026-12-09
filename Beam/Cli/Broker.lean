@@ -460,10 +460,11 @@ def callBrokerWithProgress
   let resp := result.response
   let visibleClientRequestId? := result.visibleClientRequestId?
   if let .errorResult failure := resp then
+    -- The reply's own projected error; the stderr hint is derived from it, never from raw data.
+    let error := Beam.Output.OutputError.fromOperationFailure (.ofRequest (client.sealRequest req)) failure
     let summary := (responseErrorSummary? spec.action resp).getD failure.error.message
-    let hint := (responseRecoveryHint? resp).map ("; " ++ ·) |>.getD ""
-    return ← printOperationResponse (.ofRequest (client.sealRequest req)) resp
-      visibleClientRequestId? format (some root) (some (summary ++ hint))
+    let hint := (responseRecoveryHint? error).map ("; " ++ ·) |>.getD ""
+    throw <| operationOutputFailure resp error visibleClientRequestId? (some (summary ++ hint)) format
   -- Presentation failures cannot turn an already completed operation into a failed request.
   let notes : IO Unit := do
     if showProgress then

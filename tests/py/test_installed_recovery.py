@@ -6,10 +6,10 @@
 Each surface parses the plan it publishes to agents: the CLI's JSON `error.data.recovery_plan`
 and MCP's rendered `recovery_plan` section. Not owned here: the plan matrix
 (`broker.recovery-plan.*`); auto-refresh (`broker.save-import.auto-refresh`); the CLI's stderr
-recovery hint (`cli.presentation`), which decodes the raw response instead of the projected error
-(V1).
+recovery hint (`cli.presentation.recovery-hints`), derived from the same projected error.
 """
 
+import hashlib
 import shlex
 from dataclasses import dataclass
 
@@ -86,6 +86,12 @@ def mcp_observation(result, name):
     return StaleDependency(code, message, tuple(deps.split("\n")), tuple(map(mcp_action, plan.split("\n"))))
 
 
+def output(path):
+    """Content, and the file identity a Lake rebuild replaces even when it writes the same bytes."""
+    stat = path.stat()
+    return hashlib.sha256(path.read_bytes()).hexdigest(), stat.st_ino, stat.st_mtime_ns
+
+
 def follow_the_plan(project, call):
     """Make W/B's dependency stale, then run exactly the steps the plan names, in order."""
     for path in FILES:
@@ -98,9 +104,20 @@ def follow_the_plan(project, call):
     assert stale.plan == (("save", "W/A.lean"), ("refresh", "W/B.lean")), stale
     for phrase in ("stop if a step fails", "save readiness", "confirm cleanup"):
         assert phrase in stale.message, stale
-    *steps, last = [call(operation, path) for operation, path in stale.plan]
+    olean = project.root / ".lake/build/lib/lean/W/A.olean"
+    before = output(olean)
+    observations = []
+    for operation, path in stale.plan:
+        observations.append(call(operation, path))
+        if operation == "save":
+            saved = output(olean)
+    *steps, last = observations
     assert all(isinstance(step, Success) for step in steps), steps
     assert isinstance(last, Success) and last.save_ready is True, last
+    # Recovery used the save: it replaced W/A's output, and the refresh kept that file instead of
+    # rebuilding W/A from source, which would recover just as well without any save.
+    assert saved[0] != before[0], "the plan's save did not replace W/A's output"
+    assert output(olean) == saved, "the refresh rebuilt W/A instead of using the save"
 
 
 @pytest.fixture

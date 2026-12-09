@@ -866,19 +866,26 @@ private def checkPublicPositions : Except String Unit := do
       (Beam.LSP.Lib.PublicPosition.lineToLsp? (Beam.LSP.Lib.PublicPosition.lineOfLsp line) == some line)
   pureRequire "public line 0 is rejected" (Beam.LSP.Lib.PublicPosition.lineToLsp? 0).isNone
 
+/-- The CLI hint as `callBrokerWithProgress` derives it: from the reply's projected error. -/
+private def recoveryHintFor? (code : Beam.Broker.BrokerFailureCode) (data : Json) : Option String :=
+  match Beam.Broker.errorResponseFor code "failed" (some data) with
+  | .errorResult failure =>
+      Beam.Cli.responseRecoveryHint? (Beam.Output.OutputError.fromOperationFailure (.broker .syncFile) failure)
+  | .successResult .. => none
+
 private def checkCliRecoveryHints : Except String Unit := do
-  let staleData := Json.mkObj [
+  let staleData (plan : Json) := Json.mkObj [
     ("targetPath", toJson "SaveSmoke/A.lean"),
-    ("recoveryPlan", toJson (#[
-      Beam.Broker.RecoveryStep.save "SaveSmoke/B.lean",
-      .refresh "SaveSmoke/A.lean"
-    ] : Array Beam.Broker.RecoveryStep))
+    ("staleDirectDeps", Json.arr #[]),
+    ("saveDeps", toJson #["SaveSmoke/B.lean"]),
+    ("completionBlockingDiagnostics", Json.arr #[]),
+    ("recoveryPlan", plan)
   ]
-  let syncBarrierResp := Beam.Broker.errorResponseFor
-    .syncBarrierIncomplete
-    "Lean diagnostics barrier did not complete"
-    (some staleData)
-  let some hint := Beam.Cli.responseRecoveryHint? syncBarrierResp
+  let plan := toJson (#[
+    Beam.Broker.RecoveryStep.save "SaveSmoke/B.lean",
+    .refresh "SaveSmoke/A.lean"
+  ] : Array Beam.Broker.RecoveryStep)
+  let some hint := recoveryHintFor? .syncBarrierIncomplete (staleData plan)
     | throw "syncBarrierIncomplete should produce a CLI recovery hint"
   pureRequireSubstring "syncBarrier recovery hint" "lean-beam save \"SaveSmoke/B.lean\"" hint
   pureRequireSubstring "syncBarrier recovery hint" "lean-beam refresh \"SaveSmoke/A.lean\"" hint
@@ -886,18 +893,26 @@ private def checkCliRecoveryHints : Except String Unit := do
   pureRequireSubstring "syncBarrier recovery must stop on failure" "stop if a step fails" hint
   pureRequireSubstring "syncBarrier recovery must inspect readiness" "save readiness" hint
 
-  let fallbackResp := Beam.Broker.errorResponseFor
-    .syncBarrierIncomplete
-    "Lean diagnostics barrier did not complete"
-    (some <| Json.mkObj [("targetPath", toJson "SaveSmoke/A.lean")])
+  -- Data the JSON reply cannot project gives no hint either: no guessed commands.
   pureRequire "syncBarrier missing plan must not invent fallback commands"
-    (Beam.Cli.responseRecoveryHint? fallbackResp).isNone
-  for plan in [toJson (#[] : Array String), toJson #[toJson (1 : Nat)]] do
-    let malformed := Beam.Broker.errorResponseFor .syncBarrierIncomplete
-      "Lean diagnostics barrier did not complete"
-      (some <| Json.mkObj [("recoveryPlan", plan)])
+    (recoveryHintFor? .syncBarrierIncomplete (Json.mkObj [("targetPath", toJson "SaveSmoke/A.lean")])).isNone
+  for malformed in [toJson (#[] : Array String), toJson #[toJson (1 : Nat)]] do
     pureRequire "empty or malformed plans must not produce guessed recovery commands"
-      (Beam.Cli.responseRecoveryHint? malformed).isNone
+      (recoveryHintFor? .syncBarrierIncomplete (staleData malformed)).isNone
+
+  let workerData (recovery : Json) := Json.mkObj [("recovery", recovery)]
+  let some workerHint := recoveryHintFor? .workerExited (workerData (json% {kind: "newBackend"}))
+    | throw "a new-backend recovery should produce a CLI recovery hint"
+  pureRequireSubstring "new-backend hint" "starts a fresh backend" workerHint
+  let some syncHint := recoveryHintFor? .workerExited (workerData (json% {kind: "sync", uri: "file:///A.lean"}))
+    | throw "a sync recovery should produce a CLI recovery hint"
+  pureRequireSubstring "sync hint" "synchronize file:///A.lean" syncHint
+  -- V1: a field another kind owns makes the reply a projection error, so there is no hint.
+  for recovery in [json% {kind: "newBackend", uri: "file:///A.lean"}, json% {kind: "sync"}] do
+    pureRequire s!"recovery {recovery.compress} is rejected by the decoder"
+      (fromJson? (α := Beam.Broker.WorkerRecovery) recovery).toOption.isNone
+    pureRequire s!"recovery {recovery.compress} gives no CLI hint"
+      (recoveryHintFor? .workerExited (workerData recovery)).isNone
 
 private def checkSyncWaitSpecs : Except String Unit := do
   let okResp :=

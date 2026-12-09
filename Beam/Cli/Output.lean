@@ -307,23 +307,21 @@ private def recoveryPlanText? (steps : Array String) : Option String :=
     some <| "run " ++ String.intercalate "; then " quotedSteps.toList ++
       "; stop if a step fails; after refresh succeeds, inspect its diagnostics and save readiness"
 
-def responseRecoveryHint? (resp : Response) : Option String := do
-  let err ← resp.error?
-  if err.code == syncBarrierIncompleteCode then
-    let recoveryText? :=
-      match err.data?.bind fun data => (data.getObjValAs? (Array Beam.Broker.RecoveryStep) "recoveryPlan").toOption with
-      | some steps => recoveryPlanText? (steps.map Beam.Broker.RecoveryStep.toCliString)
-      | none => none
-    recoveryText?.map fun recoveryText => s!"beam: recovery: {recoveryText}"
-  else do
-    let data ← err.data?
-    let .ok recovery := (data.getObjValAs? WorkerRecovery "recovery") | none
+/-- The stderr hint for a failure, from the same projected error the JSON reply carries, so the two
+never disagree: data that does not project gives no hint. -/
+def responseRecoveryHint? (error : Beam.Output.OutputError) : Option String := do
+  match ← error.typedData? with
+  | .staleSync _ _ _ _ recoveryPlan =>
+    let recoveryText ← recoveryPlanText? (recoveryPlan.map Beam.Broker.RecoveryStep.toCliString)
+    some s!"beam: recovery: {recoveryText}"
+  | .workerRecovery recovery _ =>
     let hint := match recovery with
       | .newHelper => "the Lake helper exited; a new request creates a fresh helper; inspect save state before deciding whether to repeat a save"
       | .newBackend => "the Lean backend exited; a new request starts a fresh backend; prior request completion is not established"
       | .restartWorkspace => "backend exit was not confirmed; drop the MCP workspace or stop and restart its owning serve session before issuing new work"
       | .sync uri => s!"the Lean file worker failed; synchronize {uri} with sync / lean_sync before issuing new work"
     some <| "beam: recovery: " ++ hint
+  | _ => none
 
 def runAtPayloadSummary? (action noun : String) (resp : Response) : Option String :=
   match decodeRunAtResult? resp with

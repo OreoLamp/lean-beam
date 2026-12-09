@@ -15,6 +15,15 @@ else:
     from json_wire import decode_json
     from test_env import selected_elan_home
 
+# Toolchain markers, relative to the checkout. Slow stages and admits both selectors.
+REPO_TOOLCHAIN_MARKER = "lean-toolchain"
+FIXTURE_TOOLCHAIN_MARKER = "tests/save_olean_project/lean-toolchain"
+SLOW_TOOLCHAIN_MARKERS = (REPO_TOOLCHAIN_MARKER, FIXTURE_TOOLCHAIN_MARKER)
+
+
+def read_selector(repo, marker):
+    return (Path(repo) / marker).read_text(encoding="utf-8").strip()
+
 
 def require_executable(path, recovery):
     if not path.is_file() or not os.access(path, os.X_OK):

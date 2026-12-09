@@ -11,7 +11,14 @@ from pathlib import Path
 from .fast_suite import fast_steps
 from .host_skips import require_loopback
 from .lsp_suite import lsp_steps
-from .preflight import admit_pinned_sdk, elan_toolchain_directory, require_installation
+from .preflight import (
+    FIXTURE_TOOLCHAIN_MARKER,
+    REPO_TOOLCHAIN_MARKER,
+    admit_pinned_sdk,
+    elan_toolchain_directory,
+    read_selector,
+    require_installation,
+)
 from .runner import Runner, Skipped, Step, SuiteContext
 from .test_env import require_unoptimized_python, startup_environment, validate_scratch_base
 
@@ -70,7 +77,7 @@ def _pytest_unit(ctx, args=None):
 
 
 def _admit(ctx, name, marker):
-    selector = (ctx.repo / marker).read_text(encoding="utf-8").strip()
+    selector = read_selector(ctx.repo, marker)
     sdk = next((sdk for pinned, sdk in ctx.sdks.values() if pinned == selector), None)
     if sdk is None:
         sdk = admit_pinned_sdk(selector, ctx.source)
@@ -210,9 +217,9 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
     with context("checks") as ctx:
         steps = []
         if selected & {"unit", "fast", "slow", "lsp"}:
-            steps.append(Step("sdk.repo", lambda: _admit(ctx, "repo", "lean-toolchain")))
+            steps.append(Step("sdk.repo", lambda: _admit(ctx, "repo", REPO_TOOLCHAIN_MARKER)))
         if "slow" in selected:
-            steps.append(Step("sdk.fixture", lambda: _admit(ctx, "fixture", "tests/save_olean_project/lean-toolchain")))
+            steps.append(Step("sdk.fixture", lambda: _admit(ctx, "fixture", FIXTURE_TOOLCHAIN_MARKER)))
         if selected & {"fast", "slow"}:
             steps.append(Step("loopback", require_loopback))
         if "lint" in selected:

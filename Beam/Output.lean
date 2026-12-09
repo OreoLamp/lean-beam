@@ -575,10 +575,7 @@ def OutputError.json (error : OutputError) : Json := Json.mkObj <|
 
 private def projectWorkerRecoveryData (data : Json) : Except String ErrorData := do
   requireOnlyJsonFields "worker recovery data" #["recovery", "originalData"] data
-  let recoveryJson ← data.getObjVal? "recovery"
-  requireOnlyJsonFields "worker recovery" #["kind", "uri"] recoveryJson
-  let recovery ← fromJson? (α := Beam.Broker.WorkerRecovery) recoveryJson
-  unless toJson recovery == recoveryJson do throw "worker recovery fields do not match its kind"
+  let recovery ← data.getObjValAs? Beam.Broker.WorkerRecovery "recovery"
   let originalData? ← optionalField? (α := Json) data "originalData"
   pure <| .workerRecovery recovery originalData?
 

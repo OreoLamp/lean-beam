@@ -20,14 +20,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from beam_test.preflight import SLOW_TOOLCHAIN_MARKERS, read_selector
 
 pytestmark = pytest.mark.slow
 ROOT = Path(__file__).resolve().parents[2]
-# The selectors `multi_toolchain_runtime` admits: the repository's and the save project's.
-TOOLCHAINS = [
-    (ROOT / marker).read_text(encoding="utf-8").strip()
-    for marker in ("lean-toolchain", "tests/save_olean_project/lean-toolchain")
-]
+# Parametrized at collection, so read here; `multi_toolchain_runtime` admits the same selectors.
+TOOLCHAINS = [read_selector(ROOT, marker) for marker in SLOW_TOOLCHAIN_MARKERS]
 
 LAKEFILE = """name = "w"
 defaultTargets = ["W", "S"]

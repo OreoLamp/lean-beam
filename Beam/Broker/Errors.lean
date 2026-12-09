@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Lean
 import Beam.Broker.Protocol
+import Beam.JsonFields
 import Beam.LSP.Lib.ExternalBuild
 
 open Lean
@@ -118,9 +119,13 @@ instance : ToJson WorkerRecovery where
     | .restartWorkspace => Json.mkObj [("kind", toJson "restartWorkspace")]
     | .sync uri => Json.mkObj [("kind", toJson "sync"), ("uri", toJson uri)]
 
+/-- Each kind carries exactly its own fields; `uri` belongs to `sync` alone. -/
 instance : FromJson WorkerRecovery where
   fromJson? json := do
-    match ← json.getObjValAs? String "kind" with
+    let kind ← json.getObjValAs? String "kind"
+    let allowed := if kind == "sync" then #["kind", "uri"] else #["kind"]
+    Beam.requireOnlyJsonFields s!"{kind} worker recovery" allowed json
+    match kind with
     | "newHelper" => pure .newHelper
     | "newBackend" => pure .newBackend
     | "restartWorkspace" => pure .restartWorkspace

@@ -452,6 +452,15 @@ def checkWorkerRecoveryError : Except String Unit := do
   requireJsonString "worker recovery" "uri" "file:///repo/Demo.lean" recovery
   let original ← requireObjVal "worker recovery" "original_data" workerProjected
   requireJsonString "worker original data" "untrustedCamel" "preserved" original
+  -- V1: a field another kind owns is not silently dropped; the reply keeps it as a projection error.
+  let foreign := json% {recovery: {kind: "newBackend", uri: "file:///repo/Demo.lean"}}
+  let foreignError ← expectToolError "foreign recovery field" "workerExited" <|
+    Beam.Output.projectResponse (.broker .syncFile) <|
+      Beam.Broker.errorResponseFor .workerExited "worker exited" (some foreign)
+  let foreignData := foreignError.data?.getD Json.null
+  discard <| requireObjVal "foreign recovery field" "projection_error" foreignData
+  requireJsonEq "foreign recovery field keeps its original data"
+    (← requireObjVal "foreign recovery field" "original_data" foreignData) foreign
 
 def checkHelperErrorEvidence : Except String Unit := do
   let operationResponse := Beam.Broker.Response.success <| Json.mkObj [("producerCamel", toJson true)]

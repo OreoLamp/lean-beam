@@ -313,6 +313,6 @@ def main(argv=None):
         print(f"beam-test: {error}", file=sys.stderr)
         return 2
     source = startup_environment()
-    for key in ("BEAM_TEST_INSTALLATION", "BEAM_TEST_PROJECT", "SHELLOPTS", "BASHOPTS"):
+    for key in ("BEAM_TEST_INSTALLATION", "SHELLOPTS", "BASHOPTS"):
         source.pop(key, None)
     return run_suite(args.suites, args, ROOT, base, source)

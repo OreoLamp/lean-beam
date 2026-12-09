@@ -5,7 +5,7 @@
 
 from collections.abc import Callable
 
-from .installation_fixture import prepare_project, stage
+from .installation_fixture import stage
 from .runner import Step
 
 BUILD_TARGETS = (
@@ -49,11 +49,8 @@ def fast_steps(ctx) -> list[Step]:
     add("python.component", component, "fast.build", "fast.plugin", "fast.save-gate")
 
     def stage_installation() -> None:
-        work = ctx.work
-        installation = work / "installation"
-        project = work / "project"
+        installation = ctx.work / "installation"
         stage(installation, repo=ctx.repo, admitted=(ctx.selector, ctx.sdk), build_env=ctx.env("construction"))
-        prepare_project(project, ctx.sdk, repo=ctx.repo, build_env=ctx.env("construction"))
 
     add("fast.stage", stage_installation, "fast.build", "fast.plugin")
 

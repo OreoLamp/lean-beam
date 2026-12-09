@@ -56,24 +56,19 @@ PROBE_LINE = str(HOLD.count("\n") + 1)
 
 
 @pytest.fixture(scope="module")
-def selector(pytestconfig):
-    return (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-
-
-@pytest.fixture(scope="module")
-def template(tmp_path_factory, selector):
+def template(tmp_path_factory, repo_selector):
     """One project every case copies; it needs no build."""
     root = tmp_path_factory.mktemp("session-template") / "project"
     root.mkdir()
-    (root / "lean-toolchain").write_text(selector + "\n", encoding="utf-8")
+    (root / "lean-toolchain").write_text(repo_selector + "\n", encoding="utf-8")
     (root / "lakefile.toml").write_text('name = "sessions"\n', encoding="utf-8")
     (root / "Hold.lean").write_text(HOLD, encoding="utf-8")
     return root
 
 
 @pytest.fixture
-def case(tmp_path, installed_runtime, template, selector):
-    project = installed_runtime.project(tmp_path, toolchain=selector)
+def case(tmp_path, installed_runtime, template, repo_selector):
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     shutil.copytree(template, project.root)
     return project
 

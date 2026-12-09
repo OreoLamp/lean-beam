@@ -81,7 +81,7 @@ to Lake as the `BeamTest` library. The rest of [tests](../tests) contains shell 
 entrypoints, scenario scripts, interactive golden inputs, fixture projects, and shared test helper
 scripts.
 
-Python staging and MCP stdio tests copy the [declared project inputs](../tests/beam_test/project_inputs.py)
+MCP stdio tests copy the [declared project inputs](../tests/beam_test/project_inputs.py)
 from `tests/save_olean_project`. The snapshot admits regular files and rejects symlinks in declared
 paths. A case that needs warm artifacts builds them in its own project. A unit check requires
 the declared list to match the fixture's files, excluding Lake's and Beam's generated state.

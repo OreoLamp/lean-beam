@@ -106,12 +106,15 @@ private def awaitBrokerResponseWithInterrupts
   let text ← Beam.WorkspaceOutput.Buffer.create
   let output ← Output.Queue.create text
   let some publisher ← text.borrow | throw <| IO.userError "new CLI output buffer was closed"
-  let emit := fun msg => publisher.offer .stderr <|
-    annotateRequestMessage visibleClientRequestId? msg ++ "\n"
   let reminder ← IO.mkRef (WaitReminder.start (← IO.monoNanosNow) (← text.activity))
   let touchReminder : IO Unit := do
     let now ← IO.monoNanosNow
     reminder.modify (·.touch now)
+  -- Beam's own lines go through the output buffer too; they are not workspace activity.
+  let emit := fun msg => do
+    publisher.offer .stderr <| annotateRequestMessage visibleClientRequestId? msg ++ "\n"
+    let output ← text.activity
+    reminder.modify (·.observe output)
   let interrupted : IO Bool := do
     let interrupted ← interruptWatcher.interrupted
     let interrupted := interrupted || (← IO.checkCanceled)

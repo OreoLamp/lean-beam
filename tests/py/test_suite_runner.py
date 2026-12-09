@@ -282,7 +282,6 @@ def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsy
 
     monkeypatch.setattr(cli, "require_loopback", loopback)
     monkeypatch.setattr("beam_test.fast_suite.stage", stage)
-    monkeypatch.setattr("beam_test.fast_suite.prepare_project", lambda *args, **kwargs: None)
     monkeypatch.setattr(SuiteContext, "run", run)
     assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     output = capsys.readouterr().out
@@ -392,7 +391,6 @@ def test_fast_retains_component_failure_and_runs_later_steps(tmp_path, monkeypat
     monkeypatch.setattr(cli, "admit_pinned_sdk", lambda *args: tmp_path / "sdk")
     monkeypatch.setattr(cli, "require_loopback", lambda: None)
     monkeypatch.setattr("beam_test.fast_suite.stage", lambda *args, **kwargs: None)
-    monkeypatch.setattr("beam_test.fast_suite.prepare_project", lambda *args, **kwargs: None)
     monkeypatch.setattr(SuiteContext, "run", run)
     assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
     (receipt,) = tmp_path.glob("beam-fast-*/save-receipt")

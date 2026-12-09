@@ -22,11 +22,6 @@ from beam_test.test_env import prepare_execution_environment
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
-def selector(pytestconfig):
-    return (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-
-
 def test_version_reports_the_installations_own_identity(installed_runtime, tmp_path, pytestconfig):
     root = installed_runtime.root
     manifest = decode_json((root / "manifest.json").read_bytes())
@@ -49,9 +44,9 @@ def test_version_reports_the_installations_own_identity(installed_runtime, tmp_p
     assert not any(line.startswith(("source branch:", "source dirty:")) for line in lines), result.stdout
 
 
-def test_a_public_feedback_report_collects_the_live_daemon(installed_runtime, tmp_path, selector):
-    case = installed_runtime.project(tmp_path, toolchain=selector)
-    case.write({"lean-toolchain": selector + "\n", "lakefile.toml": 'name = "feedback"\n'})
+def test_a_public_feedback_report_collects_the_live_daemon(installed_runtime, tmp_path, repo_selector):
+    case = installed_runtime.project(tmp_path, toolchain=repo_selector)
+    case.write({"lean-toolchain": repo_selector + "\n", "lakefile.toml": 'name = "feedback"\n'})
     report = tmp_path / "report.json"
     fields = ("summary", "reproduction", "expected", "actual")
     report.write_text(json.dumps({"title": "Installed feedback", **dict.fromkeys(fields, "Observed.")}))

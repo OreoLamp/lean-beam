@@ -25,11 +25,6 @@ from beam_test.project_version import read_project_version
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
-def selector(pytestconfig):
-    return (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-
-
 def server(installation):
     return installation.root / "bin/lean-beam-mcp"
 
@@ -54,11 +49,11 @@ def test_beam_version_reports_the_installations_own_identity(installed_runtime, 
     assert "source_branch" not in identity.fields and "source_dirty" not in identity.fields, identity.text
 
 
-def test_both_protocol_families_sync_through_the_installed_plugin(installed_runtime, tmp_path, selector):
-    project = installed_runtime.project(tmp_path, toolchain=selector)
+def test_both_protocol_families_sync_through_the_installed_plugin(installed_runtime, tmp_path, repo_selector):
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     project.write(
         {
-            "lean-toolchain": selector + "\n",
+            "lean-toolchain": repo_selector + "\n",
             "lakefile.toml": 'name = "smoke"\n',
             "Smoke.lean": "theorem smoke : 1 + 1 = 2 := rfl\n",
         }

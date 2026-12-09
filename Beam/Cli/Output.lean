@@ -100,11 +100,16 @@ def start (now output : Nat) : WaitReminder :=
 def touch (state : WaitReminder) (now : Nat) : WaitReminder :=
   { state with lastActivityNanos := max state.lastActivityNanos now }
 
+/-- Beam's own lines share the output buffer; record the counter after writing one so the next
+poll does not mistake it for workspace output. -/
+def observe (state : WaitReminder) (output : Nat) : WaitReminder :=
+  { state with observedOutput := output }
+
 /-- One poll: new workspace output resets the quiet interval; otherwise a reminder is due once
-the interval has passed, reporting whole seconds since `start`. -/
+the interval has passed, reporting whole seconds since `start`. Activity never moves back. -/
 def poll (state : WaitReminder) (now output : Nat) : WaitReminder × Option Nat :=
   if output != state.observedOutput then
-    ({ state with observedOutput := output, lastActivityNanos := now }, none)
+    ({ state with observedOutput := output, lastActivityNanos := max state.lastActivityNanos now }, none)
   else if now >= state.lastActivityNanos + quietNanos then
     ({ state with lastActivityNanos := now }, some ((now - state.startedNanos) / 1_000_000_000))
   else

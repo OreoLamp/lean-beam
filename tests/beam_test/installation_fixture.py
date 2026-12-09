@@ -8,7 +8,6 @@ import tempfile
 from pathlib import Path
 
 from .preflight import admit_pinned_sdk
-from .project_inputs import snapshot_save_project
 from .test_env import apply_overrides, prepare_construction_environment, prepare_legacy_python
 
 REPO = Path(__file__).resolve().parents[2]
@@ -87,36 +86,13 @@ def stage(root, *, repo=REPO, admitted=None, build_env=None, constructor_overrid
     return sdk
 
 
-def prepare_project(root, compiler_prefix, *, repo=REPO, build_env=None):
-    """Build isolated project inputs with the fixture's explicitly selected compiler."""
-    repo = Path(repo).resolve()
-    snapshot_save_project(repo / "tests/save_olean_project", root)
-    (root / "lean-toolchain").write_text(str(compiler_prefix) + "\n")
-    if build_env is None:
-        build_env = prepare_construction_environment(root / ".beam-test-env")
-    result = subprocess.run(
-        [compiler_prefix / "bin" / ("lake" + EXE), "--no-cache", "build"],
-        cwd=root,
-        text=True,
-        capture_output=True,
-        timeout=120,
-        check=False,
-        env=build_env,
-    )
-    assert result.returncode == 0, (result.stdout, result.stderr)
-
-
 def main():
     prepare_legacy_python()
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--project", type=Path)
-    arguments = parser.parse_args()
-    compiler = stage(arguments.root.resolve())
-    if arguments.project is not None:
-        prepare_project(arguments.project.resolve(), compiler)
+    stage(parser.parse_args().root.resolve())
 
 
 if __name__ == "__main__":

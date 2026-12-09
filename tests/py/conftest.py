@@ -162,11 +162,16 @@ def checkout_binary(pytestconfig):
 
 
 @pytest.fixture(scope="session")
-def repo_sdk(pytestconfig):
+def repo_selector(pytestconfig):
+    """The checkout's own toolchain selector, from its `lean-toolchain`."""
+    return (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
+
+
+@pytest.fixture(scope="session")
+def repo_sdk(repo_selector):
     """The admitted SDK pinned by the checkout's `lean-toolchain`."""
-    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
     try:
-        return admit_pinned_sdk(selector)
+        return admit_pinned_sdk(repo_selector)
     except SystemExit as error:
         pytest.fail(str(error), pytrace=False)
 
@@ -187,19 +192,17 @@ def loopback():
 
 
 @pytest.fixture(scope="session")
-def checkout_installation(pytestconfig, tmp_path_factory, repo_sdk):
+def checkout_installation(pytestconfig, tmp_path_factory, repo_selector, repo_sdk):
     """Stage the checkout build once, for component cases whose contract is the installed layout."""
     root = tmp_path_factory.mktemp("checkout-installation") / "installation"
-    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-    stage(root, repo=pytestconfig.rootpath, admitted=(selector, repo_sdk))
+    stage(root, repo=pytestconfig.rootpath, admitted=(repo_selector, repo_sdk))
     return root
 
 
 @pytest.fixture(scope="session")
-def installed_runtime(pytestconfig):
+def installed_runtime(repo_selector):
     """Use Fast's staged SDK. Projects and MCP clients belong to individual tests."""
-    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-    return _admit_staged([selector])
+    return _admit_staged([repo_selector])
 
 
 @pytest.fixture(scope="session")

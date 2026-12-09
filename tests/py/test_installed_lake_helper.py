@@ -48,15 +48,10 @@ while not (root / "release-descendant").exists():
 """
 
 
-@pytest.fixture
-def selector(pytestconfig):
-    return (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-
-
-def wait_until(predicate, label, seconds=60):
+def wait_until(predicate, label, seconds=60, evidence=lambda: None):
     deadline = time.monotonic() + seconds
     while not predicate():
-        assert time.monotonic() < deadline, label
+        assert time.monotonic() < deadline, (label, evidence())
         time.sleep(0.05)
 
 
@@ -133,6 +128,10 @@ class HeldLoad:
         for name in ("release", "release-descendant"):
             (self.root / name).touch()
 
+    def require_stopped(self, when, seconds=10):
+        survivors = still_running(self.processes, seconds)
+        assert not survivors, (f"Lake helper or descendant still running {when}", survivors)
+
 
 @contextmanager
 def held_load(root):
@@ -155,6 +154,7 @@ def held_load(root):
         run_cleanup(load.unlatch, error)
         run_cleanup(settle, error)
         raise
+    assert load.processes, "the case never identified the held helper and its descendant"
     settle()
 
 
@@ -172,7 +172,11 @@ class ColdServe:
         assert self.stdout_path.stat().st_size == 0, ("serve was ready during the held load", self.stderr())
 
     def ready(self):
-        wait_until(lambda: self.stdout_path.read_bytes().endswith(b"\n") or self.process.poll() is not None, "ready")
+        wait_until(
+            lambda: self.stdout_path.read_bytes().endswith(b"\n") or self.process.poll() is not None,
+            "serve readiness after release",
+            evidence=self.stderr,
+        )
         line = self.stdout_path.read_bytes()
         assert line.endswith(b"\n"), ("serve exited before readiness", self.process.returncode, line, self.stderr())
         receipt = decode_json(line)
@@ -208,6 +212,8 @@ def cold_serve(project):
 def release_and_stop(project, load, owner):
     load.release()
     owner.ready()
+    # The completed load must already have stopped its helper and descendant, not `stop`.
+    load.require_stopped("at readiness after a completed load", seconds=0)
     stopped = project.ok("stop", timeout=30)
     assert stopped["state"] == "stopping" and stopped["changed"] is True and "warning" not in stopped, stopped
     assert owner.process.wait(timeout=30) == 0, owner.stderr()
@@ -215,14 +221,18 @@ def release_and_stop(project, load, owner):
 
 
 @pytest.mark.integration
-def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime, tmp_path, selector):
+def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime, tmp_path, repo_selector):
     """*Catches* buffered helper output, a filter that hides Lake's progress, or a forced stop."""
-    project = installed_runtime.project(tmp_path, toolchain=selector)
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project, dependency=local_git_dependency(tmp_path, project.env))
     with held_load(project.root) as load, cold_serve(project) as owner:
         load.entered(owner.require_waiting)
         # Both child streams reach the CLI's stderr concurrently, so their bytes may interleave.
-        wait_until(lambda: owner.require_waiting() or all(mark in owner.stderr() for mark in "αβ"), "raw output")
+        wait_until(
+            lambda: owner.require_waiting() or all(mark in owner.stderr() for mark in "αβ"),
+            "raw child output on stderr before readiness",
+            evidence=owner.stderr,
+        )
         assert "beam: loading Lake workspace configuration..." in owner.stderr()
         release_and_stop(project, load, owner)
         lines = owner.stderr().splitlines()
@@ -234,8 +244,10 @@ def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime,
 
 @pytest.mark.integration
 @pytest.mark.parametrize("loss", ["interrupt", "owner-kill"])
-def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, selector, loss):
-    project = installed_runtime.project(tmp_path, toolchain=selector)
+def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, repo_selector, loss):
+    """*Catches* an interrupt that leaves the load running or the session needing recovery, and an
+    owner loss that orphans the helper or its descendant."""
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project)
     with held_load(project.root) as load, cold_serve(project) as owner:
         load.entered(owner.require_waiting)
@@ -254,8 +266,10 @@ def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, select
 
 @pytest.mark.integration
 @pytest.mark.parametrize("ending", ["eof", "cancel-drop"])
-def test_mcp_lake_load_ends_with_its_request(installed_runtime, tmp_path, selector, ending):
-    project = installed_runtime.project(tmp_path, toolchain=selector)
+def test_mcp_lake_load_ends_with_its_request(installed_runtime, tmp_path, repo_selector, ending):
+    """*Catches* helper output withheld from `lake.output` until completion, a cancellation that
+    does not reach the Lake helper while the server stays open, and EOF that orphans it."""
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project)
     workspace = {"root": str(project.root)}
     with held_load(project.root) as load, installed_runtime.mcp(cwd=tmp_path, timeout=10, label=ending) as client:
@@ -287,16 +301,18 @@ def test_mcp_lake_load_ends_with_its_request(installed_runtime, tmp_path, select
             drop = {"name": "lean_drop_workspace", "arguments": {"workspace": workspace}}
             dropped = modern_request(client, "tools/call", drop)
             assert extract_tool_text(dropped["result"], "workspace drop") == "dropped: true", dropped
+            # The drop does not wait for the helper to settle, so check before EOF could stop it.
+            load.require_stopped("after cancel and drop, with the server still open")
         client.finish(unanswered=(request,))
 
 
 @pytest.mark.slow
-def test_a_lake_configuration_hold_outlives_the_old_deadline(installed_runtime, tmp_path, selector):
+def test_a_lake_configuration_hold_outlives_the_old_deadline(installed_runtime, tmp_path, repo_selector):
     """No deadline remains in `LakeHelper.lean`; this guards against reintroducing the old 30 s one.
 
     Cold `serve` and save preparation share `LakeHelperJob.runRequest`, so one hold covers both.
     """
-    project = installed_runtime.project(tmp_path, toolchain=selector)
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project)
     with held_load(project.root) as load, cold_serve(project) as owner:
         load.entered(owner.require_waiting)

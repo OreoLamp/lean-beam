@@ -721,37 +721,48 @@ private def checkWorkspaceOutputPresentation : Except String Unit := do
     (atStart == "beam: earlier workspace output omitted\nnext\n")
 
 private inductive WaitEvent where
-  /-- Poll at `seconds` with the output activity counter; expect this reminder, if any. -/
-  | poll (seconds : Float) (output : Nat) (expected : Option Nat)
-  /-- Shown progress or a diagnostic at `seconds`. -/
-  | touch (seconds : Float)
+  /-- Poll `offset` ns after the base with the output counter; expect this reminder, if any. -/
+  | poll (offset output : Nat) (expected : Option Nat)
+  /-- Shown progress or a diagnostic `offset` ns after the base. -/
+  | touch (offset : Nat)
+  /-- Beam wrote its own line; the counter now reads `output`. -/
+  | observe (output : Nat)
 
-/-- Waiting reminders own their cadence here, so no installed case asserts a wall-clock window:
-a reminder after each quiet interval, none while output or progress keeps arriving. -/
+/-- Waiting reminders own their cadence here, so no installed case asserts a wall-clock window.
+Times start at a non-zero monotonic base and the counter at a non-zero value, so a reminder must
+report time since `start`, not uptime, and `start` must keep the counter it was given. -/
 private def checkWaitReminders : Except String Unit := do
-  let nanos (seconds : Float) : Nat := (seconds * 1e9).toUInt64.toNat
+  let s (seconds : Nat) : Nat := seconds * 1_000_000_000
+  let base := s 100
   let scripts : List (String × List WaitEvent) := [
-    ("quiet waits repeat, reporting time since start",
-      [.poll 4.9 0 none, .poll 5 0 (some 5), .poll 9.9 0 none, .poll 10 0 (some 10),
-        .poll 17 0 (some 17), .poll 21.9 0 none, .poll 22 0 (some 22)]),
+    ("quiet waits repeat at exact 5 s boundaries, reporting time since start",
+      [.poll (s 5 - 1) 7 none, .poll (s 5) 7 (some 5), .poll (s 10 - 1) 7 none, .poll (s 10) 7 (some 10),
+        .poll (s 17) 7 (some 17), .poll (s 22 - 1) 7 none, .poll (s 22) 7 (some 22)]),
     ("active output suppresses reminders, then quiet resumes them",
-      [.poll 2 1 none, .poll 6 2 none, .poll 10 3 none, .poll 14 4 none, .poll 18.9 4 none,
-        .poll 19 4 (some 19), .poll 24 4 (some 24)]),
+      [.poll (s 2) 8 none, .poll (s 6) 9 none, .poll (s 10) 10 none, .poll (s 14) 11 none,
+        .poll (s 19 - 1) 11 none, .poll (s 19) 11 (some 19)]),
+    ("new output after a quiet interval is activity, not a reminder",
+      [.poll (s 9) 8 none, .poll (s 14 - 1) 8 none, .poll (s 14) 8 (some 14)]),
     ("shown progress resets the interval",
-      [.touch 4, .poll 8.9 0 none, .poll 9 0 (some 9), .touch 12, .poll 16 0 none,
-        .poll 17 0 (some 17)]),
+      [.touch (s 4), .poll (s 9 - 1) 7 none, .poll (s 9) 7 (some 9), .touch (s 12),
+        .poll (s 17 - 1) 7 none, .poll (s 17) 7 (some 17)]),
     ("a late progress timestamp cannot move activity back",
-      [.poll 3 1 none, .touch 1, .poll 7.9 1 none, .poll 8 1 (some 8)])
+      [.poll (s 3) 8 none, .touch (s 1), .poll (s 8 - 1) 8 none, .poll (s 8) 8 (some 8)]),
+    ("a late poll with new output cannot move activity back",
+      [.touch (s 6), .poll (s 4) 8 none, .poll (s 11 - 1) 8 none, .poll (s 11) 8 (some 11)]),
+    ("Beam's own reminder line is not workspace output",
+      [.poll (s 5) 7 (some 5), .observe 8, .poll (s 10 - 1) 8 none, .poll (s 10) 8 (some 10)])
   ]
   for (label, events) in scripts do
-    let mut state := Beam.Cli.WaitReminder.start (nanos 0) 0
+    let mut state := Beam.Cli.WaitReminder.start base 7
     for event in events do
       match event with
-      | .touch seconds => state := state.touch (nanos seconds)
-      | .poll seconds output expected =>
-          let (next, reminder) := state.poll (nanos seconds) output
+      | .touch offset => state := state.touch (base + offset)
+      | .observe output => state := state.observe output
+      | .poll offset output expected =>
+          let (next, reminder) := state.poll (base + offset) output
           state := next
-          pureRequire s!"{label}: poll at {seconds}s expected {expected}, got {reminder}"
+          pureRequire s!"{label}: poll at +{offset} ns expected {expected}, got {reminder}"
             (reminder == expected)
 
 private def streamDiagnostic (severity? : Option Lsp.DiagnosticSeverity) (message : String)

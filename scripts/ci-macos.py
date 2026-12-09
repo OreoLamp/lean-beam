@@ -27,7 +27,6 @@ PLATFORM_TEST_LEAVES = {
     "tests/py/test_installation_construction.py",
     "tests/py/test_installation_lookup_remedy.py",
     "tests/py/test_installation_entrypoints.py",
-    "tests/test-beam-prune.sh",
     "tests/test-install-publication.sh",
     "tests/test-install-lock.sh",
     "tests/test-mcp-stdio.py",

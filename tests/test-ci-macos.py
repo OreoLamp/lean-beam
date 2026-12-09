@@ -166,7 +166,6 @@ class MacOSCoverageTest(unittest.TestCase):
             "tests/interactive/expected/proofBasis.out",
             "tests/lean/BeamTest/SystemContractTest.lean",
             "tests/py/test_installation_entrypoints.py",
-            "tests/test-beam-prune.sh",
             "tests/test-install-lock.sh",
             "tests/test-mcp-stdio.py",
             "tests/test-native-provenance.py",

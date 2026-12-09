@@ -74,11 +74,10 @@ while IFS= read -r line; do
   [ -n "$line" ] || continue
   validated_toolchains+=("$line")
 done <<< "$validated_registry_entries"
-# Seed the fixture home's Elan store before the first step. Prune and admission cases already run
-# Lake there; an empty store would download a whole SDK into the fixture.
+# Seed the fixture home's Elan store before the first step. Admission cases already run Lake there;
+# an empty store would download a whole SDK into the fixture.
 preseed_elan_home "$HOME/.elan" ${validated_toolchains[@]+"${validated_toolchains[@]}"}
 
-run_step "install prune" bash tests/test-beam-prune.sh
 run_step "install publication" bash tests/test-install-publication.sh
 run_step "install lock cleanup" bash tests/test-install-lock.sh
 run_step "installer setup summary" python3 tests/test-install-summary.py
@@ -1579,6 +1578,22 @@ assert_not_exists "$blocked_codex_home/skills/rocq-beam"
 run_step "select complete installation for external project" run_install_from_source --all-validated
 assert_symlink_target "$installed_runtime_root" "$all_targets_root"
 assert_file "$installed_version_root/manifest.json"
+
+# One real prune after a real install (C9): the single-target generation is now the only old one,
+# and no owner runs from it. `installation.prune.*` owns planning, refusals and lock timeouts.
+printf '[%s] prune the replaced runtime\n' "$BEAM_TEST_SUITE"
+assert_version_count "$BEAM_INSTALL_ROOT/versions" 2
+prune_plan="$("$installed_lean_beam" prune)"
+assert_output_contains "installed prune dry run" "$prune_plan" "current runtime: $all_targets_root"
+assert_output_contains "installed prune dry run" "$prune_plan" "old runtime: $installed_version_root"
+assert_output_contains "installed prune dry run" "$prune_plan" 'old runtimes: 1'
+assert_file "$installed_version_root/manifest.json"
+prune_report="$("$installed_lean_beam" prune --apply)"
+assert_output_contains "installed prune apply" "$prune_report" "removed runtime: $installed_version_root"
+assert_not_exists "$installed_version_root"
+assert_version_count "$BEAM_INSTALL_ROOT/versions" 1
+assert_symlink_target "$installed_runtime_root" "$all_targets_root"
+assert_not_exists "$BEAM_INSTALL_ROOT/.install-lock"
 
 remove_tmp_tree "$source_checkout"
 

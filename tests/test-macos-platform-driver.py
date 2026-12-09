@@ -67,10 +67,6 @@ class PlatformDriverTest(unittest.TestCase):
             script = self.bin / name
             script.write_text(f"#!{sys.executable}\n" + RECORDER)
             script.chmod(0o755)
-        (self.root / "tests/test-beam-prune.sh").write_text(
-            '#!/usr/bin/env bash\nprintf \'{"command":"prune","args":[],"session_root":"%s"}\\n\' '
-            '"$BEAM_SESSION_ROOT" >> "$BEAM_PROFILE_LOG"\n'
-        )
         self.log = self.root / "commands.jsonl"
 
     def run_driver(self, failure=None):
@@ -123,6 +119,7 @@ class PlatformDriverTest(unittest.TestCase):
             "cli.broker-client.",
             "cli.stderr-capture.",
             "broker.output.",
+            "installation.prune.",
         ]
         for prefix in platform_filters:
             self.assertIn(
@@ -140,7 +137,7 @@ class PlatformDriverTest(unittest.TestCase):
                 ),
                 commands,
             )
-        self.assertEqual(records[-1]["command"], "prune")
+        self.assertEqual(records[-1]["args"][-1], "installation.prune.")
 
         # Compose the real native preflight with the actual shell driver's recorded calls.
         # Each source contract must have exactly one owner in the representative profile.
@@ -150,11 +147,8 @@ class PlatformDriverTest(unittest.TestCase):
             native.run_ordinary_source_checks(sdk, env)
         leaves = []
         for record in records[1:]:
-            if record["command"] == "prune":
-                leaves.append("test-beam-prune.sh")
-            else:
-                arguments = record["args"]
-                leaves.append(Path(arguments[-1]).name if "--filter" not in arguments else arguments[-1])
+            arguments = record["args"]
+            leaves.append(Path(arguments[-1]).name if "--filter" not in arguments else arguments[-1])
         for call in run.call_args_list:
             arguments = list(map(str, call.args[0]))
             if arguments[1] == "-X":
@@ -176,7 +170,6 @@ class PlatformDriverTest(unittest.TestCase):
                 [
                     *platform_filters,
                     "test_installation_entrypoints.py",
-                    "test-beam-prune.sh",
                     "broker.backend-process.",
                     "broker.workspace-output.",
                     "broker.transport.",
@@ -195,7 +188,7 @@ class PlatformDriverTest(unittest.TestCase):
                 ]
             ),
         )
-        self.assertEqual(len(records), len(platform_filters) + 3, records)
+        self.assertEqual(len(records), len(platform_filters) + 2, records)
         (trace_call,) = [
             call
             for call in run.call_args_list
@@ -208,7 +201,7 @@ class PlatformDriverTest(unittest.TestCase):
             with self.subTest(failure=failure):
                 result, records = self.run_driver(failure)
                 self.assertEqual(result.returncode, 73, result)
-                self.assertFalse(any(r["command"] == "prune" for r in records))
+                self.assertFalse(any(r["args"][-1:] == ["installation.prune."] for r in records))
 
 
 class NativeSourceChecksTest(unittest.TestCase):

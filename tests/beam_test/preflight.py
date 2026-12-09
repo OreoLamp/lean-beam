@@ -63,7 +63,7 @@ def admit_installation(configured, selectors, executables, *, cwd=None):
     selectors = tuple(dict.fromkeys(selectors))
     recovery = (
         "Set BEAM_TEST_INSTALLATION to a complete installation built for "
-        f"{', '.join(selectors)}. See docs/TESTING.md#beam-surface for persistent test installations. "
+        f"{', '.join(selectors)}. See docs/TESTING.md#persistent-test-installations for persistent test installations. "
         "To run the Slow workflows with a temporary installation, use `./scripts/beam-test.sh slow`."
     )
     if not configured:

@@ -6,28 +6,26 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 from beam_test import lint
+from beam_test.fixture_files import write_stub_command
 
 pytestmark = pytest.mark.unit
 
 
 def _make_fake_ruff(tmp_path: Path, body: str) -> tuple[str, Path]:
     log = tmp_path / "ruff-calls.jsonl"
-    script = tmp_path / "fake-ruff"
-    script.write_text(
-        f"#!{sys.executable}\n"
+    script = write_stub_command(
+        tmp_path,
+        "fake-ruff",
         "import json, pathlib, sys\n"
         f"log = pathlib.Path({str(log)!r})\n"
         "with log.open('a', encoding='utf-8') as handle:\n"
         "    handle.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         f"{body}\n",
-        encoding="utf-8",
     )
-    script.chmod(0o755)
     return str(script), log
 
 
@@ -168,13 +166,28 @@ def test_daemon_safety_rejects_exits_and_unpinned_lake_configs(tmp_path):
             "Beam/Broker/A.lean": "def stop : IO Unit := IO.Process.exit 1\n",
             "Beam/Broker/B.lean": "def cfg : LoadConfig := { x := { y := 1 } }\n",
             "Beam/Broker/C.lean": "def cfg := { updateToolchain := true }\n",
+            # A comment or string can neither satisfy nor trip a rule.
+            "Beam/Broker/D.lean": (
+                "def cfg : LoadConfig := { x := 1 } -- updateToolchain := false\n"
+                '/- IO.Process.exit 1 -/ def doc := "updateToolchain := true"\n'
+            ),
         },
     )
     result = lint.check_daemon_safety(repo=repo)
     assert not result.ok
-    assert "Beam/Broker/A.lean:1: daemon/importable broker code must not call process-wide exit APIs" in result.output
-    assert "Beam/Broker/B.lean:1: broker LoadConfig must set updateToolchain := false" in result.output
-    assert "Beam/Broker/C.lean:1: daemon/importable broker code must not enable Lake toolchain updates" in result.output
+    assert result.output.splitlines() == [
+        "Beam/Broker/A.lean:1: daemon/importable broker code must not call process-wide exit APIs: "
+        "def stop : IO Unit := IO.Process.exit 1",
+        "Beam/Broker/B.lean:1: broker LoadConfig must set updateToolchain := false",
+        "Beam/Broker/C.lean:1: daemon/importable broker code must not enable Lake toolchain updates: "
+        "def cfg := { updateToolchain := true }",
+        "Beam/Broker/D.lean:1: broker LoadConfig must set updateToolchain := false",
+    ]
+
+
+def test_daemon_safety_fails_without_broker_sources(tmp_path):
+    result = lint.check_daemon_safety(repo=_write(tmp_path, {"Beam/Other.lean": ""}))
+    assert (result.ok, result.output) == (False, "Beam/Broker: missing broker sources")
 
 
 def test_task_priority_requires_dedicated_direct_tasks(tmp_path):
@@ -185,14 +198,23 @@ def test_task_priority_requires_dedicated_direct_tasks(tmp_path):
                 "def a := IO.asTask (prio := .dedicated) act\n"
                 "def b := ServerTask.BaseIO.asTask act\n"
                 "def c := BaseIO.asTask act\n"
+                "def e := do\n"
+                "  let t ← IO.asTask\n"
+                "    (prio := .dedicated) act\n"
+                "  let u ← IO.asTask act -- prio := .dedicated\n"
+                "  pure ()\n"
+                "def f := (IO.asTask a (prio := .dedicated), IO.asTask b)\n"
             ),
             "tests/lean/BeamTest/T.lean": "def d := EIO.asTask act Task.Priority.dedicated\n",
         },
     )
     result = lint.check_task_priority(repo=repo)
     assert not result.ok
-    assert result.output.splitlines()[0] == "Beam/A.lean:3: def c := BaseIO.asTask act"
-    assert len(result.output.splitlines()) == 2
+    assert result.output.splitlines()[:-1] == [
+        "Beam/A.lean:3: def c := BaseIO.asTask act",
+        "Beam/A.lean:7: let u ← IO.asTask act",
+        "Beam/A.lean:9: def f := (IO.asTask a (prio := .dedicated), IO.asTask b)",
+    ]
 
 
 def test_markdown_reports_targets_anchors_payload_escapes_and_map_gaps(tmp_path):
@@ -212,6 +234,9 @@ def test_markdown_reports_targets_anchors_payload_escapes_and_map_gaps(tmp_path)
         "skills/lean-beam/SKILL.md: link leaves installed skill payload: ../../docs/GUIDE.md",
         "docs/INDEX.md: docs file missing from documentation map: docs/UNMAPPED.md",
     ]
+    # Anchors are read afresh on each call, so an edit between runs is seen.
+    (repo / "docs/GUIDE.md").write_text("# Guide\n\n## Missing\n\n[ok](#missing)\n", encoding="utf-8")
+    assert lint.markdown_failures(repo, ["docs/INDEX.md", "docs/GUIDE.md"], []) == []
 
 
 def test_bash32_guard_rejects_raw_array_expansions_only(tmp_path):
@@ -240,7 +265,11 @@ def test_lean_tests_rejects_private_access_raw_scratch_and_unrun_modules(tmp_pat
             "lakefile.lean": _LAKEFILE,
             "tests/lean/BeamTest.lean": "import BeamTest.Orphan\n",
             "tests/lean/Gate.lean": "def gate := 1\n",
-            "tests/lean/BeamTest/Runner.lean": "import BeamTest.Scratch\nimport BeamTest.Cases\n",
+            "tests/lean/BeamTest/Runner.lean": (
+                "import BeamTest.Fixture\nimport BeamTest.Scratch\nimport BeamTest.Cases\n"
+            ),
+            "tests/lean/BeamTest/Fixture.lean": "def withScratchDir := IO.FS.createTempDir\n",
+            # Only `Fixture.lean` owns raw scratch, even for another `withScratchDir`.
             "tests/lean/BeamTest/Scratch.lean": "def withScratchDir := IO.FS.createTempDir\n",
             "tests/lean/BeamTest/Cases.lean": (
                 "def a := IO.FS.withTempDir fun d => pure d\n"
@@ -260,6 +289,7 @@ def test_lean_tests_rejects_private_access_raw_scratch_and_unrun_modules(tmp_pat
         "tests/lean/BeamTest/Cases.lean:1: raw `IO.FS.withTempDir`; allocate scratch through `withScratchDir`",
         "tests/lean/BeamTest/Cases.lean:2: `mkPrivateNameCore` reaches a private declaration; expose an `Internal` one",
         "tests/lean/BeamTest/Orphan.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
+        "tests/lean/BeamTest/Scratch.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
         "tests/lean/BeamTest/Orphan.lean: no test executable imports `BeamTest.Orphan` and no test names it",
     ]
 
@@ -276,6 +306,7 @@ def test_python_tests_rejects_file_relative_roots_and_shell_stubs(tmp_path, monk
         "    return f'#!/usr/bin/env bash\\n{x}'\n"
         'SHELL = ["/bin/sh", "-c", "true"]\n'
         "DOC = 'run #!/bin/sh stubs elsewhere'\n"
+        'DEDENTED = """\n    #!/bin/sh\n"""\n'
     )
     repo = _write(tmp_path, {"tests/py/test_a.py": faulty, "tests/py/test_fenced.py": faulty})
     result = lint.check_python_tests(repo=repo)
@@ -288,4 +319,42 @@ def test_python_tests_rejects_file_relative_roots_and_shell_stubs(tmp_path, monk
         f"tests/py/test_a.py:3: {root}",
         f"tests/py/test_a.py:5: {stub}",
         f"tests/py/test_a.py:7: {stub}",
+        f"tests/py/test_a.py:10: {stub}",
+    ]
+
+
+def test_python_tests_rejects_skips_without_a_receipt(tmp_path, monkeypatch):
+    """*Catches* a skip form that bypasses `skip_on_host`, in any module, even one with no collected case."""
+    monkeypatch.setattr(lint, "FENCED_PY_TESTS", frozenset({"test_fenced.py"}))
+    skips = (
+        "import pytest\n"
+        "from pytest import importorskip, skip\n"
+        'pytest.skip("module", allow_module_level=True)\n'
+        "@pytest.mark.skip\n"
+        "def test_a(): pytest.xfail('later')\n"
+        "@pytest.mark.xfail(strict=True)\n"
+        "def test_b(): pytest.importorskip('tomllib')\n"
+        '@pytest.mark.skipif(True, reason="allowed")\n'
+        "def test_c(): pass\n"
+    )
+    repo = _write(
+        tmp_path,
+        {
+            "tests/py/test_a.py": skips,
+            "tests/py/test_fenced.py": skips,
+            "tests/py/conftest.py": "import pytest\ndef skip(): pytest.skip('owner')\n",
+            "tests/py/test_broken.py": "def broken(:\n",
+        },
+    )
+    result = lint.check_python_tests(repo=repo)
+    assert not result.ok
+    receipt = "leaves no receipt; use `skip_on_host` or `skipif`"
+    assert result.output.splitlines() == [
+        f"tests/py/test_a.py:2: `from pytest import importorskip, skip` {receipt}",
+        f"tests/py/test_a.py:3: `pytest.skip` {receipt}",
+        f"tests/py/test_a.py:4: `pytest.mark.skip` {receipt}",
+        f"tests/py/test_a.py:5: `pytest.xfail` {receipt}",
+        f"tests/py/test_a.py:6: `pytest.mark.xfail` {receipt}",
+        f"tests/py/test_a.py:7: `pytest.importorskip` {receipt}",
+        "tests/py/test_broken.py:1: does not parse: invalid syntax",
     ]

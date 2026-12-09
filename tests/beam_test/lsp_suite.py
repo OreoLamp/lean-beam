@@ -10,6 +10,7 @@ import sys
 from subprocess import CompletedProcess
 from typing import Any
 
+from .installation_fixture import EXE
 from .json_wire import decode_json, same_json_scalar
 from .runner import Step
 
@@ -90,7 +91,7 @@ PROGRAMMATIC_CASES = (
 
 
 def _run_executable(ctx, executable: str, *arguments: str) -> CompletedProcess[str]:
-    binary = ctx.repo / ".lake/build/bin" / executable
+    binary = ctx.repo / ".lake/build/bin" / f"{executable}{EXE}"
     return ctx.run(ctx.lake, "env", binary, *arguments, phase="execution", quiet=True)
 
 

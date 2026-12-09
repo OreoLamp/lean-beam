@@ -67,23 +67,35 @@ def fixtureExe (name : String) : IO System.FilePath := do
 def pluginPath : IO System.FilePath :=
   IO.FS.realPath <| Beam.LSP.Lib.pluginSharedLibPath (System.FilePath.mk ".lake/build/lib")
 
+/-- Run `unblock` after a timeout. Its failure is a note on the timeout, never a replacement. -/
+private def unblockNotes (unblock : IO Unit) : IO (Array String) := do
+  match ← unblock.toBaseIO with
+  | .ok () => pure #[]
+  | .error error => pure #[s!"unblocking failed: {error}"]
+
+private def timedOut (message : String) (notes : Array String) : IO.Error :=
+  IO.userError <| notes.foldl (fun message note => s!"{message}; {note}") message
+
 /-- Wait for `signal`. On timeout run `unblock`, which releases what the case holds, then fail. -/
 def awaitSignal (label : String) (signal : IO.Promise Unit) (unblock : IO Unit := pure ())
     (timeoutMs : Nat := 5000) : IO Unit := do
   let some (some ()) ← Beam.waitTaskWithTimeout signal.result? timeoutMs
-    | unblock *> throw (IO.userError s!"{label}: signal did not arrive")
+    | throw <| timedOut s!"{label}: signal did not arrive" (← unblockNotes unblock)
 
-/-- Return or rethrow `task`'s outcome. On timeout run `unblock`, give the task as long again to
-settle so it is not leaked into the next case, then fail. -/
+/-- Return or rethrow `task`'s outcome. On timeout run `unblock` and give the task as long again
+to settle, then fail, noting whether it is still running into later cases or failed meanwhile. -/
 def awaitTask (label : String) (task : Task (Except IO.Error α)) (unblock : IO Unit := pure ())
     (timeoutMs : Nat := 5000) : IO α := do
   match ← Beam.waitTaskWithTimeout task timeoutMs with
   | some (.ok value) => pure value
   | some (.error error) => throw error
   | none =>
-    unblock
-    discard <| Beam.waitTaskWithTimeout task timeoutMs
-    throw <| IO.userError s!"{label}: task did not finish"
+    let notes ← unblockNotes unblock
+    let settled := match ← Beam.waitTaskWithTimeout task timeoutMs with
+      | none => #["it is still running after unblocking"]
+      | some (.error error) => #[s!"after unblocking it failed: {error}"]
+      | some (.ok _) => #[]
+    throw <| timedOut s!"{label}: task did not finish" (notes ++ settled)
 
 /-- Poll every 10 ms until `path` exists; false once `timeoutMs` has passed. -/
 def waitForPath (path : System.FilePath) (timeoutMs : Nat := 20000) : IO Bool := do
@@ -96,8 +108,15 @@ def waitForPath (path : System.FilePath) (timeoutMs : Nat := 20000) : IO Bool :=
 
 /-- The JSON body of one complete LSP frame that a broker wrote to a fixture backend. -/
 def parseLspFrame (label frame : String) : IO Json := do
-  let [_, body] := frame.splitOn "\r\n\r\n"
-    | throw <| IO.userError s!"{label} expected one complete LSP frame"
+  let header :: body@(_ :: _) := frame.splitOn "\r\n\r\n"
+    | throw <| IO.userError s!"{label}: expected one complete LSP frame"
+  -- Only the first separator ends the header; the body may contain the same bytes.
+  let body := "\r\n\r\n".intercalate body
+  let lengths := (header.splitOn "\r\n").filterMap fun line =>
+    if line.startsWith "Content-Length: " then (line.drop 16).toString.toNat? else none
+  unless lengths == [body.utf8ByteSize] do
+    throw <| IO.userError
+      s!"{label}: Content-Length {lengths} does not frame the {body.utf8ByteSize}-byte body"
   IO.ofExcept <| Json.parse body
 
 /-- Write `text` at `root / relative`, creating its parent directories. -/

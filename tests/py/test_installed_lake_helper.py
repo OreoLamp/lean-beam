@@ -140,7 +140,8 @@ def held_load(root):
         survivors = still_running(load.processes, 10)
         for survivor in survivors:
             survivor.kill()
-        assert not survivors, ("Lake helper or descendant outlived its request; killed them", survivors)
+        unkilled = still_running(survivors, 5)
+        assert not survivors, ("Lake helper or descendant outlived its request; killed them", survivors, unkilled)
 
     try:
         yield load

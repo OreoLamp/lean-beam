@@ -9,6 +9,7 @@ installed layout, so no staged installation is involved.
 """
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -56,7 +57,7 @@ def prepare_save(tmp_path, repo_sdk, checkout_binary, execution_env, repo_select
     client = checkout_binary("beam-lake-helper-client-fixture")
     helper = checkout_binary("beam-daemon-fixture")
     # The helper selects Lean by name; resolve it to the admitted SDK rather than a host shim.
-    env = dict(execution_env, PATH=f"{repo_sdk / 'bin'}:{execution_env['PATH']}")
+    env = dict(execution_env, PATH=f"{repo_sdk / 'bin'}{os.pathsep}{execution_env['PATH']}")
 
     def run(scope):
         root = tmp_path / scope

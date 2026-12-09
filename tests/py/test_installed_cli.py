@@ -14,6 +14,7 @@ import json
 
 import pytest
 from beam_test import REPO_ROOT
+from beam_test.installation_fixture import EXE
 from beam_test.process_watchdog import run_json_command, run_with_watchdog
 from beam_test.project_version import read_project_version
 from beam_test.test_env import prepare_execution_environment
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.integration
 def test_version_reports_the_installations_own_identity(installed_runtime, tmp_path):
     root = installed_runtime.root
     manifest = installed_runtime.read_staged_identity()
-    wrapper = root / "bin/lean-beam"
+    wrapper = root / f"bin/lean-beam{EXE}"
     env = prepare_execution_environment(tmp_path)
     result = run_with_watchdog([wrapper, "--version"], cwd=tmp_path, env=env, timeout=30, scratch=env["TMPDIR"])
     assert (result.returncode, result.stderr) == (0, ""), result

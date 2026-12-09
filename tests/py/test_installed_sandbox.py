@@ -13,9 +13,7 @@ Not owned here: the same lifecycle without namespaces (`test_installed_daemon_se
 the typed recovery decisions (`cli.daemon-control.*`).
 """
 
-import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -126,7 +124,7 @@ def test_killing_the_holder_stops_the_daemon_and_leaves_a_dead_endpoint_incident
     holder = contained_process(owner, "beam-cli")
     daemon = contained_process(owner, "beam-daemon")
     generation = decode_json(owner.descriptor.read_bytes())["daemonId"]
-    os.kill(holder.pid, signal.SIGKILL)
+    holder.kill()
     assert not still_running([daemon], 30), "the daemon outlived its holder"
     assert owner.process.poll() is None, "the holder's namespace ended with it"
     status, response = client(bwrap, case, "stats")

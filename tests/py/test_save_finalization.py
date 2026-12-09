@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 from beam_test import REPO_ROOT
 from beam_test.cleanup import cleanup_on_exit
-from beam_test.installation_fixture import PLUGIN
+from beam_test.installation_fixture import EXE, PLUGIN
 from beam_test.polling import wait_until
 from beam_test.process_watchdog import run_with_watchdog
 from beam_test.standalone_broker import request as broker_request
@@ -86,7 +86,7 @@ def save_tools(checkout_binary, repo_sdk, execution_env):
     # The gated helper child selects `lean` by name; resolve it to the admitted SDK, not a host shim.
     env = dict(execution_env, PATH=f"{repo_sdk / 'bin'}{os.pathsep}{execution_env['PATH']}")
     return SaveTools(
-        lean=repo_sdk / "bin/lean",
+        lean=repo_sdk / f"bin/lean{EXE}",
         plugin=plugin,
         gate_plugin=gate_plugin,
         daemon=checkout_binary("beam-daemon-fixture"),
@@ -517,6 +517,7 @@ def test_owner_guards_closure_against_stale_admission_and_late_completion(save_t
     run_owner_case(save_tools, tmp_path, case)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no permission bits to make removal fail")
 def test_preparation_cleanup_failure_is_reported_without_losing_the_checkpoint(
     save_tools, tmp_path, require_unprivileged
 ):

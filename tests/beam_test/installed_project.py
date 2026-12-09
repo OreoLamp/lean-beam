@@ -23,6 +23,8 @@ from .process_watchdog import run_json_command, run_with_watchdog
 from .test_env import apply_overrides, prepare_execution_environment
 
 _EXE = ".exe" if os.name == "nt" else ""
+# How long an owner's daemon and backends may take to exit after the owner does.
+DESCENDANT_SETTLE_SECONDS = 15
 
 W_PROVIDERS = {
     "ordinary": "namespace Provider\ndef value : Nat := 7\ntheorem value_eq : value = 7 := rfl\nend Provider\n",
@@ -115,7 +117,8 @@ class ForegroundOwner:
             self.track()
             if self.stdout_path.read_bytes().endswith(b"\n"):
                 return True
-            assert self.process.poll() is None, ("serve exited before readiness", self.process.returncode)
+            status = self.process.poll()
+            assert status is None, ("serve exited before readiness", status, self.evidence())
             return False
 
         wait_until(reported, "serve readiness", timeout=timeout, interval=0.05, evidence=self.evidence)
@@ -147,22 +150,26 @@ def foreground_owner(command, *, session_dir, cwd, env, logs, stop, wait_ready=T
         )
     owner = ForegroundOwner(process, session_dir, stdout_path, stderr_path)
 
-    def settle():
-        if process.poll() is None:
-            owner.track()
-            with cleanup_on_exit(lambda: _settle_owner(process)):
-                if owner.receipt is not None:
-                    stop(owner)
-                    status = process.wait(timeout=30)
-                    assert status == 0, ("owner did not exit cleanly after stop", status, owner.evidence())
-            _settle_owner(process)
-        survivors = still_running(owner.tracked, 15)
+    def stop_owner():
+        if process.poll() is not None:
+            return
+        owner.track()
+        # A failed or refused stop still terminates the owner.
+        with cleanup_on_exit(lambda: _settle_owner(process)):
+            if owner.receipt is not None:
+                stop(owner)
+                status = process.wait(timeout=30)
+                assert status == 0, ("owner did not exit cleanly after stop", status, owner.evidence())
+
+    def reap_descendants():
+        survivors = still_running(owner.tracked, DESCENDANT_SETTLE_SECONDS)
         for survivor in survivors:
             survivor.kill()
         unkilled = still_running(survivors, 5)
         assert not survivors, ("owner left processes running; killed them", survivors, "unkilled", unkilled)
 
-    with cleanup_on_exit(settle):
+    # The descendants are reaped even when stopping the owner fails.
+    with cleanup_on_exit(reap_descendants), cleanup_on_exit(stop_owner):
         if wait_ready:
             owner.ready(ready_timeout)
         yield owner
@@ -211,7 +218,7 @@ class InstalledProject:
         for name, text in files.items():
             path = (root or self.root) / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8", newline="")
 
     def project(self, files, lakefile='name = "w"\ndefaultTargets = ["W"]\n[[lean_lib]]\nname = "W"\n'):
         self.write({"lean-toolchain": self.toolchain + "\n", "lakefile.toml": lakefile, **files})

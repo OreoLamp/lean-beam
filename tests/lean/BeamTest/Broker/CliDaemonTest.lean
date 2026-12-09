@@ -1084,36 +1084,32 @@ private def checkProjectRootSelection : IO Unit := withScratchDir fun scratch =>
   let leanRoot := root / "lean"
   let rocqRoot := leanRoot / "rocq"
   let nested := rocqRoot / "src"
-  try
-    IO.FS.createDirAll nested
-    IO.FS.writeFile (leanRoot / "lean-toolchain") "leanprover/lean4:stable\n"
-    IO.FS.writeFile (rocqRoot / "_RocqProject") "\n"
-    let expectedLeanRoot ← Beam.resolveExistingPath leanRoot
-    require "Rocq project markers should not affect Lean root inference"
-      ((← cliValue <| Beam.Cli.inferInspectionRoot nested) == expectedLeanRoot)
-    let explicitLean ← Beam.resolveExistingPath leanRoot
-    require "an explicit root should select the requested Lean workspace"
-      ((← cliValue <| Beam.Cli.inspectionRoot { explicitRoot? := some explicitLean }) == explicitLean)
+  IO.FS.createDirAll nested
+  IO.FS.writeFile (leanRoot / "lean-toolchain") "leanprover/lean4:stable\n"
+  IO.FS.writeFile (rocqRoot / "_RocqProject") "\n"
+  let expectedLeanRoot ← Beam.resolveExistingPath leanRoot
+  require "Rocq project markers should not affect Lean root inference"
+    ((← cliValue <| Beam.Cli.inferInspectionRoot nested) == expectedLeanRoot)
+  let explicitLean ← Beam.resolveExistingPath leanRoot
+  require "an explicit root should select the requested Lean workspace"
+    ((← cliValue <| Beam.Cli.inspectionRoot { explicitRoot? := some explicitLean }) == explicitLean)
 
-    IO.FS.writeFile (rocqRoot / "lean-toolchain") "leanprover/lean4:stable\n"
-    let sharedRoot ← Beam.resolveExistingPath rocqRoot
-    require "root inference should select the nearest Lean project"
-      ((← cliValue <| Beam.Cli.inferInspectionRoot rocqRoot) == sharedRoot)
-    -- Session control never infers its project from the working directory.
-    for action in ["stop", "recover"] do
-      expectUsageContains s!"{action} without --root is a usage error"
-        s!"{action} requires an explicit --root PATH" (Beam.Cli.explicitProjectRoot {} action)
-    -- A served or attached root must carry a Lean project marker.
-    let unmarked := root / "unmarked"
-    IO.FS.createDirAll unmarked
-    let unmarked ← Beam.resolveExistingPath unmarked
-    expectUsageContains "a directory without project markers is a usage error"
-      ("workspace root is not a Lean/Lake project: expected lean-toolchain, " ++
-        s!"lakefile.toml, or lakefile.lean in {unmarked}")
-      (Beam.Cli.requireLeanProjectRoot unmarked)
-  finally
-    if ← root.pathExists then
-      IO.FS.removeDirAll root
+  IO.FS.writeFile (rocqRoot / "lean-toolchain") "leanprover/lean4:stable\n"
+  let sharedRoot ← Beam.resolveExistingPath rocqRoot
+  require "root inference should select the nearest Lean project"
+    ((← cliValue <| Beam.Cli.inferInspectionRoot rocqRoot) == sharedRoot)
+  -- Session control never infers its project from the working directory.
+  for action in ["stop", "recover"] do
+    expectUsageContains s!"{action} without --root is a usage error"
+      s!"{action} requires an explicit --root PATH" (Beam.Cli.explicitProjectRoot {} action)
+  -- A served or attached root must carry a Lean project marker.
+  let unmarked := root / "unmarked"
+  IO.FS.createDirAll unmarked
+  let unmarked ← Beam.resolveExistingPath unmarked
+  expectUsageContains "a directory without project markers is a usage error"
+    ("workspace root is not a Lean/Lake project: expected lean-toolchain, " ++
+      s!"lakefile.toml, or lakefile.lean in {unmarked}")
+    (Beam.Cli.requireLeanProjectRoot unmarked)
 
 private def checkProfileArgumentParsing : Except String Unit := do
   for (selector, args) in [
@@ -1773,35 +1769,32 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
 
 private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "recovery-generation-test"
-  try
-    IO.FS.createDirAll root
-    let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
-    let .tcp port := endpoint
-    writeTestRegistryEntry root port
-    let registry ← Beam.Daemon.registryPath root
-    let .current entry ← Beam.Daemon.readRegistry root
-      | throw <| IO.userError "missing recovery fixture descriptor"
-    let replacements : List (String × Beam.Daemon.SessionDescriptor) := [
-      ("generation", { entry with daemonId := "replacement-generation", capability := "replacement-capability" }),
-      ("capability", { entry with capability := "replacement-capability" }),
-      ("root", { entry with workspace := { entry.workspace with root := (root / "different-workspace").toString } }),
-      ("installation", { entry with installationRoot := (root / "different-installation").toString })]
-    for (label, replacement) in replacements do
-      IO.FS.writeFile registry ((toJson entry).pretty ++ "\n")
-      let replacementText := (toJson replacement).pretty ++ "\n"
-      let admit := fun (_ : Beam.Cli.WrapperSessionCommand) (_ _ : System.FilePath) (_ : Beam.Daemon.SessionDescriptor) =>
-        (show Beam.Cli.CliM Unit from do IO.FS.writeFile registry replacementText)
-      let failure ← expectCliErrorMessage s!"recovery must recheck the {label}" <|
-        Beam.Cli.recoverProjectDaemon admit root entry.daemonId
-      requireSubstring "recovery descriptor recheck" "descriptor changed" failure
-      require "recovery must preserve the replacement descriptor"
-        ((← IO.FS.readFile registry) == replacementText)
-    let control ← Beam.Daemon.controlDir root
-    for leaf in ← control.readDir do
-      require "recovery must not quarantine a replacement generation"
-        (!leaf.fileName.startsWith "beam-daemon.recovered-")
-  finally
-    if ← root.pathExists then IO.FS.removeDirAll root
+  IO.FS.createDirAll root
+  let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
+  let .tcp port := endpoint
+  writeTestRegistryEntry root port
+  let registry ← Beam.Daemon.registryPath root
+  let .current entry ← Beam.Daemon.readRegistry root
+    | throw <| IO.userError "missing recovery fixture descriptor"
+  let replacements : List (String × Beam.Daemon.SessionDescriptor) := [
+    ("generation", { entry with daemonId := "replacement-generation", capability := "replacement-capability" }),
+    ("capability", { entry with capability := "replacement-capability" }),
+    ("root", { entry with workspace := { entry.workspace with root := (root / "different-workspace").toString } }),
+    ("installation", { entry with installationRoot := (root / "different-installation").toString })]
+  for (label, replacement) in replacements do
+    IO.FS.writeFile registry ((toJson entry).pretty ++ "\n")
+    let replacementText := (toJson replacement).pretty ++ "\n"
+    let admit := fun (_ : Beam.Cli.WrapperSessionCommand) (_ _ : System.FilePath) (_ : Beam.Daemon.SessionDescriptor) =>
+      (show Beam.Cli.CliM Unit from do IO.FS.writeFile registry replacementText)
+    let failure ← expectCliErrorMessage s!"recovery must recheck the {label}" <|
+      Beam.Cli.recoverProjectDaemon admit root entry.daemonId
+    requireSubstring "recovery descriptor recheck" "descriptor changed" failure
+    require "recovery must preserve the replacement descriptor"
+      ((← IO.FS.readFile registry) == replacementText)
+  let control ← Beam.Daemon.controlDir root
+  for leaf in ← control.readDir do
+    require "recovery must not quarantine a replacement generation"
+      (!leaf.fileName.startsWith "beam-daemon.recovered-")
 
 private def checkServeDoesNotProbe : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "serve-no-probe ' "
@@ -1811,106 +1804,100 @@ private def checkServeDoesNotProbe : IO Unit := withScratchDir fun scratch => do
     daemonBin := "/missing/beam-daemon"
   }
   let desired : Beam.Cli.DesiredConfig := { root, runtime }
-  try
-    for matching in [true, false] do
-      withBrokerListener (fun listener endpoint => do
-        let .tcp port := endpoint
-        writeTestRegistryEntry root port
-        let registry ← Beam.Daemon.registryPath root
-        let .current entry ← Beam.Daemon.readRegistry root
-          | throw <| IO.userError "missing serve admission fixture"
-        let entry := { entry with configHash := if matching then desired.configHash else "different-config" }
-        let original := (toJson entry).pretty ++ "\n"
-        IO.FS.writeFile registry original
-        let result ← (Beam.Cli.withProjectDaemonOwner (fun _ => pure desired) root none
-          (fun _ => pure ())).run
-        -- Only our marker may be queued on this otherwise silent listener. A hidden probe would
-        -- leave an earlier connection here, even if its timeout or failure were later ignored.
-        let marker ← Beam.Broker.Transport.connect endpoint
+  for matching in [true, false] do
+    withBrokerListener (fun listener endpoint => do
+      let .tcp port := endpoint
+      writeTestRegistryEntry root port
+      let registry ← Beam.Daemon.registryPath root
+      let .current entry ← Beam.Daemon.readRegistry root
+        | throw <| IO.userError "missing serve admission fixture"
+      let entry := { entry with configHash := if matching then desired.configHash else "different-config" }
+      let original := (toJson entry).pretty ++ "\n"
+      IO.FS.writeFile registry original
+      let result ← (Beam.Cli.withProjectDaemonOwner (fun _ => pure desired) root none
+        (fun _ => pure ())).run
+      -- Only our marker may be queued on this otherwise silent listener. A hidden probe would
+      -- leave an earlier connection here, even if its timeout or failure were later ignored.
+      let marker ← Beam.Broker.Transport.connect endpoint
+      try
+        Beam.Broker.Transport.sendMsg marker "no-serve-probe"
+        let accepted ← Beam.Broker.Transport.accept listener
         try
-          Beam.Broker.Transport.sendMsg marker "no-serve-probe"
-          let accepted ← Beam.Broker.Transport.accept listener
-          try
-            let deadline := (← IO.monoNanosNow) + 5000000000
-            require "serve must not connect to the recorded endpoint"
-              ((← Beam.Broker.Transport.recvMsgUntil accepted deadline) == some "no-serve-probe")
-          finally
-            Beam.Broker.Transport.closeConnection accepted
+          let deadline := (← IO.monoNanosNow) + 5000000000
+          require "serve must not connect to the recorded endpoint"
+            ((← Beam.Broker.Transport.recvMsgUntil accepted deadline) == some "no-serve-probe")
         finally
-          Beam.Broker.Transport.closeConnection marker
-        let .error failure := result | throw <| IO.userError "serve replaced an existing descriptor"
-        require "existing descriptors produce setupError" (failure.failure.error.code == "setupError")
-        let control ← Beam.Daemon.controlDir root
-        require "serve gives the exact status selector"
-          (failure.remedyCommand? == some (Beam.Cli.wrapperSessionCommand root control .status))
-        let some data := failure.failure.error.data? | throw <| IO.userError "missing serve failure data"
-        requireJsonString "serve preserves recorded generation" "generation" entry.daemonId data
-        requireJsonString "serve identifies recorded configuration" "recordedConfigHash" entry.configHash data
-        requireJsonString "serve identifies requested configuration" "requestedConfigHash" desired.configHash data
-        require "serve preserves descriptor bytes" ((← IO.FS.readFile registry) == original)
-      ) (backlog := 3)
-  finally
-    if ← root.pathExists then IO.FS.removeDirAll root
+          Beam.Broker.Transport.closeConnection accepted
+      finally
+        Beam.Broker.Transport.closeConnection marker
+      let .error failure := result | throw <| IO.userError "serve replaced an existing descriptor"
+      require "existing descriptors produce setupError" (failure.failure.error.code == "setupError")
+      let control ← Beam.Daemon.controlDir root
+      require "serve gives the exact status selector"
+        (failure.remedyCommand? == some (Beam.Cli.wrapperSessionCommand root control .status))
+      let some data := failure.failure.error.data? | throw <| IO.userError "missing serve failure data"
+      requireJsonString "serve preserves recorded generation" "generation" entry.daemonId data
+      requireJsonString "serve identifies recorded configuration" "recordedConfigHash" entry.configHash data
+      requireJsonString "serve identifies requested configuration" "requestedConfigHash" desired.configHash data
+      require "serve preserves descriptor bytes" ((← IO.FS.readFile registry) == original)
+    ) (backlog := 3)
 
 private def checkUnconfirmedShutdown : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "unconfirmed-shutdown ' "
-  try
-    let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
-    let .tcp port := endpoint
-    writeTestRegistryEntry root port
-    let registry ← Beam.Daemon.registryPath root
-    let control ← Beam.Daemon.controlDir root
-    let .current original ← Beam.Daemon.readRegistry root
-      | throw <| IO.userError "missing shutdown fixture descriptor"
-    let entry := { original with lifecycle := .draining }
-    let bytes := (toJson entry).pretty ++ "\n"
-    IO.FS.writeFile registry bytes
-    match ← Beam.Cli.observeProjectRegistry root with
-    | .recoveryRequired (.unusable observed .shutdownUnconfirmed) =>
-        require "shutdown observation preserves the generation" (observed == entry)
-    | _ => throw <| IO.userError "unfinished shutdown must not promise an active owner"
-    require "status preserves the unconfirmed shutdown descriptor" ((← IO.FS.readFile registry) == bytes)
-    let .error doctorFailure ← (Beam.Cli.doctor root
-        (fun _ => throw <| Beam.Cli.CliFailure.setup "fixture inspection unavailable")
-        { explicitRoot? := some root }).run
-      | throw <| IO.userError "doctor fixture inspection unexpectedly succeeded"
-    let diagnostics := doctorFailure.contextLines
-    require "doctor reports unconfirmed shutdown without prescribing recovery"
-      (diagnostics.contains "daemon status: shutdown completion unconfirmed")
-    require "doctor retains the exact shutdown generation"
-      (diagnostics.contains s!"daemon generation: {entry.daemonId}")
-    require "doctor preserves the unconfirmed shutdown descriptor" ((← IO.FS.readFile registry) == bytes)
-    let actions : List (String × Beam.Cli.CliM Unit) := [
-      ("repeated stop", do
-        discard <| Beam.Cli.shutdownRegisteredProjectDaemon (fun _ _ _ _ => pure ()) root),
-      ("attachment", Beam.Cli.withProjectDaemon (fun _ => pure entry.configHash) root
-        (fun _ => throw <| Beam.Cli.CliFailure.internal (IO.userError "unexpected attachment")))]
-    for (label, action) in actions do
-      let .error failure ← action.run | throw <| IO.userError s!"{label} ignored the shutdown fence"
-      require label (failure.exitCode == 1 && failure.failure.error.code == "sessionShutdownUnconfirmed")
-      requireSubstring "shutdown does not infer owner death" "completion is unconfirmed" failure.failure.error.message
-      require "shutdown remedy observes the exact session instead of recovering it"
-        (failure.remedyCommand? == some (Beam.Cli.installationSessionCommand
-          (System.FilePath.mk entry.installationRoot) root control .status))
-      let some data := failure.failure.error.data? | throw <| IO.userError "missing shutdown recovery data"
-      requireJsonString "shutdown recovery generation" "generation" entry.daemonId data
-      require "conditional shutdown recovery selects the owning installation"
-        ((data.getObjValAs? Beam.CommandInvocation "recoveryCommand").toOption ==
-          some (Beam.Cli.installationSessionCommand (System.FilePath.mk entry.installationRoot)
-            root control (.recoverGeneration entry.daemonId)))
-      let precondition ← IO.ofExcept <| data.getObjValAs? String "recoveryPrecondition"
-      requireSubstring "all producers must stop before recovery" "all other producers" precondition
-      require "observation preserves the shutdown fence" ((← IO.FS.readFile registry) == bytes)
-    -- This fixture owns no processes. Its closed endpoint and complete lack of producers are
-    -- independently established here; the observation above does not establish those facts.
-    match ← cliValue <| Beam.Cli.recoverProjectDaemon (fun _ _ _ _ => pure ()) root entry.daemonId with
-    | .recoveredGeneration generation archived =>
-        require "manual recovery retains the exact shutdown generation" (generation == entry.daemonId)
-        require "manual recovery preserves shutdown evidence" ((← IO.FS.readFile archived) == bytes)
-    | _ => throw <| IO.userError "explicit shutdown recovery did not quarantine the fixture"
-    require "explicit recovery removes the original fence" (!(← registry.pathExists))
-  finally
-    if ← root.pathExists then IO.FS.removeDirAll root
+  let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
+  let .tcp port := endpoint
+  writeTestRegistryEntry root port
+  let registry ← Beam.Daemon.registryPath root
+  let control ← Beam.Daemon.controlDir root
+  let .current original ← Beam.Daemon.readRegistry root
+    | throw <| IO.userError "missing shutdown fixture descriptor"
+  let entry := { original with lifecycle := .draining }
+  let bytes := (toJson entry).pretty ++ "\n"
+  IO.FS.writeFile registry bytes
+  match ← Beam.Cli.observeProjectRegistry root with
+  | .recoveryRequired (.unusable observed .shutdownUnconfirmed) =>
+      require "shutdown observation preserves the generation" (observed == entry)
+  | _ => throw <| IO.userError "unfinished shutdown must not promise an active owner"
+  require "status preserves the unconfirmed shutdown descriptor" ((← IO.FS.readFile registry) == bytes)
+  let .error doctorFailure ← (Beam.Cli.doctor root
+      (fun _ => throw <| Beam.Cli.CliFailure.setup "fixture inspection unavailable")
+      { explicitRoot? := some root }).run
+    | throw <| IO.userError "doctor fixture inspection unexpectedly succeeded"
+  let diagnostics := doctorFailure.contextLines
+  require "doctor reports unconfirmed shutdown without prescribing recovery"
+    (diagnostics.contains "daemon status: shutdown completion unconfirmed")
+  require "doctor retains the exact shutdown generation"
+    (diagnostics.contains s!"daemon generation: {entry.daemonId}")
+  require "doctor preserves the unconfirmed shutdown descriptor" ((← IO.FS.readFile registry) == bytes)
+  let actions : List (String × Beam.Cli.CliM Unit) := [
+    ("repeated stop", do
+      discard <| Beam.Cli.shutdownRegisteredProjectDaemon (fun _ _ _ _ => pure ()) root),
+    ("attachment", Beam.Cli.withProjectDaemon (fun _ => pure entry.configHash) root
+      (fun _ => throw <| Beam.Cli.CliFailure.internal (IO.userError "unexpected attachment")))]
+  for (label, action) in actions do
+    let .error failure ← action.run | throw <| IO.userError s!"{label} ignored the shutdown fence"
+    require label (failure.exitCode == 1 && failure.failure.error.code == "sessionShutdownUnconfirmed")
+    requireSubstring "shutdown does not infer owner death" "completion is unconfirmed" failure.failure.error.message
+    require "shutdown remedy observes the exact session instead of recovering it"
+      (failure.remedyCommand? == some (Beam.Cli.installationSessionCommand
+        (System.FilePath.mk entry.installationRoot) root control .status))
+    let some data := failure.failure.error.data? | throw <| IO.userError "missing shutdown recovery data"
+    requireJsonString "shutdown recovery generation" "generation" entry.daemonId data
+    require "conditional shutdown recovery selects the owning installation"
+      ((data.getObjValAs? Beam.CommandInvocation "recoveryCommand").toOption ==
+        some (Beam.Cli.installationSessionCommand (System.FilePath.mk entry.installationRoot)
+          root control (.recoverGeneration entry.daemonId)))
+    let precondition ← IO.ofExcept <| data.getObjValAs? String "recoveryPrecondition"
+    requireSubstring "all producers must stop before recovery" "all other producers" precondition
+    require "observation preserves the shutdown fence" ((← IO.FS.readFile registry) == bytes)
+  -- This fixture owns no processes. Its closed endpoint and complete lack of producers are
+  -- independently established here; the observation above does not establish those facts.
+  match ← cliValue <| Beam.Cli.recoverProjectDaemon (fun _ _ _ _ => pure ()) root entry.daemonId with
+  | .recoveredGeneration generation archived =>
+      require "manual recovery retains the exact shutdown generation" (generation == entry.daemonId)
+      require "manual recovery preserves shutdown evidence" ((← IO.FS.readFile archived) == bytes)
+  | _ => throw <| IO.userError "explicit shutdown recovery did not quarantine the fixture"
+  require "explicit recovery removes the original fence" (!(← registry.pathExists))
 
 /-- A descriptor whose authenticated endpoint answers for another root: `stop` and recovery each
 probe it with `stats` only, refuse with their typed failure, and preserve the descriptor bytes. -/

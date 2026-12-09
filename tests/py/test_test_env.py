@@ -176,7 +176,7 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require
             """
             source tests/lib/test-env.sh
             export BASH_ENV="$1" ENV="$1" PYTHONOPTIMIZE=1 PYTHONHOME=/invalid PYTHONPATH=/invalid
-            export BEAM_BIN_HOME=/outside
+            export BEAM_BIN_HOME=/outside SHELLOPTS BASHOPTS
             beam_test_configure_env execution "$2"
             bash -c 'exec "$@"' child "$3" -c "$4"
         """,
@@ -196,7 +196,17 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require
     actual = json.loads(result.stdout)
     assert Path(actual["HOME"]) == fixture / "home"
     assert actual.keys().isdisjoint(
-        {"BASH_ENV", "ENV", "PYTHONOPTIMIZE", "PYTHONHOME", "PYTHONPATH", "BEAM_BIN_HOME", "STARTUP_RAN"}
+        {
+            "BASH_ENV",
+            "ENV",
+            "SHELLOPTS",
+            "BASHOPTS",
+            "PYTHONOPTIMIZE",
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "BEAM_BIN_HOME",
+            "STARTUP_RAN",
+        }
     )
 
 

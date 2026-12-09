@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 from beam_test import REPO_ROOT
 from beam_test.fixture_files import write_stub_command
-from beam_test.installation_fixture import stage
+from beam_test.installation_fixture import EXE, stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
@@ -151,6 +151,7 @@ def installations(tmp_path_factory, repo_selector, repo_sdk):
 class Foreign:
     root: Path
     marker: Path
+    lean: Path
 
 
 @pytest.fixture
@@ -158,9 +159,11 @@ def foreign(tmp_path):
     """A foreign installation whose every executable records an invocation and fails."""
     marker = tmp_path / "foreign-invocations"
     root = tmp_path / "foreign"
-    for name in ["lean", "lake", "elan", "beam-cli", "beam-daemon", "lean-beam-mcp"]:
-        write_stub_command(root / "bin", name, record_invocation(marker, "invoked", 99))
-    yield Foreign(root, marker)
+    commands = {
+        name: write_stub_command(root / "bin", name, record_invocation(marker, "invoked", 99))
+        for name in ["lean", "lake", "elan", "beam-cli", "beam-daemon", "lean-beam-mcp"]
+    }
+    yield Foreign(root, marker, commands["lean"])
     if marker.exists():
         pytest.fail(f"a foreign component was invoked: {marker.read_bytes()!r}", pytrace=False)
 
@@ -266,7 +269,7 @@ def test_unavailable_target_leaves_cli_identity_and_other_targets_intact(
     g = installations.g
     manifest = (g / "manifest.json").read_bytes()
     unrelated_before = invocations(installations.unrelated_marker)
-    for executable in [installations.cli, installations.mcp, g / "bin/lean-beam", g / "bin/lean-beam-mcp"]:
+    for executable in [installations.cli, installations.mcp, g / f"bin/lean-beam{EXE}", g / f"bin/lean-beam-mcp{EXE}"]:
         for cwd in [project, unavailable_project]:
             version = run(executable, "--version", env=env, cwd=cwd)
             assert version.returncode == 0 and str(g) in version.stdout, (executable, cwd, version)
@@ -507,7 +510,7 @@ def test_daemon_rejects_a_foreign_lean_command(installations, env, project, fore
         "--workspace-id",
         "fixture",
         "--lean-cmd",
-        str(foreign.root / "bin/lean"),
+        str(foreign.lean),
         env=env,
         cwd=project,
     )
@@ -540,7 +543,7 @@ def test_lake_helper_refuses_a_foreign_lean_command(installations, checkout_bina
         "server-env",
         env=env,
         cwd=project,
-        input=json.dumps({"root": str(project), "leanCmd": str(foreign.root / "bin/lean")}),
+        input=json.dumps({"root": str(project), "leanCmd": str(foreign.lean)}),
     )
     assert helper.returncode == 0, helper
     response = decode_json(helper.stdout.encode("utf-8"))

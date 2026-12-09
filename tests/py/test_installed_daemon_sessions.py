@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from beam_test.installation_fixture import EXE
 from beam_test.json_wire import decode_json
 from beam_test.polling import wait_until
 from beam_test.process_tree import Process, descendants, still_running
@@ -114,12 +115,15 @@ def held(case, tmp_path):
     yield start
     for request in requests:
         request.release.touch()
+    unsettled = []
+    for request in requests:
         try:
             request.process.wait(timeout=30)
-        finally:
-            if request.process.poll() is None:
-                request.process.kill()
-                request.process.wait()
+        except subprocess.TimeoutExpired:
+            request.process.kill()
+            request.process.wait()
+            unsettled.append(request.evidence())
+    assert not unsettled, ("held requests did not finish after release; killed them", unsettled)
 
 
 def descriptor(owner):
@@ -220,7 +224,7 @@ def test_a_refused_attach_for_another_configuration_leaves_the_session_and_reque
         daemon = daemon_of(owner)
         request = held()
         before = owner.descriptor.read_bytes()
-        other = second_installation.root / "bin" / "lean-beam"
+        other = second_installation.root / "bin" / f"lean-beam{EXE}"
         refused = subprocess.run(
             case.cli_argv("stats", wrapper=other), cwd=case.root, env=case.env, capture_output=True, timeout=60
         )

@@ -3,6 +3,7 @@
 
 """Slow suite selections: the two-toolchain installation, its pytest tier and MCP stdio runs."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +28,19 @@ _TARGET_BUILD_ROOT_FILES = (
     "validated-lean-toolchains",
     "compatible-lean-release-lines",
 )
+
+
+def _link_directory(target, link):
+    """Link a directory without the Developer Mode that Windows symlinks need.
+
+    On Windows the link is a junction, which `shutil.rmtree` removes without following.
+    """
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 def _sync_target_sources(source: Path, workspace: Path) -> None:
@@ -71,7 +85,7 @@ def _prepare_slow_installation(ctx):
     toolchains.mkdir(parents=True)
     admitted = dict(ctx.sdks.values())
     for selector, sdk in admitted.items():
-        (toolchains / elan_toolchain_directory(selector)).symlink_to(sdk, target_is_directory=True)
+        _link_directory(sdk, toolchains / elan_toolchain_directory(selector))
     selectors = tuple(admitted)
     # Reuse the repo checkout's `.lake/build` for the repo toolchain, and maintain a persistent
     # incremental build workspace under `.lake/slow-target-cache/` for secondary toolchains.

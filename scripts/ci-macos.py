@@ -138,7 +138,7 @@ def classify_macos(repo, event_name, event, merge):
         if documents_only:
             return Profile.SKIP, "verified regular Markdown documentation changes only"
         return Profile.PLATFORM, "verified source PR uses representative macOS platform coverage"
-    except KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError:
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return Profile.FULL, "PR metadata or Git comparison could not be verified"
 
 
@@ -153,7 +153,7 @@ def main():
             event,
             os.environ.get("GITHUB_SHA"),
         )
-    except KeyError, OSError, ValueError:
+    except (KeyError, OSError, ValueError):
         profile, reason = Profile.FULL, "event metadata could not be read"
     print(f"profile={profile.value}")
     print(f"macOS coverage ({profile.value}): {reason}", file=sys.stderr)

@@ -106,7 +106,7 @@ def protocol_families(command, project_root, source, *, server_trace=False, time
     root = Path(project_root).resolve()
     with tempfile.TemporaryDirectory(prefix="beam-input-smoke-", dir=root) as scratch:
         inputs = Path(scratch)
-        (inputs / "notes.txt").write_text("ordinary notes\n")
+        (inputs / "notes.txt").write_text("ordinary notes\n", encoding="utf-8", newline="")
         (inputs / "Directory.lean").mkdir()
         unsupported = [
             (str((inputs / "notes.txt").relative_to(root)), "not a .lean source file"),

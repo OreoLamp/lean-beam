@@ -34,7 +34,10 @@ if kind == "python3" and args[:2] == ["-E", "-S"] and Path(args[2]).name == "tes
     os.execv(sys.executable, [sys.executable, *args])
 with open(os.environ["BEAM_PROFILE_LOG"], "a") as log:
     log.write(json.dumps({"command": kind, "args": args,
-                          "session_root": os.environ.get("BEAM_SESSION_ROOT")}) + "\\n")
+                          "session_root": os.environ.get("BEAM_SESSION_ROOT"),
+                          "autoload": os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD")}) + "\\n")
+if kind == "uv" and "-c" in args:
+    print(Path(sys.argv[0]).with_name("python3"))
 if kind == "lake":
     for arg in args:
         if arg.startswith("beam-"):
@@ -82,8 +85,10 @@ class PlatformDriverTest(unittest.TestCase):
         )
         records = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertTrue(records, result)
-        self.assertIsNone(records[0]["session_root"], result)
-        for record in records[1:]:
+        # The uv sync and the build precede the owned session root.
+        for record in records[:2]:
+            self.assertIsNone(record["session_root"], result)
+        for record in records[2:]:
             if ".lake/build/bin/beam-fast-test" in record["args"]:
                 # beam-fast-test refuses a session root: its cases own their sessions.
                 self.assertIsNone(record["session_root"], record)
@@ -94,12 +99,9 @@ class PlatformDriverTest(unittest.TestCase):
     def test_platform_boundaries_and_owned_cleanup(self):
         result, records = self.run_driver()
         self.assertEqual(result.returncode, 0, result)
-        build = records[0]
-        self.assertEqual(build["command"], "lake")
-        for target in ["beam-fast-test", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
-            self.assertIn(target, build["args"])
-        commands = [(r["command"], r["args"]) for r in records]
-        self.assertIn(
+        sync, build = records[:2]
+        self.assertEqual(
+            (sync["command"], sync["args"]),
             (
                 "uv",
                 [
@@ -108,6 +110,19 @@ class PlatformDriverTest(unittest.TestCase):
                     "--locked",
                     "--no-env-file",
                     "python",
+                    "-c",
+                    "import sys; print(sys.executable)",
+                ],
+            ),
+        )
+        self.assertEqual(build["command"], "lake")
+        for target in ["beam-fast-test", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
+            self.assertIn(target, build["args"])
+        commands = [(r["command"], r["args"]) for r in records]
+        self.assertIn(
+            (
+                "python3",
+                [
                     "-m",
                     "pytest",
                     "-c",
@@ -147,24 +162,30 @@ class PlatformDriverTest(unittest.TestCase):
                 commands,
             )
         self.assertEqual(records[-1]["args"][-1], "installation.prune.")
+        (pytest_record,) = [r for r in records if r["args"][:2] == ["-m", "pytest"]]
+        self.assertEqual(pytest_record["autoload"], "1")
 
         # Compose the real native preflight with the actual shell driver's recorded calls.
         # Each source contract must have exactly one owner in the representative profile.
         sdk = self.root / "providing SDK"
         env = {"LEAN_SYSROOT": str(sdk)}
-        with mock.patch.object(native, "run") as run:
+        synced = subprocess.CompletedProcess([], 0, "project python\n", "")
+        with mock.patch.object(native, "run", return_value=synced) as run:
             native.run_ordinary_source_checks(sdk, env)
         leaves = []
-        for record in records[1:]:
+        for record in records[2:]:
             arguments = record["args"]
             leaves.append(Path(arguments[-1]).name if "--filter" not in arguments else arguments[-1])
         uv_project = ["uv", "--no-config", "run", "--locked", "--no-env-file", "--project", str(ROOT)]
         for call in run.call_args_list:
             arguments = list(map(str, call.args[0]))
             if arguments[0] == "uv":
-                self.assertIs(call.kwargs["env"], env)
-                self.assertEqual(arguments[:7], uv_project)
-                self.assertEqual(arguments[7:12], ["python", "-X", "utf8", "-m", "pytest"])
+                # The sync keeps the host's uv state; only pytest runs under the owned environment.
+                self.assertNotIn("env", call.kwargs)
+                self.assertEqual(arguments, [*uv_project, "python", "-c", "import sys; print(sys.executable)"])
+            elif arguments[0] == "project python":
+                self.assertEqual(call.kwargs["env"], {**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+                self.assertEqual(arguments[1:5], ["-X", "utf8", "-m", "pytest"])
                 leaves.extend(Path(argument).name for argument in arguments[arguments.index("component") + 1 :])
             elif arguments[1] == "-X":
                 self.assertIs(call.kwargs["env"], env)
@@ -200,7 +221,7 @@ class PlatformDriverTest(unittest.TestCase):
                 ]
             ),
         )
-        self.assertEqual(len(records), len(platform_filters) + 2, records)
+        self.assertEqual(len(records), len(platform_filters) + 3, records)
         (trace_call,) = [
             call
             for call in run.call_args_list

@@ -36,6 +36,8 @@ def test_a_stub_command_ignores_ambient_python_configuration(tmp_path):
     env = dict(os.environ, PYTHONPATH=str(tmp_path / "foreign"), PYTHONSTARTUP=str(tmp_path / "startup.py"))
     result = subprocess.run([stub], env=env, capture_output=True, text=True, timeout=30, check=True)
     assert result.stdout == "1\n", result
+    # A CRLF launcher written through newline translation would end its lines in `\r\r\n`.
+    assert b"\r\r\n" not in stub.read_bytes()
 
 
 def test_a_placeholder_is_an_empty_executable(tmp_path):

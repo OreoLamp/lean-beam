@@ -8,22 +8,39 @@ import select
 import time
 
 if os.name == "nt":
+    import ctypes
     import msvcrt
-    from ctypes import byref, windll, wintypes
+    from ctypes import wintypes
+
+    _ERROR_BROKEN_PIPE = 109
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _peek_named_pipe = _kernel32.PeekNamedPipe
+    _peek_named_pipe.argtypes = (
+        wintypes.HANDLE,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+    )
+    _peek_named_pipe.restype = wintypes.BOOL
 
     def _readable(stream, timeout):
         """Poll the pipe: Windows `select` accepts only sockets."""
         handle = msvcrt.get_osfhandle(stream.fileno())
         available = wintypes.DWORD()
         deadline = time.monotonic() + timeout
-        while windll.kernel32.PeekNamedPipe(handle, None, 0, None, byref(available), None):
+        while _peek_named_pipe(handle, None, 0, None, ctypes.byref(available), None):
             if available.value:
                 return True
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.01)
-        # A closed writer fails the peek; the read then reports EOF.
-        return True
+        error = ctypes.get_last_error()
+        if error == _ERROR_BROKEN_PIPE:
+            # A closed writer fails the peek; the read then reports EOF.
+            return True
+        raise ctypes.WinError(error)
 
 else:
 

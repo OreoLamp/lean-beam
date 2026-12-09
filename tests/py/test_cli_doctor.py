@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 from beam_test.fixture_files import sha256_file, write_stub_command
+from beam_test.installation_fixture import EXE
 from beam_test.json_wire import decode_json, decode_matching_json
 
 pytestmark = pytest.mark.component
@@ -45,7 +46,7 @@ def project_doctor(checkout_installation, execution_env, tmp_path):
 
     def run(*args):
         return subprocess.run(
-            [checkout_installation / "libexec/beam-cli", *args],
+            [checkout_installation / f"libexec/beam-cli{EXE}", *args],
             env=env,
             cwd=tmp_path,
             capture_output=True,
@@ -118,8 +119,10 @@ def client_doctor(checkout_binary, execution_env, tmp_path):
     marker = tmp_path / "unexpected-execution"
     sentinel = f"import pathlib, sys\npathlib.Path({str(marker)!r}).touch()\nsys.exit(99)\n"
     sentinels = tmp_path / "client-sentinels"
-    for name in ["codex", "claude", "pi", "opencode", "vibe", "agy", "lean", "lake", "elan", "lean-beam-mcp"]:
-        write_stub_command(sentinels, name, sentinel)
+    launchers = {
+        name: write_stub_command(sentinels, name, sentinel)
+        for name in ["codex", "claude", "pi", "opencode", "vibe", "agy", "lean", "lake", "elan", "lean-beam-mcp"]
+    }
     env = dict(execution_env, PATH=str(sentinels) + os.pathsep + execution_env["PATH"])
 
     def snapshot():
@@ -150,7 +153,7 @@ def client_doctor(checkout_binary, execution_env, tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    run.configure, run.home, run.workspace, run.launcher = configure, home, workspace, sentinels / "lean-beam-mcp"
+    run.configure, run.home, run.workspace, run.launcher = configure, home, workspace, launchers["lean-beam-mcp"]
     return run
 
 

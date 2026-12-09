@@ -12,14 +12,20 @@ namespace BeamTest.AssertTest
 
 open BeamTest.Assert
 
-/-- `requireFailure` accepts only a failure for the stated reason. -/
+/-- `requireFailure` accepts only a failure for the stated, non-empty reason, and says why it
+rejects anything else. -/
 def requireFailureReason : IO Unit := do
-  requireFailure "expected reason" "marker" (throw (IO.userError "has marker inside") : IO Unit)
-  let rejectedSuccess ← (requireFailure "success" "marker" (pure () : IO Unit)).toBaseIO
-  require "a succeeding action passed requireFailure" (rejectedSuccess matches .error _)
-  let rejectedReason ←
-    (requireFailure "reason" "marker" (throw (IO.userError "other cause") : IO Unit)).toBaseIO
-  require "a failure for another reason passed requireFailure" (rejectedReason matches .error _)
+  let fails (cause : String) : IO Unit := throw (IO.userError cause)
+  requireFailure "expected reason" "marker" (fails "has marker inside")
+  let rejections : List (String × IO Unit × String) := [
+    ("a succeeding action", requireFailure "success" "marker" (pure ()), "success: unexpectedly succeeded"),
+    ("a failure for another reason", requireFailure "reason" "marker" (fails "other cause"),
+      "reason: expected a failure containing \"marker\", got \"other cause\""),
+    ("an empty reason", requireFailure "empty" "" (fails "any cause"),
+      "empty: requireFailure needs a non-empty expected reason")]
+  for (input, check, reason) in rejections do
+    let message ← failureMessage s!"{input} passed requireFailure" check
+    require s!"{input} was rejected as {message.quote}, not {reason.quote}" (message == reason)
 
 def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"assert.require-failure", requireFailureReason⟩

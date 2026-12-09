@@ -44,6 +44,9 @@ markers = [
 line-length = 120
 extend-exclude = [".venvs", ".pixi"]
 target-version = "py315"
+# CI bootstraps these with the runner's system Python 3.12 before `uv` exists, so Ruff must
+# neither rewrite them into newer syntax (PEP 758 `except A, B:`) nor accept it.
+per-file-target-version = { "scripts/**" = "py312", "tests/beam_test/**" = "py312", "tests/*.py" = "py312" }
 format.skip-magic-trailing-comma = true
 lint.select = ["E", "F", "I", "W", "B", "SIM", "RUF", "UP"]
 lint.ignore = ["RUF001"]

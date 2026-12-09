@@ -20,8 +20,10 @@ One case runs each form. Not owned here: the remedy texts and exact argv (pure a
 
 import os
 import shutil
+from pathlib import Path
 
 import pytest
+from beam_test.installation_fixture import EXE
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.process_tree import Process, still_running
@@ -77,12 +79,12 @@ def test_an_absolute_remedy_reaches_its_owner_with_another_installation_first_on
     env = path_first(case, second_installation)
     with case.owner() as owner:
         daemon = Process.of(decode_json(owner.descriptor.read_bytes())["pid"])
-        other = second_installation.root / "bin" / "lean-beam"
+        other = second_installation.root / "bin" / f"lean-beam{EXE}"
         result, refused = run(case.cli_argv("stats", wrapper=other), case, env)
         assert result.returncode == 1 and refused["error"]["code"] == "setupError", (result, refused)
         stop = remedy(refused)
-        assert stop[0] == str(installed_runtime.root.resolve() / "bin" / "lean-beam") and stop[-1] == "stop", stop
-        assert shutil.which("lean-beam", path=env["PATH"]) == str(other), "the other installation is not first"
+        assert stop[0] == str(installed_runtime.root.resolve() / "bin" / f"lean-beam{EXE}") and stop[-1] == "stop", stop
+        assert Path(shutil.which("lean-beam", path=env["PATH"])) == other, "the other installation is not first"
         result, stopped = run(stop, case, env)
         assert result.returncode == 0 and stopped["result"]["state"] == "stopping", (result, stopped)
         assert owner.process.wait(timeout=30) == 0, owner.evidence()

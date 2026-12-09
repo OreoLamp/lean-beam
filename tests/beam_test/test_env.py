@@ -33,6 +33,15 @@ _STARTUP = frozenset(
         "PYTHONDEVMODE",
         "PYTEST_ADDOPTS",
         "PYTEST_PLUGINS",
+        # uv selectors that would pick another project, environment, config, or env file.
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_PROJECT",
+        "UV_WORKING_DIR",
+        "UV_CONFIG_FILE",
+        "UV_ENV_FILE",
+        "UV_NO_PROJECT",
+        "UV_ISOLATED",
+        "VIRTUAL_ENV",
     }
 )
 _SELECTORS = frozenset(
@@ -109,7 +118,7 @@ def require_unoptimized_python():
 
 
 def startup_environment(source=None):
-    """Keep the caller's environment except for shell and Python startup injection."""
+    """Keep the caller's environment except for shell, Python, and uv startup injection."""
     source = os.environ if source is None else source
     env = git_fixture_environment(source)
     for key in _STARTUP | {"CDPATH"}:
@@ -273,7 +282,7 @@ def _write_shell_delta(before, after):
     """Encode the changed assignments without asking Bash to evaluate generated text."""
     out = sys.stdout.buffer
     for key in sorted(before.keys() | after.keys()):
-        # Bash makes these readonly; a shell caller un-exports them with `export -n` instead.
+        # Bash makes these readonly; `tests/lib/test-env.sh` un-exports them with `export -n`.
         if before.get(key) == after.get(key) or key in ("SHELLOPTS", "BASHOPTS"):
             continue
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key):

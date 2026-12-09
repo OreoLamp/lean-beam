@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from beam_test.fixture_files import link_or_copy
+from beam_test.installation_fixture import EXE
 from beam_test.json_wire import decode_json, decode_matching_json
 
 pytestmark = pytest.mark.component
@@ -109,7 +110,7 @@ def test_version_reads_its_installation_record(checkout_installation, execution_
 
     def version():
         return subprocess.run(
-            [installation / "libexec/beam-cli", "--version"],
+            [installation / f"libexec/beam-cli{EXE}", "--version"],
             cwd=tmp_path,
             env=execution_env,
             capture_output=True,

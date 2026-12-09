@@ -3,8 +3,11 @@
 
 import dataclasses
 import json
+import os
 
+import psutil
 import pytest
+from beam_test import installed_project
 from beam_test.fixture_files import write_placeholder_executable, write_stub_command
 from beam_test.installation_fixture import EXE
 from beam_test.installed_project import InstalledProject, StagedInstallation, foreground_owner
@@ -94,7 +97,7 @@ def test_staged_installation_gives_each_case_its_own_project(tmp_path):
     first = staged.project(tmp_path / "first", toolchain="save-sdk")
     second = staged.project(tmp_path / "second", toolchain="save-sdk")
     assert first.root != second.root and first.env["TMPDIR"] != second.env["TMPDIR"]
-    assert first.lake == staged.root / "runtime-0/bin/lake"
+    assert first.lake == staged.root / f"runtime-0/bin/lake{EXE}"
     assert first.toolchain == "save-sdk"
 
 
@@ -102,7 +105,7 @@ def test_staged_installation_gives_each_case_its_own_project(tmp_path):
     ("damage", "selector", "message"),
     [
         pytest.param(
-            lambda root: (root / "bin/lean-beam-mcp").unlink(), "save-sdk", "Missing executable", id="missing-mcp"
+            lambda root: (root / f"bin/lean-beam-mcp{EXE}").unlink(), "save-sdk", "Missing executable", id="missing-mcp"
         ),
         pytest.param(
             lambda root: (root / "runtime-0/lib/plugin.so").unlink(), "save-sdk", "Missing plugin", id="missing-plugin"
@@ -142,8 +145,13 @@ def test_module_artifacts_are_exactly_one_modules_build_files(tmp_path):
 
 SERVE = """\
 import json, pathlib, signal, sys, time
+import os
 base = pathlib.Path(sys.argv[-1])
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+if (base / "spawn-helper").exists():
+    import subprocess
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    (base / "helper.pid").write_text(str(helper.pid))
 (base / "started").touch()
 while not (base / "release").exists():
     time.sleep(0.01)
@@ -188,4 +196,27 @@ def test_an_owner_that_never_became_ready_is_terminated_not_stopped(tmp_path):
     ) as owner:
         wait_until((tmp_path / "started").exists, "serve to start", timeout=30)
         owner.require_waiting()
-    assert owner.receipt is None and owner.process.returncode == 143
+    # Windows `TerminateProcess` exits 1 without running the owner's SIGTERM handler.
+    assert owner.receipt is None and owner.process.returncode == (1 if os.name == "nt" else 143)
+
+
+def test_an_owner_whose_stop_fails_still_has_its_descendants_reaped(tmp_path, monkeypatch):
+    """*Catches* a teardown that re-raises the stop failure before reaping the owner's processes."""
+    monkeypatch.setattr(installed_project, "DESCENDANT_SETTLE_SECONDS", 0.5)
+    case, command = owner_command(tmp_path)
+    (tmp_path / "spawn-helper").touch()
+    (tmp_path / "release").touch()
+
+    def stop(owner):
+        raise RuntimeError("stop refused")
+
+    with (
+        pytest.raises(RuntimeError, match="stop refused") as raised,
+        foreground_owner(
+            command, session_dir=case.session_dir, cwd=tmp_path, env=case.env, logs=tmp_path / "owner", stop=stop
+        ),
+    ):
+        pass
+    # Killed and reaped, so not even a zombie remains.
+    assert not psutil.pid_exists(int((tmp_path / "helper.pid").read_text()))
+    assert any("owner left processes running; killed them" in note for note in raised.value.__notes__), raised.value

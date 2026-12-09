@@ -13,9 +13,10 @@ open BeamTest.Assert
 
 namespace BeamTest.Broker.McpOutputTest
 
+/-- A deadlocked writer fails the case instead of hanging `beam-fast-test`. -/
 private def awaitTask (task : Task (Option α)) : IO α := do
-  let some value ← IO.wait task
-    | throw <| IO.userError "MCP output fixture dropped its promise"
+  let some (some value) ← Beam.waitTaskWithTimeout task 5000
+    | throw <| IO.userError "MCP output fixture task did not settle, or dropped its promise"
   pure value
 
 private def await (promise : IO.Promise α) : IO α := awaitTask promise.result?
@@ -24,14 +25,6 @@ private def requireSuccess (result : Except IO.Error Unit) : IO Unit := do
   match result with
   | .ok () => pure ()
   | .error error => throw error
-
-private def requireFailure (label : String) (result : Except IO.Error α) : IO Unit := do
-  match result with
-  | .ok _ => throw <| IO.userError s!"{label}: expected failure"
-  | .error _ => pure ()
-
-private def attempt (action : IO α) : IO (Except IO.Error α) := do
-  try pure (.ok (← action)) catch error => pure (.error error)
 
 private def reserve (writer : Writer) : IO Slot := do
   let some slot ← writer.tryReserve
@@ -70,7 +63,8 @@ private def checkBlockedWriter : IO Unit := do
     writer.finish
     -- Execution may finish after EOF closed new admission. Its reserved response still drains.
     respond second (.str "second")
-    requireFailure "late admission cannot invalidate accepted responses" (← attempt (reserve writer))
+    requireFailure "late admission cannot invalidate accepted responses" "MCP output is draining"
+      (reserve writer)
     require "blocked output leaves delivery pending"
       (!(← IO.hasFinished first.deliveryTask) && !(← IO.hasFinished second.deliveryTask))
     require "finishing never joins a blocked writer" (!(← IO.hasFinished writer.finishedTask))
@@ -268,8 +262,8 @@ private def checkFirstFailure (physicalFailure : Bool) : IO Unit := do
     writer.fail (IO.userError "later failure")
     require "a competing failure cannot publish another cause" (!(← IO.hasFinished writer.outcomeTask))
     -- Exercise successful settlement racing a committed-but-unpublished failure as well.
-    requireFailure "normal settlement cannot override committed failure"
-      (← Internal.Writer.settle writer)
+    requireFailure "normal settlement cannot override committed failure" "first failure"
+      (IO.ofExcept (← Internal.Writer.settle writer))
     release.resolve ()
     match ← awaitTask writer.finishedTask with
     | .ok () => throw <| IO.userError "physical completion lost committed failure"
@@ -283,7 +277,8 @@ private def checkFirstFailure (physicalFailure : Bool) : IO Unit := do
     | .ok () => throw <| IO.userError "failed slot reported success"
     | .error error => require "delivery retains the same failure" (error.toString.contains "first failure")
     release.resolve ()
-    requireFailure "physical completion retains failure" (← awaitTask writer.finishedTask)
+    requireFailure "physical completion retains failure" "first failure"
+      (IO.ofExcept (← awaitTask writer.finishedTask))
   finally
     release.resolve ()
     writer.fail (IO.userError "fixture cleanup")
@@ -426,9 +421,11 @@ private def checkWriteFailure : IO Unit := do
   let response ← (reserve writer)
   respond response (.str "response")
   discard <| awaitTask writer.outcomeTask
-  requireFailure "write failure settles delivery" (← awaitTask response.deliveryTask)
-  requireFailure "physical writer reports failure" (← awaitTask writer.finishedTask)
-  requireFailure "write failure closes admission" (← attempt (reserve writer))
+  requireFailure "write failure settles delivery" "MCP output fixture write failure"
+    (IO.ofExcept (← awaitTask response.deliveryTask))
+  requireFailure "physical writer reports failure" "MCP output fixture write failure"
+    (IO.ofExcept (← awaitTask writer.finishedTask))
+  requireFailure "write failure closes admission" "MCP output fixture write failure" (reserve writer)
 
 private def workspaceContext : Beam.Mcp.Server.WorkspaceTextContext := {
   requestId := .string "raw", tool := "lean_sync", policy := .request (some .info)

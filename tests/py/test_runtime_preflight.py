@@ -92,7 +92,17 @@ def test_pinned_sdk_is_selected_from_the_store_without_path_tools(tmp_path, monk
     assert require_pinned_sdk(marker) == sdk.resolve()
 
 
-@pytest.mark.parametrize("failure", ["empty", "missing-lake", "non-executable-lean"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "empty",
+        "missing-lake",
+        pytest.param(
+            "non-executable-lean",
+            marks=pytest.mark.skipif(os.name != "posix", reason="Windows has no execute permission bit"),
+        ),
+    ],
+)
 def test_pinned_sdk_rejects_an_incomplete_toolchain_with_recovery(failure, tmp_path, monkeypatch):
     selector = "leanprover/lean4:v4.36.0"
     marker = tmp_path / "lean-toolchain"

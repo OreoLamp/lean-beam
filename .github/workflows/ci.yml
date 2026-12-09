@@ -56,13 +56,6 @@ jobs:
         with:
           install-save-olean-toolchain: "true"
 
-      - name: Install shellcheck
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        run: |
-          if ! command -v shellcheck >/dev/null 2>&1; then
-            brew install shellcheck
-          fi
-
       - name: Shell Lint
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
         run: uv run lint --check shell
@@ -132,6 +125,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+
+      # The native qualification runs its pytest component checks in the locked dev environment.
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -213,22 +211,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install shellcheck
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            sudo apt-get update
-            sudo apt-get install -y shellcheck
-          else
-            brew install shellcheck
-          fi
-
+      # The locked dev dependencies provide ruff and ShellCheck.
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-
-      - name: Install ruff
-        run: uv tool install ruff
 
       - name: Shell Lint
         run: python3 scripts/beam-test.py lint

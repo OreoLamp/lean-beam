@@ -23,7 +23,12 @@ beam_test_configure_env() {
         IFS= read -r test_env_key || break
         unset "$test_env_key" || return 1
         ;;
-      done) umask 022; return 0 ;;
+      done)
+        # Bash keeps these readonly, so the Python policy leaves un-exporting them to the shell.
+        export -n SHELLOPTS BASHOPTS
+        umask 022
+        return 0
+        ;;
       *) break ;;
     esac
   done <<< "$test_env_delta"

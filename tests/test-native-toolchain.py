@@ -244,8 +244,9 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
         [sys.executable, "-X", "utf8", REPO / "tests/test-save-trace-format.py", "--lean-prefix", lean_prefix],
         env=build_env,
     )
-    # conftest needs the locked dev dependencies, so pytest runs in the uv project environment.
-    run(
+    # conftest needs the locked dev dependencies. Sync them with the host's uv state, since the
+    # owned environment moves HOME and the uv caches into scratch, then run under the owned one.
+    python = run(
         [
             "uv",
             "--no-config",
@@ -255,6 +256,13 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
             "--project",
             REPO,
             "python",
+            "-c",
+            "import sys; print(sys.executable)",
+        ]
+    ).stdout.strip()
+    run(
+        [
+            python,
             "-X",
             "utf8",
             "-m",
@@ -267,7 +275,7 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
             "component",
             *(REPO / "tests/py" / module for module in NATIVE_COMPONENT_MODULES),
         ],
-        env=build_env,
+        env={**build_env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
     )
 
 

@@ -29,7 +29,7 @@ def _live(pid, start=None):
         if process.status() == psutil.STATUS_ZOMBIE:
             return None
         return process
-    except psutil.NoSuchProcess, psutil.ZombieProcess:
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
         return None
 
 
@@ -71,10 +71,12 @@ class Process:
         return None
 
     def kill(self):
-        """Kill only if this exact process still runs."""
+        """Kill only if this exact process still runs, and reap it if this process adopted it."""
         if (process := self._process()) is not None:
             with contextlib.suppress(psutil.NoSuchProcess):
                 process.kill()
+                if process.ppid() == os.getpid():
+                    process.wait(timeout=5)
 
     @contextlib.contextmanager
     def paused(self):
@@ -109,15 +111,15 @@ def descendants(pid):
 
 
 def marked_processes(marker):
-    """PIDs of running processes, other than this one, whose environment has `CASE_MARKER=marker`."""
-    found = []
+    """Running processes, other than this one, whose environment has `CASE_MARKER=marker`."""
+    found = set()
     for process in psutil.process_iter():
         if process.pid == os.getpid():
             continue
         with contextlib.suppress(psutil.Error):
             if process.environ().get(CASE_MARKER) == marker and process.status() != psutil.STATUS_ZOMBIE:
-                found.append(process.pid)
-    return sorted(found)
+                found.add(process)
+    return found
 
 
 def still_running(processes, timeout):

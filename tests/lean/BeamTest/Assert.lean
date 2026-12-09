@@ -109,8 +109,11 @@ def failureMessage (label : String) (action : IO α) : IO String := do
   | .ok _ => throw <| IO.userError s!"{label}: unexpectedly succeeded"
   | .error error => pure error.toString
 
-/-- Require that `action` fails for the expected reason, not merely that it fails. -/
+/-- Require that `action` fails for the expected reason, not merely that it fails. The reason
+must be non-empty: every message contains the empty string. -/
 def requireFailure (label needle : String) (action : IO α) : IO Unit := do
+  if needle.isEmpty then
+    throw <| IO.userError s!"{label}: requireFailure needs a non-empty expected reason"
   let message ← failureMessage label action
   unless message.contains needle do
     throw <| IO.userError s!"{label}: expected a failure containing {needle.quote}, got {message.quote}"

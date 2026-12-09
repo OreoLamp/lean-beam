@@ -286,8 +286,10 @@ def main (args : List String) : IO UInt32 := do
       if (← IO.getEnv "LEAN_ABORT_ON_PANIC").isNone then
         IO.eprintln "Set LEAN_ABORT_ON_PANIC=1 before launching beam-fast-test."
         return 2
-      -- Cases place each session under their own scratch root; a session root would move it out.
-      if (← IO.getEnv "BEAM_SESSION_ROOT").isSome then
+      -- Session-opening cases place each session under their own scratch root; a session root
+      -- would move it out. Pure cases open none.
+      let opensSessions := selected.any fun (suite, cases) => suite != .pure && !cases.isEmpty
+      if opensSessions && (← IO.getEnv "BEAM_SESSION_ROOT").isSome then
         IO.eprintln "Unset BEAM_SESSION_ROOT before launching beam-fast-test."
         return 2
       let mut failed := #[]

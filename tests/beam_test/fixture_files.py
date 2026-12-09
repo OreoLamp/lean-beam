@@ -55,9 +55,11 @@ def write_placeholder_executable(path):
 def write_stub_command(directory, name, python_body):
     """Write a stand-in command `name` in `directory` that runs `python_body` with this Python.
 
-    The body reads its arguments from `sys.argv[1:]`, and its exit status is the command's. On
-    POSIX the command is `directory/name`, a `/bin/sh` launcher that holds the body; on Windows it
-    is `directory/name.cmd`, with the body beside it in `name.py`. Returns the command's path.
+    The body reads its arguments from `sys.argv[1:]`, and its exit status is the command's. It runs
+    isolated from ambient Python configuration. On POSIX the command is `directory/name`, a
+    `/bin/sh` launcher that holds the body; on Windows it is `directory/name.cmd`, with the body
+    beside it in `name.py`. `cmd.exe` re-parses `%*`, so Windows arguments must not rely on
+    embedded quotes or empty strings. Returns the command's path.
     """
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -65,7 +67,7 @@ def write_stub_command(directory, name, python_body):
         script = directory / f"{name}.py"
         script.write_text(python_body, encoding="utf-8")
         command = directory / f"{name}.cmd"
-        command.write_text(f'@"{sys.executable}" -I "{script}" %*\r\n', encoding="utf-8")
+        command.write_text(f'@"{sys.executable}" -I "{script}" %*\r\n', encoding="utf-8", newline="")
         return command
     command = directory / name
     launcher = f'exec {shlex.quote(sys.executable)} -I -c {shlex.quote(python_body)} "$@"\n'

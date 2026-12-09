@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib/test-env.sh
 . tests/lib/test-env.sh
 beam_test_configure_env construction
+# Sync the locked dev environment with the host's uv state before HOME moves into scratch.
+beam_python="$(uv --no-config run --locked --no-env-file python -c 'import sys; print(sys.executable)')"
 . tests/lib/ci-steps.sh
 BEAM_TEST_SUITE=macos-platform
 platform_state_root="$(mktemp -d /tmp/beam-macos-platform-XXXXXX)"
@@ -28,7 +30,7 @@ for prefix in cli.args. cli.presentation. cli.daemon-control. cli.broker-client.
   run_step "Lean ${prefix%.}" env -u BEAM_SESSION_ROOT python3 tests/lib/process_watchdog.py \
     --timeout 90 -- .lake/build/bin/beam-fast-test --filter "$prefix"
 done
-run_step "installed entrypoints" uv --no-config run --locked --no-env-file python -m pytest -c pyproject.toml -p no:cacheprovider -m component tests/py/test_installation_entrypoints.py
+run_step "installed entrypoints" env PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$beam_python" -m pytest -c pyproject.toml -p no:cacheprovider -m component tests/py/test_installation_entrypoints.py
 # Slow already runs the focused shell installation publication checks. Keep prune's planning and
 # refusal cases in this PR profile; the exhaustive installer suite owns the one real prune.
 run_step "Lean installation.prune" env -u BEAM_SESSION_ROOT python3 tests/lib/process_watchdog.py \

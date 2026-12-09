@@ -11,12 +11,12 @@ cases.
 """
 
 import os
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from beam_test.fixture_files import write_stub_command
 from beam_test.json_wire import decode_json
 from beam_test.test_env import apply_overrides, prepare_construction_environment
 
@@ -101,19 +101,18 @@ def prepare_sdk(root, original):
             (sdk / "bin" / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
     # Copy Lake so it observes this SDK's layout instead of its original executable directory.
     shutil.copy2(original / "bin/lake", sdk / "bin/lake")
-    (sdk / "bin/lean").write_text(
-        "#!/bin/sh\n"
-        'if [ -n "${BEAM_TEST_LEAN_LOG-}" ]; then\n'
-        '  printf \'%s\\n\' "$@" >> "$BEAM_TEST_LEAN_LOG"\nfi\n'
-        'case "${1-}" in\n'
-        f"  --print-prefix) printf '%s\\n' {shlex.quote(str(sdk))} ;;\n"
-        f"  --print-libdir) printf '%s\\n' {shlex.quote(str(modules))} ;;\n"
-        f"  *) export LEAN_SYSROOT={shlex.quote(str(sdk))}; "
-        f'exec {shlex.quote(str(original / "bin/lean"))} "$@" ;;\n'
-        "esac\n",
-        encoding="utf-8",
+    lean = str(original / "bin/lean")
+    wrapper = (
+        "import os, sys\n"
+        "arguments = sys.argv[1:]\n"
+        "if log := os.environ.get('BEAM_TEST_LEAN_LOG'):\n"
+        "    with open(log, 'a') as out:\n"
+        "        out.write(''.join(argument + '\\n' for argument in arguments))\n"
+        f"if arguments[:1] == ['--print-prefix']:\n    print({str(sdk)!r})\n"
+        f"elif arguments[:1] == ['--print-libdir']:\n    print({str(modules)!r})\n"
+        f"else:\n    os.environ['LEAN_SYSROOT'] = {str(sdk)!r}\n    os.execv({lean!r}, [{lean!r}, *arguments])\n"
     )
-    (sdk / "bin/lean").chmod(0o755)
+    write_stub_command(sdk / "bin", "lean", wrapper)
     return sdk, modules
 
 
@@ -127,8 +126,8 @@ def test_launcher_script_lake_is_refused_before_building(tmp_path, repo_sdk, fix
     sdk, _ = prepare_sdk(tmp_path, repo_sdk)
     (sdk / "bin/lake").unlink()
     # A working launcher, so SDK fingerprinting succeeds and only the adapter can refuse it.
-    (sdk / "bin/lake").write_text(f'#!/bin/sh\nexec {shlex.quote(str(repo_sdk / "bin/lake"))} "$@"\n', encoding="utf-8")
-    (sdk / "bin/lake").chmod(0o755)
+    lake = str(repo_sdk / "bin/lake")
+    write_stub_command(sdk / "bin", "lake", f"import os, sys\nos.execv({lake!r}, [{lake!r}, *sys.argv[1:]])\n")
     source = tmp_path / "launcher source"
     source.mkdir()
     (source / "lakefile.lean").write_text("import Lake\nopen Lake DSL\npackage beam\n", encoding="utf-8")

@@ -120,3 +120,8 @@ def parse_tool_text(text: str) -> ToolText:
         fields[name] = "\n".join(parts)
     body_start = sum(len(line) + 1 for line in lines[:index])
     return ToolText(text, version, MappingProxyType(fields), body_start)
+
+
+def tool_payload(result, label="tool result", *, expected_error=False) -> ToolText:
+    """Validate the envelope and parse its text."""
+    return parse_tool_text(extract_tool_text(result, label, expected_error=expected_error))

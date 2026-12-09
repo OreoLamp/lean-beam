@@ -22,11 +22,12 @@ import time
 from contextlib import contextmanager
 
 import pytest
-from beam_test.cleanup import cleanup_on_exit, run_cleanup
+from beam_test.cleanup import run_cleanup
 from beam_test.json_wire import decode_json, same_json_scalar
 from beam_test.mcp_scenarios import modern_request, with_modern_metadata
 from beam_test.mcp_text import extract_tool_text
 from beam_test.pid_receipts import read_helper_pids
+from beam_test.polling import wait_until
 from beam_test.process_tree import Process, still_running
 
 # The descendant inherits the helper's real pipes and writes without a newline, so these arrive
@@ -46,13 +47,6 @@ pending.replace(root / "descendant.pid")
 while not (root / "release-descendant").exists():
     time.sleep(0.5)
 """
-
-
-def wait_until(predicate, label, seconds=60, evidence=lambda: None):
-    deadline = time.monotonic() + seconds
-    while not predicate():
-        assert time.monotonic() < deadline, (label, evidence())
-        time.sleep(0.05)
 
 
 def lean_string(value):
@@ -118,7 +112,7 @@ class HeldLoad:
             pids = read_helper_pids(self.root)
             return pids is not None
 
-        wait_until(published, f"Lake helper did not enter the held configuration in {self.root}")
+        wait_until(published, f"the Lake helper to enter the held configuration in {self.root}", timeout=60)
         self.processes = [Process.of(pid) for pid in pids]
 
     def release(self):
@@ -158,60 +152,9 @@ def held_load(root):
     settle()
 
 
-class ColdServe:
-    def __init__(self, process, logs):
-        self.process = process
-        self.stdout_path, self.stderr_path = logs / "owner.stdout", logs / "owner.stderr"
-
-    def stderr(self):
-        return self.stderr_path.read_text(encoding="utf-8", errors="replace")
-
-    def require_waiting(self):
-        status = self.process.poll()
-        assert status is None, ("serve exited during the held load", status, self.stderr())
-        assert self.stdout_path.stat().st_size == 0, ("serve was ready during the held load", self.stderr())
-
-    def ready(self):
-        wait_until(
-            lambda: self.stdout_path.read_bytes().endswith(b"\n") or self.process.poll() is not None,
-            "serve readiness after release",
-            evidence=self.stderr,
-        )
-        line = self.stdout_path.read_bytes()
-        assert line.endswith(b"\n"), ("serve exited before readiness", self.process.returncode, line, self.stderr())
-        receipt = decode_json(line)
-        assert receipt["ok"] is True and receipt["result"]["state"] == "running", (receipt, self.stderr())
-        return receipt["result"]
-
-
-@contextmanager
-def cold_serve(project):
-    logs = project.root.parent / "owner"
-    logs.mkdir()
-    command = [project.wrapper, "--root", project.root, "--session-dir", project.session_dir, "serve"]
-    with (logs / "owner.stdout").open("wb") as stdout, (logs / "owner.stderr").open("wb") as stderr:
-        process = subprocess.Popen(
-            command,
-            cwd=project.root,
-            env=project.env,
-            stdin=subprocess.DEVNULL,
-            stdout=stdout,
-            stderr=stderr,
-            start_new_session=True,
-        )
-
-    def reap():
-        if process.poll() is None:
-            process.kill()
-        process.wait(timeout=10)
-
-    with cleanup_on_exit(reap):
-        yield ColdServe(process, logs)
-
-
 def release_and_stop(project, load, owner):
     load.release()
-    owner.ready()
+    owner.ready(timeout=60)
     # The completed load must already have stopped its helper and descendant, not `stop`.
     load.require_stopped("at readiness after a completed load", seconds=0)
     stopped = project.ok("stop", timeout=30)
@@ -225,14 +168,15 @@ def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime,
     """*Catches* buffered helper output, a filter that hides Lake's progress, or a forced stop."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project, dependency=local_git_dependency(tmp_path, project.env))
-    with held_load(project.root) as load, cold_serve(project) as owner:
+    with held_load(project.root) as load, project.owner(wait_ready=False) as owner:
         load.entered(owner.require_waiting)
+
+        def streamed():
+            owner.require_waiting()
+            return all(mark in owner.stderr() for mark in "αβ")
+
         # Both child streams reach the CLI's stderr concurrently, so their bytes may interleave.
-        wait_until(
-            lambda: owner.require_waiting() or all(mark in owner.stderr() for mark in "αβ"),
-            "raw child output on stderr before readiness",
-            evidence=owner.stderr,
-        )
+        wait_until(streamed, "raw child output on stderr before readiness", timeout=60, evidence=owner.stderr)
         assert "beam: loading Lake workspace configuration..." in owner.stderr()
         release_and_stop(project, load, owner)
         lines = owner.stderr().splitlines()
@@ -249,19 +193,22 @@ def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, repo_s
     owner loss that orphans the helper or its descendant."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project)
-    with held_load(project.root) as load, cold_serve(project) as owner:
+    with held_load(project.root) as load, project.owner(wait_ready=False) as owner:
         load.entered(owner.require_waiting)
         if loss == "owner-kill":
             owner.process.kill()
             owner.process.wait(timeout=10)
-            return
-        owner.process.send_signal(signal.SIGINT)
-        assert owner.process.wait(timeout=30) == 130, owner.stderr()
-        response = decode_json(owner.stdout_path.read_bytes())
-        assert response["ok"] is False and response["error"]["code"] == "requestCancelled", response
-        stderr = owner.stderr()
-        assert "uncaught exception:" not in stderr and "forcing daemon termination" not in stderr, stderr
-    assert project.ok("status")["state"] == "absent", "a handled interrupt must not need manual recovery"
+        else:
+            owner.process.send_signal(signal.SIGINT)
+            assert owner.process.wait(timeout=30) == 130, owner.stderr()
+            response = decode_json(owner.stdout_path.read_bytes())
+            assert response["ok"] is False and response["error"]["code"] == "requestCancelled", response
+            stderr = owner.stderr()
+            assert "uncaught exception:" not in stderr and "forcing daemon termination" not in stderr, stderr
+        load.require_stopped(f"after the owner's {loss}")
+    # Leaving the owner required the daemon and every process the owner started gone as well.
+    if loss == "interrupt":
+        assert project.ok("status")["state"] == "absent", "a handled interrupt must not need manual recovery"
 
 
 @pytest.mark.integration
@@ -314,7 +261,7 @@ def test_a_lake_configuration_hold_outlives_the_old_deadline(installed_runtime, 
     """
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project)
-    with held_load(project.root) as load, cold_serve(project) as owner:
+    with held_load(project.root) as load, project.owner(wait_ready=False) as owner:
         load.entered(owner.require_waiting)
         until = time.monotonic() + 31
         while time.monotonic() < until:

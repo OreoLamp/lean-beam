@@ -9,18 +9,19 @@ import signal
 import stat
 import subprocess
 import sys
-import time
 from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from beam_test import REPO_ROOT
 from beam_test import process_watchdog as watchdog
+from beam_test.polling import wait_until
 from beam_test.test_env import prepare_execution_environment, startup_environment
 
 pytestmark = pytest.mark.unit
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper contract")
-HELPER = Path(__file__).resolve().parents[1] / "lib" / "process_watchdog.py"
+HELPER = REPO_ROOT / "tests/lib/process_watchdog.py"
 
 
 @pytest.fixture
@@ -40,14 +41,15 @@ def adopted_child(tmp_path):
         if force:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
+
+        def reaped():
             waited, status = os.waitpid(pid, os.WNOHANG)
-            if waited == pid:
-                settled = True
-                return status
-            time.sleep(0.01)
-        pytest.fail(f"fixture could not reap owned child {pid}", pytrace=False)
+            # A tuple, since an exit status of 0 is falsy.
+            return (status,) if waited == pid else None
+
+        (status,) = wait_until(reaped, f"the fixture to reap owned child {pid}", timeout=5, interval=0.01)
+        settled = True
+        return status
 
     yield pid_file, reap
 
@@ -278,10 +280,7 @@ def test_interrupted_command_carries_its_captured_output(tmp_path, run_child, mo
         if interrupted:
             return original(self, timeout=timeout)
         interrupted.append(self.pid)
-        deadline = time.monotonic() + 10
-        while not marker.exists():
-            assert time.monotonic() < deadline, "child never printed"
-            time.sleep(0.01)
+        wait_until(marker.exists, "the child to print", timeout=10, interval=0.01)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(subprocess.Popen, "wait", wait)

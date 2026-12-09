@@ -7,11 +7,36 @@ import os
 import select
 import time
 
+if os.name == "nt":
+    import msvcrt
+    from ctypes import byref, windll, wintypes
+
+    def _readable(stream, timeout):
+        """Poll the pipe: Windows `select` accepts only sockets."""
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        available = wintypes.DWORD()
+        deadline = time.monotonic() + timeout
+        while windll.kernel32.PeekNamedPipe(handle, None, 0, None, byref(available), None):
+            if available.value:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+        # A closed writer fails the peek; the read then reports EOF.
+        return True
+
+else:
+
+    def _readable(stream, timeout):
+        ready, _, _ = select.select([stream], [], [], timeout)
+        return bool(ready)
+
 
 class PipeLineReader:
     """Keep read-ahead across manual and continuous reads of the same subprocess stdout.
 
-    A dedicated reader may block on every platform. Deadline reads use POSIX pipe readiness.
+    A dedicated reader may block on every platform. Deadline reads wait for pipe readiness:
+    `select` on POSIX, `PeekNamedPipe` polling on Windows (not yet run there).
     Never read the supplied stream through another buffered wrapper or consumer concurrently.
     Returned bytes include the newline, or an unterminated final line at EOF; empty bytes mean EOF.
     A record exceeding `max_bytes` raises ValueError, including before a newline arrives.
@@ -45,10 +70,8 @@ class PipeLineReader:
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 raise TimeoutError("pipe line deadline expired")
-            if remaining is not None:
-                ready, _, _ = select.select([self.stream], [], [], remaining)
-                if not ready:
-                    continue
+            if remaining is not None and not _readable(self.stream, remaining):
+                continue
             chunk = os.read(self.stream.fileno(), 64 * 1024)
             if chunk:
                 self._pending.extend(chunk)

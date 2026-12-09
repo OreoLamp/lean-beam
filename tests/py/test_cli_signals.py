@@ -20,9 +20,11 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
+from beam_test import REPO_ROOT
 from beam_test.broker_wire import encode_frame
 from beam_test.json_wire import decode_json, same_json_scalar
 from beam_test.pipe_lines import PipeLineReader
+from beam_test.polling import wait_until
 
 pytestmark = pytest.mark.component
 
@@ -211,10 +213,10 @@ def test_repeated_signals_leave_owner_scope_alive(fixture_cli, name):
             child.wait(timeout=0.2)
 
 
-def test_cancellation_during_owner_acquisition_fails_before_readiness(fixture_cli, checkout_binary, pytestconfig):
+def test_cancellation_during_owner_acquisition_fails_before_readiness(fixture_cli, checkout_binary):
     # The child starts a real daemon fixture and plugin from the checkout build tree, located from its cwd.
     checkout_binary("beam-daemon-fixture")
-    result = fixture_cli.run("--interrupt-watcher", "owner-acquisition", cwd=pytestconfig.rootpath, timeout=30)
+    result = fixture_cli.run("--interrupt-watcher", "owner-acquisition", cwd=REPO_ROOT, timeout=30)
     assert result.returncode == 130, result.stderr
     assert decode_json(result.stdout)["error"]["code"] == "requestCancelled"
     assert b"Beam request interrupted" in result.stderr
@@ -277,14 +279,13 @@ def fill_pipe(write_fd):
 def wait_pipe_full(child):
     """The child's reply exceeds the pipe capacity: a full, unread pipe means its write is blocked."""
     capacity = fcntl.fcntl(child.stdout.fileno(), fcntl.F_GETPIPE_SZ)
-    deadline = time.monotonic() + WAIT
-    while time.monotonic() < deadline:
+
+    def full():
         assert child.poll() is None, "request ended before its output blocked"
         buffered = fcntl.ioctl(child.stdout.fileno(), termios.FIONREAD, b"\0\0\0\0")
-        if int.from_bytes(buffered, "little") >= capacity:
-            return
-        time.sleep(0.005)
-    pytest.fail(f"stdout pipe never filled to {capacity} bytes")
+        return int.from_bytes(buffered, "little") >= capacity
+
+    wait_until(full, f"the stdout pipe to fill to {capacity} bytes", timeout=WAIT, interval=0.005)
 
 
 @contextmanager

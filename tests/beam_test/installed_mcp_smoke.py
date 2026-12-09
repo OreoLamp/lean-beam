@@ -23,7 +23,7 @@ from .mcp_scenarios import (
     require,
     require_modern_result_envelope,
 )
-from .mcp_text import extract_tool_text, parse_tool_text
+from .mcp_text import tool_payload
 
 MISSING_SOURCE = "__beam_mcp_smoke_missing__.lean"
 
@@ -40,7 +40,7 @@ def check_sync(sync, *, modern):
     """Check a successful lean_sync result and summarize its progress header."""
     if modern:
         require_modern_result_envelope(sync, "lean_sync")
-    output = parse_tool_text(extract_tool_text(sync, "lean_sync"))
+    output = tool_payload(sync, "lean_sync")
     require(output.version is not None, f"lean_sync missing version payload: {sync}")
     updates = output.progress_updates()
     return {"done": True, "updates": 0} if updates is None else {"done": False, "updates": updates}
@@ -50,7 +50,7 @@ def check_source_error(failure, label, path, reason=None, *, modern):
     """Check a lean_sync tool error that rejects `path` as invalid parameters."""
     if modern:
         require_modern_result_envelope(failure, f"{label} lean_sync")
-    error = parse_tool_text(extract_tool_text(failure, f"{label} error", expected_error=True))
+    error = tool_payload(failure, f"{label} error", expected_error=True)
     require(error.field("error") == "invalidParams", f"unexpected {label} error code: {failure}")
     message = error.field("message") or ""
     if reason is not None:

@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -15,16 +14,13 @@ from unittest.mock import Mock
 import pytest
 from beam_test import mcp_client
 from beam_test.cleanup import cleanup_on_exit
+from beam_test.polling import wait_until
 
 pytestmark = pytest.mark.unit
 
 
 def wait_for_marker(path):
-    deadline = time.monotonic() + 3
-    while not path.exists():
-        if time.monotonic() >= deadline:
-            pytest.fail(f"fixture did not reach phase {path.name}")
-        time.sleep(0.005)
+    wait_until(path.exists, f"the fixture to reach phase {path.name}", timeout=3, interval=0.005)
 
 
 @pytest.mark.parametrize(

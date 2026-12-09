@@ -17,12 +17,12 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 from beam_test.json_wire import decode_json
 from beam_test.pid_receipts import read_helper_pids
+from beam_test.polling import wait_until
 from beam_test.process_watchdog import process_is_running
 from beam_test.test_env import prepare_execution_environment
 
@@ -30,13 +30,6 @@ pytestmark = pytest.mark.component
 
 WAIT_SECONDS = 10
 STOP_SECONDS = 5
-
-
-def wait_for(predicate, label, seconds=WAIT_SECONDS):
-    deadline = time.monotonic() + seconds
-    while not predicate():
-        assert time.monotonic() < deadline, label
-        time.sleep(0.02)
 
 
 def lake_string(path):
@@ -161,14 +154,14 @@ def entered(root, process):
             )
         return False
 
-    wait_for(ready, f"Lake helper did not enter {root}")
+    wait_until(ready, f"the Lake helper to enter {root}", timeout=WAIT_SECONDS)
     return pids
 
 
 def stopped(pids):
     for pid in pids:
-        wait_for(
-            lambda pid=pid: not process_is_running(pid), f"owned helper/descendant {pid} still running", STOP_SECONDS
+        wait_until(
+            lambda pid=pid: not process_is_running(pid), f"owned helper/descendant {pid} to stop", timeout=STOP_SECONDS
         )
 
 

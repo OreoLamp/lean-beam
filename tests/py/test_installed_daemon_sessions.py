@@ -24,12 +24,12 @@ import shutil
 import signal
 import stat
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from beam_test.json_wire import decode_json
+from beam_test.polling import wait_until
 from beam_test.process_tree import Process, descendants, still_running
 
 pytestmark = pytest.mark.integration
@@ -55,26 +55,12 @@ def anchor : Nat := 0
 PROBE_LINE = str(HOLD.count("\n") + 1)
 
 
-@pytest.fixture(scope="module")
-def template(tmp_path_factory, repo_selector):
-    """One project every case copies; it needs no build."""
-    root = tmp_path_factory.mktemp("session-template") / "project"
-    root.mkdir()
-    (root / "lean-toolchain").write_text(repo_selector + "\n", encoding="utf-8")
-    (root / "lakefile.toml").write_text('name = "sessions"\n', encoding="utf-8")
-    (root / "Hold.lean").write_text(HOLD, encoding="utf-8")
-    return root
-
-
 @pytest.fixture
-def case(tmp_path, installed_runtime, template, repo_selector):
+def case(tmp_path, installed_runtime, repo_selector):
+    """A project that needs no build."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
-    shutil.copytree(template, project.root)
+    project.write({"lean-toolchain": repo_selector + "\n", "lakefile.toml": 'name = "sessions"\n', "Hold.lean": HOLD})
     return project
-
-
-def cli(case, *args, wrapper=None):
-    return [wrapper or case.wrapper, "--root", case.root, "--session-dir", case.session_dir, *args]
 
 
 @dataclass
@@ -105,7 +91,7 @@ def held(case, tmp_path):
         probe = f"hold_request {json.dumps(str(marker))} {json.dumps(str(release))}"
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             process = subprocess.Popen(
-                cli(case, "run-at", "Hold.lean", str(version), PROBE_LINE, "0", probe),
+                case.cli_argv("run-at", "Hold.lean", str(version), PROBE_LINE, "0", probe),
                 cwd=case.root,
                 env=case.env,
                 stdin=subprocess.DEVNULL,
@@ -115,11 +101,14 @@ def held(case, tmp_path):
             )
         request = HeldRequest(process, release, stdout_path, stderr_path)
         requests.append(request)
-        deadline = time.monotonic() + 120
-        while not marker.exists():
+
+        def running():
+            if marker.exists():
+                return True
             assert process.poll() is None, ("held request ended before it ran", request.evidence())
-            assert time.monotonic() < deadline, ("held request never ran", request.evidence())
-            time.sleep(0.02)
+            return False
+
+        wait_until(running, "the held request to run", timeout=120, evidence=request.evidence)
         return request
 
     yield start
@@ -162,22 +151,30 @@ def assert_cancelled(request):
 
 def assert_descriptor_outlives(path, processes, timeout=30):
     """The descriptor disappears, and never while one of `processes` still runs."""
-    deadline = time.monotonic() + timeout
-    while path.exists():
-        assert time.monotonic() < deadline, ("descriptor was never removed", [p for p in processes if p.running()])
-        time.sleep(0.005)
+    wait_until(
+        lambda: not path.exists(),
+        "the descriptor's removal",
+        timeout=timeout,
+        interval=0.005,
+        evidence=lambda: [process for process in processes if process.running()],
+    )
     running = [process for process in processes if process.running()]
     assert not running, ("descriptor removed while these still ran", running)
 
 
 def await_lifecycle(path, lifecycle, timeout=10):
-    deadline = time.monotonic() + timeout
-    while True:
+
+    def reached():
         data = path.read_bytes() if path.exists() else b""
-        if data and decode_json(data).get("lifecycle") == lifecycle:
-            return data
-        assert time.monotonic() < deadline, ("descriptor never reached", lifecycle, data)
-        time.sleep(0.01)
+        return data if data and decode_json(data).get("lifecycle") == lifecycle else None
+
+    return wait_until(
+        reached,
+        f"the descriptor to reach {lifecycle}",
+        timeout=timeout,
+        interval=0.01,
+        evidence=lambda: path.read_bytes() if path.exists() else b"",
+    )
 
 
 def test_readiness_receipt_names_the_published_generation(case):
@@ -197,7 +194,7 @@ def test_readiness_receipt_names_the_published_generation(case):
         status = case.ok("status")
         assert (status["state"], status["generation"]) == ("running", published["daemonId"]), status
         doctor = subprocess.run(
-            cli(case, "doctor"), cwd=case.root, env=case.env, capture_output=True, text=True, timeout=60
+            case.cli_argv("doctor"), cwd=case.root, env=case.env, capture_output=True, text=True, timeout=60
         )
         assert doctor.returncode == 0, doctor
         assert {"daemon status: live", f"daemon pid: {daemon.pid}"} <= set(doctor.stdout.splitlines()), doctor.stdout
@@ -207,7 +204,7 @@ def test_a_second_command_attaches_while_a_request_is_in_flight(case, held):
     with case.owner():
         request = held()
         attached = subprocess.run(
-            cli(case, "stats"), cwd=case.root, env=case.env, capture_output=True, text=True, timeout=60
+            case.cli_argv("stats"), cwd=case.root, env=case.env, capture_output=True, text=True, timeout=60
         )
         assert attached.returncode == 0 and attached.stderr == "", attached
         assert request.process.poll() is None, request.evidence()
@@ -225,7 +222,7 @@ def test_a_refused_attach_for_another_configuration_leaves_the_session_and_reque
         before = owner.descriptor.read_bytes()
         other = second_installation.root / "bin" / "lean-beam"
         refused = subprocess.run(
-            cli(case, "stats", wrapper=other), cwd=case.root, env=case.env, capture_output=True, timeout=60
+            case.cli_argv("stats", wrapper=other), cwd=case.root, env=case.env, capture_output=True, timeout=60
         )
         assert refused.returncode == 1, refused
         error = decode_json(refused.stdout)["error"]
@@ -257,7 +254,7 @@ def test_an_owner_does_not_clear_a_session_whose_daemon_was_killed(case):
     with case.owner() as owner:
         daemon = daemon_of(owner)
         before = owner.descriptor.read_bytes()
-        os.kill(daemon.pid, signal.SIGKILL)
+        daemon.kill()
         assert owner.process.wait(timeout=30) != 0, owner.evidence()
         assert owner.descriptor.read_bytes() == before
 

@@ -12,8 +12,9 @@ import os
 import subprocess
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
-ORACLE = REPO / "tests/lean/BeamTest/Broker/SaveTraceOracle.lean"
+from . import REPO_ROOT
+
+ORACLE = REPO_ROOT / "tests/lean/BeamTest/Broker/SaveTraceOracle.lean"
 EXE = ".exe" if os.name == "nt" else ""
 
 

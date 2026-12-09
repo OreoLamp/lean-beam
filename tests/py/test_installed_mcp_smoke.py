@@ -9,13 +9,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
 from beam_test import installed_mcp_smoke as smoke
+from beam_test.fixture_files import write_stub_command
 from beam_test.process_watchdog import run_with_watchdog
 from beam_test.test_env import prepare_execution_environment
 
 pytestmark = pytest.mark.unit
-REPO = Path(__file__).resolve().parents[2]
-ADAPTER = REPO / "tests/lib/installed-mcp-smoke.py"
+ADAPTER = REPO_ROOT / "tests/lib/installed-mcp-smoke.py"
 FAKE_SERVER = Path(__file__).resolve().parent / "fixtures/fake_installed_mcp.py"
 
 ENVELOPE = {"resultType": "complete", "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "lean-beam-mcp"}}}
@@ -172,9 +173,9 @@ def test_rejected_reply_still_settles_the_server(tmp_path):
 
 def run_adapter(tmp_path, mode, *options):
     # The CLI takes one executable path, as the installer suite passes the installed server.
-    server = tmp_path / "fake-mcp"
-    server.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_SERVER}" {mode}\n', encoding="utf-8")
-    server.chmod(0o755)
+    fake = str(FAKE_SERVER)
+    run_fake = f"import runpy, sys\nsys.argv = [{fake!r}, {mode!r}]\nrunpy.run_path({fake!r}, run_name='__main__')\n"
+    server = write_stub_command(tmp_path, "fake-mcp", run_fake)
     project = tmp_path / "project"
     project.mkdir()
     env = prepare_execution_environment(tmp_path / "environment")

@@ -16,7 +16,7 @@ from .cleanup import cleanup_on_exit
 from .json_wire import same_json_scalar
 from .mcp_client import McpClient
 from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION, MCP_TRACE_HEADER, OMITTED
-from .mcp_text import ToolText, extract_tool_text, parse_tool_text
+from .mcp_text import ToolText, tool_payload
 from .test_env import prepare_execution_environment
 
 
@@ -313,10 +313,6 @@ def wait_for_status_log(client, request_id, timeout, label):
     return client.wait_for(
         first_status, deadline=time.monotonic() + timeout, label=f"{label} (beam.status requestId={request_id!r})"
     )
-
-
-def tool_payload(result, label="tool result", *, expected_error=False) -> ToolText:
-    return parse_tool_text(extract_tool_text(result, label, expected_error=expected_error))
 
 
 def workspace_descriptor(root):

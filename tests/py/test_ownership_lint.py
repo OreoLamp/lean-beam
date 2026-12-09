@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import pytest
-from beam_test import ownership_lint
-from beam_test.lint import CHECKS, ROOT
+from beam_test import REPO_ROOT, ownership_lint
+from beam_test.lint import CHECKS
 
 pytestmark = pytest.mark.unit
 
@@ -45,7 +45,7 @@ def test_ownership_checks_both_directions(tmp_path):
 
 
 def test_runner_steps_compose_every_suite_without_running_any():
-    steps = ownership_lint.runner_steps(ROOT)
+    steps = ownership_lint.runner_steps(REPO_ROOT)
     # `slow.install-lock` is declared only when `install` is not also selected.
     assert {"lean.runtime", "python.component", "slow.install-lock", "lsp.programmatic.request-surface"} <= steps
 
@@ -57,4 +57,4 @@ def test_a_missing_map_fails_and_beam_test_never_runs_the_check(tmp_path):
         and result.output == f"{ownership_lint.MAP} is missing; this local-only check needs the review map"
     )
     assert CHECKS["ownership"] is ownership_lint.check_ownership
-    assert "ownership" not in (ROOT / "tests/beam_test/cli.py").read_text(encoding="utf-8")
+    assert "ownership" not in (REPO_ROOT / "tests/beam_test/cli.py").read_text(encoding="utf-8")

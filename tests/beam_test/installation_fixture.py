@@ -8,10 +8,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import REPO_ROOT
 from .preflight import admit_pinned_sdk
 from .test_env import apply_overrides, prepare_construction_environment, prepare_legacy_python
 
-REPO = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 # The checkout's `Beam.LSP:shared` build product, as staged beside each target's daemon.
 PLUGIN = {"darwin": "libbeam_Beam_LSP.dylib", "win32": "beam_Beam_LSP.dll"}.get(sys.platform, "libbeam_Beam_LSP.so")
@@ -20,7 +20,7 @@ PLUGIN = {"darwin": "libbeam_Beam_LSP.dylib", "win32": "beam_Beam_LSP.dll"}.get(
 def stage(
     root,
     *,
-    repo=REPO,
+    repo=REPO_ROOT,
     admitted=None,
     build_env=None,
     constructor_overrides=None,

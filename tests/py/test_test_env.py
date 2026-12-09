@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
+from beam_test.fixture_files import write_stub_command
 from beam_test.test_env import (
     construction_environment,
     prepare_construction_environment,
@@ -18,7 +20,6 @@ from beam_test.test_env import (
 )
 
 pytestmark = pytest.mark.unit
-ROOT = Path(__file__).resolve().parents[2]
 READ_ENV = "import json, os; print(json.dumps(dict(os.environ)))"
 
 
@@ -185,7 +186,7 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require
             sys.executable,
             READ_ENV,
         ],
-        cwd=ROOT,
+        cwd=REPO_ROOT,
         env=startup_environment(),
         check=True,
         capture_output=True,
@@ -202,14 +203,12 @@ def test_shell_adapter_applies_policy_before_next_shell_starts(tmp_path, require
 @pytest.mark.skipif(os.name != "posix", reason="legacy Bash adapter")
 def test_shell_adapter_requires_successful_policy_exit(tmp_path, require_host_tool):
     require_host_tool("bash", "shell-environment-adapter")
-    python = tmp_path / "python3"
-    python.write_text("#!/bin/sh\nprintf 'done\\n'\nexit 23\n", encoding="utf-8")
-    python.chmod(0o755)
+    write_stub_command(tmp_path, "python3", "import sys\nprint('done')\nsys.exit(23)\n")
     env = startup_environment()
     env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
     result = subprocess.run(
         ["bash", "-ec", ". tests/lib/test-env.sh; beam_test_configure_env startup; echo continued"],
-        cwd=ROOT,
+        cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         check=False,
@@ -232,7 +231,7 @@ with legacy_python_environment(sys.argv[2], overrides=json.loads(sys.argv[3])):
 
 def run_legacy_runner(phase, env, overrides=None):
     child = subprocess.run(
-        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), phase, json.dumps(overrides)],
+        [sys.executable, "-c", LEGACY_RUNNER, str(REPO_ROOT / "tests"), phase, json.dumps(overrides)],
         env=env,
         check=True,
         capture_output=True,
@@ -262,7 +261,7 @@ def test_direct_legacy_runner_owns_a_root_and_removes_it(tmp_path):
 
 def test_legacy_runner_fails_if_its_root_cannot_be_removed(tmp_path):
     child = subprocess.run(
-        [sys.executable, "-c", LEGACY_RUNNER, str(ROOT / "tests"), "execution", "null", "refuse-cleanup"],
+        [sys.executable, "-c", LEGACY_RUNNER, str(REPO_ROOT / "tests"), "execution", "null", "refuse-cleanup"],
         env=dict(startup_environment(), TMPDIR=str(tmp_path)),
         capture_output=True,
         text=True,
@@ -326,7 +325,7 @@ def test_git_fixture_cannot_redirect_repository_or_index(tmp_path, require_host_
 def test_direct_legacy_guard_rejects_optimized_python(tmp_path, flags, extra_env):
     legacy = tmp_path / "legacy.py"
     legacy.write_text(
-        f"import sys\nsys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        f"import sys\nsys.path.insert(0, {str(REPO_ROOT / 'tests')!r})\n"
         "from beam_test.test_env import prepare_legacy_python\nprepare_legacy_python()\n",
         encoding="utf-8",
     )

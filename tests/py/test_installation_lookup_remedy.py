@@ -12,6 +12,7 @@ import os
 import subprocess
 
 import pytest
+from beam_test.fixture_files import write_stub_command
 from beam_test.json_wire import decode_json
 
 pytestmark = [pytest.mark.component, pytest.mark.skipif(os.name != "posix", reason="the remedy is a POSIX command")]
@@ -32,10 +33,13 @@ def test_remedy_command_runs_the_source_installer_with_the_exact_root_and_target
     remedy = decode_json(recipe.stdout)
     # Execute only a stand-in source installer that records its root and arguments.
     checkout = tmp_path / "Beam checkout's"
-    (checkout / "scripts").mkdir(parents=True)
-    installer = checkout / "scripts/install-beam.sh"
-    installer.write_text('#!/bin/sh\nprintf \'%s\\0\' "$BEAM_INSTALL_ROOT" "$@" > remedy-arguments\n')
-    installer.chmod(0o755)
+    installer = (
+        "import os, sys\n"
+        "with open('remedy-arguments', 'wb') as out:\n"
+        "    for value in [os.environ.get('BEAM_INSTALL_ROOT', ''), *sys.argv[1:]]:\n"
+        "        out.write(os.fsencode(value) + b'\\0')\n"
+    )
+    write_stub_command(checkout / "scripts", "install-beam.sh", installer)
 
     executed = subprocess.run(
         ["bash", "-c", remedy["command"]], cwd=checkout, env=execution_env, capture_output=True, timeout=15

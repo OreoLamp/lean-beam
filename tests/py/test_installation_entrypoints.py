@@ -25,7 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from beam_test.installation_fixture import EXE, stage
+from beam_test import REPO_ROOT
+from beam_test.fixture_files import write_stub_command
+from beam_test.installation_fixture import stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
@@ -73,6 +75,11 @@ def invocations(marker):
     return marker.read_bytes() if marker.exists() else b""
 
 
+def record_invocation(marker, text, status):
+    """A stub body that appends `text` to `marker`, then fails with `status`."""
+    return f"import sys\nwith open({str(marker)!r}, 'a') as log:\n    log.write({text!r})\nsys.exit({status})\n"
+
+
 def write_project(root, selector, name, *, library=False):
     root.mkdir()
     (root / "lean-toolchain").write_text(f"{selector}\n")
@@ -111,26 +118,20 @@ class Installations:
 
 
 @pytest.fixture(scope="module")
-def installations(pytestconfig, tmp_path_factory, repo_sdk):
+def installations(tmp_path_factory, repo_selector, repo_sdk):
     """Stage `G with spaces`, then relocate an independent identical copy beneath its root."""
     directory = tmp_path_factory.mktemp("entrypoints").resolve()
     marker = directory / "construction-invocations"
     shim = directory / "construction-shim"
-    shim.mkdir()
-    fake_elan = shim / "elan"
-    fake_elan.write_text(f'#!/bin/sh\nprintf invoked >> "{marker}"\nexit 99\n')
-    fake_elan.chmod(0o755)
+    write_stub_command(shim, "elan", record_invocation(marker, "invoked", 99))
     unrelated_sdk = directory / "unrelated-sdk"
-    unrelated_lean = unrelated_sdk / "bin" / ("lean" + EXE)
-    unrelated_lean.parent.mkdir(parents=True)
-    unrelated_lean.write_bytes(fake_elan.read_bytes())
-    unrelated_lean.chmod(0o755)
+    unrelated_lean = write_stub_command(unrelated_sdk / "bin", "lean", record_invocation(marker, "invoked", 99))
     g = directory / "G with spaces"
-    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
+    selector = repo_selector
     # The fixture captures its compiler first; constructing with it must not reselect via elan.
     compiler = stage(
         g,
-        repo=pytestconfig.rootpath,
+        repo=REPO_ROOT,
         admitted=(selector, repo_sdk),
         extra_target=unrelated_lean,
         constructor_overrides={"PATH": str(shim) + os.pathsep + os.environ["PATH"]},
@@ -157,11 +158,8 @@ def foreign(tmp_path):
     """A foreign installation whose every executable records an invocation and fails."""
     marker = tmp_path / "foreign-invocations"
     root = tmp_path / "foreign"
-    (root / "bin").mkdir(parents=True)
     for name in ["lean", "lake", "elan", "beam-cli", "beam-daemon", "lean-beam-mcp"]:
-        path = root / "bin" / (name + EXE)
-        path.write_text(f'#!/bin/sh\nprintf invoked >> "{marker}"\nexit 99\n')
-        path.chmod(0o755)
+        write_stub_command(root / "bin", name, record_invocation(marker, "invoked", 99))
     yield Foreign(root, marker)
     if marker.exists():
         pytest.fail(f"a foreign component was invoked: {marker.read_bytes()!r}", pytrace=False)
@@ -360,10 +358,9 @@ def test_serve_for_a_target_outside_the_installation_is_refused_before_session_s
 def source_checkout(tmp_path, foreign):
     """A Lean source checkout selecting its stage1 SDK directly, without a lakefile."""
     root = tmp_path / "lean4 source"
-    compiler = root / "build/release/stage1/bin" / ("lean" + EXE)
-    compiler.parent.mkdir(parents=True)
-    compiler.write_bytes((foreign.root / "bin" / ("lean" + EXE)).read_bytes())
-    compiler.chmod(0o755)
+    compiler = write_stub_command(
+        root / "build/release/stage1/bin", "lean", record_invocation(foreign.marker, "invoked", 99)
+    )
     (root / "lean-toolchain").write_text("build/release/stage1\n")
     return root, compiler
 
@@ -450,17 +447,13 @@ def ambient_elan(tmp_path, env):
     real_elan = shutil.which("elan")
     marker = tmp_path / "foreign-lean-executed"
     shim = tmp_path / "elan-shim"
-    shim.mkdir()
-    foreign_lean = shim / "foreign-lean"
-    foreign_lean.write_text(f'#!/bin/sh\nprintf executed >> "{marker}"\nexit 99\n')
-    foreign_lean.chmod(0o755)
-    elan = shim / "elan"
-    fallback = f'exec "{real_elan}" "$@"' if real_elan else "exit 98"
-    elan.write_text(
-        f'#!/bin/sh\nif [ "$1" = which ] && [ "$2" = lean ]; then printf \'%s\\n\' "{foreign_lean}"; exit 0; fi\n'
-        f"{fallback}\n"
+    foreign_lean = write_stub_command(shim, "foreign-lean", record_invocation(marker, "executed", 99))
+    fallback = f"sys.exit(subprocess.call([{real_elan!r}, *sys.argv[1:]]))" if real_elan else "sys.exit(98)"
+    elan_body = (
+        "import subprocess, sys\n"
+        f"if sys.argv[1:] == ['which', 'lean']:\n    print({str(foreign_lean)!r})\n    sys.exit(0)\n{fallback}\n"
     )
-    elan.chmod(0o755)
+    write_stub_command(shim, "elan", elan_body)
     baseline = {key: value for key, value in env.items() if key != "ELAN_TOOLCHAIN"}
     overridden = dict(baseline, PATH=str(shim) + os.pathsep + env["PATH"], ELAN_TOOLCHAIN="beam-test-ambient-override")
     yield overridden, baseline

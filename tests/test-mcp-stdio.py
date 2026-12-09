@@ -38,7 +38,6 @@ from beam_test.mcp_scenarios import (
     require_progress_sequence,
     runtime_context_lines,
     status_log_notifications,
-    tool_payload,
     trace_phase,
     wait_for_status_log,
     wait_for_trace,
@@ -46,7 +45,7 @@ from beam_test.mcp_scenarios import (
     workspace_arguments,
     workspace_descriptor,
 )
-from beam_test.mcp_text import extract_tool_text
+from beam_test.mcp_text import extract_tool_text, tool_payload
 from beam_test.preflight import require_installation
 from beam_test.process_watchdog import process_is_running
 from beam_test.project_inputs import snapshot_save_project

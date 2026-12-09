@@ -12,6 +12,7 @@ import json
 import subprocess
 
 import pytest
+from beam_test import REPO_ROOT
 from beam_test.json_wire import decode_json
 
 pytestmark = pytest.mark.component
@@ -50,7 +51,7 @@ def prior_checkpoint(root):
 
 
 @pytest.fixture
-def prepare_save(tmp_path, repo_sdk, checkout_binary, execution_env, pytestconfig):
+def prepare_save(tmp_path, repo_sdk, checkout_binary, execution_env, repo_selector):
     """Run the helper's `prepare-save` on a scope's project; return (response, entered, prior, project)."""
     client = checkout_binary("beam-lake-helper-client-fixture")
     helper = checkout_binary("beam-daemon-fixture")
@@ -60,7 +61,7 @@ def prepare_save(tmp_path, repo_sdk, checkout_binary, execution_env, pytestconfi
     def run(scope):
         root = tmp_path / scope
         root.mkdir()
-        write_project(root, scope, (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8"))
+        write_project(root, scope, repo_selector + "\n")
         # Rejection must not invalidate an existing trace or overwrite any prior output.
         prior = prior_checkpoint(root)
         mtime = (root / "Main.lean").stat().st_mtime_ns
@@ -77,7 +78,7 @@ def prepare_save(tmp_path, repo_sdk, checkout_binary, execution_env, pytestconfi
             [str(client), str(helper), "prepare-save", "30000"],
             input=json.dumps(request).encode("utf-8"),
             capture_output=True,
-            cwd=pytestconfig.rootpath,
+            cwd=REPO_ROOT,
             timeout=40,
             check=False,
             env=env,

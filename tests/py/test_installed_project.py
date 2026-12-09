@@ -5,7 +5,10 @@ import dataclasses
 import json
 
 import pytest
-from beam_test.installed_project import InstalledProject, StagedInstallation
+from beam_test.fixture_files import write_placeholder_executable, write_stub_command
+from beam_test.installation_fixture import EXE
+from beam_test.installed_project import InstalledProject, StagedInstallation, foreground_owner
+from beam_test.polling import wait_until
 
 pytestmark = pytest.mark.unit
 
@@ -13,12 +16,14 @@ pytestmark = pytest.mark.unit
 def project(tmp_path, stdout, status):
     """Install a stand-in CLI wrapper that writes fixed stdout bytes and exits with `status`."""
     installation = tmp_path / "installation"
-    wrapper = installation / "bin/lean-beam"
-    wrapper.parent.mkdir(parents=True)
-    (installation / "reply").write_bytes(stdout)
-    wrapper.write_text(f'#!/bin/sh\ncat "{installation / "reply"}"\nexit {status}\n', encoding="utf-8")
-    wrapper.chmod(0o755)
+    reply = installation / "reply"
+    reply.parent.mkdir(parents=True)
+    reply.write_bytes(stdout)
+    body = (
+        f"import pathlib, sys\nsys.stdout.buffer.write(pathlib.Path({str(reply)!r}).read_bytes())\nsys.exit({status})\n"
+    )
     case = InstalledProject(tmp_path / "case", installation, installation / "sdk/bin/lean", "fixture")
+    case.wrapper = write_stub_command(installation / "bin", "lean-beam", body)
     case.root.mkdir(parents=True)
     return case
 
@@ -62,15 +67,10 @@ def staged_tree(root, toolchains):
             "plugin": f"runtime-{index}/lib/plugin.so",
         }
         for component in ("lean", "daemon", "plugin"):
-            path = root / target[component]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("#!/bin/sh\n", encoding="utf-8")
-            path.chmod(0o755)
+            write_placeholder_executable(root / target[component])
         targets.append(target)
     for command in ("lean-beam", "lean-beam-mcp"):
-        (root / "bin" / command).parent.mkdir(parents=True, exist_ok=True)
-        (root / "bin" / command).write_text("#!/bin/sh\n", encoding="utf-8")
-        (root / "bin" / command).chmod(0o755)
+        write_placeholder_executable(root / "bin" / (command + EXE))
     (root / "manifest.json").write_text(json.dumps({"components": {"targets": targets}}), encoding="utf-8")
     return root
 
@@ -115,3 +115,77 @@ def test_staged_installation_refuses_an_incomplete_runtime(tmp_path, damage, sel
     damage(root)
     with pytest.raises(SystemExit, match=message):
         StagedInstallation.admit(str(root), [selector])
+
+
+def test_staged_identity_requires_the_hashes_version_reports_print(tmp_path):
+    root = staged_tree(tmp_path / "installation", ["save-sdk"])
+    staged = StagedInstallation.admit(str(root), ["save-sdk"])
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    identity = {"payloadHash": "a" * 64, "sourceCommit": "b" * 40}
+    (root / "manifest.json").write_text(json.dumps({**manifest, **identity}), encoding="utf-8")
+    assert staged.read_staged_identity() == {**manifest, **identity}
+    (root / "manifest.json").write_text(json.dumps({**manifest, **identity, "sourceCommit": "b" * 39}))
+    with pytest.raises(AssertionError):
+        staged.read_staged_identity()
+
+
+def test_module_artifacts_are_exactly_one_modules_build_files(tmp_path):
+    case = InstalledProject(tmp_path / "case", tmp_path / "installation", tmp_path / "sdk/bin/lean", "fixture")
+    build = case.root / ".lake/build"
+    owned = [build / "ir/W/A.c", build / "lib/lean/W/A.olean", build / "lib/lean/W/A.olean.hash"]
+    others = [build / "lib/lean/W/AB.olean", build / "lib/lean/W/A/Sub.olean", build / "lib/lean/A.olean"]
+    for path in owned + others:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+    assert case.module_artifacts("W.A") == sorted(owned)
+
+
+SERVE = """\
+import json, pathlib, signal, sys, time
+base = pathlib.Path(sys.argv[-1])
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+(base / "started").touch()
+while not (base / "release").exists():
+    time.sleep(0.01)
+print(json.dumps({"ok": True, "result": {"state": "running"}}), flush=True)
+while not (base / "stop").exists():
+    time.sleep(0.01)
+"""
+
+
+def owner_command(tmp_path):
+    case = project(tmp_path, b"", 0)
+    case.wrapper = write_stub_command(tmp_path / "installation/bin", "lean-beam", SERVE)
+    return case, [*case.cli_argv("serve"), tmp_path]
+
+
+def test_an_owner_yielded_before_readiness_is_stopped_once_ready(tmp_path):
+    """*Catches* an owner that waits for readiness anyway, or is never stopped after it."""
+    case, command = owner_command(tmp_path)
+    stops = []
+
+    def stop(owner):
+        stops.append(owner.receipt)
+        (tmp_path / "stop").touch()
+
+    logs = tmp_path / "owner"
+    with foreground_owner(
+        command, session_dir=case.session_dir, cwd=tmp_path, env=case.env, logs=logs, stop=stop, wait_ready=False
+    ) as owner:
+        wait_until((tmp_path / "started").exists, "serve to start", timeout=30)
+        owner.require_waiting()
+        assert owner.receipt is None
+        (tmp_path / "release").touch()
+        assert owner.ready(timeout=30) == {"state": "running"} == owner.receipt
+    assert stops == [{"state": "running"}] and owner.process.returncode == 0
+
+
+def test_an_owner_that_never_became_ready_is_terminated_not_stopped(tmp_path):
+    case, command = owner_command(tmp_path)
+    logs = tmp_path / "owner"
+    with foreground_owner(
+        command, session_dir=case.session_dir, cwd=tmp_path, env=case.env, logs=logs, stop=None, wait_ready=False
+    ) as owner:
+        wait_until((tmp_path / "started").exists, "serve to start", timeout=30)
+        owner.require_waiting()
+    assert owner.receipt is None and owner.process.returncode == 143

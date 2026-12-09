@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 
 import pytest
-from beam_test.fixture_files import link_or_copy
+from beam_test.fixture_files import link_or_copy, write_placeholder_executable
+from beam_test.installation_fixture import EXE
 from beam_test.preflight import require_alternate_target, require_installation, require_pinned_sdk
 
 pytestmark = pytest.mark.unit
@@ -84,11 +85,8 @@ def test_pinned_sdk_is_selected_from_the_store_without_path_tools(tmp_path, monk
     marker = tmp_path / "lean-toolchain"
     marker.write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8")
     sdk = tmp_path / "elan/toolchains/leanprover--lean4---v4.36.0"
-    (sdk / "bin").mkdir(parents=True)
     for binary in ("lean", "lake"):
-        path = sdk / "bin" / binary
-        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        path.chmod(0o755)
+        write_placeholder_executable(sdk / "bin" / (binary + EXE))
     monkeypatch.setenv("ELAN_HOME", str(tmp_path / "elan"))
     monkeypatch.setenv("PATH", str(tmp_path / "no-tools"))
     assert require_pinned_sdk(marker) == sdk.resolve()
@@ -102,14 +100,11 @@ def test_pinned_sdk_rejects_an_incomplete_toolchain_with_recovery(failure, tmp_p
     sdk = tmp_path / "elan/toolchains/leanprover--lean4---v4.36.0"
     sdk.mkdir(parents=True)
     if failure != "empty":
-        (sdk / "bin").mkdir()
-        lean = sdk / "bin/lean"
-        lean.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        lean.chmod(0o644 if failure == "non-executable-lean" else 0o755)
+        lean = write_placeholder_executable(sdk / "bin" / ("lean" + EXE))
+        if failure == "non-executable-lean":
+            lean.chmod(0o644)
         if failure != "missing-lake":
-            lake = sdk / "bin/lake"
-            lake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            lake.chmod(0o755)
+            write_placeholder_executable(sdk / "bin" / ("lake" + EXE))
     monkeypatch.setenv("ELAN_HOME", str(tmp_path / "elan"))
     with pytest.raises(SystemExit) as error:
         require_pinned_sdk(marker)
@@ -124,11 +119,8 @@ def test_pinned_sdk_follows_a_valid_store_link(tmp_path, monkeypatch):
     marker.write_text(selector, encoding="utf-8")
     store = tmp_path / "elan/toolchains"
     real_sdk = tmp_path / "sdk"
-    (real_sdk / "bin").mkdir(parents=True)
     for binary in ("lean", "lake"):
-        path = real_sdk / "bin" / binary
-        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        path.chmod(0o755)
+        write_placeholder_executable(real_sdk / "bin" / (binary + EXE))
     store.mkdir(parents=True)
     (store / "leanprover--lean4---v4.36.0").symlink_to(real_sdk, target_is_directory=True)
     monkeypatch.setenv("ELAN_HOME", str(tmp_path / "elan"))

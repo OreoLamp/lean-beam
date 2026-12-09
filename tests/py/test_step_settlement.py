@@ -5,16 +5,14 @@
 
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
-from beam_test import cli
+from beam_test import REPO_ROOT, cli
 from beam_test import runner as runner_module
 from beam_test.process_watchdog import LeakedProcesses
 from beam_test.runner import BUILD_TIMEOUT, STEP_TIMEOUT, Runner, Step, SuiteContext
 
 pytestmark = pytest.mark.unit
-REPO = Path(__file__).resolve().parents[2]
 
 
 def test_suite_context_prints_the_interrupted_commands_tail(tmp_path, monkeypatch, capsys):
@@ -24,7 +22,7 @@ def test_suite_context_prints_the_interrupted_commands_tail(tmp_path, monkeypatc
         raise error
 
     monkeypatch.setattr(runner_module, "run_with_watchdog", interrupted)
-    with SuiteContext("interrupt", REPO, tmp_path, {}, Runner(), {}) as ctx, pytest.raises(KeyboardInterrupt):
+    with SuiteContext("interrupt", REPO_ROOT, tmp_path, {}, Runner(), {}) as ctx, pytest.raises(KeyboardInterrupt):
         ctx.run("true")
     captured = capsys.readouterr()
     assert "partial stdout" in captured.out and "partial stderr" in captured.err
@@ -38,7 +36,7 @@ def test_interrupt_stops_the_suite_with_a_summary_and_status_130(tmp_path, monke
         raise KeyboardInterrupt
 
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite(["lint"], None, REPO, tmp_path, {}) == 130
+    assert cli.run_suite(["lint"], None, REPO_ROOT, tmp_path, {}) == 130
     assert invoked == [(sys.executable, "-m", "beam_test.lint", "--check", "shell")]
     captured = capsys.readouterr()
     assert "[beam-test] interrupted shell-lint after " in captured.out
@@ -54,7 +52,7 @@ def test_step_with_a_leaked_process_fails_and_later_steps_run(tmp_path, monkeypa
 
     monkeypatch.setattr(runner_module, "run_with_watchdog", leaked)
     runner = Runner()
-    with SuiteContext("leak", REPO, tmp_path, {}, runner, {}) as ctx:
+    with SuiteContext("leak", REPO_ROOT, tmp_path, {}, runner, {}) as ctx:
         runner.execute([Step("leaky", lambda: ctx.run("fixture")), Step("independent", lambda: None)])
     assert runner.summary() == 1
     assert runner.outcomes["leaky"].status == "failed"
@@ -71,7 +69,7 @@ def test_every_command_gets_a_deadline(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(runner_module, "run_with_watchdog", record)
-    with SuiteContext("bounded", REPO, tmp_path, {}, Runner(), {"repo": ("selector", tmp_path)}) as ctx:
+    with SuiteContext("bounded", REPO_ROOT, tmp_path, {}, Runner(), {"repo": ("selector", tmp_path)}) as ctx:
         ctx.run("true")
         ctx.run("true", timeout=7)
         ctx.build("target")
@@ -89,14 +87,14 @@ def test_lean_selection_uses_its_own_watchdog(tmp_path, monkeypatch, selection, 
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(runner_module, "run_with_watchdog", record)
-    with SuiteContext("bounded", REPO, tmp_path, {}, Runner(), {"repo": ("selector", tmp_path)}) as ctx:
+    with SuiteContext("bounded", REPO_ROOT, tmp_path, {}, Runner(), {"repo": ("selector", tmp_path)}) as ctx:
         ctx.lean_cases(selection)
     assert seen == [(("--suite", selection), deadline)]
 
 
 def test_timed_out_command_is_a_labelled_failure(tmp_path):
     runner = Runner()
-    with SuiteContext("timeout", REPO, tmp_path, {}, runner, {}) as ctx:
+    with SuiteContext("timeout", REPO_ROOT, tmp_path, {}, runner, {}) as ctx:
         runner.execute(
             [Step("hung", lambda: ctx.run(sys.executable, "-c", "import time; time.sleep(30)", timeout=0.1))]
         )
@@ -108,7 +106,7 @@ def test_lsp_inventory_matches_the_fixture_folders(tmp_path):
     from beam_test import lsp_suite
 
     class Context:
-        repo = REPO
+        repo = REPO_ROOT
 
     lsp_suite._inventory_check(Context)
     for folder in ("tests/interactive", "tests/scenario"):

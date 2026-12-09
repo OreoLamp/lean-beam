@@ -18,15 +18,16 @@ response stay under the case's `tmp_path` as failure evidence.
 import json
 import os
 import subprocess
-import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
 from beam_test.cleanup import cleanup_on_exit
 from beam_test.installation_fixture import PLUGIN
+from beam_test.polling import wait_until
 from beam_test.process_watchdog import run_with_watchdog
 from beam_test.standalone_broker import request as broker_request
 from beam_test.standalone_broker import stop_standalone_broker
@@ -76,8 +77,8 @@ class SaveTools:
 
 
 @pytest.fixture
-def save_tools(checkout_binary, repo_sdk, execution_env, pytestconfig):
-    plugin = pytestconfig.rootpath / ".lake/build/lib" / PLUGIN
+def save_tools(checkout_binary, repo_sdk, execution_env):
+    plugin = REPO_ROOT / ".lake/build/lib" / PLUGIN
     gate_plugin = plugin.with_name(plugin.name.replace("Beam_LSP", "BeamPrivateSaveGate"))
     for required in (plugin, gate_plugin):
         if not required.is_file():
@@ -91,7 +92,7 @@ def save_tools(checkout_binary, repo_sdk, execution_env, pytestconfig):
         daemon=checkout_binary("beam-daemon-fixture"),
         # The fixture resolves its default plugin as `.lake/build/lib` relative to its working directory,
         # including in the helper child it spawns, so the checkout is the working directory.
-        cwd=pytestconfig.rootpath,
+        cwd=REPO_ROOT,
         env=env,
     )
 
@@ -115,16 +116,6 @@ def gate_environment(tools, base, *, operation, worker_gate, phase="after-serial
             **extra,
         },
     )
-
-
-def wait_until(predicate, timeout, label, *, failed=lambda: None):
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if (reason := failed()) is not None:
-            raise AssertionError(f"{label}: {reason}")
-        if time.monotonic() >= deadline:
-            raise AssertionError(f"timed out waiting for {label}")
-        time.sleep(0.01)
 
 
 def ok(response):
@@ -236,14 +227,14 @@ def running_broker(tools, base, gate_operation):
             # Release a still-held gate before shutdown so a failed case does not wait for the gate timeout.
             cleanup_on_exit((base / "release").touch),
         ):
-            wait_until(
-                bound_port.is_file,
-                15,
-                "broker listener",
-                failed=lambda: (
-                    f"daemon exited with {proc.poll()}\n{log_path.read_text()}" if proc.poll() is not None else None
-                ),
-            )
+
+            def bound():
+                if bound_port.is_file():
+                    return True
+                assert proc.poll() is None, f"daemon exited with {proc.poll()}\n{log_path.read_text()}"
+                return False
+
+            wait_until(bound, "broker listener", timeout=15, interval=0.01)
             port = int(bound_port.read_text(encoding="utf-8"))
             assert 0 < port < 65536, port
             yield Broker(base, port, proc, gate_operation)
@@ -283,15 +274,17 @@ def held_save(broker, op, *, seed=False, **fields):
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending = executor.submit(broker.call, op, path="Main.lean", **fields)
 
-        def failed():
-            if broker.proc.poll() is not None:
-                return f"daemon exited with {broker.proc.poll()}"
-            if pending.done():
-                return f"held request finished before the gate: {pending.exception() or pending.result()}"
-            return None
+        def entered():
+            if receipt.exists():
+                return True
+            assert broker.proc.poll() is None, f"daemon exited with {broker.proc.poll()}"
+            assert not pending.done(), (
+                f"held request finished before the gate: {pending.exception() or pending.result()}"
+            )
+            return False
 
         try:
-            wait_until(receipt.exists, GATE_WAIT_SECONDS, f"{broker.gate_operation} gate receipt", failed=failed)
+            wait_until(entered, f"{broker.gate_operation} gate receipt", timeout=GATE_WAIT_SECONDS, interval=0.01)
             spec = json.loads(receipt.read_text())["params"] if receipt.name == "entered.json" else None
             yield HeldSave(initial, seeded, prior, spec, broker, pending)
         finally:

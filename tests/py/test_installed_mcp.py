@@ -14,11 +14,9 @@ installed plugin makes `lean_sync` fail while the worker loads it, so the protoc
 already shows that the installed server reaches a worker through the installed plugin.
 """
 
-import re
-
 import pytest
+from beam_test import REPO_ROOT
 from beam_test.installed_mcp_smoke import protocol_families
-from beam_test.json_wire import decode_json
 from beam_test.mcp_scenarios import call_tool, initialize
 from beam_test.project_version import read_project_version
 
@@ -29,21 +27,18 @@ def server(installation):
     return installation.root / "bin/lean-beam-mcp"
 
 
-def test_beam_version_reports_the_installations_own_identity(installed_runtime, tmp_path, pytestconfig):
-    manifest = decode_json((installed_runtime.root / "manifest.json").read_bytes())
-    commit = manifest["sourceCommit"]
-    assert re.fullmatch(r"[0-9a-f]{40}", commit), manifest
-    assert re.fullmatch(r"[0-9a-f]{64}", manifest["payloadHash"]), manifest
+def test_beam_version_reports_the_installations_own_identity(installed_runtime, tmp_path):
+    manifest = installed_runtime.read_staged_identity()
     with installed_runtime.mcp(cwd=tmp_path, timeout=60, label="beam_version") as client:
         initialize(client)
         identity = call_tool(client, "beam_version")
         client.finish()
     expected = {
-        "version": read_project_version(pytestconfig.rootpath),
+        "version": read_project_version(REPO_ROOT),
         "wrapper": str(server(installed_runtime)),
         "server_binary": str(installed_runtime.root / manifest["components"]["frontends"]["mcp"]),
         "runtime_payload": manifest["payloadHash"],
-        "source_commit": commit,
+        "source_commit": manifest["sourceCommit"],
     }
     assert {name: identity.field(name) for name in expected} == expected, identity.text
     assert "source_branch" not in identity.fields and "source_dirty" not in identity.fields, identity.text

@@ -10,15 +10,14 @@ import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
 from beam_test.test_env import startup_environment
 
 pytestmark = pytest.mark.unit
 
-REPO = Path(__file__).resolve().parents[2]
-SCRIPT = REPO / "scripts/ci-toolchains.py"
+SCRIPT = REPO_ROOT / "scripts/ci-toolchains.py"
 _spec = importlib.util.spec_from_file_location("ci_toolchains", SCRIPT)
 ci = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ci)
@@ -146,8 +145,8 @@ def test_missing_registry_is_a_read_failure(tmp_path):
 
 
 def test_checked_in_policy_is_valid_and_includes_the_pinned_toolchain():
-    pinned = (REPO / "lean-toolchain").read_text(encoding="utf-8").strip()
-    assert pinned in ci.validated_toolchains(REPO)
+    pinned = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
+    assert pinned in ci.validated_toolchains(REPO_ROOT)
 
 
 def _run_copied_script(root, cwd):

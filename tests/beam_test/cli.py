@@ -4,46 +4,20 @@
 """Select Beam's test suites and connect their shared prerequisites."""
 
 import argparse
-import os
 import sys
-from pathlib import Path
 
+from . import REPO_ROOT
 from .fast_suite import fast_steps
 from .host_skips import require_loopback
-from .installation_fixture import EXE, stage
 from .lsp_suite import lsp_steps
-from .preflight import (
-    FIXTURE_TOOLCHAIN_MARKER,
-    REPO_TOOLCHAIN_MARKER,
-    admit_pinned_sdk,
-    elan_toolchain_directory,
-    read_selector,
-    require_installation,
-)
-from .runner import BUILD_TIMEOUT, Runner, Step, SuiteContext
-from .test_env import require_unoptimized_python, startup_environment, validate_scratch_base
+from .preflight import FIXTURE_TOOLCHAIN_MARKER, REPO_TOOLCHAIN_MARKER, admit_pinned_sdk, read_selector
+from .runner import Runner, Step, SuiteContext
+from .slow_suite import slow_steps
+from .test_env import require_unoptimized_python, scratch_base, startup_environment
 
-ROOT = Path(__file__).resolve().parents[2]
 # The installer suite stages several complete installations in one step.
 _INSTALL_TIMEOUT = 3600
 SUITES = ("unit", "fast", "slow", "lsp", "install", "maintainer", "lint", "all")
-_SLOW_TARGETS = (
-    "Beam.LSP:shared",
-    "beam-cli",
-    "beam-daemon",
-    "beam-lake-helper-client-fixture",
-    "lean-beam-mcp",
-    "beam-installation-stage-fixture",
-)
-_TARGET_BUILD_ROOT_FILES = (
-    "LICENSE",
-    "Beam.lean",
-    "lakefile.lean",
-    "lake-manifest.json",
-    "lean-toolchain",
-    "validated-lean-toolchains",
-    "compatible-lean-release-lines",
-)
 
 
 def parse_args(argv):
@@ -92,169 +66,6 @@ def _admit(ctx, name, marker):
     if sdk is None:
         sdk = admit_pinned_sdk(selector, ctx.source)
     ctx.sdks[name] = (selector, sdk)
-
-
-def _sync_target_sources(source: Path, workspace: Path) -> None:
-    """Sync Beam sources into a persistent secondary-toolchain cache while preserving `.lake/build`."""
-    workspace.mkdir(parents=True, exist_ok=True)
-    expected: set[Path] = set()
-
-    def sync_file(src: Path, rel: Path) -> None:
-        expected.add(rel)
-        dst = workspace / rel
-        data = src.read_bytes()
-        if dst.is_file() and dst.read_bytes() == data:
-            return
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(data)
-
-    for name in _TARGET_BUILD_ROOT_FILES:
-        src = source / name
-        if src.is_file():
-            sync_file(src, Path(name))
-    for tree in (Path("Beam"), Path(".lake/packages")):
-        root = source / tree
-        if not root.is_dir():
-            continue
-        for src in root.rglob("*"):
-            if src.is_file():
-                sync_file(src, src.relative_to(source))
-        dst_root = workspace / tree
-        if dst_root.is_dir():
-            for existing in sorted(dst_root.rglob("*"), reverse=True):
-                rel = existing.relative_to(workspace)
-                if existing.is_file() and rel not in expected:
-                    existing.unlink()
-                elif existing.is_dir() and not any(existing.iterdir()):
-                    existing.rmdir()
-
-
-def _prepare_slow_installation(ctx):
-    # Borrow exactly the admitted SDKs. Elan's mutable state belongs to this suite.
-    elan = ctx.work / "elan"
-    toolchains = elan / "toolchains"
-    toolchains.mkdir(parents=True)
-    admitted = dict(ctx.sdks.values())
-    for selector, sdk in admitted.items():
-        (toolchains / elan_toolchain_directory(selector)).symlink_to(sdk, target_is_directory=True)
-    selectors = tuple(admitted)
-    # Reuse the repo checkout's `.lake/build` for the repo toolchain, and maintain a persistent
-    # incremental build workspace under `.lake/slow-target-cache/` for secondary toolchains.
-    extra_target_builds = []
-    for selector, sdk in admitted.items():
-        if selector == ctx.selector:
-            continue
-        cache_root = ctx.repo / ".lake/slow-target-cache" / elan_toolchain_directory(selector)
-        _sync_target_sources(ctx.repo, cache_root)
-        sdk_path = Path(sdk).resolve()
-        lake = sdk_path / "bin" / f"lake{EXE}"
-        lean = sdk_path / "bin" / f"lean{EXE}"
-        ctx.run(
-            lake,
-            "-d",
-            cache_root,
-            "build",
-            "Beam.LSP:shared",
-            "beam-daemon",
-            phase="construction",
-            quiet=True,
-            timeout=BUILD_TIMEOUT,
-            overrides={
-                "LEAN": lean,
-                "LEAN_SYSROOT": sdk_path,
-                "LAKE_HOME": None,
-                "LEAN_PATH": None,
-                "LEAN_SRC_PATH": None,
-                "LEAN_CC": None,
-                "LEAN_AR": None,
-                "LEAN_ABORT_ON_PANIC": None,
-            },
-        )
-        extra_target_builds.append((selector, lean, cache_root))
-    installation = ctx.work / "install-root/current"
-    stage(
-        installation,
-        repo=ctx.repo,
-        admitted=(ctx.selector, ctx.sdk),
-        build_env=ctx.env("construction", {"ELAN_HOME": elan}),
-        extra_target_builds=extra_target_builds,
-    )
-    require_installation(installation, selectors, ["bin/lean-beam", "bin/lean-beam-mcp"])
-
-
-def _slow_pytest(ctx):
-    # Slow cases run the two-toolchain installation's own processes; owners listen on loopback.
-    try:
-        ctx.pytest(
-            "slow",
-            "-q",
-            "--durations",
-            "5",
-            overrides={
-                "ELAN_HOME": ctx.work / "elan",
-                "BEAM_TEST_INSTALLATION": (ctx.work / "install-root/current").resolve(strict=True),
-            },
-        )
-    except BaseException:
-        ctx.retain()
-        raise
-
-
-def _slow_steps(ctx, *, include_installer_checks=True):
-    def installed(*command, timeout=None, **overrides):
-        ctx.run(
-            *command,
-            timeout=timeout,
-            overrides={
-                "ELAN_HOME": ctx.work / "elan",
-                "BEAM_TEST_INSTALLATION": (ctx.work / "install-root/current").resolve(strict=True),
-                **overrides,
-            },
-        )
-
-    def stdio(*args, **overrides):
-        installed(
-            sys.executable,
-            "tests/test-mcp-stdio.py",
-            *args,
-            "--timeout",
-            ctx.source.get("BEAM_MCP_STDIO_TIMEOUT") or "60",
-            **overrides,
-        )
-
-    steps = []
-    if include_installer_checks:
-        steps.extend(
-            [
-                Step(
-                    "slow.install-publication",
-                    lambda: ctx.run("bash", "tests/test-install-publication.sh", phase="construction"),
-                ),
-                Step("slow.install-lock", lambda: ctx.run("bash", "tests/test-install-lock.sh", phase="construction")),
-            ]
-        )
-    steps.extend(
-        [
-            Step("slow.build", lambda: ctx.build(*_SLOW_TARGETS), ("sdk.repo", "sdk.fixture", "loopback")),
-            Step("slow.stage", lambda: _prepare_slow_installation(ctx), ("slow.build",)),
-            Step("python.slow", lambda: _slow_pytest(ctx), ("slow.stage", "loopback")),
-            Step(
-                "slow.mcp-stdio",
-                lambda: stdio(
-                    "--iterations",
-                    ctx.source.get("BEAM_MCP_STDIO_ITERATIONS") or "4",
-                    "--restart-cycles",
-                    ctx.source.get("BEAM_MCP_STDIO_RESTART_CYCLES") or "3",
-                    BEAM_MCP_STDIO_SERVER_TRACE=ctx.source.get("BEAM_MCP_STDIO_SERVER_TRACE") or "1",
-                ),
-                ("slow.stage",),
-            ),
-            Step(
-                "slow.mcp-multi-toolchain", lambda: stdio("--scenario", "multi-toolchain-workspaces"), ("slow.stage",)
-            ),
-        ]
-    )
-    return steps
 
 
 def run_suite(suites, args, repo, scratch_base, source):
@@ -325,7 +136,7 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
 
     for name, make_steps in (
         ("fast", fast_steps),
-        ("slow", lambda ctx: _slow_steps(ctx, include_installer_checks="install" not in selected)),
+        ("slow", lambda ctx: slow_steps(ctx, include_installer_checks="install" not in selected)),
         ("lsp", lsp_steps),
     ):
         if name in selected:
@@ -356,11 +167,11 @@ def main(argv=None):
     require_unoptimized_python()
     args = parse_args(argv)
     try:
-        validate_repo(ROOT)
-        base = validate_scratch_base(os.environ.get("BEAM_TEST_TMP_ROOT") or "/tmp")
+        validate_repo(REPO_ROOT)
+        base = scratch_base()
     except (OSError, ValueError) as error:
         print(f"beam-test: {error}", file=sys.stderr)
         return 2
     source = startup_environment()
     source.pop("BEAM_TEST_INSTALLATION", None)
-    return run_suite(args.suites, args, ROOT, base, source)
+    return run_suite(args.suites, args, REPO_ROOT, base, source)

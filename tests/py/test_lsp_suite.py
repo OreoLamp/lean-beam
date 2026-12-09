@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from beam_test.lsp_reports import validate_search_workload
+from beam_test.lsp_suite import validate_search_workload
 
 pytestmark = pytest.mark.unit
 

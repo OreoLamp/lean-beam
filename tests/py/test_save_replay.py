@@ -12,20 +12,19 @@ linked outputs (`broker.publication.*`), output-hash invalidation and the CLI ed
 (`test_installed_save.py`), and changed-source and cancelled saves (`test_save_finalization.py`).
 """
 
-import hashlib
 import json
 import re
 import shutil
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
+from beam_test.fixture_files import sha256_file
 from beam_test.preflight import SLOW_TOOLCHAIN_MARKERS, read_selector
 
 pytestmark = pytest.mark.slow
-ROOT = Path(__file__).resolve().parents[2]
 # Parametrized at collection, so read here; `multi_toolchain_runtime` admits the same selectors.
-TOOLCHAINS = [read_selector(ROOT, marker) for marker in SLOW_TOOLCHAIN_MARKERS]
+TOOLCHAINS = [read_selector(REPO_ROOT, marker) for marker in SLOW_TOOLCHAIN_MARKERS]
 
 LAKEFILE = """name = "w"
 defaultTargets = ["W", "S"]
@@ -179,7 +178,7 @@ def record_outputs(project, case, destination):
             files.append(
                 {
                     "path": str(relative),
-                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "sha256": sha256_file(path),
                     "size": stat.st_size,
                     "mtimeNanos": stat.st_mtime_ns,
                 }

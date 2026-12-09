@@ -4,12 +4,12 @@
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
 
 pytestmark = pytest.mark.unit
-REPORTER = Path(__file__).resolve().parents[1] / "beam_test/host_skips.py"
+REPORTER = REPO_ROOT / "tests/beam_test/host_skips.py"
 
 
 @pytest.mark.parametrize(

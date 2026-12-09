@@ -51,10 +51,9 @@ def bwrap(skip_on_host):
 
 
 @pytest.fixture
-def case(tmp_path, installed_runtime, pytestconfig):
-    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-    project = installed_runtime.project(tmp_path, toolchain=selector)
-    project.write({"lean-toolchain": selector + "\n", "lakefile.toml": 'name = "sandboxed"\n'})
+def case(tmp_path, installed_runtime, repo_selector):
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
+    project.write({"lean-toolchain": repo_selector + "\n", "lakefile.toml": 'name = "sandboxed"\n'})
     return project
 
 
@@ -66,7 +65,7 @@ def contained(bwrap, case, *argv):
 
 def client(bwrap, case, *args):
     """One CLI command in a fresh PID namespace: its exit status and strictly decoded response."""
-    argv = contained(bwrap, case, case.wrapper, "--root", case.root, "--session-dir", case.session_dir, *args)
+    argv = contained(bwrap, case, *case.cli_argv(*args))
     result, response = run_json_command(argv, cwd=case.root, env=case.env, timeout=60, scratch=case.env["TMPDIR"])
     return result.returncode, response
 
@@ -84,7 +83,7 @@ def lease_artifacts(case):
 @pytest.fixture
 def sandboxed_owner(bwrap, case, tmp_path):
     release = tmp_path / "release-namespace"
-    serve = [case.wrapper, "--root", case.root, "--session-dir", case.session_dir, "serve"]
+    serve = case.cli_argv("serve")
 
     def stop(_owner):
         try:

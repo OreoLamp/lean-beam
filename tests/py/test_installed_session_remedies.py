@@ -31,10 +31,9 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def case(tmp_path, installed_runtime, pytestconfig):
-    selector = (pytestconfig.rootpath / "lean-toolchain").read_text(encoding="utf-8").strip()
-    project = installed_runtime.project(tmp_path, toolchain=selector)
-    project.write({"lean-toolchain": selector + "\n", "lakefile.toml": 'name = "remedies"\n'})
+def case(tmp_path, installed_runtime, repo_selector):
+    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
+    project.write({"lean-toolchain": repo_selector + "\n", "lakefile.toml": 'name = "remedies"\n'})
     return project
 
 
@@ -54,14 +53,13 @@ def remedy(response):
 
 def test_a_bare_remedy_runs_through_path_and_reaches_the_installation_that_printed_it(case, installed_runtime):
     env = path_first(case, installed_runtime)
-    selection = ["--root", case.root, "--session-dir", case.session_dir]
-    result, refused = run([case.wrapper, *selection, "stats"], case, env)
+    result, refused = run(case.cli_argv("stats"), case, env)
     assert result.returncode == 3 and refused["error"]["code"] == "noLiveSession", (result, refused)
     serve = remedy(refused)
     assert serve[0] == "lean-beam" and serve[-1] == "serve", serve
 
     def stop(_owner):
-        result, response = run([case.wrapper, *selection, "stop"], case, env)
+        result, response = run(case.cli_argv("stop"), case, env)
         assert result.returncode == 0, (result, response)
 
     with foreground_owner(
@@ -69,7 +67,7 @@ def test_a_bare_remedy_runs_through_path_and_reaches_the_installation_that_print
     ) as owner:
         recorded = decode_json(owner.descriptor.read_bytes())["installationRoot"]
         assert recorded == str(installed_runtime.root.resolve()), recorded
-        result, retried = run([case.wrapper, *selection, "stats"], case, env)
+        result, retried = run(case.cli_argv("stats"), case, env)
         assert result.returncode == 0 and retried["ok"] is True, (result, retried)
 
 
@@ -80,8 +78,7 @@ def test_an_absolute_remedy_reaches_its_owner_with_another_installation_first_on
     with case.owner() as owner:
         daemon = Process.of(decode_json(owner.descriptor.read_bytes())["pid"])
         other = second_installation.root / "bin" / "lean-beam"
-        selection = ["--root", case.root, "--session-dir", case.session_dir]
-        result, refused = run([other, *selection, "stats"], case, env)
+        result, refused = run(case.cli_argv("stats", wrapper=other), case, env)
         assert result.returncode == 1 and refused["error"]["code"] == "setupError", (result, refused)
         stop = remedy(refused)
         assert stop[0] == str(installed_runtime.root.resolve() / "bin" / "lean-beam") and stop[-1] == "stop", stop

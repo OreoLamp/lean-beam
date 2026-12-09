@@ -4,12 +4,11 @@
 """Reject installation dependencies in Beam's shared execution modules."""
 
 import re
-from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
 
 pytestmark = pytest.mark.unit
-REPO = Path(__file__).resolve().parents[2]
 ROOTS = (
     "Beam.Version",
     "Beam.Runtime",
@@ -30,7 +29,7 @@ SHIPPED_ROOTS = ("Beam.Cli", "Beam.Broker.ServerMain", "Beam.Mcp.ServerMain", "B
 def violations_for(roots, forbidden):
     failures = []
     for root in roots:
-        root_source = REPO / (root.replace(".", "/") + ".lean")
+        root_source = REPO_ROOT / (root.replace(".", "/") + ".lean")
         if not root_source.is_file():
             raise FileNotFoundError(f"missing core module: {root_source}")
         pending = [(root, [root])]
@@ -43,7 +42,7 @@ def violations_for(roots, forbidden):
             if any(module == name or module.startswith(name + ".") for name in forbidden):
                 failures.append(" -> ".join(chain))
                 continue
-            source = REPO / (module.replace(".", "/") + ".lean")
+            source = REPO_ROOT / (module.replace(".", "/") + ".lean")
             if module.startswith("Beam.") and not source.is_file():
                 failures.append("missing local module: " + " -> ".join(chain))
                 continue

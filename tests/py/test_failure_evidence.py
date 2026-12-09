@@ -3,15 +3,15 @@
 
 """A failed case's packet is copied to a new directory under the evidence root, never over existing files."""
 
-import hashlib
-
 import pytest
+from beam_test.fixture_files import sha256_file
 
 pytestmark = pytest.mark.unit
 pytest_plugins = ["pytester"]
 
 CASE = """
 import pytest
+from beam_test.fixture_files import sha256_file
 
 @pytest.fixture
 def owner():
@@ -32,10 +32,7 @@ def run_case(pytester, monkeypatch, root, *, passes, settles=True):
 
 
 def snapshot(root):
-    return {
-        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-        for path in sorted(root.rglob("*"))
-    }
+    return {path.relative_to(root): sha256_file(path) if path.is_file() else None for path in sorted(root.rglob("*"))}
 
 
 def test_a_failed_case_adds_one_new_packet_beside_existing_content(pytester, monkeypatch, tmp_path):

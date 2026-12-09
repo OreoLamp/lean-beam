@@ -4,13 +4,12 @@
 """Keep the always-loaded skill body small; detail belongs in its on-demand references."""
 
 import re
-from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
 
 pytestmark = pytest.mark.unit
-REPO = Path(__file__).resolve().parents[2]
-SKILL_DIR = REPO / "skills" / "lean-beam"
+SKILL_DIR = REPO_ROOT / "skills" / "lean-beam"
 SKILL = SKILL_DIR / "SKILL.md"
 # Agents load the whole body whenever the skill triggers. Raising this needs a reason; prefer
 # moving detail into skills/lean-beam/references/ instead.
@@ -35,7 +34,7 @@ REMOVED_MCP_TOOLS = {
 def test_skill_body_stays_within_byte_budget():
     size = len(SKILL.read_bytes())
     assert size <= SKILL_BUDGET_BYTES, (
-        f"{SKILL.relative_to(REPO)} is {size} bytes, over its {SKILL_BUDGET_BYTES}-byte budget; "
+        f"{SKILL.relative_to(REPO_ROOT)} is {size} bytes, over its {SKILL_BUDGET_BYTES}-byte budget; "
         "move detail into skills/lean-beam/references/"
     )
 
@@ -47,5 +46,5 @@ def test_skill_files_do_not_name_removed_mcp_tools():
         text = path.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), 1):
             for match in pattern.finditer(line):
-                stale.append(f"{path.relative_to(REPO)}:{lineno}: removed MCP tool '{match.group(1)}'")
+                stale.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: removed MCP tool '{match.group(1)}'")
     assert stale == [], "Stale MCP tool names in skill files:\n" + "\n".join(stale)

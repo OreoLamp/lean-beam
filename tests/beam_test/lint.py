@@ -27,7 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
-ROOT = Path(__file__).resolve().parents[2]
+from beam_test import REPO_ROOT
+
 PYTHON_PATHS = ("tests", "scripts")
 
 _RUFF_NOISE_RE = re.compile(
@@ -79,7 +80,7 @@ def _combine(stdout: str, stderr: str) -> str:
     return "\n".join(parts)
 
 
-def check_python(*, repo: Path = ROOT, check_only: bool = False, ruff: str = "ruff") -> CheckResult:
+def check_python(*, repo: Path = REPO_ROOT, check_only: bool = False, ruff: str = "ruff") -> CheckResult:
     """Run Ruff autofix/format (unless `check_only`), then report remaining Python lint issues."""
     if not check_only:
         fix = _run([ruff, "check", "--fix", "--quiet", *PYTHON_PATHS], cwd=repo)
@@ -142,7 +143,7 @@ def bash32_array_violations(paths: Sequence[Path], repo: Path) -> list[str]:
     return failures
 
 
-def check_shell(*, repo: Path = ROOT, shellcheck: str | None = None, **_options) -> CheckResult:
+def check_shell(*, repo: Path = REPO_ROOT, shellcheck: str | None = None, **_options) -> CheckResult:
     """Run ShellCheck (concise gcc format) and the Bash 3.2 array guard on the remaining shell scripts."""
     paths = sorted({path for pattern in SHELL_GLOBS for path in repo.glob(pattern) if path.is_file()})
     if not paths:
@@ -296,7 +297,7 @@ def markdown_failures(repo: Path, md_files: Sequence[str], lean_files: Sequence[
     return failures
 
 
-def check_markdown(*, repo: Path = ROOT, **_options) -> CheckResult:
+def check_markdown(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """Validate internal Markdown links and `docs/INDEX.md` map completeness."""
     try:
         failures = markdown_failures(repo, _tracked(repo, "*.md"), _tracked(repo, "Beam/*.lean", "Beam/**/*.lean"))
@@ -322,7 +323,7 @@ _DAEMON_FORBIDDEN = (
 )
 
 
-def check_daemon_safety(*, repo: Path = ROOT, **_options) -> CheckResult:
+def check_daemon_safety(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """Importable broker code never exits the process, skips builds, or updates toolchains."""
     broker = repo / "Beam" / "Broker"
     failures = [
@@ -352,7 +353,7 @@ _DIRECT_AS_TASK = re.compile(r"\b(?:IO|BaseIO|EIO)\.asTask\b")
 _DEDICATED = re.compile(r"(?:Task\.Priority\.dedicated|prio\s*:=\s*\.dedicated)")
 
 
-def check_task_priority(*, repo: Path = ROOT, **_options) -> CheckResult:
+def check_task_priority(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """Direct `asTask` calls choose dedicated priority, so blocking tasks never hold Lean's worker pool."""
     failures = []
     for path, line_no, line in _lean_lines([repo / "Beam", repo / "tests/lean/BeamTest"]):
@@ -389,7 +390,7 @@ def _lean_test_roots(repo: Path) -> tuple[set[str], set[str]]:
     return runners, aggregates
 
 
-def check_lean_tests(*, repo: Path = ROOT, **_options) -> CheckResult:
+def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """Lean tests reach no private declarations, allocate scratch only through `withScratchDir`, and run.
 
     A module runs when a test executable imports it, or, as a document or project fixture, when a
@@ -485,7 +486,7 @@ def python_test_violations(path: Path, repo: Path) -> list[str]:
     return failures
 
 
-def check_python_tests(*, repo: Path = ROOT, **_options) -> CheckResult:
+def check_python_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """`tests/py` derives no checkout root from `__file__` and writes no shell-script stubs."""
     tests = repo / "tests" / "py"
     failures = [
@@ -537,7 +538,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def run_lint(
-    targets: Sequence[str] = TARGETS, *, check_only: bool = False, repo: Path = ROOT, ruff: str = "ruff"
+    targets: Sequence[str] = TARGETS, *, check_only: bool = False, repo: Path = REPO_ROOT, ruff: str = "ruff"
 ) -> list[CheckResult]:
     selected = tuple(targets) if targets else TARGETS
     return [

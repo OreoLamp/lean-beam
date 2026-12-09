@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TextIO
 
 from .json_wire import decode_json
-from .test_env import validate_scratch_base
+from .test_env import scratch_base, validate_scratch_base
 
 
 def process_is_running(pid):
@@ -181,9 +181,8 @@ def _scratch_directory(scratch):
             raise ValueError(f"BEAM_TEST_ENV_ROOT must name an existing owned test environment: {root}")
         return temp
 
-    requested = os.environ.get("BEAM_TEST_TMP_ROOT") or (tempfile.gettempdir() if os.name == "nt" else "/tmp")
     try:
-        return validate_scratch_base(requested)
+        return scratch_base()
     except ValueError as error:
         raise ValueError(f"invalid watchdog scratch root: {error}") from error
 

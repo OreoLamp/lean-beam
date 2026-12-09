@@ -17,10 +17,11 @@ from pathlib import Path
 
 import psutil
 import pytest
+from beam_test import REPO_ROOT
 from beam_test.fixture_files import link_or_copy
 from beam_test.host_skips import host_skip, require_loopback
 from beam_test.installation_fixture import EXE, PLUGIN, stage
-from beam_test.installed_project import StagedInstallation
+from beam_test.installed_project import W_TEMPLATE, StagedInstallation
 from beam_test.lint import FENCED_PY_TESTS
 from beam_test.mcp_client import McpClient
 from beam_test.mcp_scenarios import LIVE_ENVIRONMENT_ROOTS
@@ -198,14 +199,14 @@ def _checkout_entries(root):
 
 
 def pytest_sessionstart(session):
-    session.stash[CHECKOUT_BEFORE] = _checkout_entries(session.config.rootpath)
+    session.stash[CHECKOUT_BEFORE] = _checkout_entries(REPO_ROOT)
 
 
 def pytest_sessionfinish(session):
     before = session.stash.get(CHECKOUT_BEFORE, None)
     if before is None:
         return
-    if added := sorted(_checkout_entries(session.config.rootpath) - before):
+    if added := sorted(_checkout_entries(REPO_ROOT) - before):
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")
         reporter.write_line(
             "checkout guard: the run added checkout paths; cases must write only under their own roots:\n  "
@@ -251,11 +252,11 @@ def require_host_tool(skip_on_host):
 
 
 @pytest.fixture(scope="session")
-def checkout_binary(pytestconfig):
+def checkout_binary():
     """Return a checkout build product; a missing one names the Lake target that builds it."""
 
     def binary(name):
-        path = pytestconfig.rootpath / ".lake/build/bin" / (name + EXE)
+        path = REPO_ROOT / ".lake/build/bin" / (name + EXE)
         if not path.is_file() or not os.access(path, os.X_OK):
             pytest.fail(f"missing checkout build product {path}; run `lake build {name}`", pytrace=False)
         return path
@@ -264,9 +265,9 @@ def checkout_binary(pytestconfig):
 
 
 @pytest.fixture(scope="session")
-def repo_selector(pytestconfig):
+def repo_selector():
     """The checkout's own toolchain selector, from its `lean-toolchain`."""
-    return read_selector(pytestconfig.rootpath, REPO_TOOLCHAIN_MARKER)
+    return read_selector(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
 
 
 @pytest.fixture(scope="session")
@@ -294,7 +295,7 @@ def loopback():
 
 
 @pytest.fixture(scope="session")
-def checkout_installation(pytestconfig, tmp_path_factory, repo_selector, repo_sdk):
+def checkout_installation(tmp_path_factory, repo_selector, repo_sdk):
     """Stage the checkout build once, for component cases whose contract is the installed layout.
 
     Fast stages it before this tier and names it in `BEAM_TEST_STAGED_CHECKOUT`. A named installation
@@ -302,7 +303,7 @@ def checkout_installation(pytestconfig, tmp_path_factory, repo_selector, repo_sd
     """
     if staged := os.environ.get("BEAM_TEST_STAGED_CHECKOUT"):
         root = Path(staged)
-        build = pytestconfig.rootpath / ".lake/build"
+        build = REPO_ROOT / ".lake/build"
         stale = [
             installed
             for built, installed in (
@@ -323,7 +324,7 @@ def checkout_installation(pytestconfig, tmp_path_factory, repo_selector, repo_sd
             )
         return root
     root = tmp_path_factory.mktemp("checkout-installation") / "installation"
-    stage(root, repo=pytestconfig.rootpath, admitted=(repo_selector, repo_sdk))
+    stage(root, repo=REPO_ROOT, admitted=(repo_selector, repo_sdk))
     return root
 
 
@@ -334,9 +335,23 @@ def installed_runtime(repo_selector):
 
 
 @pytest.fixture(scope="session")
-def multi_toolchain_runtime(pytestconfig):
+def w_template(installed_runtime, tmp_path_factory, repo_selector):
+    """One `lake build` of `W_TEMPLATE`, shared by installed cases; only copies of it change."""
+    template = installed_runtime.project(tmp_path_factory.mktemp("w-template"), toolchain=repo_selector)
+    template.project(W_TEMPLATE)
+    return template.root
+
+
+@pytest.fixture
+def w_project(installed_runtime, tmp_path, repo_selector, w_template):
+    """The case's own copy of the built `W` project, which Lake trusts as built."""
+    return installed_runtime.project(tmp_path, toolchain=repo_selector, template=w_template)
+
+
+@pytest.fixture(scope="session")
+def multi_toolchain_runtime():
     """Use Slow's staged repository and save-project SDKs."""
-    selectors = [read_selector(pytestconfig.rootpath, marker) for marker in SLOW_TOOLCHAIN_MARKERS]
+    selectors = [read_selector(REPO_ROOT, marker) for marker in SLOW_TOOLCHAIN_MARKERS]
     if selectors[0] == selectors[1]:
         pytest.fail("multi-toolchain tests require distinct repository and save-project selectors", pytrace=False)
     return _admit_staged(selectors)

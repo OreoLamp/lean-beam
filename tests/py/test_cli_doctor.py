@@ -7,13 +7,13 @@ and `--filter cli.client-doctor`; option parsing by `cli.client-doctor.options`;
 failure evidence by `cli.presentation.client-report-output`.
 """
 
-import hashlib
 import json
 import os
 import stat
 import subprocess
 
 import pytest
+from beam_test.fixture_files import sha256_file, write_stub_command
 from beam_test.json_wire import decode_json, decode_matching_json
 
 pytestmark = pytest.mark.component
@@ -29,10 +29,12 @@ def project_doctor(checkout_installation, execution_env, tmp_path):
     project.mkdir()
     (project / "lean-toolchain").write_text("missing-doctor-compiler\n")
     fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    elan = fake_bin / "elan"
-    elan.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$BEAM_TEST_ELAN_LOG"\nexit 1\n')
-    elan.chmod(0o755)
+    elan = (
+        "import os, sys\n"
+        "with open(os.environ['BEAM_TEST_ELAN_LOG'], 'a') as log:\n    log.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(1)\n"
+    )
+    write_stub_command(fake_bin, "elan", elan)
     log = tmp_path / "elan.log"
     env = dict(
         execution_env,
@@ -114,12 +116,10 @@ def client_doctor(checkout_binary, execution_env, tmp_path):
     home, workspace = tmp_path / "env/home", tmp_path / "workspace"
     (workspace / ".git").mkdir(parents=True)
     marker = tmp_path / "unexpected-execution"
-    sentinel = f"#!/bin/sh\ntouch '{marker}'\nexit 99\n"
+    sentinel = f"import pathlib, sys\npathlib.Path({str(marker)!r}).touch()\nsys.exit(99)\n"
     sentinels = tmp_path / "client-sentinels"
-    sentinels.mkdir()
     for name in ["codex", "claude", "pi", "opencode", "vibe", "agy", "lean", "lake", "elan", "lean-beam-mcp"]:
-        (sentinels / name).write_text(sentinel)
-        (sentinels / name).chmod(0o755)
+        write_stub_command(sentinels, name, sentinel)
     env = dict(execution_env, PATH=str(sentinels) + os.pathsep + execution_env["PATH"])
 
     def snapshot():
@@ -130,7 +130,7 @@ def client_doctor(checkout_binary, execution_env, tmp_path):
             if stat.S_ISLNK(info.st_mode):
                 content = os.readlink(path)
             elif stat.S_ISREG(info.st_mode):
-                content = hashlib.sha256(path.read_bytes()).hexdigest()
+                content = sha256_file(path)
             # Reads may update atime; creation, modification, permissions and content must not change.
             result[str(path.relative_to(tmp_path))] = (info.st_mode, info.st_mtime_ns, content)
         return result

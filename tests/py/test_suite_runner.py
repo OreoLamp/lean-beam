@@ -5,14 +5,13 @@ import os
 import shlex
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
-from beam_test import cli, lsp_suite
+from beam_test import REPO_ROOT, cli, lsp_suite
+from beam_test.fixture_files import write_stub_command
 from beam_test.runner import CommandFailed, Runner, Step, SuiteContext
 
 pytestmark = pytest.mark.unit
-REPO = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
@@ -86,18 +85,29 @@ def test_pytest_failure_or_empty_selection_fails_its_step(tmp_path, body, exit_c
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux launch boundary")
 def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path):
     """The launcher runs before uv resolves anything, so only its own cleanup protects that choice."""
-    fake_uv = tmp_path / "uv"
-    fake_uv.write_text(
-        "#!/bin/sh\n"
-        "for key in UV_PROJECT UV_PROJECT_ENVIRONMENT UV_WORKING_DIR UV_CONFIG_FILE UV_ENV_FILE VIRTUAL_ENV"
-        " UV_NO_PROJECT UV_ISOLATED"
-        " SHELLOPTS BASHOPTS BASH_ENV ENV PYTHONPYCACHEPREFIX; do\n"
-        '  if printenv "$key" >/dev/null; then echo "leaked $key" >&2; exit 87; fi\n'
-        "done\n"
-        'printf "%s\\n" "$PWD" "$UV_CACHE_DIR" "$@"\n',
-        encoding="utf-8",
+    leaks = [
+        "UV_PROJECT",
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_WORKING_DIR",
+        "UV_CONFIG_FILE",
+        "UV_ENV_FILE",
+        "VIRTUAL_ENV",
+        "UV_NO_PROJECT",
+        "UV_ISOLATED",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "BASH_ENV",
+        "ENV",
+        "PYTHONPYCACHEPREFIX",
+    ]
+    fake_uv = (
+        "import os, sys\n"
+        f"for key in {leaks!r}:\n"
+        "    if key in os.environ:\n"
+        "        sys.exit(f'leaked {key}')\n"
+        "print(os.getcwd(), os.environ.get('UV_CACHE_DIR', ''), *sys.argv[1:], sep='\\n')\n"
     )
-    fake_uv.chmod(0o755)
+    write_stub_command(tmp_path, "uv", fake_uv)
     before_uv = tmp_path / "before-uv"
     hook = tmp_path / "hook.sh"
     hook.write_text(f"touch -- {shlex.quote(str(before_uv))}\n", encoding="utf-8")
@@ -125,7 +135,7 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path):
         "ENV": str(hook),
     }
     launch = subprocess.run(
-        [REPO / "scripts/beam-test.py", "unit", "-q"],
+        [REPO_ROOT / "scripts/beam-test.py", "unit", "-q"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -135,14 +145,14 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path):
     )
     assert launch.returncode == 0, (launch.stdout, launch.stderr)
     assert launch.stdout.splitlines() == [
-        str(REPO),
+        str(REPO_ROOT),
         str(tmp_path / "declared-cache"),
         "--no-config",
         "run",
         "--locked",
         "--no-env-file",
         "--project",
-        str(REPO),
+        str(REPO_ROOT),
         "beam-test",
         "unit",
         "-q",
@@ -160,7 +170,7 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
             declared.add(step.name)
 
     monkeypatch.setattr(Runner, "execute", record)
-    assert cli.run_suite(["all"], None, REPO, tmp_path, {}) == 0
+    assert cli.run_suite(["all"], None, REPO_ROOT, tmp_path, {}) == 0
     assert {
         "python.unit",
         "daemon-safety",
@@ -201,7 +211,7 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
 def _declared(monkeypatch, tmp_path, suites):
     declared = []
     monkeypatch.setattr(Runner, "execute", lambda self, steps: declared.extend(step.name for step in steps))
-    assert cli.run_suite(suites, None, REPO, tmp_path, {}) == 0
+    assert cli.run_suite(suites, None, REPO_ROOT, tmp_path, {}) == 0
     return declared
 
 
@@ -285,7 +295,7 @@ def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(cli, "require_loopback", loopback)
     monkeypatch.setattr("beam_test.fast_suite.stage", stage)
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["fast"], None, REPO_ROOT, tmp_path, {}) == 1
     output = capsys.readouterr().out
     assert f"[beam-test] blocked {blocked} (" in output
     assert f"[beam-test] passed {independent} in " in output
@@ -305,7 +315,7 @@ def test_slow_requires_both_sdks_before_it_builds(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(cli, "_admit", admit)
     monkeypatch.setattr(cli, "require_loopback", lambda: None)
     monkeypatch.setattr(SuiteContext, "run", lambda self, *command, **kwargs: commands.append(command))
-    assert cli.run_suite(["slow"], None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["slow"], None, REPO_ROOT, tmp_path, {}) == 1
     assert attempted_markers == ["lean-toolchain", "tests/save_olean_project/lean-toolchain"]
     assert commands == [("bash", "tests/test-install-publication.sh"), ("bash", "tests/test-install-lock.sh")]
     assert "[beam-test] blocked slow.build (requires sdk.fixture)" in capsys.readouterr().out
@@ -313,7 +323,7 @@ def test_slow_requires_both_sdks_before_it_builds(tmp_path, monkeypatch, capsys)
 
 def test_runner_reports_named_skip_before_the_output_tail_and_keeps_later_independent_step(tmp_path, capsys):
     runner = Runner()
-    with SuiteContext("failure", REPO, tmp_path, {}, runner, {}) as ctx:
+    with SuiteContext("failure", REPO_ROOT, tmp_path, {}, runner, {}) as ctx:
         runner.execute(
             [
                 Step(
@@ -337,11 +347,11 @@ def test_runner_reports_named_skip_before_the_output_tail_and_keeps_later_indepe
 
 def test_retention_keeps_failed_fixture_while_an_independent_context_cleans_up(tmp_path, capsys):
     runner = Runner()
-    with SuiteContext("fast", REPO, tmp_path, {}, runner, {}) as fast:
+    with SuiteContext("fast", REPO_ROOT, tmp_path, {}, runner, {}) as fast:
         evidence = fast.work / "receipt"
         evidence.write_bytes(b"fixture evidence")
         fast.retain()
-    with SuiteContext("slow", REPO, tmp_path, {}, runner, {}) as slow:
+    with SuiteContext("slow", REPO_ROOT, tmp_path, {}, runner, {}) as slow:
         other = slow.work
     assert evidence.read_bytes() == b"fixture evidence"
     assert not other.exists()
@@ -350,7 +360,7 @@ def test_retention_keeps_failed_fixture_while_an_independent_context_cleans_up(t
 
 def test_forbidden_host_skip_is_failure_without_a_skip_receipt(tmp_path):
     runner = Runner()
-    with SuiteContext("forbidden", REPO, tmp_path, {}, runner, {}) as ctx:
+    with SuiteContext("forbidden", REPO_ROOT, tmp_path, {}, runner, {}) as ctx:
         runner.execute(
             [
                 Step(
@@ -380,7 +390,7 @@ def test_fast_retains_component_failure_and_runs_later_steps(tmp_path, monkeypat
     monkeypatch.setattr(cli, "require_loopback", lambda: None)
     monkeypatch.setattr("beam_test.fast_suite.stage", lambda *args, **kwargs: None)
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite(["fast"], None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["fast"], None, REPO_ROOT, tmp_path, {}) == 1
     (receipt,) = tmp_path.glob("beam-fast-*/save-receipt")
     assert receipt.read_text(encoding="utf-8") == "failing owner settled"
     assert "[beam-test] passed python.integration in " in capsys.readouterr().out
@@ -398,7 +408,7 @@ def test_installer_failure_retains_the_installers_owned_evidence(tmp_path, monke
         raise CommandFailed("installer exited 23")
 
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite(["install"], None, REPO, tmp_path, {"BEAM_TEST_TMP_ROOT": str(tmp_path)}) == 1
+    assert cli.run_suite(["install"], None, REPO_ROOT, tmp_path, {"BEAM_TEST_TMP_ROOT": str(tmp_path)}) == 1
     assert evidence.read_bytes() == b"installer retained unconfirmed cleanup"
     assert not list(tmp_path.glob("beam-installer-*"))
     assert "installer exited 23" in capsys.readouterr().out
@@ -413,7 +423,7 @@ def test_lint_runs_markdown_after_shell_lint_fails(tmp_path, monkeypatch, capsys
             raise CommandFailed("shell lint exited 1")
 
     monkeypatch.setattr(SuiteContext, "run", run)
-    assert cli.run_suite(["lint"], None, REPO, tmp_path, {}) == 1
+    assert cli.run_suite(["lint"], None, REPO_ROOT, tmp_path, {}) == 1
     assert invoked == [
         (sys.executable, "-m", "beam_test.lint", "--check", "shell"),
         (sys.executable, "-m", "beam_test.lint", "--check", "python"),

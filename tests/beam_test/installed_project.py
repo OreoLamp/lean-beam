@@ -4,9 +4,9 @@
 """Own a temporary Lake project, its installed CLI commands and foreground session owners."""
 
 import os
+import re
 import shutil
 import subprocess
-import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,12 +16,32 @@ from types import MappingProxyType
 from .cleanup import cleanup_on_exit
 from .json_wire import decode_json
 from .mcp_scenarios import launch_mcp_client
+from .polling import wait_until
 from .preflight import admit_installation
 from .process_tree import descendants, still_running
 from .process_watchdog import run_json_command, run_with_watchdog
 from .test_env import apply_overrides, prepare_execution_environment
 
 _EXE = ".exe" if os.name == "nt" else ""
+
+W_PROVIDERS = {
+    "ordinary": "namespace Provider\ndef value : Nat := 7\ntheorem value_eq : value = 7 := rfl\nend Provider\n",
+    "module": (
+        "module\n\nnamespace ModuleProvider\n@[expose] public def value : Nat := 7\n"
+        "public theorem value_eq : value = 7 := rfl\nend ModuleProvider\n"
+    ),
+}
+# The library `W` that conftest's `w_template` builds once per session for installed cases.
+W_TEMPLATE = {
+    "W.lean": "import W.B\nimport W.Value\nimport W.Consumer\nimport W.ModuleConsumer\n",
+    "W/A.lean": "def a : Nat := 1\n",
+    "W/B.lean": "import W.A\ndef b : Nat := a\n",
+    "W/Value.lean": "def bVal : Nat := 1\n",
+    "W/Provider.lean": W_PROVIDERS["ordinary"],
+    "W/Consumer.lean": "import W.Provider\nexample : Provider.value = 7 := Provider.value_eq\n",
+    "W/ModuleProvider.lean": W_PROVIDERS["module"],
+    "W/ModuleConsumer.lean": "import W.ModuleProvider\nexample : ModuleProvider.value = 7 := ModuleProvider.value_eq\n",
+}
 
 
 def _require_cli_response(response, evidence):
@@ -53,32 +73,71 @@ def _settle_owner(process):
         process.terminate()
 
 
-@dataclass(frozen=True)
 class ForegroundOwner:
-    """A running `serve` owner, its readiness receipt and its captured streams."""
+    """A started `serve` owner and its captured streams; `receipt` is set once it is ready.
 
-    process: subprocess.Popen
-    receipt: dict
-    session_dir: Path
-    stdout_path: Path
-    stderr_path: Path
+    Every check records the processes the owner has started, since a `serve` that exits or is
+    killed orphans them; `foreground_owner` requires all of them gone on exit.
+    """
+
+    def __init__(self, process, session_dir, stdout_path, stderr_path):
+        self.process = process
+        self.session_dir = Path(session_dir)
+        self.stdout_path = stdout_path
+        self.stderr_path = stderr_path
+        self.receipt = None
+        self.tracked = set()
 
     @property
     def descriptor(self):
         return self.session_dir / "beam-daemon.json"
 
+    def track(self):
+        self.tracked.update(descendants(self.process.pid))
+
+    def stderr(self):
+        return self.stderr_path.read_text(encoding="utf-8", errors="replace")
+
     def evidence(self):
-        return (self.stdout_path.read_bytes(), self.stderr_path.read_text(encoding="utf-8", errors="replace"))
+        return (self.stdout_path.read_bytes(), self.stderr())
+
+    def require_waiting(self):
+        """The owner still runs and has not reported readiness."""
+        self.track()
+        status = self.process.poll()
+        assert status is None, ("serve exited before readiness", status, self.evidence())
+        assert self.stdout_path.stat().st_size == 0, ("serve was ready too early", self.evidence())
+
+    def ready(self, timeout=120):
+        """Wait for the stdout readiness receipt; record and return its result."""
+
+        def reported():
+            self.track()
+            if self.stdout_path.read_bytes().endswith(b"\n"):
+                return True
+            assert self.process.poll() is None, ("serve exited before readiness", self.process.returncode)
+            return False
+
+        wait_until(reported, "serve readiness", timeout=timeout, interval=0.05, evidence=self.evidence)
+        line = self.stdout_path.read_bytes()
+        response = _decode_cli_json(line, line)
+        _require_cli_response(response, line)
+        assert response["ok"] is True and response["result"].get("state") == "running", (response, self.stderr())
+        assert self.process.poll() is None, ("serve exited after readiness", self.process.returncode, self.evidence())
+        self.track()
+        self.receipt = response["result"]
+        return self.receipt
 
 
 @contextmanager
-def foreground_owner(command, *, session_dir, cwd, env, logs, stop, ready_timeout=120):
-    """Run an installed `serve` on the explicit `session_dir` until its stdout readiness receipt.
+def foreground_owner(command, *, session_dir, cwd, env, logs, stop, wait_ready=True, ready_timeout=120):
+    """Run an installed `serve` on the explicit `session_dir`, by default until it is ready.
 
-    `command` is the complete argv; it names `session_dir` itself. On exit an owner that still runs
-    is stopped by `stop(owner)` and must then exit 0. The daemon and every process the owner started
-    must be gone afterwards: survivors are killed and reported, never left for `settled_resources`
-    to miss or the host to inherit.
+    `command` is the complete argv; it names `session_dir` itself. With `wait_ready=False` the owner
+    is yielded at once and the case calls `ready()` itself. On exit an owner that still runs is
+    stopped by `stop(owner)` once ready, and must then exit 0; one that never became ready is
+    terminated. The daemon and every process the owner started must be gone afterwards: survivors
+    are killed and reported, never left for `settled_resources` to miss or the host to inherit.
     """
     logs.mkdir(parents=True, exist_ok=True)
     stdout_path, stderr_path = logs / "owner.stdout", logs / "owner.stderr"
@@ -86,39 +145,26 @@ def foreground_owner(command, *, session_dir, cwd, env, logs, stop, ready_timeou
         process = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True
         )
-    owner = None
-    tracked = set()
+    owner = ForegroundOwner(process, session_dir, stdout_path, stderr_path)
 
     def settle():
         if process.poll() is None:
-            tracked.update(descendants(process.pid))
+            owner.track()
             with cleanup_on_exit(lambda: _settle_owner(process)):
-                if owner is not None:
+                if owner.receipt is not None:
                     stop(owner)
                     status = process.wait(timeout=30)
                     assert status == 0, ("owner did not exit cleanly after stop", status, owner.evidence())
             _settle_owner(process)
-        survivors = still_running(tracked, 15)
+        survivors = still_running(owner.tracked, 15)
         for survivor in survivors:
             survivor.kill()
         unkilled = still_running(survivors, 5)
         assert not survivors, ("owner left processes running; killed them", survivors, "unkilled", unkilled)
 
     with cleanup_on_exit(settle):
-        deadline = time.monotonic() + ready_timeout
-        while not (line := stdout_path.read_bytes()).endswith(b"\n"):
-            # Track while waiting: a `serve` that exits early orphans what it already started.
-            tracked.update(descendants(process.pid))
-            evidence = (stdout_path.read_bytes(), stderr_path.read_text(encoding="utf-8", errors="replace"))
-            assert process.poll() is None, ("serve exited before readiness", process.returncode, evidence)
-            assert time.monotonic() < deadline, ("serve readiness timed out", evidence)
-            time.sleep(0.05)
-        response = _decode_cli_json(line, line)
-        _require_cli_response(response, line)
-        assert response["ok"] is True and response["result"].get("state") == "running", response
-        owner = ForegroundOwner(process, response["result"], Path(session_dir), stdout_path, stderr_path)
-        assert process.poll() is None, ("serve exited after readiness", process.returncode, owner.evidence())
-        tracked.update(descendants(process.pid))
+        if wait_ready:
+            owner.ready(ready_timeout)
         yield owner
 
 
@@ -133,6 +179,13 @@ class StagedInstallation:
     def admit(cls, root, selectors):
         root, targets = admit_installation(root, selectors, [f"bin/lean-beam{_EXE}", f"bin/lean-beam-mcp{_EXE}"])
         return cls(root, MappingProxyType({selector: root / target["lean"] for selector, target in targets.items()}))
+
+    def read_staged_identity(self):
+        """The manifest, after checking the identity fields its version reports print."""
+        manifest = decode_json((self.root / "manifest.json").read_bytes())
+        assert re.fullmatch(r"[0-9a-f]{64}", manifest.get("payloadHash", "")), manifest
+        assert re.fullmatch(r"[0-9a-f]{40}", manifest.get("sourceCommit", "")), manifest
+        return manifest
 
     def project(self, base, *, toolchain, template=None):
         """A project under `base`; `template` is a built project root to copy, which Lake trusts as is."""
@@ -164,6 +217,16 @@ class InstalledProject:
         self.write({"lean-toolchain": self.toolchain + "\n", "lakefile.toml": lakefile, **files})
         self.lake_run("build")
 
+    def module_artifacts(self, module):
+        """Every file Lake built for the dotted `module`: outputs, traces and output hashes."""
+        *package, leaf = module.split(".")
+        build = self.root / ".lake/build"
+        return sorted(path for tree in ("lib/lean", "ir") for path in build.joinpath(tree, *package).glob(leaf + ".*"))
+
+    def cli_argv(self, *args, wrapper=None):
+        """A CLI command on this project and its explicit session directory."""
+        return [wrapper or self.wrapper, "--root", self.root, "--session-dir", self.session_dir, *args]
+
     def lake_run(self, *args, check=True, root=None):
         result = run_with_watchdog(
             [self.lake, *args], cwd=root or self.root, env=self.env, timeout=300, scratch=self.env["TMPDIR"]
@@ -173,7 +236,7 @@ class InstalledProject:
         return result
 
     def beam(self, *args, timeout=300):
-        command = [self.wrapper, "--root", self.root, "--session-dir", self.session_dir, *args]
+        command = self.cli_argv(*args)
         try:
             result, response = run_json_command(
                 command, cwd=self.root, env=self.env, timeout=timeout, scratch=self.env["TMPDIR"]
@@ -191,19 +254,19 @@ class InstalledProject:
         return response["result"]
 
     @contextmanager
-    def owner(self, **overrides):
+    def owner(self, *, wait_ready=True, **overrides):
         def stop(_owner):
             stopped = self.ok("stop", timeout=30)
             assert stopped.get("state") == "stopping" and stopped.get("changed") is True, stopped
             assert "warning" not in stopped, stopped
 
-        command = [self.wrapper, "--root", self.root, "--session-dir", self.session_dir, "serve"]
         with foreground_owner(
-            command,
+            self.cli_argv("serve"),
             session_dir=self.session_dir,
             cwd=self.root,
             env=apply_overrides(dict(self.env), overrides),
             logs=self.root.parent / "owner",
             stop=stop,
+            wait_ready=wait_ready,
         ) as owner:
             yield owner

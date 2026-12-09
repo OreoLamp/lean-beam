@@ -154,7 +154,7 @@ The suite builds `beam-lsp-test` and `beam-lsp-scenario-test` once for the inter
 [tests/interactive](../tests/interactive) and the DSL scenarios in [tests/scenario](../tests/scenario).
 The programmatic cases under [tests/lean/BeamTest/LSP](../tests/lean/BeamTest/LSP) run directly
 through `lake env lean --run`; method-isolated request tests live under
-[Requests](../tests/lean/BeamTest/LSP/Requests). [lsp_reports.py](../tests/beam_test/lsp_reports.py)
+[Requests](../tests/lean/BeamTest/LSP/Requests). [lsp_suite.py](../tests/beam_test/lsp_suite.py)
 validates stdout from the suite's seeded search workload. The manual
 [search-report script](../scripts/search-workload-report.sh) builds its executable on demand.
 
@@ -348,14 +348,22 @@ give leftover processes a bounded settle, and those that already exited are reap
 adds paths to the checkout, including under ignored `.beam/`, fails. Fast and Unit run the unit
 selection under a suite-owned pytest temporary base.
 
+**Shared helpers.** Cases name the checkout as `beam_test.REPO_ROOT`, poll with `wait_until` from
+[polling.py](../tests/beam_test/polling.py), and write stand-in commands with `write_stub_command`
+from [fixture_files.py](../tests/beam_test/fixture_files.py): a Python body behind a POSIX `/bin/sh`
+launcher or a Windows `.cmd`, never a shell script. The `python-tests` lint check enforces the
+first and last.
+
 **Installed processes.** Staged cases request `installed_runtime` or `multi_toolchain_runtime` from
 [conftest.py](../tests/py/conftest.py). These fixtures admit an existing staged installation and
 give each case its own CLI project and MCP client. A missing or incomplete installation fails the
 requesting case with the admission's recovery message. The shared `foreground_owner` helper in
 [installed_project.py](../tests/beam_test/installed_project.py) decodes the stdout readiness
-receipt and, on exit, requires owner exit 0 and that the daemon and every process the owner started
-are gone; survivors are killed and the case fails. `InstalledProject` always passes an explicit
-`--session-dir`. [process_tree.py](../tests/beam_test/process_tree.py) identifies processes by
+receipt (at once, or when a case that holds `serve` before readiness calls `ready()`) and, on exit,
+requires a ready owner to stop with exit 0, terminates one that never became ready, and requires
+that the daemon and every process the owner started are gone; survivors are killed and the case
+fails. `InstalledProject.cli_argv` always passes an explicit `--session-dir`. Cases that need a
+built project copy the session's `w_project`, one `lake build` of `W_TEMPLATE`. [process_tree.py](../tests/beam_test/process_tree.py) identifies processes by
 PID and creation time (through `psutil`) so a reused PID is never signalled. The session `second_installation`
 fixture is a hard-linked copy of the staged installation. Save replay runs each project's Lake from
 the installation target its `lean-toolchain` selects, never an ambient or Elan-resolved command, so
@@ -376,7 +384,8 @@ outside it.
 **MCP client.** [PipeLineReader](../tests/beam_test/pipe_lines.py) keeps one byte buffer per stream.
 The MCP client's paused manual reads and continuous reader share that buffer. Starting the
 background reader transfers consumption without losing read-ahead. Dedicated readers can block
-on all supported platforms. Deadline reads use POSIX pipe readiness.
+on all supported platforms. Deadline reads wait for pipe readiness: `select` on POSIX, and
+`PeekNamedPipe` polling on Windows, which has not run there yet.
 
 Use the [`McpClient`](../tests/beam_test/mcp_client.py) as a context manager for disposal and call
 `finish()` to verify a successful exchange. Completion closes stdin, waits for the server, drains

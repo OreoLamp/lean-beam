@@ -11,10 +11,9 @@ component `test_cli_process.py`); feedback input errors, rendering and redaction
 """
 
 import json
-import re
 
 import pytest
-from beam_test.json_wire import decode_json
+from beam_test import REPO_ROOT
 from beam_test.process_watchdog import run_json_command, run_with_watchdog
 from beam_test.project_version import read_project_version
 from beam_test.test_env import prepare_execution_environment
@@ -22,17 +21,15 @@ from beam_test.test_env import prepare_execution_environment
 pytestmark = pytest.mark.integration
 
 
-def test_version_reports_the_installations_own_identity(installed_runtime, tmp_path, pytestconfig):
+def test_version_reports_the_installations_own_identity(installed_runtime, tmp_path):
     root = installed_runtime.root
-    manifest = decode_json((root / "manifest.json").read_bytes())
-    assert re.fullmatch(r"[0-9a-f]{64}", manifest["payloadHash"]), manifest
-    assert re.fullmatch(r"[0-9a-f]{40}", manifest["sourceCommit"]), manifest
+    manifest = installed_runtime.read_staged_identity()
     wrapper = root / "bin/lean-beam"
     env = prepare_execution_environment(tmp_path)
     result = run_with_watchdog([wrapper, "--version"], cwd=tmp_path, env=env, timeout=30, scratch=env["TMPDIR"])
     assert (result.returncode, result.stderr) == (0, ""), result
     title, *lines = result.stdout.splitlines()
-    assert title == f"lean-beam {read_project_version(pytestconfig.rootpath)}", result.stdout
+    assert title == f"lean-beam {read_project_version(REPO_ROOT)}", result.stdout
     expected = {
         "wrapper": str(wrapper),
         "beam cli": str(root / manifest["components"]["frontends"]["cli"]),
@@ -50,7 +47,7 @@ def test_a_public_feedback_report_collects_the_live_daemon(installed_runtime, tm
     report = tmp_path / "report.json"
     fields = ("summary", "reproduction", "expected", "actual")
     report.write_text(json.dumps({"title": "Installed feedback", **dict.fromkeys(fields, "Observed.")}))
-    command = [case.wrapper, "--root", case.root, "--session-dir", case.session_dir, "feedback-report"]
+    command = case.cli_argv("feedback-report")
     with case.owner() as owner:
         result, public = run_json_command(
             [*command, "--input", report], cwd=case.root, env=case.env, timeout=60, scratch=case.env["TMPDIR"]

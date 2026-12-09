@@ -8,3 +8,8 @@ scripts launched with a plain `python3` reach it by putting `tests/` on `sys.pat
 modules free of import-time side effects and compatible with the oldest Python that CI uses for
 those scripts.
 """
+
+from pathlib import Path
+
+# The checkout this package belongs to: `uv` installs it editable, so `__file__` stays in place.
+REPO_ROOT = Path(__file__).resolve().parents[2]

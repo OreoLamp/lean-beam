@@ -170,6 +170,13 @@ def validate_scratch_base(requested):
     return requested if requested == Path("/tmp") else root
 
 
+def scratch_base():
+    """`BEAM_TEST_TMP_ROOT`, else `/tmp` (short enough for socket paths) or Windows' temporary directory."""
+    return validate_scratch_base(
+        os.environ.get("BEAM_TEST_TMP_ROOT") or (tempfile.gettempdir() if os.name == "nt" else "/tmp")
+    )
+
+
 def apply_overrides(env, overrides):
     """Apply case-specific settings to a freshly prepared environment."""
     for key, value in (overrides or {}).items():

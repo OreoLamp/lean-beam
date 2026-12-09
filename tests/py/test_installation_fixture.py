@@ -2,11 +2,11 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 
 import os
-import shlex
 from pathlib import Path
 
 import pytest
 from beam_test import installation_fixture
+from beam_test.fixture_files import write_stub_command
 
 pytestmark = pytest.mark.unit
 
@@ -18,24 +18,18 @@ def test_stage_rejects_compiler_prefix_mismatch_before_staging(tmp_path, monkeyp
     sdk = tmp_path / "elan/toolchains/leanprover--lean4---v4.36.0"
     (sdk / "bin").mkdir(parents=True)
     observed_env = tmp_path / "compiler-env"
-    lean = sdk / "bin/lean"
-    lean.write_text(
-        "#!/bin/sh\n"
-        f'printf \'%s\\n\' "$HOME" "$TMPDIR" "$LAKE_CACHE_DIR" > {shlex.quote(str(observed_env))}\n'
-        f"printf '%s\\n' {shlex.quote(reported_prefix)}\n",
-        encoding="utf-8",
+    lean = (
+        "import os, pathlib\n"
+        "observed = [os.environ.get(key, '') for key in ('HOME', 'TMPDIR', 'LAKE_CACHE_DIR')]\n"
+        f"pathlib.Path({str(observed_env)!r}).write_text(''.join(line + '\\n' for line in observed))\n"
+        f"print({reported_prefix!r})\n"
     )
-    lean.chmod(0o755)
-    lake = sdk / "bin/lake"
-    lake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    lake.chmod(0o755)
+    write_stub_command(sdk / "bin", "lean", lean)
+    write_stub_command(sdk / "bin", "lake", "")
     monkeypatch.setenv("ELAN_HOME", str(tmp_path / "elan"))
 
     repo = tmp_path / "repo"
-    stage_fixture = repo / ".lake/build/bin/beam-installation-stage-fixture"
-    stage_fixture.parent.mkdir(parents=True)
-    stage_fixture.write_text("#!/bin/sh\nexit 91\n", encoding="utf-8")
-    stage_fixture.chmod(0o755)
+    write_stub_command(repo / ".lake/build/bin", "beam-installation-stage-fixture", "raise SystemExit(91)\n")
     (repo / "lean-toolchain").write_text(selector + "\n", encoding="utf-8")
     destination = tmp_path / "installation"
 

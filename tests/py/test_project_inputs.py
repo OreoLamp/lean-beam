@@ -1,9 +1,9 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-from pathlib import Path
 
 import pytest
+from beam_test import REPO_ROOT
 from beam_test.project_inputs import SAVE_PROJECT_INPUTS, snapshot_inputs, snapshot_save_project
 
 pytestmark = pytest.mark.unit
@@ -63,7 +63,7 @@ def test_snapshot_rejects_links_in_declared_inputs(tmp_path, linked_directory):
 
 def test_save_project_declares_exactly_its_source_inputs(tmp_path):
     # Lake writes lake-manifest.json, .lake, and Beam's .beam; every other file is fixture input.
-    source = Path(__file__).resolve().parents[2] / "tests/save_olean_project"
+    source = REPO_ROOT / "tests/save_olean_project"
     generated = {".beam", ".lake", "lake-manifest.json"}
     present = {
         path.relative_to(source).as_posix()

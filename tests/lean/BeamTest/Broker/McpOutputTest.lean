@@ -37,7 +37,7 @@ private def respond (slot : Slot) (json : Json) : IO Unit := do
   | .error _ => throw <| IO.userError "fixture response unexpectedly exceeded its budget"
 
 private def requireEmptyBudget (writer : Writer) : IO Unit := do
-  let current ← (Internal.Writer.state writer).atomically get
+  let current ← Internal.Writer.snapshot writer
   require "normal frame storage was fully released"
     (Internal.State.pendingBytes current == 0)
   require "rejection storage was fully released"
@@ -254,8 +254,7 @@ private def checkFirstFailure (physicalFailure : Bool) : IO Unit := do
     respond slot (.str "blocked")
     await entered
     let original := IO.userError "first failure"
-    let state := Internal.Writer.state writer
-    let some pending ← state.atomically (Internal.failState original)
+    let some pending ← Internal.Writer.commitFailure writer original
       | throw <| IO.userError "fixture did not own the first failure transition"
     -- Pause the first failure between its locked transition and unlocked publication. A competing
     -- closer must not publish a different cause while the original owner is paused.
@@ -443,11 +442,10 @@ private def awaitTextObserver (slot : Slot) : IO Unit := do
   let id := Internal.Slot.id slot
   let deadline := (← IO.monoMsNow) + 5000
   while true do
-    let observing ← (Internal.Writer.state writer).atomically do
-      let pending := Internal.State.pending (← get)
-      let some pending := pending.get? id | return false
-      return (Internal.Pending.text? pending).any
-        Internal.WorkspaceText.watching
+    let pending := Internal.State.pending (← Internal.Writer.snapshot writer)
+    let observing := match pending.get? id with
+      | some pending => (Internal.Pending.text? pending).any Internal.WorkspaceText.watching
+      | none => false
     if observing then return
     require "writer did not wait for an empty workspace buffer" ((← IO.monoMsNow) < deadline)
     IO.sleep 1

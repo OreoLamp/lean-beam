@@ -78,13 +78,17 @@ def ServerState.create : IO ServerState := do
 def ServerState.protocolState (state : ServerState) : IO ProtocolState :=
   state.protocol.atomically get
 
-/-- The runtime cell, exposed for lifetime fault cases. -/
-def Internal.ServerState.runtime (state : ServerState) : Std.Mutex Internal.RuntimeState :=
-  state.runtime
+/-- The runtime cell's current value, for lifetime fault cases. -/
+def Internal.ServerState.runtimeSnapshot (state : ServerState) : IO Internal.RuntimeState :=
+  state.runtime.atomically get
 
-/-- The workspace instance counter, exposed for lifetime fault cases. -/
-def Internal.ServerState.nextWorkspaceInstance (state : ServerState) : IO.Ref Nat :=
-  state.nextWorkspaceInstance
+/-- Install a runtime fixture and, optionally, the next workspace instance allocated under it, for
+lifetime fault cases. -/
+def Internal.ServerState.install (state : ServerState) (runtime : Internal.RuntimeState)
+    (nextWorkspaceInstance? : Option Nat := none) : IO Unit :=
+  state.runtime.atomically do
+    set runtime
+    if let some next := nextWorkspaceInstance? then state.nextWorkspaceInstance.set next
 
 def Internal.serverRuntime? (state : ServerState) : IO (Option Beam.Broker.ServerRuntime) :=
   state.runtime.atomically do return (← get).owned?.map (·.broker)

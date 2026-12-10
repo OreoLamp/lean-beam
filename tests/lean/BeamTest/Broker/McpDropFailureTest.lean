@@ -15,14 +15,11 @@ open BeamTest.Fixture (withScratchDir)
 
 namespace BeamTest.Broker.McpDropFailureTest
 
-private abbrev runtimeRef (state : Beam.Mcp.Server.ServerState) :=
-  Beam.Mcp.Server.Internal.ServerState.runtime state
-
-private abbrev nextInstanceRef (state : Beam.Mcp.Server.ServerState) :=
-  Beam.Mcp.Server.Internal.ServerState.nextWorkspaceInstance state
-
-private abbrev cachedWorkspaces (runtime : Beam.Mcp.Server.Internal.OwnedRuntime) :=
-  Beam.Mcp.Server.Internal.OwnedRuntime.workspaces runtime
+private def cachedWorkspaces (state : Beam.Mcp.Server.ServerState) (label : String) :
+    IO (Std.HashMap Beam.Broker.WorkspaceId Beam.Mcp.Server.Internal.OwnedWorkspace) := do
+  let some runtime := (← Beam.Mcp.Server.Internal.ServerState.runtimeSnapshot state).owned?
+    | throw <| IO.userError s!"{label} lost the shared runtime"
+  pure runtime.workspaces
 
 private def callTool
     (state : Beam.Mcp.Server.ServerState)
@@ -108,8 +105,7 @@ def run : IO Unit := withScratchDir fun base => do
       ({} : Std.HashMap _ _)
         |>.insert failedId (Beam.Mcp.Server.Internal.OwnedWorkspace.mk failedRoot description 0 0 0 none)
         |>.insert healthyId (Beam.Mcp.Server.Internal.OwnedWorkspace.mk healthyRoot description 1 0 0 none)
-    (runtimeRef state).atomically <| set (Beam.Mcp.Server.Internal.RuntimeState.active (some cached))
-    (nextInstanceRef state).set 2
+    Beam.Mcp.Server.Internal.ServerState.install state (.active (some cached)) (nextWorkspaceInstance? := some 2)
     let resolutions ← IO.mkRef (0 : Nat)
     let opts : Beam.Mcp.Server.Options := {
       resolveRuntime := fun _ _ => do
@@ -128,11 +124,9 @@ def run : IO Unit := withScratchDir fun base => do
     | .ok _ => throw <| IO.userError "failed drop hid its cleanup error"
     require "failed drop keeps the committed broker removal"
       ((← broker.workspaceRoot? failedId).isNone)
-    (runtimeRef state).atomically do
-      let some runtime := Beam.Mcp.Server.Internal.RuntimeState.owned? (← get)
-        | throw <| IO.userError "failed drop lost the shared runtime"
-      require "failed drop removes stale MCP membership" (!(cachedWorkspaces runtime).contains failedId)
-      require "failed drop retains unrelated MCP membership" ((cachedWorkspaces runtime).contains healthyId)
+    let workspaces ← cachedWorkspaces state "failed drop"
+    require "failed drop removes stale MCP membership" (!workspaces.contains failedId)
+    require "failed drop retains unrelated MCP membership" (workspaces.contains healthyId)
     discard <| successfulResult "unrelated workspace after failed drop" <|
       ← callTool state opts 2 "lean_close" healthyRoot
     require "unrelated cached workspace does not resolve again" ((← resolutions.get) == 0)
@@ -140,12 +134,9 @@ def run : IO Unit := withScratchDir fun base => do
       ← callTool state opts 3 "lean_close" failedRoot
     require "ordinary request recreates the dropped broker workspace"
       ((← broker.workspaceRoot? failedId) == some failedRoot && (← resolutions.get) == 1)
-    (runtimeRef state).atomically do
-      let some runtime := Beam.Mcp.Server.Internal.RuntimeState.owned? (← get)
-        | throw <| IO.userError "recreated workspace lost its runtime"
-      require "recreated workspace has a new MCP instance"
-        ((cachedWorkspaces runtime)[failedId]?.any fun workspace =>
-          Beam.Mcp.Server.Internal.OwnedWorkspace.serial workspace == 2)
+    let workspaces ← cachedWorkspaces state "recreated workspace"
+    require "recreated workspace has a new MCP instance"
+      (workspaces[failedId]?.any fun workspace => workspace.serial == 2)
     let dropped ← successfulResult "drop recreated workspace" <|
       ← callTool state opts 4 "lean_drop_workspace" failedRoot
     require s!"drop recreated workspace: {dropped}" (dropped == "dropped: true")

@@ -104,7 +104,7 @@ inductive Budget where
 -- Admission accounting, exposed for the writer's fault cases; not an output contract.
 namespace Internal
 
-private inductive SlotKind where
+inductive SlotKind where
   | request (budget : Budget)
   | rejection
 
@@ -136,7 +136,7 @@ private def Pending.bytes (pending : Pending) (limits : Limits) : Nat :=
     (pending.text?.map WorkspaceText.bytes).getD 0 +
     ((pending.response?.map Frame.bytes).getD 0 - limits.reservedResponseBytes)
 
-private inductive Phase where
+inductive Phase where
   | accepting
   | draining
   | finished
@@ -209,7 +209,7 @@ def Writer.validateReserved (writer : Writer) (json : Json) (label : String) : E
   let _ ← encode json label writer.limits.reservedResponseBytes
   pure ()
 
-def Internal.failState (error : IO.Error) : Std.AtomicT State IO (Option (Array Pending)) := do
+private def failState (error : IO.Error) : Std.AtomicT State IO (Option (Array Pending)) := do
   let current ← get
   match current.phase with
   | .failed _ | .finished => pure none
@@ -223,6 +223,11 @@ def Internal.failState (error : IO.Error) : Std.AtomicT State IO (Option (Array 
         rejectionBytes := 0 }
       pure <| some <| current.pending.toArray.map Prod.snd
 
+/-- The locked half of `fail`: commit `error` as the outcome and take the pending slots, or `none`
+once the writer has settled. `publishFailure` is the unlocked half. -/
+def Internal.Writer.commitFailure (writer : Writer) (error : IO.Error) : IO (Option (Array Pending)) :=
+  writer.state.atomically (failState error)
+
 def Internal.Writer.publishFailure (writer : Writer) (error : IO.Error) (pending : Array Pending) : IO Unit := do
   for slot in pending do
     if let some text := slot.text? then text.buffer.discard
@@ -232,7 +237,7 @@ def Internal.Writer.publishFailure (writer : Writer) (error : IO.Error) (pending
 
 /-- Logical failure never joins a blocked physical write. -/
 def Writer.fail (writer : Writer) (error : IO.Error) : IO Unit := do
-  let some pending ← writer.state.atomically (Internal.failState error) | return
+  let some pending ← Internal.Writer.commitFailure writer error | return
   Internal.Writer.publishFailure writer error pending
 
 /-- Try to reserve a small terminal reply. Normal overload never fails the session. -/
@@ -596,8 +601,9 @@ def Writer.finish (writer : Writer) : IO Unit := do
     | _ => pure ()
   writer.available.notifyAll
 
-/-- Read-only views of private writer and slot fields, exposed for the writer's fault cases. -/
-def Internal.Writer.state (writer : Writer) : Std.Mutex Internal.State := writer.state
+/-- Read-only views of the writer's accounting and private slot fields, for the writer's fault
+cases. -/
+def Internal.Writer.snapshot (writer : Writer) : IO Internal.State := writer.state.atomically get
 def Internal.Slot.writer (slot : Slot) : Writer := slot.writer
 def Internal.Slot.id (slot : Slot) : Nat := slot.id
 

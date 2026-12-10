@@ -20,7 +20,9 @@ Stdio transport and concurrent request coordination for the MCP server.
 rejection reserve pauses input. Admitted work and broker cleanup never wait for stdout capacity.
 -/
 
-namespace Beam.Mcp.Server
+namespace Beam.Mcp.StdioServer
+
+open Beam.Mcp.Server
 
 -- Request coordination, exposed for the coordinator's lifetime cases; not an MCP contract.
 namespace Internal
@@ -53,7 +55,7 @@ private def writeFrame (frame : Beam.Mcp.StdioOutput.Frame) : IO Unit := do
     let now ← IO.monoNanosNow
     IO.eprintln s!"lean-beam-mcp trace {now}: stdout write flush done {frame.label}"
 
-private inductive RequestPhase where
+inductive RequestPhase where
   | queued
   | executing
   | clientCancelled
@@ -65,7 +67,7 @@ inductive ClientCancellationPolicy where
   | protectStarted
   deriving BEq
 
-private structure InFlightState where
+structure InFlightState where
   phase : RequestPhase := .queued
   brokerRequest? : Option Beam.Broker.RequestHandle := none
 
@@ -91,7 +93,7 @@ structure RoutingState where
   closing : Bool := false
   admissions : Admission.Ledger := {}
 
-private inductive RequestRegistrationError where
+inductive RequestRegistrationError where
   | duplicate
   | closing
   | busy
@@ -102,17 +104,21 @@ No physical output, broker operation, or wait runs under a coordinator or output
 -/
 structure Coordinator where
   state : ServerState
-  routing : Std.Mutex RoutingState
+  private routing : Std.Mutex RoutingState
   output : Beam.Mcp.StdioOutput.Writer
   limits : Admission.Limits
 
+/-- A coordinator with fresh server state and routing over `output`. -/
+def Coordinator.ofOutput (output : Beam.Mcp.StdioOutput.Writer) (limits : Admission.Limits) :
+    IO Coordinator := do
+  pure { state := ← ServerState.create, routing := ← Std.Mutex.new {}, output, limits }
+
 private def Coordinator.create (limits : Admission.Limits) : IO Coordinator := do
-  pure {
-    state := ← ServerState.create
-    routing := ← Std.Mutex.new {}
-    output := ← Beam.Mcp.StdioOutput.start writeFrame
-    limits
-  }
+  Coordinator.ofOutput (← Beam.Mcp.StdioOutput.start writeFrame) limits
+
+/-- The routing state's current value, for the coordinator's lifetime cases. -/
+def Coordinator.routingSnapshot (coordinator : Coordinator) : IO RoutingState :=
+  coordinator.routing.atomically get
 
 private def Coordinator.validateReplyId (coordinator : Coordinator) (id : Json) : IO Unit := do
   let fallback := errorResponse id RpcError.outputLimit
@@ -502,7 +508,7 @@ private def Coordinator.admitToolRequest
 
 private def Coordinator.executeToolRequest
     (coordinator : Coordinator)
-    (opts : Options)
+    (opts : Server.Options)
     (req : Request)
     (admitted : AdmittedRequestContext)
     (parsedParams : Except String CallToolParams)
@@ -533,7 +539,7 @@ private def Coordinator.executeToolRequest
 
 private def Coordinator.toolRequestResponse
     (coordinator : Coordinator)
-    (opts : Options)
+    (opts : Server.Options)
     (req : Request)
     (admitted : AdmittedRequestContext)
     (parsedParams : Except String CallToolParams)
@@ -558,7 +564,7 @@ private def finishReporterSafely
 
 private def Coordinator.spawnToolRequest
     (coordinator : Coordinator)
-    (opts : Options)
+    (opts : Server.Options)
     (req : Request)
     (evidence : RequestProtocolEvidence)
     (parsedParams : Except String CallToolParams)
@@ -588,7 +594,7 @@ private def Coordinator.spawnToolRequest
 
 private def Coordinator.handleControlToolRequest
     (coordinator : Coordinator)
-    (opts : Options)
+    (opts : Server.Options)
     (req : Request)
     (evidence : RequestProtocolEvidence)
     (parsedParams : Except String CallToolParams)
@@ -678,7 +684,7 @@ private def Coordinator.handleNotification
 
 def Coordinator.handleIncoming
     (coordinator : Coordinator)
-    (opts : Options)
+    (opts : Server.Options)
     (incoming : Incoming) : IO Unit := do
   match incoming with
   | .request req =>
@@ -752,7 +758,11 @@ private partial def startIdleWorkspaceSweeper
 
 end Internal
 
-open Internal in
+end Beam.Mcp.StdioServer
+
+namespace Beam.Mcp.Server
+
+open Beam.Mcp.StdioServer.Internal in
 partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Unit := do
   let stdin ← IO.getStdin
   let coordinator ← Coordinator.create limits

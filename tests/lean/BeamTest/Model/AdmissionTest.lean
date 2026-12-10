@@ -23,6 +23,7 @@ private def rejects (state : State) (permit : Permit) (conflict : Conflict) : Bo
 private def accepts (state : State) (permit : Permit) : Bool :=
   match state.check permit with | .ok () => true | .error _ => false
 
+@[beam_case pure "model.admission.schedules"]
 def runTests : Except String Unit := do
   let (state, old) ← accepted <| State.empty.admit "Main"
   let (state, owner) ← accepted <| state.admit "Main"
@@ -55,9 +56,5 @@ def runTests : Except String Unit := do
   let state := (state.fence closer).release closer
   require "ordinary close or refresh fences delayed work" (rejects state delayed .stale)
   require "final delayed scope releases its entry" (state.release delayed).entries.isEmpty
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"model.admission.schedules", fun () => runTests⟩
-]
 
 end BeamTest.Model.AdmissionTest

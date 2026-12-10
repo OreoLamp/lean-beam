@@ -17,8 +17,8 @@ namespace BeamTest.Broker.McpDropFailureTest
 
 private def cachedWorkspaces (state : Beam.Mcp.Server.ServerState) (label : String) :
     IO (Std.HashMap Beam.Broker.WorkspaceId Beam.Mcp.Server.Internal.OwnedWorkspace) := do
-  let some runtime := (← Beam.Mcp.Server.Internal.ServerState.runtimeSnapshot state).owned?
-    | throw <| IO.userError s!"{label} lost the shared runtime"
+  let runtime ← requireSome s!"{label} keeps the shared runtime"
+    (← Beam.Mcp.Server.Internal.ServerState.runtimeSnapshot state).owned?
   pure runtime.workspaces
 
 private def callTool
@@ -56,6 +56,7 @@ private def successfulResult (label : String) (response : Json) : IO String := d
   let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
   IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
 
+@[beam_case runtime "mcp.lifetime.drop-failure"]
 def run : IO Unit := withScratchDir fun base => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
@@ -149,9 +150,5 @@ def run : IO Unit := withScratchDir fun base => do
       ((← writes.get) == 0 && (← signals.get) == 0)
   finally
     state.closeRuntime
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"mcp.lifetime.drop-failure", run⟩
-]
 
 end BeamTest.Broker.McpDropFailureTest

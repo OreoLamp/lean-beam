@@ -46,6 +46,7 @@ private def modernAfterLegacy : Int × String :=
 private def legacyAfterModern : Int × String :=
   (-32600, "MCP transport already selected the modern protocol family; legacy traffic is not allowed")
 
+@[beam_case pure "mcp.protocol-compatibility"]
 def compatibility : Except String Unit := do
   for (label, state, evidence, expected) in [
       ("modern discovery leaves family undecided", ProtocolState.undecided,
@@ -61,6 +62,7 @@ def compatibility : Except String Unit := do
         "modern MCP requests require _meta.io.modelcontextprotocol/protocolVersion and _meta.io.modelcontextprotocol/clientCapabilities"))] do
     check label expected (Internal.compatibleProtocolRequest state evidence)
 
+@[beam_case pure "mcp.protocol-operations"]
 def operations : Except String Unit := do
   for (label, state, evidence, expected) in [
       ("first modern operation selects modern", ProtocolState.undecided,
@@ -76,6 +78,7 @@ def operations : Except String Unit := do
       ("modern operation cannot replace the legacy family", ready, .modern modernContext, .error modernAfterLegacy)] do
     check label expected (Internal.operationProtocolRequest state evidence)
 
+@[beam_case pure "mcp.legacy-lifecycle"]
 def legacyLifecycle : Except String Unit := do
   for (label, state, expected) in [
       ("initialize awaits notifications/initialized", ProtocolState.undecided, Except.ok (awaiting, ())),
@@ -94,6 +97,7 @@ def legacyLifecycle : Except String Unit := do
     let actual := Internal.markLegacyInitialized state
     require s!"{label}: expected {repr expected}, got {repr actual}" (actual == expected)
 
+@[beam_case pure "mcp.legacy-log-level"]
 def logLevel : Except String Unit := do
   for (label, state, level, expected) in [
       ("log level before initialize is rejected", ProtocolState.undecided, LogLevel.warning,
@@ -104,12 +108,5 @@ def logLevel : Except String Unit := do
         .ok (.legacy { phase := .ready, logLevel := .error }, ())),
       ("legacy log level cannot replace the modern family", .modern, .warning, .error legacyAfterModern)] do
     check label expected (Internal.setLegacyLogLevel level state)
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"mcp.protocol-compatibility", fun () => compatibility⟩,
-  ⟨"mcp.protocol-operations", fun () => operations⟩,
-  ⟨"mcp.legacy-lifecycle", fun () => legacyLifecycle⟩,
-  ⟨"mcp.legacy-log-level", fun () => logLevel⟩
-]
 
 end BeamTest.Mcp.ProtocolStateTest

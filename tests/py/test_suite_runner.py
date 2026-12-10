@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from beam_test import REPO_ROOT, cli, lsp_suite
+from beam_test import REPO_ROOT, cli, lint, lsp_suite
 from beam_test.fixture_files import write_stub_command
 from beam_test.runner import CommandFailed, Runner, Step, SuiteContext
 
@@ -173,21 +173,21 @@ def test_all_declares_each_shared_case_once(monkeypatch, tmp_path):
     assert cli.run_suite(["all"], None, REPO_ROOT, tmp_path, {}) == 0
     assert {
         "python.unit",
-        "daemon-safety",
-        "task-priority",
+        "lint.daemon-safety",
+        "lint.task-priority",
         "lean.pure",
         "lean.runtime",
         "lean.loopback",
         "lean.worker",
         "python.component",
-        "markdown",
+        "lint.markdown",
         "maintainer.macos-profile",
         "maintainer.macos-platform-driver",
         "defensive-isolation",
-        "shell-lint",
-        "python-lint",
-        "lean-tests",
-        "python-tests",
+        "lint.shell",
+        "lint.python",
+        "lint.lean-tests",
+        "lint.python-tests",
         "install",
         "fast.stage",
         "slow.stage",
@@ -219,14 +219,14 @@ def test_installer_and_slow_in_one_run_share_the_installer_checks(monkeypatch, t
     # The defensive default: the installer leaf already runs publication and lock.
     declared = _declared(monkeypatch, tmp_path, cli.parse_args(["install", "slow"]).suites)
     assert "install" in declared and "slow.stage" in declared
-    assert {"slow.install-lock", "slow.install-publication", "shell-lint"}.isdisjoint(declared)
+    assert {"slow.install-lock", "slow.install-publication", "lint.shell"}.isdisjoint(declared)
     assert len(declared) == len(set(declared))
     alone = _declared(monkeypatch, tmp_path, ["slow"])
     assert {"slow.install-lock", "slow.install-publication"} <= set(alone)
 
 
 def test_unit_with_another_suite_keeps_its_pure_cases_unless_fast_runs_them(monkeypatch, tmp_path):
-    assert {"unit.build", "lean.pure", "python.unit", "daemon-safety", "task-priority"} <= set(
+    assert {"unit.build", "lean.pure", "python.unit", "lint.daemon-safety", "lint.task-priority"} <= set(
         _declared(monkeypatch, tmp_path, ["unit", "lint"])
     )
     with_fast = _declared(monkeypatch, tmp_path, ["unit", "fast"])
@@ -234,8 +234,8 @@ def test_unit_with_another_suite_keeps_its_pure_cases_unless_fast_runs_them(monk
     assert (
         with_fast.count("lean.pure")
         == with_fast.count("python.unit")
-        == with_fast.count("daemon-safety")
-        == with_fast.count("task-priority")
+        == with_fast.count("lint.daemon-safety")
+        == with_fast.count("lint.task-priority")
         == 1
     )
 
@@ -264,10 +264,10 @@ def test_unit_options_keep_their_defaults_when_omitted():
 @pytest.mark.parametrize(
     ("fault", "blocked", "independent"),
     [
-        ("sdk", "fast.build", "daemon-safety"),
+        ("sdk", "fast.build", "lint.daemon-safety"),
         ("stage", "python.integration", "python.component"),
         ("loopback", "lean.loopback", "lean.worker"),
-        ("build", "lean.worker", "daemon-safety"),
+        ("build", "lean.worker", "lint.daemon-safety"),
     ],
 )
 def test_fast_failures_block_only_real_dependencies(tmp_path, monkeypatch, capsys, fault, blocked, independent):
@@ -414,7 +414,7 @@ def test_installer_failure_retains_the_installers_owned_evidence(tmp_path, monke
     assert "installer exited 23" in capsys.readouterr().out
 
 
-def test_lint_runs_markdown_after_shell_lint_fails(tmp_path, monkeypatch, capsys):
+def test_lint_runs_every_check_after_one_fails(tmp_path, monkeypatch, capsys):
     invoked = []
 
     def run(self, *command, **kwargs):
@@ -424,13 +424,10 @@ def test_lint_runs_markdown_after_shell_lint_fails(tmp_path, monkeypatch, capsys
 
     monkeypatch.setattr(SuiteContext, "run", run)
     assert cli.run_suite(["lint"], None, REPO_ROOT, tmp_path, {}) == 1
-    assert invoked == [
-        (sys.executable, "-m", "beam_test.lint", "--check", "shell"),
-        (sys.executable, "-m", "beam_test.lint", "--check", "python"),
-        (sys.executable, "-m", "beam_test.lint", "--check", "lean-tests"),
-        (sys.executable, "-m", "beam_test.lint", "--check", "python-tests"),
-        (sys.executable, "-m", "beam_test.lint", "--check", "markdown"),
-        (sys.executable, "-m", "beam_test.lint", "--check", "daemon-safety"),
-        (sys.executable, "-m", "beam_test.lint", "--check", "task-priority"),
-    ]
-    assert "[beam-test] passed markdown in " in capsys.readouterr().out
+    assert invoked == [(sys.executable, "-m", "beam_test.lint", "--check", check) for check in lint.CHECKS]
+    output = capsys.readouterr().out
+    assert "[beam-test] failed lint.shell" in output and "[beam-test] passed lint.markdown in " in output
+
+
+def test_checks_shared_with_other_suites_are_lint_checks():
+    assert set(cli.LINT_ALSO) <= set(lint.CHECKS)

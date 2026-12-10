@@ -34,6 +34,7 @@ private def requireToolDescription (tools : Array Json) (name : String) : Except
   let tool ← requireTool tools name
   expectOk s!"{name} description" (tool.getObjValAs? String "description")
 
+@[beam_case pure "mcp.tool-names"]
 def toolNames : Except String Unit := do
   let cases : Array (String × Beam.Mcp.ToolName) := #[
     ("beam_version", .beamVersion),
@@ -62,6 +63,7 @@ def toolNames : Except String Unit := do
     | .ok tool => throw s!"removed or raw name {removed} decoded as {repr tool}"
     | .error _ => pure ()
 
+@[beam_case pure "mcp.description-budget"]
 def descriptionBudget : Except String Unit := do
   for operation in Beam.Lean.Operation.all do
     require s!"shared {operation.key} description contains MCP transport guidance"
@@ -71,6 +73,7 @@ def descriptionBudget : Except String Unit := do
   require s!"tool descriptions exceed the 3000 character budget ({descriptionChars})"
     (descriptionChars ≤ 3000)
 
+@[beam_case pure "mcp.schema-augmentation"]
 def schemaUtility : Except String Unit := do
   let empty := Json.mkObj [
     ("$schema", toJson "https://json-schema.org/draft/2020-12/schema"),
@@ -135,6 +138,7 @@ private def checkDescriptionContracts (tools : Array Json) : Except String Unit 
   require "lean_close documents deleted source behavior"
     (close.contains "deleted source" && !close.contains "save=true")
 
+@[beam_case pure "mcp.tools-list"]
 def toolsList : Except String Unit := do
   let result := Beam.Mcp.toolsListResult
   let toolsJson ← requireObjVal "tools/list result" "tools" result
@@ -210,12 +214,5 @@ def toolsList : Except String Unit := do
   require "lean_save diagnostic scope enum is errors/all"
     (saveEnum == toJson (#["errors", "all"] : Array String))
   checkDescriptionContracts tools
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"mcp.tool-names", fun () => toolNames⟩,
-  ⟨"mcp.description-budget", fun () => descriptionBudget⟩,
-  ⟨"mcp.schema-augmentation", fun () => schemaUtility⟩,
-  ⟨"mcp.tools-list", fun () => toolsList⟩
-]
 
 end BeamTest.Mcp.DiscoveryTest

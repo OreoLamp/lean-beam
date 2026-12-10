@@ -251,9 +251,10 @@ def test_shell_reports_a_missing_shellcheck(tmp_path):
 
 
 _LAKEFILE = (
-    'lean_lib BeamTest where\n  srcDir := "tests/lean"\n\n'
+    'lean_lib Tests where\n  srcDir := "tests/lean"\n\n'
     'lean_lib Gate where\n  srcDir := "tests/lean"\n  globs := #[.one `Gate]\n\n'
     'lean_exe "runner" where\n  srcDir := "tests/lean"\n  root := `BeamTest.Runner\n\n'
+    'lean_exe "beam-fast-test" where\n  srcDir := "tests/lean"\n  root := `BeamTest.FastTest\n\n'
     'lean_exe "product" where\n  root := `Beam.Product\n'
 )
 
@@ -263,10 +264,12 @@ def test_lean_tests_rejects_private_access_raw_scratch_and_unrun_modules(tmp_pat
         tmp_path,
         {
             "lakefile.lean": _LAKEFILE,
-            "tests/lean/BeamTest.lean": "import BeamTest.Orphan\n",
+            # A library without `roots` aggregates its own name, not `BeamTest`.
+            "tests/lean/Tests.lean": "import BeamTest.Orphan\n",
+            "tests/lean/BeamTest.lean": "",
             "tests/lean/Gate.lean": "def gate := 1\n",
             "tests/lean/BeamTest/Runner.lean": (
-                "import BeamTest.Fixture\nimport BeamTest.Scratch\nimport BeamTest.Cases\n"
+                "public import BeamTest.Fixture\nprivate meta import BeamTest.Scratch\nimport BeamTest.Cases\n"
             ),
             "tests/lean/BeamTest/Fixture.lean": "def withScratchDir := IO.FS.createTempDir\n",
             # Only `Fixture.lean` owns raw scratch, even for another `withScratchDir`.
@@ -275,12 +278,18 @@ def test_lean_tests_rejects_private_access_raw_scratch_and_unrun_modules(tmp_pat
                 "def a := IO.FS.withTempDir fun d => pure d\n"
                 "def b := mkIdent (mkPrivateNameCore `Beam.X n)\n"
                 'def c := openDoc "tests/lean/BeamTest/Fixtures/Doc.lean"\n'
+                "-- Mentioning Stem alone names no module.\n"
             ),
             "tests/lean/BeamTest/Fixtures/Doc.lean": "import BeamTest.Fixtures.Dep\n",
             "tests/lean/BeamTest/Fixtures/Dep.lean": "def dep := 1\n",
+            "tests/lean/BeamTest/Fixtures/Stem.lean": "def stem := 1\n",
             "tests/lean/BeamTest/Fixtures/Oracle.lean": "def oracle := 1\n",
             "tests/py/test_oracle.py": 'ORACLE = "tests/lean/BeamTest/Fixtures/Oracle.lean"\n',
             "tests/lean/BeamTest/Orphan.lean": "def raw := IO.FS.createTempDir\n",
+            # Registered cases run only through a direct fast-runner import; a commented one is no import.
+            "tests/lean/BeamTest/FastTest.lean": "import BeamTest.RunCases\n-- import BeamTest.LostCases\n",
+            "tests/lean/BeamTest/RunCases.lean": '@[beam_case pure "run"] def run : Except String Unit := pure ()\n',
+            "tests/lean/BeamTest/LostCases.lean": "@[beam_cases runtime] def lost : Array (Case (IO Unit)) := #[]\n",
         },
     )
     result = lint.check_lean_tests(repo=repo)
@@ -290,6 +299,10 @@ def test_lean_tests_rejects_private_access_raw_scratch_and_unrun_modules(tmp_pat
         "tests/lean/BeamTest/Cases.lean:2: `mkPrivateNameCore` reaches a private declaration; expose an `Internal` one",
         "tests/lean/BeamTest/Orphan.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
         "tests/lean/BeamTest/Scratch.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
+        "tests/lean/BeamTest/LostCases.lean: registers cases, but `BeamTest.FastTest` does not import it",
+        "tests/lean/BeamTest.lean: no test executable imports `BeamTest` and no test names it",
+        "tests/lean/BeamTest/Fixtures/Stem.lean: no test executable imports `BeamTest.Fixtures.Stem`"
+        " and no test names it",
         "tests/lean/BeamTest/Orphan.lean: no test executable imports `BeamTest.Orphan` and no test names it",
     ]
 

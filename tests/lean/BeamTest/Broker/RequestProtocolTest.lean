@@ -33,6 +33,7 @@ private def position : RequestPosition := {
 }
 
 /-- Literal wire names protect against a paired encoder/decoder rename. -/
+@[beam_case pure "broker.request-encoding"]
 def flatRequestEncoding : Except String Unit := do
   let handleWire := "{\"workspaceId\":\"handle-workspace\",\"epoch\":1,\"session\":\"session\",\"raw\":{\"value\":\"raw\"}}"
   let rows : List (String × Request × String) := [
@@ -69,6 +70,7 @@ def flatRequestEncoding : Except String Unit := do
     requireJsonEq s!"{label} encodes" (toJson request) expected
 
 /-- The expected values inspect decoded fields directly to catch compensating codec bugs. -/
+@[beam_case pure "broker.request-decoding"]
 def flatRequestDecoding : Except String Unit := do
   let uriRange : Lsp.Range := ⟨⟨0, 2⟩, ⟨1, 4⟩⟩
   let atPosition := fun (args : RequestPosition) =>
@@ -180,6 +182,7 @@ def flatRequestDecoding : Except String Unit := do
   require "decoder table covers every broker operation" (Op.all.all covered.contains)
 
 /-- The profile bit is independently covered in both the flat wire decoder and its omission rule. -/
+@[beam_case pure "broker.request-profile-wire"]
 def profileCodec : Except String Unit := do
   let runAt ← parse "run_at profile input"
     "{\"op\":\"run_at\",\"path\":\"Demo.lean\",\"version\":7,\"line\":0,\"character\":2,\"text\":\"exact trivial\"}"
@@ -215,6 +218,7 @@ def profileCodec : Except String Unit := do
   | .ok request => throw s!"broker run_with accepts non-boolean profile: {(toJson request).compress}"
 
 /-- These expected policies are authored here rather than computed from the policy under test. -/
+@[beam_case pure "broker.operation-routing"]
 def workspaceRouting : Except String Unit := do
   let rows : Array (Op × WorkspaceScope × Bool × Bool) := #[
     (.ensure, .required, true, true), (.openDocs, .optional, true, false),
@@ -237,6 +241,7 @@ def workspaceRouting : Except String Unit := do
     require s!"{op.key} active-request tracking" (op.tracksActiveRequest == tracks)
     require s!"{op.key} session policy" (op.usesSession == session)
 
+@[beam_case pure "broker.runtime-config-binding"]
 def brokerConfigBoundary : Except String Unit := do
   let rocqOption ← parse "foreign backend option" "{\"op\":\"init_workspace\",\"workspaceId\":\"test\",\"root\":\"/workspace\",\"rocqCmd\":\"coq-lsp\"}"
   match fromJson? (α := Request) rocqOption with
@@ -255,13 +260,5 @@ def brokerConfigBoundary : Except String Unit := do
       require "broker config preserves the Lean plugin" (leanConfig.plugin == plugin)
       require "broker config requires the recorded helper" (leanConfig.lakeHelper == helper)
   | none => throw "complete broker config lost the Lean backend"
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"broker.request-encoding", fun () => flatRequestEncoding⟩,
-  ⟨"broker.request-decoding", fun () => flatRequestDecoding⟩,
-  ⟨"broker.request-profile-wire", fun () => profileCodec⟩,
-  ⟨"broker.operation-routing", fun () => workspaceRouting⟩,
-  ⟨"broker.runtime-config-binding", fun () => brokerConfigBoundary⟩
-]
 
 end BeamTest.Broker.RequestProtocolTest

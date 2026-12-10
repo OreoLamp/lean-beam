@@ -244,6 +244,7 @@ private def checkSchedule (kind : Transition) (failPromotion : Bool := false) : 
       ActiveRequestRegistry.unregister server.activeRequests (some active)
       plan.dispose true
 
+@[beam_case runtime "broker.publication-claim.before-claim"]
 private def checkBeforeClaim : IO Unit := withFixture fun server owner _ => do
   let (uri, basis) ← document owner
   let ran ← IO.mkRef false
@@ -259,6 +260,7 @@ private def checkBeforeClaim : IO Unit := withFixture fun server owner _ => do
   require "same-version reopened basis entered filesystem promotion"
     (hasFailureCode stale "contentModified" && !(← ran.get))
 
+@[beam_case runtime "broker.publication-claim.closing-reservation"]
 private def checkClosingReservation : IO Unit := withFixture fun server owner _ => do
   let (uri, basis) ← document owner
   let permit ← server.withState do
@@ -296,6 +298,7 @@ private def publishedEvent? (server : ServerRuntime) : IO (Option Nat × Nat) :=
     pure (session.publishedModules.get? "Main", session.nextEventSeq)
 
 /-- The import basis check of later saves sees every promotion, even of a document closed after it. -/
+@[beam_case runtime "broker.publication-claim.publication-record"]
 private def checkPublicationRecord : IO Unit := withFixture fun server owner _ => do
   let (uri, basis) ← document owner
   let cancelled ← IO.mkRef true
@@ -319,10 +322,8 @@ private def checkPublicationRecord : IO Unit := withFixture fun server owner _ =
   require s!"publication record did not advance: {first} then {second}, next {next}"
     (first < second && second < next)
 
+@[beam_cases runtime]
 def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.publication-claim.before-claim", checkBeforeClaim⟩,
-  ⟨"broker.publication-claim.publication-record", checkPublicationRecord⟩,
-  ⟨"broker.publication-claim.closing-reservation", checkClosingReservation⟩,
   ⟨"broker.publication-claim.schedule-reset", checkSchedule .reset⟩,
   ⟨"broker.publication-claim.schedule-drop", checkSchedule .drop⟩,
   ⟨"broker.publication-claim.schedule-updatefile", checkSchedule .updateFile⟩,

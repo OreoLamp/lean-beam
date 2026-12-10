@@ -74,6 +74,7 @@ private def syncFileResultJson (version : Nat) (readiness : Json) : Json := Json
   ("diagnostics", Json.mkObj [("counts", syncDiagnosticCountsJson)]),
   ("readiness", readiness)]
 
+@[beam_case pure "assert.error-code"]
 def exactErrorAssertions : Except String Unit := do
   let wrong : Response := .errorResult {
     error := { code := "-32602", message := "fixture" }
@@ -85,6 +86,7 @@ def exactErrorAssertions : Except String Unit := do
     | .ok _ => throw s!"error assertion accepted -32602 when expecting {code}"
     | .error _ => pure ()
 
+@[beam_case pure "broker.daemon-readiness-wire"]
 def daemonReadiness : Except String Unit := do
   let identity : DaemonIdentity := { daemonId := "ready-generation", configHash := "ready-config" }
   let expected := json% {schemaVersion: 1, port: 43123, identity: {
@@ -119,6 +121,7 @@ def daemonReadiness : Except String Unit := do
   expectDecodeFailure Beam.Daemon.StartupReady "readiness requires schema version"
     (json% {port: 43123, identity: {daemonId: "ready-generation", configHash: "ready-config"}})
 
+@[beam_case pure "broker.server-hello-wire"]
 def serverHello : Except String Unit := do
   let identity : DaemonIdentity := { daemonId := "hello-generation", configHash := "hello-config" }
   let literal := json% {schemaVersion: 1, identity: {
@@ -139,6 +142,7 @@ def serverHello : Except String Unit := do
     | throw "server greeting accepted unsupported schema"
   require "server greeting rejects unsupported schema" (error == "unsupported Beam daemon greeting schema 2")
 
+@[beam_case pure "broker.response-wire"]
 def responseShapeAndDecode : Except String Unit := do
   let successJson := toJson <| Response.success (json% {value: 1})
   requireJsonBool "success response" "ok" true successJson
@@ -167,6 +171,7 @@ def responseShapeAndDecode : Except String Unit := do
   expectDecodeFailure Response "ok=true without result" (json% {ok: true})
   expectDecodeFailure Response "response with undeclared field" (json% {ok: true, result: {}, extra: true})
 
+@[beam_case pure "broker.stream-message-wire"]
 def streamMessageCodec : Except String Unit := do
   let response := Response.success (json% {value: 1})
   let authoredResponse := json% {kind: "response", payload: {ok: true, result: {value: 1}}}
@@ -225,6 +230,7 @@ def streamMessageCodec : Except String Unit := do
     ("undeclared field", json% {kind: "fileProgress", payload: {updates: 2, done: false}, extra: true})] do
       expectDecodeFailure StreamMessage s!"stream rejects {label}" malformed
 
+@[beam_case pure "broker.save-result-wire"]
 def saveResultCodec : Except String Unit := do
   let saveResult : SaveOleanResult := {
     module := "Demo", sourceHash := "9a9bdc9950870951",
@@ -281,6 +287,7 @@ private def fieldsAppearInOrder (text : String) : List String → Bool
       | [] | [_] => false
       | _ :: suffix => fieldsAppearInOrder (String.intercalate field suffix) rest
 
+@[beam_case pure "json.ordered-pretty"]
 def orderedJsonPretty : Except String Unit := do
   let resp : Response := (Response.success <| toJson <| syncResultFor 3).withFileProgress {
     updates := 2, done := true, rangeEndLine? := some 1
@@ -312,6 +319,7 @@ def orderedJsonPretty : Except String Unit := do
     require "run-at result precedes next handle and document progress"
       (fieldsAppearInOrder text ["\"success\"", "\"messages\"", "\"next_handle\"", "\"document_progress\""])
 
+@[beam_case pure "broker.sync-file-result-wire"]
 def syncFileResultCodec : Except String Unit := do
   let valid := syncFileResultJson 7 (syncReadinessJson true)
   discard <| (fromJson? (α := SyncFileResult) valid).mapError id
@@ -326,6 +334,7 @@ def syncFileResultCodec : Except String Unit := do
   }
   expectDecodeFailure SyncFileResult "sync result missing saveReady" (syncFileResultJson 7 incomplete)
 
+@[beam_case pure "broker.failure-conversions"]
 def failureResponseConversions : Except String Unit := do
   for code in BrokerFailureCode.all do
     require s!"broker failure code {code.name} round-trips" (BrokerFailureCode.ofName? code.name == some code)
@@ -346,6 +355,7 @@ def failureResponseConversions : Except String Unit := do
       require "response failure preserves backend code and progress"
         (failure.error.code == "backendSpecific" && failure.fileProgress? == some progress)
 
+@[beam_case pure "broker.lake-helper-output-wire"]
 def lakeHelperOutputCodec : Except String Unit := do
   let required := ["oleanPath", "ileanPath", "cPath", "tracePath"]
   let optional := ["oleanServerPath", "oleanPrivatePath", "irPath", "irSigPath", "bcPath"]
@@ -382,6 +392,7 @@ def lakeHelperOutputCodec : Except String Unit := do
     expectDecodeFailure LeanSaveSpec "helper spec optional path needs a string"
       (literal.setObjVal! "oleanServerPath" (toJson true))
 
+@[beam_case pure "broker.version-mismatch-data"]
 def versionMismatchErrorData : Except String Unit := do
   let data := Beam.Broker.documentVersionMismatchErrorData 1 2
     (currentVersion? := some 2) (uri? := some "file:///A.lean")
@@ -391,6 +402,7 @@ def versionMismatchErrorData : Except String Unit := do
   requireJsonInt "version mismatch" "currentVersion" 2 data
   requireJsonString "version mismatch" "uri" "file:///A.lean" data
 
+@[beam_case pure "broker.sync-readiness"]
 def readinessBoundary : Except String Unit := do
   let uri := "file:///workspace/SaveSmoke/A.lean"
   let clean := decideSyncBarrier uri 7 (some { updates := 1, done := true }) none false #[]
@@ -472,6 +484,7 @@ def readinessBoundary : Except String Unit := do
   let interactiveDecoded ← expectOk "interactive sync decode" (fromJson? (α := SyncFileResult) interactivePayload)
   require "interactive sync retains nested save readiness" interactiveDecoded.readiness.saveReady
 
+@[beam_case pure "broker.recovery-step-wire"]
 def recoveryStepCodec : Except String Unit := do
   for (step, wire) in [
       (RecoveryStep.save "Dep.lean", json% {action: "save", path: "Dep.lean"}),
@@ -483,6 +496,7 @@ def recoveryStepCodec : Except String Unit := do
   expectDecodeFailure RecoveryStep "recovery rejects unknown action" (json% {action: "build", path: "A.lean"})
   expectDecodeFailure RecoveryStep "recovery requires path" (json% {action: "save"})
 
+@[beam_case pure "broker.stale-direct-dependency-hints"]
 def staleDirectDepHints : Except String Unit := do
   let imports := #["SaveSmoke.B"]
   let unsavedHistory : DocumentState.ModuleHistories := Std.TreeMap.empty.insert "SaveSmoke.B" ({
@@ -507,23 +521,5 @@ def staleDirectDepHints : Except String Unit := do
   require "no-op dependency sync after target creates no stale hint"
     (collectStaleDirectDepHints imports 7 noopHistory).isEmpty
 
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"assert.error-code", fun () => exactErrorAssertions⟩,
-  ⟨"broker.daemon-readiness-wire", fun () => daemonReadiness⟩,
-  ⟨"broker.server-hello-wire", fun () => serverHello⟩,
-  ⟨"broker.response-wire", fun () => responseShapeAndDecode⟩,
-  ⟨"broker.stream-message-wire", fun () => streamMessageCodec⟩,
-  ⟨"broker.save-result-wire", fun () => saveResultCodec⟩,
-  ⟨"json.ordered-pretty", fun () => orderedJsonPretty⟩,
-  ⟨"broker.sync-file-result-wire", fun () => syncFileResultCodec⟩,
-  ⟨"broker.failure-conversions", fun () => failureResponseConversions⟩,
-  ⟨"broker.lake-helper-output-wire", fun () => lakeHelperOutputCodec⟩,
-  ⟨"broker.version-mismatch-data", fun () => versionMismatchErrorData⟩,
-  ⟨"broker.sync-readiness", fun () => readinessBoundary⟩,
-  ⟨"broker.recovery-step-wire", fun () => recoveryStepCodec⟩,
-  ⟨"broker.stale-direct-dependency-hints", fun () => staleDirectDepHints⟩
-]
-
 end BeamTest.Broker.PureProtocolTest
-
 

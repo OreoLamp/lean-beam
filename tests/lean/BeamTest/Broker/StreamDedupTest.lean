@@ -162,6 +162,7 @@ private def serverWithSession (session : Session) : IO ServerRuntime := do
     set { state with workspaces := state.workspaces.insert session.workspaceId workspace }
   pure server
 
+@[beam_case runtime "broker-stream.tracked-diagnostics"]
 def trackedDiagnostics : IO Unit := withScratchDir fun root => do
   let uri := sessionUri (root / sourceName)
   let method := "textDocument/waitForDiagnostics"
@@ -186,6 +187,7 @@ def trackedDiagnostics : IO Unit := withScratchDir fun root => do
     unless diagnostics.map (·.message) == #["second warning"] do
       throw <| IO.userError s!"expected only the latest diagnostic snapshot, got {(toJson diagnostics).compress}"
 
+@[beam_case runtime "broker-stream.run-at-setup"]
 def runAtSetup : IO Unit := withScratchDir fun root => do
   let path := root / sourceName
   let text := "def tracked : Nat := 1\n"
@@ -217,10 +219,5 @@ def runAtSetup : IO Unit := withScratchDir fun root => do
     unless events.map (fun event => (event.path, event.severity?, event.message)) ==
         #[("Tracked.lean", some .information, "✔ [1/2] Built Tracked (1s)\n")] do
       throw <| IO.userError s!"expected only relative informational setup progress, got {(toJson events).compress}"
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker-stream.tracked-diagnostics", trackedDiagnostics⟩,
-  ⟨"broker-stream.run-at-setup", runAtSetup⟩
-]
 
 end BeamTest.Broker.StreamDedupTest

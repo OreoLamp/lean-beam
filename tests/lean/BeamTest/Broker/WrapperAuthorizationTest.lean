@@ -16,6 +16,7 @@ open Beam.Broker
 open BeamTest.Assert
 open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 
+@[beam_case runtime "broker.wrapper-authorization"]
 def run : IO Unit := withScratchDir fun base => do
   let rootPath := base / "workspace"
   IO.FS.createDirAll rootPath
@@ -50,9 +51,5 @@ def run : IO Unit := withScratchDir fun base => do
       }
       discard <| requireError s!"wrapper daemon disables dynamic {payload.op.key}" "invalidParams"
         s!"broker op '{payload.op.key}' is unavailable in wrapper-owned daemon mode" response
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.wrapper-authorization", run⟩
-]
 
 end BeamTest.Broker.WrapperAuthorizationTest

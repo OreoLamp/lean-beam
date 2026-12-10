@@ -81,7 +81,7 @@ with its own checkout, cleanup, and reporting behavior.
 
 | Suite | Steps, in order |
 | --- | --- |
-| Shared checks | `sdk.repo` (Unit, Fast, Slow, LSP); `sdk.fixture` (Slow); `loopback` (Fast, Slow); `shell-lint`, `python-lint`, `lean-tests` and `python-tests` (Lint); `markdown` (Fast, Lint); `daemon-safety` and `task-priority` (Unit, Fast, Lint); `defensive-isolation` (Fast, Maintainer); `python.unit` (Unit, Fast) |
+| Shared checks | `sdk.repo` (Unit, Fast, Slow, LSP); `sdk.fixture` (Slow); `loopback` (Fast, Slow); one `lint.<check>` per [`lint.CHECKS`](../tests/beam_test/lint.py) entry (Lint), with `lint.markdown` also in Fast and `lint.daemon-safety` and `lint.task-priority` also in Unit and Fast; `defensive-isolation` (Fast, Maintainer); `python.unit` (Unit, Fast) |
 | `unit` | `unit.build` and `lean.pure`, when Fast is not also selected |
 | `fast` | `fast.build`; `lean.pure`, `lean.runtime`, `lean.loopback`, `lean.worker`; `fast.stage`; `python.component`; `python.integration` |
 | `slow` | `slow.install-publication` and `slow.install-lock` (only when `install` is not selected); `slow.build`; `slow.stage`; `python.slow`; `slow.mcp-stdio`; `slow.mcp-multi-toolchain` |
@@ -108,12 +108,14 @@ runner prints `start <suite> <id>` and `pass <suite> <id>` receipts and reports 
 together. Standalone daemon fixtures bind port zero and publish their actual endpoint from the
 daemon process.
 
-Each case module registers its own `pureCases`, `runtimeCases`, `loopbackCases`, or `workerCases`
-array beside its checks; [FastTest.lean](../tests/lean/BeamTest/FastTest.lean) only concatenates
-them, validates IDs, and owns selection and reporting. Assertions come from
-[Assert.lean](../tests/lean/BeamTest/Assert.lean): `require label condition`, its JSON and broker
-response forms, and `requireFailure label needle action` for an action that must fail for a stated
-reason. Scratch, fixture executables, the plugin path, bounded waits, and LSP frame parsing come
+A case module registers each check beside its definition with `@[beam_case SUITE "id"]`, and a
+parameterized table with `@[beam_cases SUITE]` ([Case.lean](../tests/lean/BeamTest/Case.lean)); a
+registration of the wrong type fails the build. [FastTest.lean](../tests/lean/BeamTest/FastTest.lean)
+imports every case module directly (`uv run lint` enforces this), validates IDs, runs each suite
+sorted by ID, and owns selection and reporting. Assertions come from
+[Assert.lean](../tests/lean/BeamTest/Assert.lean): `require label condition`, `requireEq`,
+`requireSome`, `requireErr`, the JSON and broker response forms, and
+`requireFailure label needle action` for an action that must fail for a stated reason. Scratch, fixture executables, the plugin path, bounded waits, and LSP frame parsing come
 from [Fixture.lean](../tests/lean/BeamTest/Fixture.lean). Cases reach product internals only through
 the `Internal` declarations the product exposes (for example `Beam.Mcp.Server.Internal`), never
 through Lean's private-name API.

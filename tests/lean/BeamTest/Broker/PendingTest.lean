@@ -57,6 +57,7 @@ private def expectRegistered
   | .error failure =>
       throw <| IO.userError s!"{label}: {failure.message}"
 
+@[beam_case runtime "broker.pending.active-registry"]
 private def checkActiveRegistry : IO Unit := do
   let registry ← ActiveRequestRegistry.create
   let noneResult ← ActiveRequestRegistry.register registry none none
@@ -140,6 +141,7 @@ private def checkActiveRegistry : IO Unit := do
   ActiveRequestRegistry.unregister registry (some workspaceA)
   ActiveRequestRegistry.unregister registry (some workspaceB)
 
+@[beam_case runtime "broker.pending.active-registry-close-drain"]
 private def checkActiveRegistryCloseDrain : IO Unit := do
   let registry ← ActiveRequestRegistry.create
   let named ← expectRegistered "register named request before close" <|
@@ -172,6 +174,7 @@ private def checkActiveRegistryCloseDrain : IO Unit := do
   require "repeated admission close should preserve the drained state"
     ((← ActiveRequestRegistry.count registry) == 0)
 
+@[beam_case runtime "broker.pending.pending-cancellation-identity"]
 private def checkPendingCancellationIdentity : IO Unit := do
   let registry ← ActiveRequestRegistry.create
   let firstResult ← ActiveRequestRegistry.register registry none (some "reused-id")
@@ -191,6 +194,7 @@ private def checkPendingCancellationIdentity : IO Unit := do
     (← PendingRequestStore.matchesCancellation replacementPending replacement.cancelRef)
   ActiveRequestRegistry.unregister registry (some replacement)
 
+@[beam_case runtime "broker.pending.pending-store-resolve"]
 private def checkPendingStoreResolve : IO Unit := do
   let store ← PendingRequestStore.create
   let pending ← mkPending
@@ -216,6 +220,7 @@ private def checkPendingStoreResolve : IO Unit := do
   require "pending store is empty after remove"
     ((← PendingRequestStore.snapshot store).isEmpty)
 
+@[beam_case runtime "broker.pending.pending-store-close"]
 private def checkPendingStoreClose : IO Unit := do
   let store ← PendingRequestStore.create
   let firstProgress : SyncFileProgress := { updates := 5, done := false }
@@ -246,6 +251,7 @@ private def checkPendingStoreClose : IO Unit := do
     ((← PendingRequestStore.snapshot store).isEmpty)
 
 /-- Closing the channel is permanent, preserves the first cause, and settles late callers. -/
+@[beam_case runtime "broker.pending.pending-store-closed-admission"]
 private def checkPendingStoreClosedAdmission : IO Unit := do
   let store ← PendingRequestStore.create
   let failure := responseFailureFor .workerExited "original reader failure"
@@ -273,6 +279,7 @@ private def checkPendingStoreClosedAdmission : IO Unit := do
     ((← PendingRequestStore.snapshot store).isEmpty)
 
 /-- Either side may win admission, but closure must settle the request in both orders. -/
+@[beam_case runtime "broker.pending.pending-store-close-race"]
 private def checkPendingStoreCloseRace : IO Unit := do
   for _ in [:8] do
     let store ← PendingRequestStore.create
@@ -300,6 +307,7 @@ private def checkPendingStoreCloseRace : IO Unit := do
       discard <| IO.wait registerTask
       discard <| IO.wait closeTask
 
+@[beam_case runtime "broker.pending.pending-outcome-precedence"]
 private def checkPendingOutcomeCancellationPrecedence : IO Unit := do
   let progress : SyncFileProgress := { updates := 13, done := true }
   let backendFailure :=
@@ -347,6 +355,7 @@ private def checkPendingOutcomeCancellationPrecedence : IO Unit := do
   | .ok result =>
       requireJsonBool "completed backend success remains authoritative" "completed" true result.result
 
+@[beam_case runtime "broker.pending.pending-raw-worker-error"]
 private def checkPendingRawWorkerError : IO Unit := do
   let cancelRef ← IO.mkRef false
   let progress : SyncFileProgress := { updates := 3, done := false }
@@ -372,6 +381,7 @@ private def checkPendingRawWorkerError : IO Unit := do
   | .error failure =>
       discard <| requireFailureCode "shared worker error after presentation" "workerCrashed" failure
 
+@[beam_case runtime "broker.pending.pending-resolve-error"]
 private def checkPendingResolveError : IO Unit := do
   let expectedProgress : SyncFileProgress := { updates := 4, done := false }
   let pending ← mkPending (progress? := some expectedProgress)
@@ -441,6 +451,7 @@ private def observeFileProgress
   pure next
 
 open BeamTest.Assert.Pure in
+@[beam_case pure "broker.pending.progress-display"]
 private def checkSyncFileProgressDisplay : Except String Unit := do
   require "display includes range and done=false"
     (SyncFileProgress.displayDetails {
@@ -456,6 +467,7 @@ private def checkSyncFileProgressDisplay : Except String Unit := do
       rangeEndLine? := some 13
     } (includeDoneTrue := false) == "rangeEndLine=13 updates=5")
 
+@[beam_case runtime "broker.pending.progress-lines"]
 private def checkSyncFileProgressLines : IO Unit := do
   let trailingNewline ← observeFileProgress {} #[mkRange 0 0 1 0]
   require "progress trailing newline reports one-line range bound"
@@ -491,6 +503,7 @@ private def checkSyncFileProgressLines : IO Unit := do
   requireJsonInt "finished progress" "rangeEndLine" 13 renderedProgress
 
 /-- Both wire encodings of an unknown version must preserve progress selection. -/
+@[beam_case runtime "broker.pending.progress-version-selection"]
 private def checkSyncFileProgressVersionSelection : IO Unit := do
   let uri := "file:///workspace/Foo.lean"
   for (versionFields, expectedUpdates) in [
@@ -510,6 +523,7 @@ private def checkSyncFileProgressVersionSelection : IO Unit := do
     require s!"fileProgress version filtering: {param.compress}"
       (progress.updates == expectedUpdates)
 
+@[beam_case runtime "broker.pending.diagnostic-beyond-progress-range"]
 private def checkDiagnosticLineCanExceedProgressRange : IO Unit := do
   let active ← observeFileProgress {} #[mkRange 0 0 1 0]
   let finished ← observeFileProgress active #[]
@@ -551,6 +565,7 @@ private def observeStreamedDiagnostics
     (mkPublishDiagnostics diagnostics)
   streamedRef.get
 
+@[beam_case runtime "broker.pending.diagnostic-emitter-failure-isolation"]
 private def checkDiagnosticEmitterFailureIsolation : IO Unit := do
   let diagnostic := mkDiagnostic (mkRange 1 0 1 4) "stream consumer disconnected"
   let pending ← mkPending
@@ -567,6 +582,7 @@ private def checkDiagnosticEmitterFailureIsolation : IO Unit := do
   require "diagnostic sink failure still records current diagnostics"
     ((← pending.diagnosticsRef.get).map (·.message) == #[diagnostic.message])
 
+@[beam_case runtime "broker.pending.progress-emitter-failure-isolation"]
 private def checkProgressEmitterFailureIsolation : IO Unit := do
   let pending ← mkPending
     (progress? := some {})
@@ -582,6 +598,7 @@ private def checkProgressEmitterFailureIsolation : IO Unit := do
       rangeEndLine? := some 2
     })
 
+@[beam_case runtime "broker.pending.progress-scope-routing"]
 private def checkSetupFileProgressStreamsByScope : IO Unit := do
   let setupProgress :=
     mkDiagnosticWithSeverity
@@ -610,62 +627,5 @@ private def checkSetupFileProgressStreamsByScope : IO Unit := do
   let allStreamed ← observeStreamedDiagnostics .all #[setupProgress, warning, goalsAccomplished]
   require "all diagnostic scope streams user-facing setup-file status and warning"
     (allStreamed.map (·.message) == #[setupProgress.message, warning.message])
-
-def activeRegistry : IO Unit := checkActiveRegistry
-
-def activeRegistryCloseDrain : IO Unit := checkActiveRegistryCloseDrain
-
-def pendingCancellationIdentity : IO Unit := checkPendingCancellationIdentity
-
-def pendingStoreResolve : IO Unit := checkPendingStoreResolve
-
-def pendingStoreClose : IO Unit := checkPendingStoreClose
-
-def pendingStoreClosedAdmission : IO Unit := checkPendingStoreClosedAdmission
-
-def pendingStoreCloseRace : IO Unit := checkPendingStoreCloseRace
-
-def pendingOutcomePrecedence : IO Unit := checkPendingOutcomeCancellationPrecedence
-
-def pendingRawWorkerError : IO Unit := checkPendingRawWorkerError
-
-def pendingResolveError : IO Unit := checkPendingResolveError
-
-def progressDisplay : Except String Unit := checkSyncFileProgressDisplay
-
-def progressLines : IO Unit := checkSyncFileProgressLines
-
-def progressVersionSelection : IO Unit := checkSyncFileProgressVersionSelection
-
-def diagnosticBeyondProgressRange : IO Unit := checkDiagnosticLineCanExceedProgressRange
-
-def diagnosticEmitterFailureIsolation : IO Unit := checkDiagnosticEmitterFailureIsolation
-
-def progressEmitterFailureIsolation : IO Unit := checkProgressEmitterFailureIsolation
-
-def progressScopeRouting : IO Unit := checkSetupFileProgressStreamsByScope
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"broker.pending.progress-display", fun () => progressDisplay⟩
-]
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.pending.active-registry", activeRegistry⟩,
-  ⟨"broker.pending.active-registry-close-drain", activeRegistryCloseDrain⟩,
-  ⟨"broker.pending.pending-cancellation-identity", pendingCancellationIdentity⟩,
-  ⟨"broker.pending.pending-store-resolve", pendingStoreResolve⟩,
-  ⟨"broker.pending.pending-store-close", pendingStoreClose⟩,
-  ⟨"broker.pending.pending-store-closed-admission", pendingStoreClosedAdmission⟩,
-  ⟨"broker.pending.pending-store-close-race", pendingStoreCloseRace⟩,
-  ⟨"broker.pending.pending-outcome-precedence", pendingOutcomePrecedence⟩,
-  ⟨"broker.pending.pending-raw-worker-error", pendingRawWorkerError⟩,
-  ⟨"broker.pending.pending-resolve-error", pendingResolveError⟩,
-  ⟨"broker.pending.progress-lines", progressLines⟩,
-  ⟨"broker.pending.progress-version-selection", progressVersionSelection⟩,
-  ⟨"broker.pending.diagnostic-beyond-progress-range", diagnosticBeyondProgressRange⟩,
-  ⟨"broker.pending.diagnostic-emitter-failure-isolation", diagnosticEmitterFailureIsolation⟩,
-  ⟨"broker.pending.progress-emitter-failure-isolation", progressEmitterFailureIsolation⟩,
-  ⟨"broker.pending.progress-scope-routing", progressScopeRouting⟩
-]
 
 end BeamTest.Broker.PendingTest

@@ -83,12 +83,15 @@ private def checkIndependentOverlap (label : String) (payload : RequestPayload) 
       pure slow
     discard <| expectOk (← IO.ofExcept slow.get)
 
+@[beam_case worker "broker.lean.independent-sync-overlap"]
 def independentSyncOverlap : IO Unit :=
   checkIndependentOverlap "independent sync" (.syncFile { path := "Fast.lean" })
 
+@[beam_case worker "broker.lean.independent-hover-overlap"]
 def independentHoverOverlap : IO Unit :=
   checkIndependentOverlap "independent hover" (.hover { path := "Fast.lean", line := 0, character := 5 })
 
+@[beam_case worker "broker.lean.same-file-supersession"]
 def sameFileSupersession : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-sync-supersession" (fun _ => pure ()) fun root server => do
     let (started, release) ← writeHeldSource root "Main"
@@ -103,6 +106,7 @@ def sameFileSupersession : IO Unit :=
     expectVersionMismatch "superseded same-file sync" (← IO.ofExcept old.get) 1 2
 
 /-- Lose the entire Lean server while a file worker is busy, then exercise the replacement. -/
+@[beam_case worker "broker.lean.backend-restart"]
 def backendRestart : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-backend-restart" (fun root =>
     IO.FS.writeFile (root / "Proof.lean") "example : True := by\n  trivial\n") fun root server => do
@@ -148,6 +152,7 @@ def backendRestart : IO Unit :=
       let baseline ← IO.ofExcept <| before.getObjValAs? Int field
       requireJsonInt "backend replacement accounting" field (baseline + increment) after
 
+@[beam_case worker "broker.lean.active-cancellation-settles"]
 def activeCancellationSettles : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-active-cancel" (fun _ => pure ()) fun root server => do
     let (started, release) ← writeHeldSource root "Cancel"
@@ -169,13 +174,5 @@ def activeCancellationSettles : IO Unit :=
     -- the cancellation outcome is required.
     expectErrCode (← IO.ofExcept pending.get) "requestCancelled"
     discard <| expectOk (← WorkerFixture.call server (.syncFile { path := "After.lean" }))
-
-def workerCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.lean.independent-sync-overlap", independentSyncOverlap⟩,
-  ⟨"broker.lean.independent-hover-overlap", independentHoverOverlap⟩,
-  ⟨"broker.lean.same-file-supersession", sameFileSupersession⟩,
-  ⟨"broker.lean.backend-restart", backendRestart⟩,
-  ⟨"broker.lean.active-cancellation-settles", activeCancellationSettles⟩
-]
 
 end BeamTest.Broker.SyncConcurrencyProbe

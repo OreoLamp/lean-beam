@@ -24,6 +24,7 @@ open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
 open BeamTest.Broker.FixtureChild (withFixtureChild)
 
+@[beam_case runtime "broker.workspace.workspace-lifecycle-protocol"]
 private def checkWorkspaceLifecycleProtocol : IO Unit := do
   let root := System.FilePath.mk "/workspace"
   let emptyRuntimeIdRejected ←
@@ -116,6 +117,7 @@ private def checkWorkspaceLifecycleProtocol : IO Unit := do
           (!initialized.runtimeReused && !initialized.invalidatedHandles)
     requireFreshMetrics "workspace recreation after drop"
 
+@[beam_case runtime "broker.workspace.workspace-snapshot-reset-isolation"]
 private def checkWorkspaceSnapshotResetIsolation : IO Unit := withScratchDir fun base => do
   let workspaceId := "snapshot-reset"
   let oldRoot := base / "old"
@@ -227,6 +229,7 @@ private partial def waitForWorkspaceRoot
     IO.sleep 10
     waitForWorkspaceRoot runtime workspaceId expected (tries - 1)
 
+@[beam_case runtime "broker.workspace.completed-request-reset-isolation"]
 private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun base => do
   let nonce ← IO.monoNanosNow
   let workspaceId := s!"completed-reset-{nonce}"
@@ -297,11 +300,5 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
         -- These promises were removed from the store, so runtime closure cannot settle them.
         for request in requests do
           request.resolveFailure (responseFailureFor .internalError "completed-reset fixture cleanup")
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.workspace.workspace-lifecycle-protocol", checkWorkspaceLifecycleProtocol⟩,
-  ⟨"broker.workspace.workspace-snapshot-reset-isolation", checkWorkspaceSnapshotResetIsolation⟩,
-  ⟨"broker.workspace.completed-request-reset-isolation", checkCompletedRequestResetIsolation⟩
-]
 
 end BeamTest.Broker.WorkspaceLifecycleTest

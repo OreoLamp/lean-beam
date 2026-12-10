@@ -16,6 +16,7 @@ open BeamTest.Assert.Pure
 
 namespace BeamTest.OutputEnvelopeTest
 
+@[beam_case pure "cli.output-envelope"]
 def cli : Except String Unit := do
   let root : System.FilePath := "/repo"
   let raw := Beam.Broker.Response.success <| json% [{
@@ -51,6 +52,7 @@ def cli : Except String Unit := do
   requireJsonEq "an interrupted anonymous request has no request id" (interrupted none) <|
     json% {ok: false, error: {code: "requestCancelled", message: $(cancelled)}}
 
+@[beam_case pure "mcp.output-envelope"]
 def mcp : Except String Unit := do
   requireJsonEq "MCP success wraps one text block" (Beam.Mcp.callToolProjectedResult {payload := .close true}) <|
     json% {isError: false, content: [{type: "text", text: "closed: true"}]}
@@ -61,6 +63,7 @@ def mcp : Except String Unit := do
   let metadata ← requireObjVal "modern result" "_meta" result
   requireJsonString "modern result metadata" "example.test/value" "preserved" metadata
 
+@[beam_case pure "mcp.progress-notification"]
 def mcpProgress : Except String Unit := do
   requireJsonEq "detailed progress" (Beam.Mcp.progressNotification (.str "sync-token") 3 (some "syncing") (some 8)) <|
     json% {jsonrpc: "2.0", method: "notifications/progress", params: {
@@ -69,6 +72,7 @@ def mcpProgress : Except String Unit := do
   requireJsonEq "progress with absent optional fields" (Beam.Mcp.progressNotification (json% 1.5) 1) <|
     json% {jsonrpc: "2.0", method: "notifications/progress", params: {progressToken: 1.5, progress: 1}}
 
+@[beam_case pure "mcp.tool-status-notification"]
 def mcpToolStatus : Except String Unit := do
   let numericId ← expectOk "setup status request ID" <| Beam.Mcp.RequestId.fromJson? (json% 42)
   let status : Beam.Mcp.ToolStatus := {
@@ -99,6 +103,7 @@ def mcpToolStatus : Except String Unit := do
     requireJsonEq label (toJson running) <|
       json% {requestId: $(expected), tool: "lean_sync", state: "running", message: "running"}
 
+@[beam_case pure "mcp.setup-diagnostic-routing"]
 def mcpSetupDiagnostic : Except String Unit := do
   let diagnostic : Beam.Broker.StreamDiagnostic := {
     path := "Demo.lean"
@@ -115,13 +120,5 @@ def mcpSetupDiagnostic : Except String Unit := do
     .setupStatus "lean_sync on Demo.lean: preparing Lean dependencies — ✔ [1/2] Building Demo.Dependency (12s)")
   require "ordinary information stays diagnostic"
     (project {diagnostic with message := "ordinary Lean information"} == .diagnostic)
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"cli.output-envelope", fun () => cli⟩,
-  ⟨"mcp.output-envelope", fun () => mcp⟩,
-  ⟨"mcp.progress-notification", fun () => mcpProgress⟩,
-  ⟨"mcp.tool-status-notification", fun () => mcpToolStatus⟩,
-  ⟨"mcp.setup-diagnostic-routing", fun () => mcpSetupDiagnostic⟩
-]
 
 end BeamTest.OutputEnvelopeTest

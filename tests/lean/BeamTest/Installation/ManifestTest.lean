@@ -39,6 +39,7 @@ private def validateCorpus (cases : Array ContractCase) : Except String Unit := 
     unless accepted.isOk == item.valid do throw s!"manifest contract disagreement: {item.name}"
 
 /-- A corpus missing a verdict class is refused by its own guard, not by a record. -/
+@[beam_case pure "installation.manifest.corpus-guard"]
 def corpusGuard : Except String Unit := do
   let accepted : ContractCase := { name := "accepted", valid := true, record := Json.null }
   let rejected : ContractCase := { name := "rejected", valid := false, record := Json.null }
@@ -54,19 +55,12 @@ private def readJson (α) [FromJson α] (path : System.FilePath) : IO α := do
   IO.ofExcept <| Json.parse (← IO.FS.readFile path) >>= fromJson?
 
 /-- The checked-in records carry exactly the declared contract rows, and the reader agrees with each. -/
+@[beam_case runtime "installation.manifest.corpus"]
 def corpus : IO Unit := do
   let declared ← readJson (Array ContractRow) "tests/fixtures/installation-manifest-contract.json"
   let cases ← readJson (Array ContractCase) "tests/fixtures/installation-manifest-corpus.json"
   require "the checked-in corpus differs from the declared contract rows"
     (cases.map (·.toContractRow) == declared)
   IO.ofExcept <| (validateCorpus cases).mapError IO.userError
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"installation.manifest.corpus-guard", fun () => corpusGuard⟩
-]
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"installation.manifest.corpus", corpus⟩
-]
 
 end BeamTest.Installation.ManifestTest

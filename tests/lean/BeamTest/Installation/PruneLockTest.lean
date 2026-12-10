@@ -117,31 +117,26 @@ private def cleanupFailure (root : System.FilePath) (failOperation : Bool) : IO 
     ((← IO.FS.readFile (lockDir / "unexpected")) == "preserve these bytes")
   require "cleanup left its known PID file behind" (!(← (lockDir / "pid").pathExists))
 
-
+@[beam_case runtime "installation.prune-lock.successful-case"]
 def successfulCase : IO Unit := BeamTest.Fixture.withScratchDir successful
 
+@[beam_case runtime "installation.prune-lock.initialization-failure-without-pid"]
 def initializationFailureWithoutPid : IO Unit := BeamTest.Fixture.withScratchDir fun root => initializationFailure root false
 
+@[beam_case runtime "installation.prune-lock.initialization-failure-with-pid"]
 def initializationFailureWithPid : IO Unit := BeamTest.Fixture.withScratchDir fun root => initializationFailure root true
 
+@[beam_case runtime "installation.prune-lock.contention-case"]
 def contentionCase : IO Unit := BeamTest.Fixture.withScratchDir contention
 
+@[beam_case runtime "installation.prune-lock.acquisition-failure-case"]
 def acquisitionFailureCase : IO Unit := BeamTest.Fixture.withScratchDir acquisitionFailure
 
+@[beam_case runtime "installation.prune-lock.cleanup-failure-only"]
 def cleanupFailureOnly : IO Unit := BeamTest.Fixture.withScratchDir fun root => cleanupFailure root false
 
+@[beam_case runtime "installation.prune-lock.combined-operation-and-cleanup-failure"]
 def combinedOperationAndCleanupFailure : IO Unit := BeamTest.Fixture.withScratchDir fun root => cleanupFailure root true
-
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"installation.prune-lock.successful-case", successfulCase⟩,
-  ⟨"installation.prune-lock.initialization-failure-without-pid", initializationFailureWithoutPid⟩,
-  ⟨"installation.prune-lock.initialization-failure-with-pid", initializationFailureWithPid⟩,
-  ⟨"installation.prune-lock.contention-case", contentionCase⟩,
-  ⟨"installation.prune-lock.acquisition-failure-case", acquisitionFailureCase⟩,
-  ⟨"installation.prune-lock.cleanup-failure-only", cleanupFailureOnly⟩,
-  ⟨"installation.prune-lock.combined-operation-and-cleanup-failure", combinedOperationAndCleanupFailure⟩
-]
 
 end BeamTest.Installation.PruneLockTest
 
@@ -211,6 +206,7 @@ private def planLines (install : Install) (mode : String) (old : List System.Fil
     old.map (s!"old runtime: {·}") ++ [s!"old runtimes: {old.length}"]
 
 /-- A dry run lists exactly the validated old generations and changes nothing. -/
+@[beam_case runtime "installation.prune.dry-run"]
 def dryRun : IO Unit := withInstall fun install => do
   let before ← snapshot install.root
   let (output, result) ← prune install.current []
@@ -221,6 +217,7 @@ def dryRun : IO Unit := withInstall fun install => do
   require "dry run changed the installation" ((← snapshot install.root) == before)
 
 /-- Apply removes the old runtime and keeps the current one; a second plan is empty. -/
+@[beam_case runtime "installation.prune.apply"]
 def apply : IO Unit := withInstall fun install => do
   let (output, result) ← prune install.current ["--apply"]
   IO.ofExcept <| result.mapError IO.userError
@@ -233,6 +230,7 @@ def apply : IO Unit := withInstall fun install => do
   require s!"a second plan was not empty: {output}" (output.splitOn "\n" == planLines install "dry run" [] ++ [""])
 
 /-- A retained generation with an unsupported schema refuses the whole plan, sorted after a valid one. -/
+@[beam_case runtime "installation.prune.unsupported-schema"]
 def unsupportedSchema : IO Unit := do
   for schema in [2, 3] do
     withInstall fun install => do
@@ -248,6 +246,7 @@ def unsupportedSchema : IO Unit := do
           require s!"schema {schema} refusal omitted {part.quote}: {message}" (message.contains part)
 
 /-- Entries Beam cannot prove it owns refuse the whole plan and remove nothing. -/
+@[beam_case runtime "installation.prune.unowned-entries"]
 def unownedEntries : IO Unit := do
   let rows : List (String × (Install → IO Unit) × (Install → String)) := [
     ("unmarked", fun install => IO.FS.createDirAll (install.versions / "unmarked"),
@@ -271,6 +270,7 @@ def unownedEntries : IO Unit := do
       refused install ["--apply"] (expected install)
 
 /-- A prune runs only from the current installed runtime; options are closed. -/
+@[beam_case runtime "installation.prune.context"]
 def context : IO Unit := withInstall fun install => do
   let uninstalled := install.root.parent.get! / "uninstalled-runtime"
   IO.FS.createDirAll uninstalled
@@ -292,6 +292,7 @@ def context : IO Unit := withInstall fun install => do
     (help.startsWith "usage: lean-beam prune [--apply]\n" && help.contains "  --apply      remove the displayed paths")
 
 /-- Every malformed install-root marker refuses before planning. -/
+@[beam_case runtime "installation.prune.marker-refusals"]
 def markerRefusals : IO Unit := do
   let invalid := "refusing to prune invalid Beam install root marker: "
   let rows : List (String × (Install → IO Unit) × String) := [
@@ -324,6 +325,7 @@ def markerRefusals : IO Unit := do
       refused install [] expected
 
 /-- A held install lock times out with its typed message and removes nothing. -/
+@[beam_case runtime "installation.prune.lock-timeout"]
 def lockTimeout : IO Unit := withInstall fun install => do
   let lock := install.root / ".install-lock"
   IO.FS.createDir lock
@@ -338,6 +340,7 @@ def lockTimeout : IO Unit := withInstall fun install => do
   require "refused prune changed the installation" ((← snapshot install.root) == before)
 
 /-- Failing to create the install lock is reported as that failure, not as contention. -/
+@[beam_case runtime "installation.prune.lock-creation-error"]
 def lockCreationError : IO Unit := withInstall fun install => do
   IO.setAccessRights install.root ⟨{ read := true, execution := true }, {}, {}⟩
   try
@@ -354,6 +357,7 @@ def lockCreationError : IO Unit := withInstall fun install => do
 
 /-- The current runtime is checked again after the lock is acquired. A prune that validated before
 waiting would remove the runtime that became current while it waited. -/
+@[beam_case runtime "installation.prune.revalidates-after-lock"]
 def revalidatesAfterLock : IO Unit := withInstall fun install => do
   let lock := install.root / ".install-lock"
   IO.FS.createDir lock
@@ -368,17 +372,5 @@ def revalidatesAfterLock : IO Unit := withInstall fun install => do
   require s!"prune was refused for the wrong reason: {message}"
     (message.startsWith s!"refusing to prune from a non-current Beam runtime: {install.current}")
   require "prune removed the new current runtime" (← (install.old / "manifest.json").pathExists)
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"installation.prune.dry-run", dryRun⟩,
-  ⟨"installation.prune.apply", apply⟩,
-  ⟨"installation.prune.unsupported-schema", unsupportedSchema⟩,
-  ⟨"installation.prune.unowned-entries", unownedEntries⟩,
-  ⟨"installation.prune.context", context⟩,
-  ⟨"installation.prune.marker-refusals", markerRefusals⟩,
-  ⟨"installation.prune.lock-timeout", lockTimeout⟩,
-  ⟨"installation.prune.lock-creation-error", lockCreationError⟩,
-  ⟨"installation.prune.revalidates-after-lock", revalidatesAfterLock⟩
-]
 
 end BeamTest.Installation.PruneTest

@@ -14,6 +14,7 @@ open BeamTest.Assert.Pure
 
 namespace BeamTest.VersionTest
 
+@[beam_case pure "version.identity-json"]
 def identityJson : Except String Unit := do
   let cases : Array (String × Beam.Version.Identity × Json) := #[
     ("source without runtime evidence",
@@ -31,9 +32,5 @@ def identityJson : Except String Unit := do
   ]
   for (label, identity, expected) in cases do
     requireJsonEq label identity.asJson expected
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"version.identity-json", fun () => identityJson⟩
-]
 
 end BeamTest.VersionTest

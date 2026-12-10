@@ -29,6 +29,7 @@ private def expectWorkspaceRootError
       require s!"{label}: workspace error should contain '{expectedMessage}'"
         (err.message.contains expectedMessage)
 
+@[beam_case runtime "mcp.dispatch.workspace-root"]
 def checkWorkspaceRootValidation : IO Unit := withScratchDir fun fixtureRoot => do
   IO.FS.writeFile (fixtureRoot / "lean-toolchain") "fixture-toolchain\n"
   let emptyRoot := fixtureRoot / "empty"
@@ -194,6 +195,7 @@ private def requireModernResultEnvelope (label : String) (result : Json) : IO Un
   let serverInfo ← requireObjVal label "io.modelcontextprotocol/serverInfo" resultMeta
   requireJsonString label "name" Beam.Mcp.serverName serverInfo
 
+@[beam_case runtime "mcp.dispatch.modern"]
 def checkModernProtocol : IO Unit := do
   let state ← Beam.Mcp.Server.ServerState.create
   let opts : Beam.Mcp.Server.Options := {}
@@ -224,6 +226,7 @@ def checkModernProtocol : IO Unit := do
   let unknownNotification ← Beam.Mcp.Server.handleJson state opts (rpcNotification "notifications/example-unknown")
   require "unknown notification produces no reply" unknownNotification.isNone
 
+@[beam_case runtime "mcp.dispatch.legacy"]
 def checkServerBasics : IO Unit := do
   let state ← Beam.Mcp.Server.ServerState.create
   let opts : Beam.Mcp.Server.Options := {}
@@ -389,6 +392,7 @@ private def callLeanSync
   handleRpcRequestWithNotifications state opts notifications s!"lean_sync {path}" id "tools/call" <|
     some <| toolCallParams "lean_sync" arguments
 
+@[beam_case worker "mcp.dispatch.runtime-admission"]
 def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
@@ -497,6 +501,7 @@ def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
   finally
     state.closeRuntime
 
+@[beam_case runtime "mcp.dispatch.document-admission"]
 def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   let root := base / "workspace"
   let outside := base / "Other.lean"
@@ -549,6 +554,7 @@ def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   finally
     state.closeRuntime
 
+@[beam_case worker "mcp.dispatch.idempotent-lifecycle"]
 def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-lifecycle" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
@@ -624,6 +630,7 @@ def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-li
   finally
     state.closeRuntime
 
+@[beam_case worker "mcp.dispatch.diagnostic-logs"]
 def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
@@ -745,6 +752,7 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
 
 /-- `compact` is presentation only. Dispatch must carry each call's choice to the renderer, and the
 choice must not outlive its call. All three calls read the same accepted version. -/
+@[beam_case worker "mcp.dispatch.compact"]
 def checkCompactDispatch : IO Unit := withScratchProject "compact-dispatch" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try
@@ -771,6 +779,7 @@ def checkCompactDispatch : IO Unit := withScratchProject "compact-dispatch" fun 
   finally
     state.closeRuntime
 
+@[beam_case worker "mcp.dispatch.eviction"]
 def checkEvictionPolicy : IO Unit := do
   -- One scratch owns both independent projects, so no partial acquisition can leak A.
   withScratchDir fun base => do
@@ -858,20 +867,5 @@ def checkEvictionPolicy : IO Unit := do
       requireJsonBool "rootB was already evicted by idle sweeper" "dropped" false dropBPayload
     finally
       state.closeRuntime
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"mcp.dispatch.workspace-root", checkWorkspaceRootValidation⟩,
-  ⟨"mcp.dispatch.modern", checkModernProtocol⟩,
-  ⟨"mcp.dispatch.legacy", checkServerBasics⟩,
-  ⟨"mcp.dispatch.document-admission", checkDocumentAdmission⟩
-]
-
-def workerCases : Array (Case (IO Unit)) := #[
-  ⟨"mcp.dispatch.runtime-admission", checkRuntimeAdmissionPolicy⟩,
-  ⟨"mcp.dispatch.idempotent-lifecycle", checkIdempotentLifecycleTools⟩,
-  ⟨"mcp.dispatch.diagnostic-logs", checkDiagnosticLogForwarding⟩,
-  ⟨"mcp.dispatch.compact", checkCompactDispatch⟩,
-  ⟨"mcp.dispatch.eviction", checkEvictionPolicy⟩
-]
 
 end BeamTest.Broker.McpProtocolTest

@@ -22,6 +22,7 @@ private def writeProject (root : System.FilePath) : IO Unit := do
     ""
   ]
 
+@[beam_case worker "broker.lean.workspace-drop-worker-isolation"]
 def realWorkspaceDropStopsOnlyItsWorker : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-drop" writeProject fun root server => do
     let secondId : WorkspaceId := "other-worker"
@@ -77,6 +78,7 @@ private def versionedRequests (version? : Option Nat) : Array (String × Request
   ("goals", .goals { path := "Main.lean", version?, line := 4, character := 2 })
 ]
 
+@[beam_case worker "broker.lean.request-version-routing"]
 def versionedBrokerRequestSurface : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-versions" writeProject fun _ server => do
     let synced ← expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
@@ -91,6 +93,7 @@ def versionedBrokerRequestSurface : IO Unit :=
       let response ← WorkerFixture.call server payload
       expectVersionMismatch s!"{name} stale version" response 0 1
 
+@[beam_case worker "broker.lean.handle-routing"]
 def runAtRunWithReleaseRoutesHandle : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-handle" (fun root => do
     IO.FS.writeFile (root / "Main.lean") "example : True := by\n  trivial\n"
@@ -111,11 +114,5 @@ def runAtRunWithReleaseRoutesHandle : IO Unit :=
     expectErrCode (← WorkerFixture.call server (.runWith {
       path := "Main.lean", handle, text := "trivial"
     })) "invalidParams"
-
-def workerCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.lean.workspace-drop-worker-isolation", realWorkspaceDropStopsOnlyItsWorker⟩,
-  ⟨"broker.lean.request-version-routing", versionedBrokerRequestSurface⟩,
-  ⟨"broker.lean.handle-routing", runAtRunWithReleaseRoutesHandle⟩
-]
 
 end BeamTest.Broker.WorkerRoutingTest

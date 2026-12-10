@@ -48,6 +48,7 @@ private partial def waitForTaskBefore
     IO.sleep 10
     waitForTaskBefore task blockedBy (tries - 1)
 
+@[beam_case runtime "broker.teardown.fixture-cleanup-rejects-wait-failure"]
 private def checkFixtureCleanupRejectsWaitFailure : IO Unit := do
   let process ← BackendProcess.create 0
     (throw <| IO.userError "controlled fixture wait failure") (pure ())
@@ -60,6 +61,7 @@ private def checkFixtureCleanupRejectsWaitFailure : IO Unit := do
   | .error (.userError "controlled fixture wait failure") => pure ()
   | _ => throw <| IO.userError "fixture cleanup accepted an unverified process reap"
 
+@[beam_case runtime "broker.teardown.fixture-child-cleanup-on-failure"]
 private def checkFixtureChildCleanupOnFailure : IO Unit := do
   let childRef ← IO.mkRef (none : Option BackendProcess)
   let exitConfirmed ← IO.mkRef false
@@ -590,6 +592,7 @@ private def checkUnconfirmedCleanup
     try runtime.close catch _ => pure ()
 
 /-- Failed readers reject both captured and runtime requests without fencing a healthy backend. -/
+@[beam_case runtime "broker.teardown.failed-reader-admission"]
 private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch => do
   let base := scratch / "failed-reader-admission"
   let failedId := "failed-reader"
@@ -880,6 +883,7 @@ private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit
     catch _ =>
       pure ()
 
+@[beam_case runtime "broker.teardown.dead-session-cleanup-releases-state-mutex"]
 private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDir fun scratch => do
   let nonce ← IO.monoNanosNow
   let targetId := "dead-session-target"
@@ -1107,6 +1111,7 @@ private partial def waitForCancellation
     IO.sleep 10
     waitForCancellation cancelRef (tries - 1)
 
+@[beam_case runtime "broker.teardown.session-close-admission"]
 private def checkSessionCloseAdmission : IO Unit := withScratchProject "session-close-admission" fun root => do
   let runtime ← Beam.Broker.ServerRuntime.create
     ({ root } : Beam.Broker.BrokerConfig) "fixture"
@@ -1141,9 +1146,8 @@ private def checkSessionCloseAdmission : IO Unit := withScratchProject "session-
     ((← ActiveRequestRegistry.count runtime.activeRequests) == 0)
   require "closing admission must leave the absent workspace root uncreated" (!(← root.pathExists))
 
+@[beam_cases runtime]
 def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.teardown.fixture-child-cleanup-on-failure", checkFixtureChildCleanupOnFailure⟩,
-  ⟨"broker.teardown.fixture-cleanup-rejects-wait-failure", checkFixtureCleanupRejectsWaitFailure⟩,
   ⟨"broker.teardown.late-write-failure-open", checkLateWriteFailure .open⟩,
   ⟨"broker.teardown.late-write-failure-closed", checkLateWriteFailure .closed⟩,
   ⟨"broker.teardown.late-write-failure-cancelled", checkLateWriteFailure .cancelled⟩,
@@ -1153,17 +1157,11 @@ def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.teardown.shutdown-reply-cleanup-write-failure", checkShutdownReplyCleanup .writeFailure⟩,
   ⟨"broker.teardown.reader-failure-before-close", checkReaderFailureOverlapsClose .readerFirst⟩,
   ⟨"broker.teardown.close-before-reader-failure", checkReaderFailureOverlapsClose .closeFirst⟩,
-  ⟨"broker.teardown.runtime-close-reports-signal-and-stderr-failures",
-    checkUnconfirmedCleanup .runtimeClose .signalFailure true⟩,
-  ⟨"broker.teardown.runtime-close-reports-unconfirmed-exit",
-    checkUnconfirmedCleanup .runtimeClose .exitNotObserved⟩,
-  ⟨"broker.teardown.runtime-close-reports-wait-failure",
-    checkUnconfirmedCleanup .runtimeClose .waitFailure⟩,
-  ⟨"broker.teardown.reader-failure-reports-signal-and-stderr-failures",
-    checkUnconfirmedCleanup .readerFailure .signalFailure true⟩,
-  ⟨"broker.teardown.reader-failure-reports-wait-failure",
-    checkUnconfirmedCleanup .readerFailure .waitFailure⟩,
-  ⟨"broker.teardown.failed-reader-admission", checkFailedReaderAdmission⟩,
+  ⟨"broker.teardown.runtime-close-reports-signal-and-stderr-failures", checkUnconfirmedCleanup .runtimeClose .signalFailure true⟩,
+  ⟨"broker.teardown.runtime-close-reports-unconfirmed-exit", checkUnconfirmedCleanup .runtimeClose .exitNotObserved⟩,
+  ⟨"broker.teardown.runtime-close-reports-wait-failure", checkUnconfirmedCleanup .runtimeClose .waitFailure⟩,
+  ⟨"broker.teardown.reader-failure-reports-signal-and-stderr-failures", checkUnconfirmedCleanup .readerFailure .signalFailure true⟩,
+  ⟨"broker.teardown.reader-failure-reports-wait-failure", checkUnconfirmedCleanup .readerFailure .waitFailure⟩,
   ⟨"broker.teardown.reset-commits-after-signal-failure", checkUnconfirmedCleanup .reset .signalFailure⟩,
   ⟨"broker.teardown.drop-commits-with-unconfirmed-exit", checkUnconfirmedCleanup .drop .exitNotObserved⟩,
   ⟨"broker.teardown.lifecycle-teardown-releases-state-mutex-reset", checkLifecycleTeardownReleasesStateMutex .reset⟩,
@@ -1172,16 +1170,11 @@ def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.teardown.lifecycle-cleanup-failure-commits-drop", checkLifecycleCleanupFailureCommits .drop⟩,
   ⟨"broker.teardown.lifecycle-cleanup-failure-commits-drop-stall", checkLifecycleCleanupFailureCommits .drop .stall⟩,
   ⟨"broker.teardown.runtime-close-detaches-all-sessions", checkRuntimeCloseDetachesAllSessions false⟩,
-  ⟨"broker.teardown.runtime-close-detaches-all-sessions-and-retains-first-failure",
-    checkRuntimeCloseDetachesAllSessions true⟩,
-  ⟨"broker.teardown.dead-session-cleanup-releases-state-mutex", checkDeadSessionCleanupReleasesStateMutex⟩,
+  ⟨"broker.teardown.runtime-close-detaches-all-sessions-and-retains-first-failure", checkRuntimeCloseDetachesAllSessions true⟩,
   ⟨"broker.teardown.request-reports-cleanup-failure-on-new-exit", checkExitedSessionCleanupFailure false⟩,
   ⟨"broker.teardown.request-reports-cleanup-failure-on-retained-exit", checkExitedSessionCleanupFailure true⟩,
-  ⟨"broker.teardown.runtime-close-reports-cleanup-failure-on-new-exit",
-    checkExitedSessionCleanupFailure false .runtimeClose⟩,
-  ⟨"broker.teardown.runtime-close-reports-cleanup-failure-on-retained-exit",
-    checkExitedSessionCleanupFailure true .runtimeClose⟩,
-  ⟨"broker.teardown.session-close-admission", checkSessionCloseAdmission⟩
+  ⟨"broker.teardown.runtime-close-reports-cleanup-failure-on-new-exit", checkExitedSessionCleanupFailure false .runtimeClose⟩,
+  ⟨"broker.teardown.runtime-close-reports-cleanup-failure-on-retained-exit", checkExitedSessionCleanupFailure true .runtimeClose⟩
 ]
 
 end BeamTest.Broker.TeardownTest

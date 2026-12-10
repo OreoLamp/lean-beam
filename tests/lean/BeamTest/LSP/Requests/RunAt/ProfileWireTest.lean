@@ -14,6 +14,7 @@ open BeamTest.Assert.Pure
 
 namespace BeamTest.LSP.Requests.RunAt.ProfileWireTest
 
+@[beam_case pure "lsp.profile-wire-codec"]
 def codec : Except String Unit := do
   let wire := json% {
     elapsedNs: 55000000, initialThresholdMs: 1, truncated: false, spans: [
@@ -35,9 +36,5 @@ def codec : Except String Unit := do
   require "worker endpoints/parents/labels survive decoding"
     (outer.startNs == 237 && child.startNs == 374 && outer.stopNs == 49_950_000 && child.stopNs == 49_950_000 &&
       outer.parent?.isNone && child.parent? == some 0 && outer.label? == some "outer" && child.label?.isNone)
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"lsp.profile-wire-codec", fun () => codec⟩
-]
 
 end BeamTest.LSP.Requests.RunAt.ProfileWireTest

@@ -16,6 +16,7 @@ open Lean
 open Beam.Workspace
 open BeamTest.Assert.Pure
 
+@[beam_case pure "broker.workspace-init-result-wire"]
 def checkInitResult : Except String Unit := do
   let root : System.FilePath := "/workspace"
   let previous : System.FilePath := "/previous-workspace"
@@ -39,6 +40,7 @@ def checkInitResult : Except String Unit := do
         actual.mode == expected.mode && actual.runtimeReused == expected.runtimeReused &&
         actual.previousRoot? == expected.previousRoot? && actual.invalidatedHandles == expected.invalidatedHandles)
 
+@[beam_case pure "broker.workspace-list-result-wire"]
 def checkListResult : Except String Unit := do
   let root : System.FilePath := "/workspace"
   let raw := json% {workspaces: [{workspace_id: "fixture", root: "/workspace", lean_active: true}]}
@@ -49,17 +51,12 @@ def checkListResult : Except String Unit := do
   require "workspace list result preserves workspace identity and backend activity"
     (entry.workspaceId == "fixture" && entry.root == root && entry.leanActive)
 
+@[beam_case pure "broker.workspace-drop-result-wire"]
 def checkDropResult : Except String Unit := do
   let raw := json% {workspace_id: "fixture", dropped: true, invalidated_handles: true}
   requireJsonEq "workspace drop result encoding" (toJson (⟨"fixture", true, true, none⟩ : DropResult)) raw
   let actual : DropResult ← expectOk "workspace drop result decoding" (fromJson? raw)
   require "workspace drop result preserves lifecycle state"
     (actual.workspaceId == "fixture" && actual.dropped && actual.invalidatedHandles && actual.reason?.isNone)
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"broker.workspace-init-result-wire", fun () => checkInitResult⟩,
-  ⟨"broker.workspace-list-result-wire", fun () => checkListResult⟩,
-  ⟨"broker.workspace-drop-result-wire", fun () => checkDropResult⟩
-]
 
 end BeamTest.Broker.WorkspaceResultTest

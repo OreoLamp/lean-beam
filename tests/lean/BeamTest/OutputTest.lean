@@ -33,6 +33,7 @@ private def expectToolError (label expectedCode : String) (result : Except Beam.
         throw <| s!"{label}: expected error {expectedCode}, got {err.code}: {err.message}"
       pure err
 
+@[beam_case pure "output.run-at"]
 def checkRunAtNormalization : Except String Unit := do
   let cases : Array (String × Json × Json) := #[
     ("semantic failure", json% {success: false, messages: [], traces: []},
@@ -62,6 +63,7 @@ private def expectedSync : Json := json% {
     blocking_messages: [{message: "declaration has errors", save_blocking: true}]}
 }
 
+@[beam_case pure "output.progress"]
 def checkProgress : Except String Unit := do
   let cases : Array (String × Option Beam.Broker.SyncFileProgress × Json) := #[
     ("absent", none, json% {value: [7]}),
@@ -77,6 +79,7 @@ def checkProgress : Except String Unit := do
     let actual ← expectToolOk label <| Beam.Output.projectResponse .opaque response
     requireJsonEq label actual expected
 
+@[beam_case pure "output.failure-evidence"]
 def checkProjectionFailureEvidence : Except String Unit := do
   let partialReceipt := json% {module: "Main", sourceHash: "saved"}
   let cases : Array (String × Beam.Output.Operation × Json) := #[
@@ -124,6 +127,7 @@ private def sampleSyncResult : Beam.Broker.SyncFileResult := {
   }
 }
 
+@[beam_case pure "output.scope"]
 def checkExplicitResultScope : Except String Unit := do
   let globalRequest := Beam.Broker.Request.stats
   let localRequest := { globalRequest with workspaceId? := some "local:/repo" }
@@ -237,6 +241,7 @@ private def requireOpaqueErrorData
   let .obj fields := data | throw <| s!"{label}: opaque data wrapper is not an object"
   require s!"{label}: opaque wrapper contains unexpected fields" (fields.toList.length == 1)
 
+@[beam_case pure "output.save-imports-changed"]
 def checkSaveImportsChangedProjection : Except String Unit := do
   let raw := sampleSaveImportsChangedData
   let failure : Beam.Broker.ResponseFailure := {
@@ -267,6 +272,7 @@ def checkSaveImportsChangedProjection : Except String Unit := do
     Beam.Output.projectResponse (.broker .saveOlean) (.errorResult malformedFailure)
   requireProjectionFallback "save imports changed path mismatch" malformed.data? malformedRaw
 
+@[beam_case pure "output.error-fallbacks"]
 def checkErrorProjectionFallbacks : Except String Unit := do
   let malformedVersion := Json.mkObj [
     ("reason", toJson "documentVersionMismatch"), ("expectedVersion", toJson "three"),
@@ -312,6 +318,7 @@ def checkErrorProjectionFallbacks : Except String Unit := do
   requireJsonEq "cancelled operation omits unavailable data and progress" cancelled.json
     (json% {code: "requestCancelled", message: "caller cancelled"})
 
+@[beam_case pure "output.document-change-errors"]
 def checkTypedErrorDataProjection : Except String Unit := do
   let versionData := Beam.Broker.documentVersionMismatchErrorData 3 4
     (currentVersion? := some 4) (uri? := some "file:///repo/Demo.lean")
@@ -346,6 +353,7 @@ def checkTypedErrorDataProjection : Except String Unit := do
   requireJsonInt "hash mismatch" "actual_hash" 12 hashProjected
   requireFieldAbsent "hash mismatch" "expectedHash" hashProjected
 
+@[beam_case pure "output.stale-sync-error"]
 def checkStaleSyncError : Except String Unit := do
   let raw := json% {
     targetPath: "Demo.lean",
@@ -370,6 +378,7 @@ def checkStaleSyncError : Except String Unit := do
 
 /-- CLI recovery commands are POSIX shell text: a path that is not plain must be single-quoted so
 the shell interprets none of its characters, with each embedded quote closed and escaped. -/
+@[beam_case pure "output.recovery-command-quoting"]
 def checkRecoveryCommandQuoting : Except String Unit := do
   let raw := json% {
     targetPath: "My Dir/$x'y.lean", staleDirectDeps: [], saveDeps: ["Dep-1.lean"],
@@ -384,6 +393,7 @@ def checkRecoveryCommandQuoting : Except String Unit := do
     (← requireObjVal "quoted recovery projection" "recovery_plan" data)
     (json% ["lean-beam save \"Dep-1.lean\"", "lean-beam refresh 'My Dir/$x'\\''y.lean'"])
 
+@[beam_case pure "output.sync-error-receipts"]
 def checkSyncErrorReceipts : Except String Unit := do
   let setup ← expectToolError "unsupported setup without sync" "saveUnsupportedSetup" <|
     Beam.Output.projectResponse (.broker .saveOlean) <|
@@ -413,6 +423,7 @@ def checkSyncErrorReceipts : Except String Unit := do
       data: {path: "Demo.lean", reason: $(reason), sync: $(expectedSync)}
     }
 
+@[beam_case pure "output.committed-save-error"]
 def checkCommittedSaveError : Except String Unit := do
   let saveData := Json.mkObj [
     ("saved", toJson sampleSaveResult),
@@ -432,6 +443,7 @@ def checkCommittedSaveError : Except String Unit := do
     }}
   }
 
+@[beam_case pure "output.worker-recovery-error"]
 def checkWorkerRecoveryError : Except String Unit := do
   let raw := json% {recovery: {kind: "newBackend"}}
   let exited ← expectToolError "worker exited" "workerExited" <|
@@ -463,6 +475,7 @@ def checkWorkerRecoveryError : Except String Unit := do
   requireJsonEq "foreign recovery field keeps its original data"
     (← requireObjVal "foreign recovery field" "original_data" foreignData) foreign
 
+@[beam_case pure "output.helper-error-evidence"]
 def checkHelperErrorEvidence : Except String Unit := do
   let operationResponse := Beam.Broker.Response.success <| Json.mkObj [("producerCamel", toJson true)]
   let helperErrorValue : Beam.Broker.Error := {
@@ -499,6 +512,7 @@ def checkHelperErrorEvidence : Except String Unit := do
   let helperDetail ← requireObjVal "helper error wrapper" "helper_error" helperProjected
   require "helper error remains opaque typed evidence" (helperDetail == toJson helperErrorValue)
 
+@[beam_case pure "output.opaque-operation-evidence"]
 def checkOpaqueOperationEvidence : Except String Unit := do
   let opaqueData := Json.mkObj [("backendCamel", Json.mkObj [("nestedCamel", toJson true)])]
   let opaqueError ← expectToolError "unknown backend error data remains opaque" "internalError" <|
@@ -514,6 +528,7 @@ def checkOpaqueOperationEvidence : Except String Unit := do
     Beam.Output.projectResponse (.broker .saveOlean) (.errorResult externalFailure)
   requireOpaqueErrorData "unknown code preserves sync-shaped backend data"
     externalError.data? externalData
+@[beam_case pure "output.unconfirmed-delivery"]
 def checkUnconfirmedDelivery : Except String Unit := do
   let deliveryFailure := Beam.Broker.responseFailureFor .internalError "output frame rejected"
     (some <| toJson ({} : Beam.Broker.UnconfirmedOperationData))
@@ -531,7 +546,7 @@ def checkUnconfirmedDelivery : Except String Unit := do
       Beam.Output.projectResponse (.broker .runAt) failure.toResponse
     requireProjectionFallback "malformed delivery outcome" error.data? malformed
 
-
+@[beam_case pure "output.sync"]
 def checkSyncNormalization : Except String Unit := do
   let normalizedSync ← expectToolOk "normalize sync result" <|
     Beam.Output.projectResponse (.broker .syncFile) (.success (toJson sampleSyncResult))
@@ -575,12 +590,14 @@ def checkSyncNormalization : Except String Unit := do
     range: {start: {line: 6, character: 0}, "end": {line: 6, character: 2}}
   }]
 
+@[beam_case pure "output.hover"]
 def checkHoverContents : Except String Unit := do
   let raw := json% {contents: {kind: "markdown", value: "```lean\nNat\n```"}}
   let actual ← expectToolOk "hover projection" <|
     Beam.Output.projectResponse (.broker .hover) (.success raw)
   requireJsonEq "hover flattens MarkupContent" actual (json% {contents: "```lean\nNat\n```"})
 
+@[beam_case pure "output.definition-location"]
 def checkDefinitionLocation : Except String Unit := do
   let range := json% {start: {line: 3, character: 0}, "end": {line: 3, character: 5}}
   let defProjected ← expectToolOk "definition normalizes file:// URI to workspace-relative path" <|
@@ -596,6 +613,7 @@ def checkDefinitionLocation : Except String Unit := do
     locations: [{path: "Sub/Foo.lean", range: {start: {line: 4, character: 0}, "end": {line: 4, character: 5}}}]
   }
 
+@[beam_case pure "output.save-receipt"]
 def checkSaveReceipt : Except String Unit := do
   let rawSave := Json.mkObj [
     ("path", toJson "Demo.lean"),
@@ -653,6 +671,7 @@ def checkSaveReceipt : Except String Unit := do
         ("extra", toJson true)
       ]
 
+@[beam_case pure "output.todo"]
 def checkTodoNormalization : Except String Unit := do
   let raw := json% {uri: "file:///repo/Demo.lean", version: 1,
     range: {start: {line: 0, character: 0}, "end": {line: 2, character: 10}},
@@ -678,6 +697,7 @@ def checkTodoNormalization : Except String Unit := do
     ]
   }
 
+@[beam_case pure "output.code-action-resolve"]
 def checkCodeActionResolveNormalization : Except String Unit := do
   let action := json% {title: "Replace hole with zero", kind: "quickfix"}
   let raw := json% {version: 15, codeAction: $(action)}
@@ -686,6 +706,7 @@ def checkCodeActionResolveNormalization : Except String Unit := do
   requireJsonEq "resolved code action retains the full LSP object" actual <|
     json% {version: 15, code_action: $(action)}
 
+@[beam_case pure "output.todo-code-actions"]
 def checkTodoCodeActions : Except String Unit := do
   let root : System.FilePath := "/tmp/beam-output-test-ws"
   let reqUri := System.Uri.pathToUri (root / "Demo.lean")
@@ -776,6 +797,7 @@ def checkTodoCodeActions : Except String Unit := do
   requireJsonEq "escaped URI for the same document omits path" escapedEdit <|
     json% {range: $(range), new_text: "rfl"}
 
+@[beam_case pure "output.empty-hover"]
 def checkEmptyHover : Except String Unit := do
   let actual ← expectToolOk "empty hover projection" <|
     Beam.Output.projectResponse (.broker .hover)
@@ -783,6 +805,7 @@ def checkEmptyHover : Except String Unit := do
   requireJsonEq "empty hover uses explicit null and keeps the response version" actual <|
     json% {contents: null, version: 4}
 
+@[beam_case pure "output.blocking-diagnostics"]
 def checkBlockingDiagnostics : Except String Unit := do
   let editRange : Lsp.Range := {start := {line := 1, character := 0}, «end» := {line := 1, character := 5}}
   let blockingSync : Beam.Broker.SyncFileResult := {
@@ -813,6 +836,7 @@ def checkBlockingDiagnostics : Except String Unit := do
     blocking_messages: [{message: "elaboration failed", save_blocking: true}]
   }
 
+@[beam_case pure "output.references"]
 def checkReferenceReceipts : Except String Unit := do
   let root : System.FilePath := "/repo"
   let early := json% {uri: "file:///repo/Demo.lean",
@@ -837,6 +861,7 @@ def checkReferenceReceipts : Except String Unit := do
     let actual ← expectToolOk label <| Beam.Output.projectResponse (.broker .references) (.success raw) (some root)
     requireJsonEq label actual expected
 
+@[beam_case pure "output.definition-targets"]
 def checkDefinitionTargets : Except String Unit := do
   let raw := json% [{
     targetUri: "file:///repo/Other.lean",
@@ -851,6 +876,7 @@ def checkDefinitionTargets : Except String Unit := do
   discard <| expectToolError "definition rejects an unknown result shape" "invalidResult" <|
     Beam.Output.projectResponse (.broker .definition) (.success (json% {unexpected: true}))
 
+@[beam_case pure "output.multiline-goal"]
 def checkMultilineGoal : Except String Unit := do
   let raw := json% {goals: [{hyps: [{names: ["h"], type: "∀ x : Nat,\nx = x"}], target: "True", goalPrefix: "⊢ "}]}
   let actual ← expectToolOk "multiline goal" <|
@@ -858,6 +884,7 @@ def checkMultilineGoal : Except String Unit := do
   requireJsonEq "multiline hypothesis indents continuation lines" actual <|
     json% {goals: ["h : ∀ x : Nat,\n  x = x\n⊢ True"]}
 
+@[beam_case pure "output.broker-failure-codes"]
 def checkBrokerFailureCodes : Except String Unit := do
   let cases : Array (Beam.Broker.BrokerFailureCode × String) := #[
     (.invalidParams, "invalidParams"), (.requestCancelled, "requestCancelled"),
@@ -875,6 +902,7 @@ def checkBrokerFailureCodes : Except String Unit := do
       Beam.Output.projectResponse (.broker .runAt) response
     requireJsonEq publicCode output.json <| json% {code: $(publicCode), message: "bad position"}
 
+@[beam_case pure "output.control-errors"]
 def checkControlProjectionCatalog : Except String Unit := do
   let serve := json% {executable: "lean-beam",
     arguments: ["--root", "/repo", "--session-dir", "/session", "serve"]}
@@ -985,6 +1013,7 @@ def checkControlProjectionCatalog : Except String Unit := do
       code: $(code), message: "control failure", data: $(expected)
     }
 
+@[beam_case pure "output.control-fallbacks"]
 def checkControlProjectionFallbacks : Except String Unit := do
   let nul := String.singleton (Char.ofNat 0)
   let cases : Array (String × String × Json) := #[
@@ -1021,6 +1050,7 @@ private def projectRunAtProfile (label : String) (profile : Json) : Except Strin
     json% {success: false, messages: [], traces: [], profile: $(profile)}
   expectToolOk label <| Beam.Output.projectResponse (.broker .runAt) response
 
+@[beam_case pure "output.profile"]
 def checkProfileProjection : Except String Unit := do
   -- Parent and child share a normalized thread. Rounding independent durations would
   -- make the child end later than its parent (34.8 vs 34.7 ms).
@@ -1069,6 +1099,7 @@ def checkProfileProjection : Except String Unit := do
     phase_spans: [], collapsed_spans: 1, omitted_from_top: 0
   }
 
+@[beam_case pure "output.profile-timing"]
 def checkProfileTimingBoundaries : Except String Unit := do
   let intervals : Array (Nat × Json × Bool) := #[
     (49_949_999, json% 49.9, false), (49_950_000, json% 50, true)
@@ -1091,6 +1122,7 @@ def checkProfileTimingBoundaries : Except String Unit := do
       {parent: 0, thread: 0, category: "step", start_ms: 0, duration_ms: $(expected)}
     ]
 
+@[beam_case pure "output.profile-summary"]
 def checkProfileSummaryReceipts : Except String Unit := do
   let spans := (Array.range 11).map fun i =>
     {thread := 7, category := if i == 10 then "Kernel" else "step", tag := "",
@@ -1114,6 +1146,7 @@ def checkProfileSummaryReceipts : Except String Unit := do
   requireJsonInt "independent spans are not collapsed" "collapsed_spans" 0 summary
   requireJsonBool "top selection alone does not truncate evidence" "truncated" false profile
 
+@[beam_case pure "output.profile-labels"]
 def checkProfileLabelOmission : Except String Unit := do
   let clipped := ("".pushn 'λ' 159) ++ "…"
   let labelCases : Array (String × Option String × Option String × Option String) := #[
@@ -1148,46 +1181,9 @@ def checkProfileLabelOmission : Except String Unit := do
       | some text => measurement.setObjVal! "label" (toJson text)
     requireJsonEq s!"{label}: inner measurement survives label elision" inner expected
 
+@[beam_case pure "output.tenths"]
 def checkTenthsFormatting : Except String Unit := do
   for (ticks, expected) in [(0, "0"), (5, "0.5"), (10, "1"), (123, "12.3"), (1000, "100")] do
     require s!"tenths {ticks}: expected {expected}" (Beam.Output.formatTenthsMs ticks == expected)
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"output.run-at", fun () => checkRunAtNormalization⟩,
-  ⟨"output.progress", fun () => checkProgress⟩,
-  ⟨"output.failure-evidence", fun () => checkProjectionFailureEvidence⟩,
-  ⟨"output.scope", fun () => checkExplicitResultScope⟩,
-  ⟨"output.sync", fun () => checkSyncNormalization⟩,
-  ⟨"output.save-receipt", fun () => checkSaveReceipt⟩,
-  ⟨"output.blocking-diagnostics", fun () => checkBlockingDiagnostics⟩,
-  ⟨"output.hover", fun () => checkHoverContents⟩,
-  ⟨"output.empty-hover", fun () => checkEmptyHover⟩,
-  ⟨"output.definition-location", fun () => checkDefinitionLocation⟩,
-  ⟨"output.definition-targets", fun () => checkDefinitionTargets⟩,
-  ⟨"output.references", fun () => checkReferenceReceipts⟩,
-  ⟨"output.multiline-goal", fun () => checkMultilineGoal⟩,
-  ⟨"output.todo", fun () => checkTodoNormalization⟩,
-  ⟨"output.code-action-resolve", fun () => checkCodeActionResolveNormalization⟩,
-  ⟨"output.todo-code-actions", fun () => checkTodoCodeActions⟩,
-  ⟨"output.broker-failure-codes", fun () => checkBrokerFailureCodes⟩,
-  ⟨"output.save-imports-changed", fun () => checkSaveImportsChangedProjection⟩,
-  ⟨"output.error-fallbacks", fun () => checkErrorProjectionFallbacks⟩,
-  ⟨"output.document-change-errors", fun () => checkTypedErrorDataProjection⟩,
-  ⟨"output.stale-sync-error", fun () => checkStaleSyncError⟩,
-  ⟨"output.recovery-command-quoting", fun () => checkRecoveryCommandQuoting⟩,
-  ⟨"output.sync-error-receipts", fun () => checkSyncErrorReceipts⟩,
-  ⟨"output.committed-save-error", fun () => checkCommittedSaveError⟩,
-  ⟨"output.worker-recovery-error", fun () => checkWorkerRecoveryError⟩,
-  ⟨"output.helper-error-evidence", fun () => checkHelperErrorEvidence⟩,
-  ⟨"output.opaque-operation-evidence", fun () => checkOpaqueOperationEvidence⟩,
-  ⟨"output.unconfirmed-delivery", fun () => checkUnconfirmedDelivery⟩,
-  ⟨"output.control-errors", fun () => checkControlProjectionCatalog⟩,
-  ⟨"output.control-fallbacks", fun () => checkControlProjectionFallbacks⟩,
-  ⟨"output.profile", fun () => checkProfileProjection⟩,
-  ⟨"output.profile-timing", fun () => checkProfileTimingBoundaries⟩,
-  ⟨"output.profile-summary", fun () => checkProfileSummaryReceipts⟩,
-  ⟨"output.profile-labels", fun () => checkProfileLabelOmission⟩,
-  ⟨"output.tenths", fun () => checkTenthsFormatting⟩
-]
 
 end BeamTest.OutputTest

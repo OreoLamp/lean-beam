@@ -14,6 +14,7 @@ open BeamTest.Assert
 namespace BeamTest.Broker.McpAdmissionTest
 
 /-- Admission class dispatch is pure policy. Each receipt names the method/tool combination. -/
+@[beam_case pure "mcp.admission-classification"]
 def classifications : Except String Unit := do
   for (label, method, tool?, expected) in [
       ("drop tool call", "tools/call", some ToolName.leanDropWorkspace,
@@ -35,6 +36,7 @@ private def limits : Limits := { ordinary := 3, controlReserve := 1, observation
 
 /-- Ledger primitives with literal expectations. The coordinator's choice among candidates and
 its release at settlement belong to `McpRuntimeLifetimeTest`. -/
+@[beam_case pure "mcp.admission-pools"]
 def checkPoolPrimitives : Except String Unit := do
   let defaults : Limits := {}
   -- docs/MCP.md: ordinary default 32 and a 2-slot reserve each for drops and observation.
@@ -72,10 +74,5 @@ def checkPoolPrimitives : Except String Unit := do
       (.controlReserve, { ordinary := 3, observationReserve := 2 }),
       (.observationReserve, { ordinary := 3, controlReserve := 1, observationReserve := 1 })] do
     Pure.require s!"release {repr pool} returns only that pool's charge" (full.release pool == released)
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"mcp.admission-classification", fun () => classifications⟩,
-  ⟨"mcp.admission-pools", fun () => checkPoolPrimitives⟩
-]
 
 end BeamTest.Broker.McpAdmissionTest

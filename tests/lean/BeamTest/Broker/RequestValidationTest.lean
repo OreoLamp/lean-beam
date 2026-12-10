@@ -35,6 +35,7 @@ private def sampleHandle : Handle := {
 }
 
 /-- Request and handle decoder boundary contracts formerly kept in the effectful protocol root. -/
+@[beam_case pure "broker.request-boundary"]
 def requestBoundary : Except String Unit := do
   let handleJson ← parse "authored handle" "{\"workspaceId\":\"handle-workspace\",\"epoch\":1,\"session\":\"session\",\"raw\":{\"value\":\"raw\"}}"
   let decodedHandle ← fromJson? (α := Handle) handleJson |>.mapError fun err => s!"handle identity decode: {err}"
@@ -82,6 +83,7 @@ def requestBoundary : Except String Unit := do
   discard <| rejectRequest "code_action_resolve request missing codeAction" missingCodeAction
 
 /-- Raw requests pin request-level workspace resolution and strict field ownership. -/
+@[beam_case pure "broker.request-routing-validation"]
 def requestRoutingValidation : Except String Unit := do
   for field in #["leanCmd", "leanPlugin"] do
     let base ← parse "init_workspace component-selection input"
@@ -157,10 +159,5 @@ def requestRoutingValidation : Except String Unit := do
   let modeError ← rejectRequest "unsupported workspace mode" badMode
   require "unsupported workspace mode error names accepted values"
     (modeError == "invalid 'workspaceMode': expected init workspace mode 'set', 'verify', or 'reset', got \"unsupported\"")
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"broker.request-boundary", fun () => requestBoundary⟩,
-  ⟨"broker.request-routing-validation", fun () => requestRoutingValidation⟩
-]
 
 end BeamTest.Broker.RequestValidationTest

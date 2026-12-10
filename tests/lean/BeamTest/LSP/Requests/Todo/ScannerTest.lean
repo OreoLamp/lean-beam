@@ -22,6 +22,7 @@ private def sorries (source : String) : Array (Beam.LSP.Todo.TodoKind × Lean.Ls
 private def range (line startCharacter endCharacter : Nat) : Lean.Lsp.Range :=
   { start := { line, character := startCharacter }, «end» := { line, character := endCharacter } }
 
+@[beam_case pure "lsp.todo-scanner"]
 def literals : Except String Unit := do
   -- Without the char rule, `'"'` opens a string that ends at the next quote, exposing `sorry`.
   require "char literal '\"' does not swallow the following string"
@@ -34,9 +35,5 @@ def literals : Except String Unit := do
   let found := sorries "def x' := sorry\ndef r := sorry\n"
   require s!"prime identifier and real sorry tokens keep their exact ranges, got {repr found}"
     (found == #[(.sorry, range 0 10 15), (.sorry, range 1 9 14)])
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"lsp.todo-scanner", fun () => literals⟩
-]
 
 end BeamTest.LSP.Requests.Todo.ScannerTest

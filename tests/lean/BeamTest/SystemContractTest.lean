@@ -323,6 +323,7 @@ private def setInspectionPermissions (root : System.FilePath) : IO Unit := do
     IO.FS.createDir (root / "blocked/child")
     discard <| runTool "chmod" #["000", (root / "blocked").toString]
 
+@[beam_case runtime "system.exact-leaf.inspect"]
 def checkExactLeaf : IO Unit := withScratchDir fun root => do
   let check := do
     createFixture root
@@ -358,6 +359,7 @@ def checkExactLeaf : IO Unit := withScratchDir fun root => do
       discard <| runTool "chmod" #["700", (root / "blocked").toString]
   withFixtureCleanup check cleanup
 
+@[beam_case runtime "system.exact-leaf.publication"]
 def checkPublicationSafety : IO Unit := withScratchDir fun root => do
   createFixture root
   for name in ["file-link", "dangling-file", "link", "dangling"] do
@@ -366,6 +368,7 @@ def checkPublicationSafety : IO Unit := withScratchDir fun root => do
       posixPublicationBeforeimage root name
   if !System.Platform.isWindows then posixPublicationBeforeimage root "fifo"
 
+@[beam_case runtime "system.exact-leaf.create-race"]
 def checkConcurrentCreation : IO Unit := withScratchDir fun root => do
   concurrentCreation root
 
@@ -389,13 +392,9 @@ def checkForeignOwner : IO Unit := do
   else
     foreignOwner (System.FilePath.mk selected)
 
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"system.exact-leaf.inspect", checkExactLeaf⟩,
-  ⟨"system.exact-leaf.publication", checkPublicationSafety⟩,
-  ⟨"system.exact-leaf.create-race", checkConcurrentCreation⟩
-] ++
-  -- No foreign-owned directory is observable on Windows.
-  (if System.Platform.isWindows then #[] else #[
-    ⟨"system.exact-leaf.foreign-owner", checkForeignOwner⟩])
+-- No foreign-owned directory is observable on Windows.
+@[beam_cases runtime]
+def foreignOwnerCases : Array (Case (IO Unit)) :=
+  if System.Platform.isWindows then #[] else #[⟨"system.exact-leaf.foreign-owner", checkForeignOwner⟩]
 
 end BeamTest.SystemContractTest

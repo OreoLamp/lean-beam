@@ -100,6 +100,7 @@ private def requireUnavailable (tree : Tree) (installation : Installation) (cont
   require "lookup guessed or lost its installation context" (target.installContext == context)
 
 /-- Regular selector files are read; links, dangling links, unreadable files, and FIFOs are distinct. -/
+@[beam_case runtime "installation.lookup.selector-files"]
 def selectorFiles : IO Unit := withTree fun tree => do
   let selectors := tree.dir / "selectors"
   for name in ["absent", "valid-link", "dangling-link", "unreadable", "fifo", "fifo-link"] do
@@ -129,6 +130,7 @@ def selectorFiles : IO Unit := withTree fun tree => do
     IO.setAccessRights blocked ⟨{ read := true, write := true, execution := true }, {}, {}⟩
 
 /-- Elan links, path selectors and exact descriptors select recorded targets; others are refused. -/
+@[beam_case runtime "installation.lookup.elan-links"]
 def elanLinks : IO Unit := withTree fun tree => do
   for name in ["ordinary-local", "stable", "beta", "nightly", "lean-toolchain"] do
     -- A matching compiler behind an inner link must not make an ordinary leaf a custom link.
@@ -167,6 +169,7 @@ def elanLinks : IO Unit := withTree fun tree => do
     | throw <| IO.userError "a project without a selector was not reported as having no target"
 
 /-- A process bound to one generation never borrows a target from another installation. -/
+@[beam_case runtime "installation.lookup.retained-generation"]
 def retainedGeneration : IO Unit := withTree fun tree => do
   let g := tree.dir / "installation-G"
   let h := tree.dir / "installation-H"
@@ -204,6 +207,7 @@ private def admitsControl (installation : Installation) (owner daemon : System.F
       pure false
 
 /-- A daemon is restricted to its own target; cleanup admits only its exact installation root. -/
+@[beam_case runtime "installation.lookup.daemon-target-ownership"]
 def daemonTargetOwnership : IO Unit := withTree fun tree => do
   let g := tree.dir / "installation-G"
   let record ← tree.stage g
@@ -240,21 +244,25 @@ private def ownedInstall (tree : Tree) : IO (System.FilePath × System.FilePath 
   writeFixtureFile installRoot ".lean-beam-install-root" s!"schema=1\nowner=lean-beam\nroot={installRoot}\n"
   pure (installRoot, home, ← Tree.open home)
 
+@[beam_case runtime "installation.lookup.context.unrecognized"]
 def contextUnrecognized : IO Unit := withTree fun tree => do
   let g := tree.dir / "installation-G"
   discard <| tree.stage g
   requireUnavailable tree (← Tree.open g) .unrecognized
 
+@[beam_case runtime "installation.lookup.context.unconfirmed"]
 def contextUnconfirmed : IO Unit := withTree fun tree => do
   let (installRoot, _, owned) ← ownedInstall tree
   requireUnavailable tree owned (.unconfirmed installRoot)
 
+@[beam_case runtime "installation.lookup.context.current"]
 def contextCurrent : IO Unit := withTree fun tree => do
   let (installRoot, home, owned) ← ownedInstall tree
   makeSymlink home (installRoot / "current")
   requireUnavailable tree owned (.current installRoot)
 
 /-- A superseded generation must not publish a recipe that would drop its successor's target. -/
+@[beam_case runtime "installation.lookup.context.superseded"]
 def contextSuperseded : IO Unit := withTree fun tree => do
   let (installRoot, _, owned) ← ownedInstall tree
   let staging := tree.dir / "successor staging"
@@ -270,11 +278,13 @@ def contextSuperseded : IO Unit := withTree fun tree => do
   require "diagnosing the older generation changed its successor"
     ((← IO.FS.readFile (successor / "manifest.json")) == successorBytes)
 
+@[beam_case runtime "installation.lookup.context.dangling-current"]
 def contextDanglingCurrent : IO Unit := withTree fun tree => do
   let (installRoot, _, owned) ← ownedInstall tree
   makeSymlink (installRoot / "missing generation") (installRoot / "current")
   requireUnavailable tree owned (.unconfirmed installRoot)
 
+@[beam_case runtime "installation.lookup.context.file-current"]
 def contextFileCurrent : IO Unit := withTree fun tree => do
   let (installRoot, _, owned) ← ownedInstall tree
   IO.FS.writeFile (installRoot / "current") "not an installation directory"
@@ -301,16 +311,20 @@ private def selectionFailure (state : String) (tree : Tree) (installation : Inst
   let .error (.selection (.io _)) ← tree.lookup installation
     | throw <| IO.userError s!"{state}: the selected compiler lost its typed selection failure"
 
+@[beam_case runtime "installation.lookup.external.healthy"]
 def externalHealthy : IO Unit :=
   externalAvailability "healthy" (fun _ => pure ()) fun tree installation => discard <| tree.accepted installation
 
+@[beam_case runtime "installation.lookup.external.missing"]
 def externalMissing : IO Unit :=
   externalAvailability "missing" (fun tree => IO.FS.removeFile (tree.compiler "sdk-1")) (selectionFailure "missing")
 
+@[beam_case runtime "installation.lookup.external.dangling"]
 def externalDangling : IO Unit :=
   externalAvailability "dangling" (fun tree => IO.FS.rename (tree.dir / "sdk-1") (tree.dir / "sdk-1-parked"))
     (selectionFailure "dangling")
 
+@[beam_case runtime "installation.lookup.external.substituted"]
 def externalSubstituted : IO Unit :=
   externalAvailability "substituted"
     (fun tree => do
@@ -323,6 +337,7 @@ def externalSubstituted : IO Unit :=
         (Beam.sameCanonicalPath target.selected.command (← Beam.resolveExistingPath (tree.compiler "foreign")))
 
 /-- A retained process recovers its exact runtime once a briefly missing SDK is restored. -/
+@[beam_case runtime "installation.lookup.external.retained-restoration"]
 def retainedRestoration : IO Unit := withTree fun tree => do
   let home := tree.dir / "installation"
   discard <| tree.stage home
@@ -354,12 +369,14 @@ private def shadowedAlias (prepare : Tree → IO Unit)
   tree.select "leanprover/lean4:v4.34.1"
   check tree (← tree.lookup installation)
 
+@[beam_case runtime "installation.lookup.shadow.absent"]
 def shadowAbsent : IO Unit := shadowedAlias (fun _ => pure ()) fun tree result => match result with
   | .ok reference => do
       require "the exact installed release was not selected"
         (Beam.sameCanonicalPath (← Beam.resolveExistingPath (tree.compiler "sdk-0")) reference.description.command)
   | .error error => throw <| IO.userError s!"the exact installed release was refused: {error.message}"
 
+@[beam_case runtime "installation.lookup.shadow.healthy"]
 def shadowHealthy : IO Unit := shadowedAlias (fun tree => tree.link "v4.34.1" (tree.dir / "foreign"))
   fun tree result => match result with
   | .error (.unavailable target) => do
@@ -381,23 +398,28 @@ private def shadowBroken (state : String) (prepare : Tree → IO Unit) (typed : 
   | .ok _ => throw <| IO.userError s!"{state}: a broken shadowing alias admitted the exact installed release"
   | .error error => throw <| IO.userError s!"{state}: unexpected failure: {error.message}"
 
+@[beam_case runtime "installation.lookup.shadow.missing-compiler"]
 def shadowMissingCompiler : IO Unit :=
   shadowBroken "missing-compiler" fun tree => IO.FS.removeFile (tree.compiler "foreign")
 
+@[beam_case runtime "installation.lookup.shadow.nonfile-compiler"]
 def shadowNonfileCompiler : IO Unit :=
   shadowBroken "nonfile-compiler" fun tree => do
     IO.FS.removeFile (tree.compiler "foreign")
     IO.FS.createDir (tree.compiler "foreign")
 
+@[beam_case runtime "installation.lookup.shadow.observation-error"]
 def shadowObservationError : IO Unit :=
   shadowBroken "observation-error" (typed := true) fun tree => do
     IO.FS.removeDirAll (tree.dir / "foreign/bin")
     IO.FS.writeFile (tree.dir / "foreign/bin") "compiler parent must be a directory\n"
 
+@[beam_case runtime "installation.lookup.shadow.dangling"]
 def shadowDangling : IO Unit :=
   shadowBroken "dangling" fun tree => IO.FS.rename (tree.dir / "foreign") (tree.dir / "foreign-moved")
 
 /-- Lookup reads the layout a real `elan toolchain link` produces in an owned Elan home. -/
+@[beam_case runtime "installation.lookup.real-elan-link"]
 def realElanLink : IO Unit := withTree fun tree => do
   let home := tree.dir / "real-elan"
   IO.FS.createDirAll home
@@ -435,6 +457,7 @@ private def remedyTarget (context : TargetInstallContext) : UnavailableTarget :=
   sourceCommit? := some (String.ofList (List.replicate 40 'b')) }
 
 /-- Only an established installer context with exact supported selectors receives a command. -/
+@[beam_case pure "installation.lookup.remedy"]
 def remedy : Except String Unit := do
   let target := remedyTarget (.current "/fixture/install root's")
   let .install _ precondition := target.remedy | throw "named targets did not produce an installer remedy"
@@ -455,6 +478,7 @@ def remedy : Except String Unit := do
     if let .install .. := manual.remedy then throw "an unestablished installer context received a command"
 
 /-- The CLI carries an unavailable target's selection, retained targets and copyable remedy. -/
+@[beam_case pure "installation.lookup.cli-failure-data"]
 def cliFailureData : Except String Unit := do
   for (context, installable) in [(TargetInstallContext.current "/fixture/install root's", true),
       (.unrecognized, false)] do
@@ -482,35 +506,5 @@ def cliFailureData : Except String Unit := do
     | _, _ => throw "the fixture context produced the wrong remedy kind"
   let selection := installationFailure (.selection (.io (IO.userError "missing compiler")))
   Pure.require "a selected compiler failure became an internal error" (selection.failure.error.code == "setupError")
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"installation.lookup.remedy", fun () => remedy⟩,
-  ⟨"installation.lookup.cli-failure-data", fun () => cliFailureData⟩
-]
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"installation.lookup.selector-files", selectorFiles⟩,
-  ⟨"installation.lookup.elan-links", elanLinks⟩,
-  ⟨"installation.lookup.real-elan-link", realElanLink⟩,
-  ⟨"installation.lookup.retained-generation", retainedGeneration⟩,
-  ⟨"installation.lookup.daemon-target-ownership", daemonTargetOwnership⟩,
-  ⟨"installation.lookup.context.unrecognized", contextUnrecognized⟩,
-  ⟨"installation.lookup.context.unconfirmed", contextUnconfirmed⟩,
-  ⟨"installation.lookup.context.current", contextCurrent⟩,
-  ⟨"installation.lookup.context.superseded", contextSuperseded⟩,
-  ⟨"installation.lookup.context.dangling-current", contextDanglingCurrent⟩,
-  ⟨"installation.lookup.context.file-current", contextFileCurrent⟩,
-  ⟨"installation.lookup.external.healthy", externalHealthy⟩,
-  ⟨"installation.lookup.external.missing", externalMissing⟩,
-  ⟨"installation.lookup.external.dangling", externalDangling⟩,
-  ⟨"installation.lookup.external.substituted", externalSubstituted⟩,
-  ⟨"installation.lookup.external.retained-restoration", retainedRestoration⟩,
-  ⟨"installation.lookup.shadow.absent", shadowAbsent⟩,
-  ⟨"installation.lookup.shadow.healthy", shadowHealthy⟩,
-  ⟨"installation.lookup.shadow.missing-compiler", shadowMissingCompiler⟩,
-  ⟨"installation.lookup.shadow.nonfile-compiler", shadowNonfileCompiler⟩,
-  ⟨"installation.lookup.shadow.observation-error", shadowObservationError⟩,
-  ⟨"installation.lookup.shadow.dangling", shadowDangling⟩
-]
 
 end BeamTest.Installation.LookupTest

@@ -37,9 +37,9 @@ def test_interrupt_stops_the_suite_with_a_summary_and_status_130(tmp_path, monke
 
     monkeypatch.setattr(SuiteContext, "run", run)
     assert cli.run_suite(["lint"], None, REPO_ROOT, tmp_path, {}) == 130
-    assert invoked == [(sys.executable, "-m", "beam_test.lint", "--check", "shell")]
+    assert invoked == [(sys.executable, "-m", "beam_test.lint", "--check", "python")]
     captured = capsys.readouterr()
-    assert "[beam-test] interrupted shell-lint after " in captured.out
+    assert "[beam-test] interrupted lint.python after " in captured.out
     assert "0 passed, 0 failed, 0 blocked, 0 skipped, 1 interrupted" in captured.out
     assert "later steps did not run" in captured.err
     assert not list(tmp_path.glob("beam-checks-*"))

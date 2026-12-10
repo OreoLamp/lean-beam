@@ -12,21 +12,22 @@ open Std.Time
 namespace BeamTest.SystemTimeTest
 
 /-- Pure formatting contract, kept as a function so importing this module does not run it. -/
-def formatUtc : Unit → Except String Unit
-  | () => do
-    let cases : List (String × Timestamp × String) := [
-      ("epoch", .ofSecondsSinceUnixEpoch 0, "1970-01-01T00:00:00Z"),
-      ("before-epoch", .ofSecondsSinceUnixEpoch (-1), "1969-12-31T23:59:59Z"),
-      ("leap-day-fraction-floor", .ofNanosecondsSinceUnixEpoch 1709251199123456789,
-        "2024-02-29T23:59:59Z"),
-      ("next-day-rollover", .ofSecondsSinceUnixEpoch 1709251200, "2024-03-01T00:00:00Z")
-    ]
-    for (name, timestamp, expected) in cases do
-      let actual := Beam.formatUtcTimestamp timestamp
-      unless actual == expected do
-        throw s!"{name}: expected {expected}, got {actual}"
+@[beam_case pure "system-time.format-utc"]
+def formatUtc : Except String Unit := do
+  let cases : List (String × Timestamp × String) := [
+    ("epoch", .ofSecondsSinceUnixEpoch 0, "1970-01-01T00:00:00Z"),
+    ("before-epoch", .ofSecondsSinceUnixEpoch (-1), "1969-12-31T23:59:59Z"),
+    ("leap-day-fraction-floor", .ofNanosecondsSinceUnixEpoch 1709251199123456789,
+      "2024-02-29T23:59:59Z"),
+    ("next-day-rollover", .ofSecondsSinceUnixEpoch 1709251200, "2024-03-01T00:00:00Z")
+  ]
+  for (name, timestamp, expected) in cases do
+    let actual := Beam.formatUtcTimestamp timestamp
+    unless actual == expected do
+      throw s!"{name}: expected {expected}, got {actual}"
 
 /-- Compare the production UTC spelling with an independently sampled wall-clock interval. -/
+@[beam_case runtime "system-time.wall-clock"]
 def wallClock : IO Unit := do
   let before ← Timestamp.now
   let text ← Beam.utcTimestamp
@@ -41,13 +42,5 @@ def wallClock : IO Unit := do
   unless before.val.toSeconds ≤ actualSeconds && actualSeconds ≤ after.val.toSeconds do
     throw <| IO.userError
       s!"UTC timestamp is outside the independently sampled wall-clock interval: {text}"
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"system-time.format-utc", formatUtc⟩
-]
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"system-time.wall-clock", wallClock⟩
-]
 
 end BeamTest.SystemTimeTest

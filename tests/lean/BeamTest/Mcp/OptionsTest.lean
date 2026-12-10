@@ -21,6 +21,7 @@ private def rejectOptions (label : String) (args : List String) : Except String 
   require s!"{label}: malformed startup arguments are rejected" (!(parseOptions {} args).isOk)
 
 /-- The bounded ordinary-pool input has a stricter grammar than eviction's natural numbers. -/
+@[beam_case pure "mcp.admission-limit-flag"]
 def maxUnfinishedRequests : Except String Unit := do
   expectLimit "omitted ordinary limit default" [] 32
   for (label, text, expected) in [
@@ -58,6 +59,7 @@ def maxUnfinishedRequests : Except String Unit := do
   | .ok _ => throw "zero ordinary limit was accepted"
 
 /-- Runtime components are selected from the installation, never from MCP argv. -/
+@[beam_case pure "mcp.runtime-selection-flags"]
 def runtimeSelectionRejected : Except String Unit := do
   for flag in ["--beam-cli", "--lean-cmd", "--lean-plugin"] do
     require s!"{flag}: runtime selector is rejected"
@@ -72,6 +74,7 @@ private def expectEviction (label : String) (args : List String)
   require s!"{label}: open document cap receipt" (opts.eviction.maxOpenDocs == maxOpenDocs)
 
 /-- Eviction options accept arbitrary nonnegative natural numbers; zero disables each limit. -/
+@[beam_case pure "mcp.eviction-flags"]
 def evictionFlags : Except String Unit := do
   expectEviction "omitted eviction defaults" [] 300 3 8
   expectEviction "custom eviction values" [
@@ -111,11 +114,5 @@ def evictionFlags : Except String Unit := do
       ("open document cap negative", ["--max-open-docs", "-5"])
     ] do
     rejectOptions label args
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"mcp.admission-limit-flag", fun () => maxUnfinishedRequests⟩,
-  ⟨"mcp.runtime-selection-flags", fun () => runtimeSelectionRejected⟩,
-  ⟨"mcp.eviction-flags", fun () => evictionFlags⟩
-]
 
 end BeamTest.Mcp.OptionsTest

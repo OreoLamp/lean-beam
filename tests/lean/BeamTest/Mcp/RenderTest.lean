@@ -514,6 +514,7 @@ private def checkSyncErrorReason : Except String Unit := do
   requireEq "sync error with reason" (Beam.Mcp.renderToolError error)
     "error: saveUnsupportedSetup\nmessage: Lake refused\nreason: lakeSetupRefused\npath: Main.lean\n\n[sync]\nv2\nsave_ready: true"
 
+@[beam_case pure "mcp.render.literal-text"]
 def renderContracts : Except String Unit := do
   checkTsvCell
   checkBeamVersion
@@ -527,9 +528,5 @@ def renderContracts : Except String Unit := do
   checkErrors
   checkRecoveryCommands
   pure ()
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"mcp.render.literal-text", fun () => renderContracts⟩
-]
 
 end BeamTest.Mcp.RenderTest

@@ -274,8 +274,9 @@ def checkSaveArtifactsWriteModuleFamily
   closeDoc doc
 
 def checkDeferredCompilationReadiness : ScenarioM Unit := do
-  for fixture in ["DeferredGlobal", "DeferredScoped"] do
-    let doc ← openDoc s!"tests/lean/BeamTest/Fixtures/Save/{fixture}.lean"
+  for fixture in ["tests/lean/BeamTest/Fixtures/Save/DeferredGlobal.lean",
+      "tests/lean/BeamTest/Fixtures/Save/DeferredScoped.lean"] do
+    let doc ← openDoc fixture
     let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs (← sendSaveReadiness doc)
     unless !readiness.saveReady && readiness.saveReadyReason == "deferredCompilation" &&
         readiness.saveReadyMessage?.any (·.contains "lake build") &&

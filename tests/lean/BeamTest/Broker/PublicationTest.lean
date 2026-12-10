@@ -312,6 +312,7 @@ private def checkSymlinkedOutputs : IO Unit := BeamTest.Fixture.withScratchDir f
       throw <| IO.userError s!"publication changed the mode of {target}: {mode.stdout}{mode.stderr}"
   plan.dispose true
 
+@[beam_case runtime "broker.publication.publication-transactions"]
 def publicationTransactions : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Main.olean",
@@ -418,9 +419,5 @@ def publicationTransactions : IO Unit := BeamTest.Fixture.withScratchDir fun roo
   checkBeforeReplacement .committing
   checkCommittedCleanupFailure
   unless System.Platform.isWindows do checkSymlinkedOutputs
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.publication.publication-transactions", publicationTransactions⟩
-]
 
 end BeamTest.Broker.PublicationTest

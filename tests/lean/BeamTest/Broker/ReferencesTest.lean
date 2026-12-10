@@ -14,6 +14,7 @@ open BeamTest.Assert.Pure
 
 namespace BeamTest.Broker.ReferencesTest
 
+@[beam_case pure "broker.references-ordering"]
 def ordering : Except String Unit := do
   let requestUri := "file:///repo/Z.lean"
   let early : Lsp.Location := {uri := requestUri, range := {
@@ -30,9 +31,5 @@ def ordering : Except String Unit := do
   let capped := Beam.Broker.ReferencesResult.ofLocations requestUri unordered.reverse (some 2)
   require "limit keeps the first two sorted references and reports the full count"
     (capped.locations == #[early, late] && capped.total == 3 && capped.truncated)
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"broker.references-ordering", fun () => ordering⟩
-]
 
 end BeamTest.Broker.ReferencesTest

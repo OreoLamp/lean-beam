@@ -27,6 +27,7 @@ private def trace (label : String) (actions : List (Action × Outcome)) : Except
     state := next
   pure state
 
+@[beam_case pure "model.closing.schedules"]
 def closeLifecycle : Except String Unit := do
   let state ← trace "exclusive close with committed checkpoint" [
     (.reserve ⟨1, 0⟩ 10, .reserved first),
@@ -112,9 +113,5 @@ def closeLifecycle : Except String Unit := do
       | .ok permit => permit == ⟨3, 7⟩
       | _ => false)
   pure ()
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"model.closing.schedules", fun () => closeLifecycle⟩
-]
 
 end BeamTest.Model.ClosingTest

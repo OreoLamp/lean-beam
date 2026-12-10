@@ -9,6 +9,7 @@ import sys
 from . import REPO_ROOT
 from .fast_suite import fast_steps
 from .host_skips import require_loopback
+from .lint import CHECKS
 from .lsp_suite import lsp_steps
 from .preflight import FIXTURE_TOOLCHAIN_MARKER, REPO_TOOLCHAIN_MARKER, admit_pinned_sdk, read_selector
 from .runner import Runner, Step, SuiteContext
@@ -18,6 +19,8 @@ from .test_env import require_unoptimized_python, scratch_base, startup_environm
 # The installer suite stages several complete installations in one step.
 _INSTALL_TIMEOUT = 3600
 SUITES = ("unit", "fast", "slow", "lsp", "install", "maintainer", "lint", "all")
+# Every `lint.CHECKS` entry runs in `lint`; these also run in the suites named here.
+LINT_ALSO = {"markdown": {"fast"}, "daemon-safety": {"unit", "fast"}, "task-priority": {"unit", "fast"}}
 
 
 def parse_args(argv):
@@ -68,6 +71,39 @@ def _admit(ctx, name, marker):
     ctx.sdks[name] = (selector, sdk)
 
 
+def _lint_step(ctx, check):
+    return Step(f"lint.{check}", lambda: ctx.run(sys.executable, "-m", "beam_test.lint", "--check", check))
+
+
+def _shared_steps(ctx, args, selected):
+    """Each shared check, in run order, with the suites that run it."""
+    return [
+        ({"unit", "fast", "slow", "lsp"}, Step("sdk.repo", lambda: _admit(ctx, "repo", REPO_TOOLCHAIN_MARKER))),
+        ({"slow"}, Step("sdk.fixture", lambda: _admit(ctx, "fixture", FIXTURE_TOOLCHAIN_MARKER))),
+        ({"fast", "slow"}, Step("loopback", require_loopback)),
+        *(({"lint", *LINT_ALSO.get(check, ())}, _lint_step(ctx, check)) for check in CHECKS),
+        (
+            {"fast", "maintainer"},
+            Step("defensive-isolation", lambda: ctx.run("bash", "tests/test-validate-defensive.sh")),
+        ),
+        ({"maintainer"}, Step("maintainer.macos-profile", lambda: ctx.run(sys.executable, "tests/test-ci-macos.py"))),
+        (
+            {"maintainer"},
+            Step(
+                "maintainer.macos-platform-driver",
+                lambda: ctx.run(sys.executable, "tests/test-macos-platform-driver.py"),
+            ),
+        ),
+        ({"unit", "fast"}, Step("python.unit", lambda: _pytest_unit(ctx, args if selected == {"unit"} else None))),
+        # Fast runs the pure cases with its runtime cases, from its own build.
+        (
+            set() if "fast" in selected else {"unit"},
+            Step("unit.build", lambda: ctx.build("beam-fast-test"), ("sdk.repo",)),
+        ),
+        (set() if "fast" in selected else {"unit"}, Step("lean.pure", lambda: ctx.lean_cases("pure"), ("unit.build",))),
+    ]
+
+
 def run_suite(suites, args, repo, scratch_base, source):
     runner = Runner()
     try:
@@ -88,51 +124,7 @@ def _run_selected(runner, suites, args, repo, scratch_base, source):
         return SuiteContext(name, repo, scratch_base, source, runner, sdks)
 
     with context("checks") as ctx:
-        steps = []
-        if selected & {"unit", "fast", "slow", "lsp"}:
-            steps.append(Step("sdk.repo", lambda: _admit(ctx, "repo", REPO_TOOLCHAIN_MARKER)))
-        if "slow" in selected:
-            steps.append(Step("sdk.fixture", lambda: _admit(ctx, "fixture", FIXTURE_TOOLCHAIN_MARKER)))
-        if selected & {"fast", "slow"}:
-            steps.append(Step("loopback", require_loopback))
-
-        def lint_step(name, check):
-            return Step(name, lambda: ctx.run(sys.executable, "-m", "beam_test.lint", "--check", check))
-
-        if "lint" in selected:
-            steps += [
-                lint_step("shell-lint", "shell"),
-                lint_step("python-lint", "python"),
-                lint_step("lean-tests", "lean-tests"),
-                lint_step("python-tests", "python-tests"),
-            ]
-        if selected & {"fast", "lint"}:
-            steps.append(lint_step("markdown", "markdown"))
-        if selected & {"unit", "fast", "lint"}:
-            steps += [lint_step("daemon-safety", "daemon-safety"), lint_step("task-priority", "task-priority")]
-        if selected & {"fast", "maintainer"}:
-            steps.append(Step("defensive-isolation", lambda: ctx.run("bash", "tests/test-validate-defensive.sh")))
-        if "maintainer" in selected:
-            steps.extend(
-                [
-                    Step("maintainer.macos-profile", lambda: ctx.run(sys.executable, "tests/test-ci-macos.py")),
-                    Step(
-                        "maintainer.macos-platform-driver",
-                        lambda: ctx.run(sys.executable, "tests/test-macos-platform-driver.py"),
-                    ),
-                ]
-            )
-        if selected & {"unit", "fast"}:
-            steps.append(Step("python.unit", lambda: _pytest_unit(ctx, args if selected == {"unit"} else None)))
-        # Fast runs the pure cases with its runtime cases, from its own build.
-        if "unit" in selected and "fast" not in selected:
-            steps.extend(
-                [
-                    Step("unit.build", lambda: ctx.build("beam-fast-test"), ("sdk.repo",)),
-                    Step("lean.pure", lambda: ctx.lean_cases("pure"), ("unit.build",)),
-                ]
-            )
-        runner.execute(steps)
+        runner.execute([step for suites, step in _shared_steps(ctx, args, selected) if suites & selected])
 
     for name, make_steps in (
         ("fast", fast_steps),

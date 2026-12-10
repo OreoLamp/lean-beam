@@ -28,6 +28,7 @@ private def awaitExited (scope : Beam.ProcessJob.Scope) : IO Unit := do
 /-- Retained exit, lost ownership, and closed observation of a session-leader process scope.
 Each child is `beam-lake-helper-client-fixture --process-job-exit`, which exits once told to; an exited
 leader stays unreaped, so its remaining group may contain only zombies. -/
+@[beam_case runtime "system.process-scope.lifetimes"]
 def run : IO Unit := do
   for _ in [:16] do
     let child ← IO.Process.spawn {
@@ -75,9 +76,5 @@ def run : IO Unit := do
   match completed.operation with
   | .error (.userError "fixture action failed") => pure ()
   | _ => throw <| IO.userError "process scope lost its action failure"
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"system.process-scope.lifetimes", run⟩
-]
 
 end BeamTest.Broker.ProcessScopeTest

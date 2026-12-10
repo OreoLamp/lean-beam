@@ -35,6 +35,7 @@ private def receiveMessage (client : Transport.Connection) : IO StreamMessage :=
   let json ← IO.ofExcept <| (Json.parse bytes).mapError IO.userError
   IO.ofExcept <| (fromJson? json).mapError IO.userError
 
+@[beam_case loopback "broker.output.codec"]
 private def checkCodec : IO Unit := do
   let chunk : Beam.WorkspaceOutput.Chunk := { source := .stderr, text := "α", omittedBefore := true }
   let message := StreamMessage.workspaceOutput (some "output-request") chunk
@@ -97,6 +98,7 @@ private def withResettingPeer (act : Transport.Connection → IO α) : IO α := 
 
 /-- `requirePeerEof` accepts only a clean close at the consumed frame boundary, and names what the
 peer did instead. -/
+@[beam_case loopback "broker.output.eof-rejects-suffix"]
 private def checkEofRejectsSuffix : IO Unit := do
   withOutputPeer fun peer client => do
     Transport.abandonConnection peer
@@ -123,6 +125,7 @@ private def checkEofRejectsSuffix : IO Unit := do
   withResettingPeer fun client =>
     requireEofFailure "a reset" "connection failed instead of a clean EOF" (requirePeerEof client)
 
+@[beam_case loopback "broker.output.completed-tail"]
 private def checkCompletedTail : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let some publisher ← text.borrow | throw <| IO.userError "new output buffer closed"
@@ -155,6 +158,7 @@ private def checkCompletedTail : IO Unit := do
     (messages.back?.any (fun message => match message with | .response .. => true | _ => false) &&
      (messages.filter fun message => match message with | .response .. => true | _ => false).size == 1)
 
+@[beam_case loopback "broker.output.blocked-writer"]
 private def checkBlockedWriter : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let some publisher ← text.borrow | throw <| IO.userError "new output buffer closed"
@@ -183,6 +187,7 @@ private def checkBlockedWriter : IO Unit := do
     release.resolve ()
     discard <| IO.ofExcept (← IO.wait writer)
 
+@[beam_case loopback "broker.output.cancelled-output"]
 private def checkCancelledOutput : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let some publisher ← text.borrow | throw <| IO.userError "new output buffer closed"
@@ -232,6 +237,7 @@ private def checkCancelledOutput : IO Unit := do
       | .response _ (.errorResult failure) => failure.error.code == "requestCancelled"
       | _ => false)
 
+@[beam_case loopback "broker.output.existing-diagnostic-allowance"]
 private def checkExistingDiagnosticAllowance : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let queue ← Output.Queue.create text
@@ -247,6 +253,7 @@ private def requireCapacityError (error : IO.Error) : IO Unit :=
         (message == "broker required diagnostic capacity exhausted")
   | _ => throw <| IO.userError "required diagnostic capacity did not retain its typed IO error"
 
+@[beam_case loopback "broker.output.accepted-capacity"]
 private def checkAcceptedCapacity : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let queue ← Output.Queue.create text
@@ -265,6 +272,7 @@ private def checkAcceptedCapacity : IO Unit := do
     (messages.size == 65 && messages.back?.any fun message => match message with
       | .response .. => true | _ => false)
 
+@[beam_case loopback "broker.output.required-capacity"]
 private def checkRequiredCapacity : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let queue ← Output.Queue.create text
@@ -290,6 +298,7 @@ private def checkRequiredCapacity : IO Unit := do
     (← Beam.waitTaskWithTimeout settled.result? 2000).isSome
   require "exhausted queue emitted an incomplete successful stream" (← frames.get).isEmpty
 
+@[beam_case loopback "broker.output.overflow-after-delivered-frame"]
 private def checkOverflowAfterDeliveredFrame : IO Unit :=
   withOutputPeer fun peer client => do
     let text ← Beam.WorkspaceOutput.Buffer.create
@@ -375,6 +384,7 @@ private def sendFrameBefore (client : Transport.Connection) (deadline : Nat)
   | .completed () => pure ()
   | .interrupted => throw <| IO.userError "output fixture send deadline expired"
 
+@[beam_case loopback "broker.output.frame-limit"]
 private def checkFrameLimit : IO Unit := do
   let message := frameAtBytes Transport.maxFrameBytes
   let frame := (toJson message).compress
@@ -430,6 +440,7 @@ private def checkFrameLimit : IO Unit := do
     Transport.abandonConnection peer
     requirePeerEof client
 
+@[beam_case loopback "broker.output.partial-frame-failure"]
 private def checkPartialFrameFailure : IO Unit :=
   withOutputPeer fun peer client => do
     let phase ← IO.mkRef Output.FramePhase.betweenFrames
@@ -462,6 +473,7 @@ private def checkPartialFrameFailure : IO Unit :=
     require "partial-frame fixture changed its expected prefix" (received == expected)
     requirePeerEof client
 
+@[beam_case loopback "broker.output.post-terminal-cleanup-failure"]
 private def checkPostTerminalCleanupFailure : IO Unit :=
   withOutputPeer fun peer client => do
     let phase ← IO.mkRef Output.FramePhase.betweenFrames
@@ -481,6 +493,7 @@ private def checkPostTerminalCleanupFailure : IO Unit :=
     | _ => throw <| IO.userError "post-terminal cleanup lost the original successful response"
     requirePeerEof client
 
+@[beam_case loopback "broker.output.failure-before-output"]
 private def checkFailureBeforeOutput : IO Unit :=
   withOutputPeer fun peer client => do
     let phase ← IO.mkRef Output.FramePhase.awaitingRequest
@@ -495,6 +508,7 @@ private def checkFailureBeforeOutput : IO Unit :=
     Transport.abandonConnection peer
     requirePeerEof client
 
+@[beam_case loopback "broker.output.recovery-observes-stop"]
 private def checkRecoveryObservesStop : IO Unit := do
   let stopped ← IO.mkRef false
   let started ← IO.Promise.new
@@ -519,22 +533,5 @@ private def checkRecoveryObservesStop : IO Unit := do
   require "recovery send ignored shutdown until its peer was closed" beforePeerCleanup.isSome
   require "recovery completion lost its frame phase"
     ((← phase.get) == if reported then .terminalComplete else .sendingTerminal)
-
-def loopbackCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.output.codec", checkCodec⟩,
-  ⟨"broker.output.eof-rejects-suffix", checkEofRejectsSuffix⟩,
-  ⟨"broker.output.completed-tail", checkCompletedTail⟩,
-  ⟨"broker.output.blocked-writer", checkBlockedWriter⟩,
-  ⟨"broker.output.cancelled-output", checkCancelledOutput⟩,
-  ⟨"broker.output.existing-diagnostic-allowance", checkExistingDiagnosticAllowance⟩,
-  ⟨"broker.output.accepted-capacity", checkAcceptedCapacity⟩,
-  ⟨"broker.output.required-capacity", checkRequiredCapacity⟩,
-  ⟨"broker.output.overflow-after-delivered-frame", checkOverflowAfterDeliveredFrame⟩,
-  ⟨"broker.output.frame-limit", checkFrameLimit⟩,
-  ⟨"broker.output.partial-frame-failure", checkPartialFrameFailure⟩,
-  ⟨"broker.output.post-terminal-cleanup-failure", checkPostTerminalCleanupFailure⟩,
-  ⟨"broker.output.failure-before-output", checkFailureBeforeOutput⟩,
-  ⟨"broker.output.recovery-observes-stop", checkRecoveryObservesStop⟩
-]
 
 end BeamTest.Broker.OutputTest

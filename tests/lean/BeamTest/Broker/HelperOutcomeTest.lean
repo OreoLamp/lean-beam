@@ -295,6 +295,7 @@ private def checkEarlyOutputRetirement : IO Unit :=
       publisher.offer .stdout "late output from retired helper"
       require "cancellation/launch failure retires the borrowed publisher" ((← output.activity) == activity)
 
+@[beam_case runtime "broker.lake-helper.outcomes"]
 def run : IO Unit := do
   checkScopeOutcomes
   checkLostOwnership
@@ -303,9 +304,5 @@ def run : IO Unit := do
   checkHelperOutcomes
   checkInvalidResponse
   checkEarlyOutputRetirement
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.lake-helper.outcomes", run⟩
-]
 
 end BeamTest.Broker.HelperOutcomeTest

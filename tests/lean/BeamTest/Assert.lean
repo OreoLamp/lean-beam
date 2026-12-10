@@ -17,6 +17,20 @@ def require (label : String) (cond : Bool) : Except String Unit := do
   unless cond do
     throw label
 
+/-- Require `actual == expected`, showing both on failure. -/
+def requireEq [BEq α] [Repr α] (label : String) (actual expected : α) : Except String Unit := do
+  unless actual == expected do
+    throw s!"{label}: expected {reprStr expected}, got {reprStr actual}"
+
+def requireSome (label : String) : Option α → Except String α
+  | some value => pure value
+  | none => throw s!"{label}: expected a value, got none"
+
+/-- Require a failed result and return its error. -/
+def requireErr (label : String) : Except ε α → Except String ε
+  | .error error => pure error
+  | .ok _ => throw s!"{label}: expected an error, got a success"
+
 def requireObjVal (label field : String) (json : Json) : Except String Json := do
   match json.getObjVal? field with
   | .ok value => pure value
@@ -118,6 +132,15 @@ def requireFailure (label needle : String) (action : IO α) : IO Unit := do
   unless message.contains needle do
     throw <| IO.userError s!"{label}: expected a failure containing {needle.quote}, got {message.quote}"
 
+def requireEq [BEq α] [Repr α] (label : String) (actual expected : α) : IO Unit :=
+  IO.ofExcept (Pure.requireEq label actual expected)
+
+def requireSome (label : String) (value? : Option α) : IO α :=
+  IO.ofExcept (Pure.requireSome label value?)
+
+def requireErr (label : String) (result : Except ε α) : IO ε :=
+  IO.ofExcept (Pure.requireErr label result)
+
 def requireObjVal (label field : String) (json : Json) : IO Json :=
   IO.ofExcept (Pure.requireObjVal label field json)
 
@@ -141,6 +164,9 @@ def requireJsonNull (label field : String) (json : Json) : IO Unit :=
 
 def expectOk (label : String) (result : Except ε α) [ToString ε] : IO α :=
   IO.ofExcept (Pure.expectOk label result)
+
+def requireErrorCode (label code : String) (response : Beam.Broker.Response) : IO Beam.Broker.Error :=
+  IO.ofExcept (Pure.requireErrorCode label code response)
 
 def requireError (label code message : String) (response : Beam.Broker.Response) :
     IO Beam.Broker.Error :=

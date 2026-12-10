@@ -8,6 +8,7 @@ import BeamModel.PublicationLaws
 open BeamModel.Publication
 namespace BeamTest.Model.PublicationTest
 
+@[beam_case pure "model.publication.schedules"]
 def runTests : Except String Unit := do
   let success := run {} [.privateWrite, .workerComplete, .traceComplete, .promote]
   unless success.phase == .committed && success.canonicalCommits == 1 do
@@ -22,9 +23,5 @@ def runTests : Except String Unit := do
   let premature := run {} [.traceComplete, .promote]
   unless premature.canonicalCommits == 0 do
     throw "missing worker completion allowed promotion"
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"model.publication.schedules", fun () => runTests⟩
-]
 
 end BeamTest.Model.PublicationTest

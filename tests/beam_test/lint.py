@@ -88,7 +88,9 @@ def _combine(stdout: str, stderr: str) -> str:
     return "\n".join(parts)
 
 
-def check_python(*, repo: Path = REPO_ROOT, check_only: bool = False, ruff: str | None = None) -> CheckResult:
+def check_python(
+    *, repo: Path = REPO_ROOT, check_only: bool = False, ruff: str | None = None, **_options
+) -> CheckResult:
     """Run Ruff autofix/format (unless `check_only`), then report remaining Python lint issues."""
     ruff = ruff or _dev_tool("ruff")
     if not check_only:
@@ -425,14 +427,16 @@ def check_task_priority(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
 
 _PRIVATE_BYPASS = re.compile(r"\bmkPrivateNameCore\b")
 _RAW_SCRATCH = re.compile(r"\bIO\.FS\.(?:withTempDir|createTempDir)\b")
-_LAKE_TARGET = re.compile(r"^lean_(exe|lib)\s+\S+\s+where\n((?:[ \t]+\S.*(?:\n|$))*)", re.MULTILINE)
-_IMPORT = re.compile(r"^import\s+(\S+)", re.MULTILINE)
+_LAKE_TARGET = re.compile(r"^lean_(exe|lib)\s+(\S+)\s+where\n((?:[ \t]+\S.*(?:\n|$))*)", re.MULTILINE)
+_IMPORT = re.compile(r"^(?:public\s+|private\s+)?(?:meta\s+)?import\s+(?:all\s+)?(\S+)", re.MULTILINE)
+_REGISTERS_CASES = re.compile(r"@\[beam_cases?\s")
+_FAST_RUNNER = "BeamTest.FastTest"
 
 
 def _lean_test_roots(repo: Path) -> tuple[set[str], set[str]]:
     """Test executables and explicit `tests/lean` library roots, and the default library roots."""
     runners, aggregates = set(), set()
-    for kind, body in _LAKE_TARGET.findall((repo / "lakefile.lean").read_text(encoding="utf-8")):
+    for kind, name, body in _LAKE_TARGET.findall((repo / "lakefile.lean").read_text(encoding="utf-8")):
         if 'srcDir := "tests/lean"' not in body:
             continue
         if kind == "exe":
@@ -440,15 +444,16 @@ def _lean_test_roots(repo: Path) -> tuple[set[str], set[str]]:
         elif globs := re.findall(r"\.one\s+`(\S+?)\]?(?:,|\s|$)", body):
             runners.update(globs)
         else:
-            aggregates.update(re.findall(r"roots\s*:=\s*#\[`(\S+?)\]", body) or ["BeamTest"])
+            aggregates.update(re.findall(r"roots\s*:=\s*#\[`(\S+?)\]", body) or [name.strip('"«»')])
     return runners, aggregates
 
 
 def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """Lean tests reach no private declarations, allocate scratch only through `withScratchDir`, and run.
 
-    A module runs when a test executable imports it, or, as a document or project fixture, when a
-    running module or a Python test names it.
+    A module that registers cases runs when the fast runner imports it directly. Any other module
+    runs when a test executable imports it, or, as a document or project fixture, when a running
+    module or a Python test names its path or module name.
     """
     tests = repo / "tests" / "lean"
     paths = sorted(tests.rglob("*.lean"))
@@ -464,6 +469,18 @@ def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
             if path != scratch_owner and (match := _RAW_SCRATCH.search(line)):
                 failures.append(f"{where}: raw `{match.group(0)}`; allocate scratch through `withScratchDir`")
     modules = {path.relative_to(tests).with_suffix("").as_posix().replace("/", "."): path for path in paths}
+    fast = modules.get(_FAST_RUNNER)
+    fast_imports = set(_IMPORT.findall(lean_code(texts[fast]))) if fast else set()
+    case_modules = {name for name, path in modules.items() if _REGISTERS_CASES.search(lean_code(texts[path]))}
+    failures += [
+        f"{modules[name].relative_to(repo).as_posix()}: registers cases, but `{_FAST_RUNNER}` does not import it"
+        for name in sorted(case_modules - fast_imports)
+    ]
+
+    def names(module: str, text: str) -> bool:
+        spellings = (modules[module].relative_to(repo).as_posix(), module)
+        return any(re.search(rf"(?<![\w./]){re.escape(spelling)}(?![\w./])", text) for spelling in spellings)
+
     runners, aggregates = _lean_test_roots(repo)
     namers = [path.read_text(encoding="utf-8") for path in sorted((repo / "tests").rglob("*.py"))]
     reached, pending = set(), [root for root in runners if root in modules]
@@ -473,14 +490,10 @@ def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
                 reached.add(module)
                 namers.append(texts[modules[module]])
                 pending += [name for name in _IMPORT.findall(texts[modules[module]]) if name in modules]
-        pending = [
-            name
-            for name in modules.keys() - reached - aggregates
-            if any(re.search(rf"\b{re.escape(modules[name].stem)}\b", text) for text in namers)
-        ]
+        pending = [name for name in modules.keys() - reached - aggregates if any(names(name, text) for text in namers)]
     failures += [
         f"{modules[name].relative_to(repo).as_posix()}: no test executable imports `{name}` and no test names it"
-        for name in sorted(modules.keys() - reached - aggregates)
+        for name in sorted(modules.keys() - reached - aggregates - case_modules)
     ]
     return CheckResult("lean-tests", not failures, "\n".join(failures))
 
@@ -585,7 +598,7 @@ def check_python_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     return CheckResult("python-tests", not failures, "\n".join(failures))
 
 
-# One table for `uv run lint` and the `beam-test` lint steps.
+# One table for `uv run lint` and the `beam-test` lint steps; every check takes `repo` and `check_only`.
 CHECKS = {
     "python": check_python,
     "shell": check_shell,
@@ -619,13 +632,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def run_lint(
-    targets: Sequence[str] = TARGETS, *, check_only: bool = False, repo: Path = REPO_ROOT, ruff: str = "ruff"
+    targets: Sequence[str] = TARGETS, *, check_only: bool = False, repo: Path = REPO_ROOT
 ) -> list[CheckResult]:
-    selected = tuple(targets) if targets else TARGETS
-    return [
-        check_python(repo=repo, check_only=check_only, ruff=ruff) if name == "python" else CHECKS[name](repo=repo)
-        for name in selected
-    ]
+    return [CHECKS[name](repo=repo, check_only=check_only) for name in targets or TARGETS]
 
 
 def main(argv: Sequence[str] | None = None) -> int:

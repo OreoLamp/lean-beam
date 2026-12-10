@@ -158,6 +158,7 @@ private def invalidUtf8 : ByteArray := ⟨#[0xff]⟩ ++ secret.toUTF8
 
 /-! Empty discovery, setup reminders and selected scopes -/
 
+@[beam_case runtime "cli.client-doctor.discovery"]
 def caseDiscovery : IO Unit := do
   withFixture fun f => do
     let report ← f.discover
@@ -194,6 +195,7 @@ def caseDiscovery : IO Unit := do
     require "discovery with a client asks for no selection" discovered.remediation?.isNone
     includes (renderText discovered) "codex mcp add lean-beam"
 
+@[beam_case runtime "cli.client-doctor.reminders"]
 def caseReminders : IO Unit := do
   withFixture fun f => do
     f.codexConfig
@@ -245,6 +247,7 @@ def caseReminders : IO Unit := do
     includes (renderText explicit) "skills outside selected scope"
     omits (renderText explicit) "pi: not configured"
 
+@[beam_case runtime "cli.client-doctor.rendering"]
 def caseRendering : IO Unit := withFixture fun f => do
   f.codexConfig
   put (f.home / ".codex" / skill) "Lean skill\n"
@@ -264,6 +267,7 @@ def caseRendering : IO Unit := withFixture fun f => do
 
 /-! Failed inspection is never absence -/
 
+@[beam_case runtime "cli.client-doctor.failure-is-not-absence"]
 def caseFailureIsNotAbsence : IO Unit := do
   withFixture fun f => do
     let config := f.home / ".codex/config.toml"
@@ -348,6 +352,7 @@ def caseFailureIsNotAbsence : IO Unit := do
 
 /-! OpenCode layer precedence and merging -/
 
+@[beam_case runtime "cli.client-doctor.opencode-precedence"]
 def caseOpenCodePrecedence : IO Unit := do
   withFixture fun f => do
     putJson (f.workspace / "opencode.json") (mcp [("lean-beam", json% {"enabled": false})])
@@ -406,6 +411,7 @@ def caseOpenCodePrecedence : IO Unit := do
     hasCode report "config.layers" .unknown
     lacksCode report "launch.file"
 
+@[beam_case runtime "cli.client-doctor.opencode-merge"]
 def caseOpenCodeMerge : IO Unit := do
   withFixture fun f => do
     let user := f.home / ".config/opencode/opencode.json"
@@ -501,6 +507,7 @@ def caseOpenCodeMerge : IO Unit := do
 
 /-! Tool and skill policies that cannot be verified stay unverified -/
 
+@[beam_case runtime "cli.client-doctor.unverified-policies"]
 def caseUnverifiedPolicies : IO Unit := do
   withFixture fun f => do
     let global := f.home / ".config/opencode/opencode.json"
@@ -605,6 +612,7 @@ def caseUnverifiedPolicies : IO Unit := do
     mcpIs report .unverified
 
 /-- An unreadable layer leaves effective settings, including a disable, unverified. -/
+@[beam_case runtime "cli.client-doctor.incomplete-sources"]
 def caseIncompleteSources : IO Unit := do
   withFixture fun f => do
     let project := f.workspace / ".vibe/config.toml"
@@ -642,6 +650,7 @@ def caseIncompleteSources : IO Unit := do
 
 /-! Vibe registrations and project discovery -/
 
+@[beam_case runtime "cli.client-doctor.vibe"]
 def caseVibe : IO Unit := do
   withFixture fun f => do
     let config := f.home / ".vibe/config.toml"
@@ -739,6 +748,7 @@ def caseVibe : IO Unit := do
 
 /-! Codex launch checks and layers -/
 
+@[beam_case runtime "cli.client-doctor.codex"]
 def caseCodex : IO Unit := do
   withFixture fun f => do
     put (f.home / ".codex/config.toml") ("profile = \"alternate\"\n" ++ codexText f.executable)
@@ -807,6 +817,7 @@ private def Fixture.claude (f : Fixture) (user : List (String × Json))
     (if user.isEmpty then [] else [("mcpServers", Json.mkObj user)]) ++
     (projectEntry?.map fun entry => [("projects", Json.mkObj [(f.workspace.toString, entry)])]).getD []
 
+@[beam_case runtime "cli.client-doctor.claude-scopes"]
 def caseClaudeScopes : IO Unit := do
   withFixture fun f => do
     f.claude [("lean-beam", server missingLauncher)]
@@ -876,6 +887,7 @@ def caseClaudeScopes : IO Unit := do
 
 /-! Installer conventions, home overrides and Pi sources -/
 
+@[beam_case runtime "cli.client-doctor.installer-locations"]
 def caseInstallerLocations : IO Unit := do
   withFixture fun f => do
     f.codexConfig
@@ -920,6 +932,7 @@ def caseInstallerLocations : IO Unit := do
     put (f.workspace / ".agents" / skill) "Lean skill\n"
     hasCode (← f.doctor .pi) "skill.readable" .ok
 
+@[beam_case runtime "cli.client-doctor.pi-sources"]
 def casePiSources : IO Unit := do
   withFixture fun f => do
     let settings := f.home / ".pi/agent/settings.json"
@@ -953,6 +966,7 @@ def casePiSources : IO Unit := do
     hasCode (← f.doctor .pi 2) "skills.customSources" .unknown
 
 /-- A pinned runtime is checked by its own metadata, independently of `current`. -/
+@[beam_case runtime "cli.client-doctor.runtime-metadata"]
 def caseRuntimeMetadata : IO Unit := withFixture fun f => do
   let install := f.root / "install"
   put (install / ".lean-beam-install-root") s!"schema=1\nowner=lean-beam\nroot={install}\n"
@@ -992,6 +1006,7 @@ def caseRuntimeMetadata : IO Unit := withFixture fun f => do
   putJson (runtime 0 / "manifest.json") (Json.mkObj [("secret", .str secret)])
   hasCode (← f.doctor .codex 1) "runtime.invalid" .error
 
+@[beam_case runtime "cli.client-doctor.antigravity"]
 def caseAntigravity : IO Unit := withFixture fun f => do
   let config := f.home / ".gemini/config/mcp_config.json"
   let entry (disabled : Bool) := mcpServers [("lean-beam",
@@ -1052,6 +1067,7 @@ def caseAntigravity : IO Unit := withFixture fun f => do
 
 /-! Option parsing -/
 
+@[beam_case pure "cli.client-doctor.options"]
 def caseOptions : Except String Unit := do
   let path := "--config requires a file path."
   for (args, message) in [(["unknown-client"], s!"Unknown client or option. Choose {Client.proseList}."),
@@ -1067,25 +1083,5 @@ def caseOptions : Except String Unit := do
   let .ok options := parseOptions ["codex", "--config", "./--json"]
     | throw "a relative option-like config path is refused"
   Pure.require "relative config path" (options.config? == some (FilePath.mk "./--json") && !options.json)
-
-def pureCases : Array (BeamTest.Case (Unit → Except String Unit)) := #[
-  ⟨"cli.client-doctor.options", fun () => caseOptions⟩]
-
-def runtimeCases : Array (BeamTest.Case (IO Unit)) := #[
-  ⟨"cli.client-doctor.discovery", caseDiscovery⟩,
-  ⟨"cli.client-doctor.reminders", caseReminders⟩,
-  ⟨"cli.client-doctor.rendering", caseRendering⟩,
-  ⟨"cli.client-doctor.failure-is-not-absence", caseFailureIsNotAbsence⟩,
-  ⟨"cli.client-doctor.opencode-precedence", caseOpenCodePrecedence⟩,
-  ⟨"cli.client-doctor.opencode-merge", caseOpenCodeMerge⟩,
-  ⟨"cli.client-doctor.unverified-policies", caseUnverifiedPolicies⟩,
-  ⟨"cli.client-doctor.incomplete-sources", caseIncompleteSources⟩,
-  ⟨"cli.client-doctor.vibe", caseVibe⟩,
-  ⟨"cli.client-doctor.codex", caseCodex⟩,
-  ⟨"cli.client-doctor.claude-scopes", caseClaudeScopes⟩,
-  ⟨"cli.client-doctor.installer-locations", caseInstallerLocations⟩,
-  ⟨"cli.client-doctor.pi-sources", casePiSources⟩,
-  ⟨"cli.client-doctor.runtime-metadata", caseRuntimeMetadata⟩,
-  ⟨"cli.client-doctor.antigravity", caseAntigravity⟩]
 
 end BeamTest.Cli.ClientDoctorTest

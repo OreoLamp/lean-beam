@@ -36,6 +36,7 @@ private def request (label source : String) : Except String Beam.Mcp.Request := 
   | .request req => pure req
   | .notification _ => throw s!"{label}: request decoded as notification"
 
+@[beam_case pure "mcp.json-helpers"]
 def jsonHelpers : Except String Unit := do
   for (label, source, expected) in [
       ("strip LF", "json\n", "json"),
@@ -57,6 +58,7 @@ def jsonHelpers : Except String Unit := do
     (← parse "extra-field fixture" r#"{"name":"fixture","extra":true}"#))
     "fixture accepts no undeclared fields: extra"
 
+@[beam_case pure "mcp.incoming-and-ids"]
 def incomingAndIds : Except String Unit := do
   let req ← request "request keeps omitted params absent"
     r#"{"jsonrpc":"2.0","id":"1","method":"tools/list"}"#
@@ -152,6 +154,7 @@ def incomingAndIds : Except String Unit := do
   require "ordered map distinguishes adjacent large numeric IDs"
     (map.get? adjacentA == some "large" && map.get? adjacentB == some "adjacent")
 
+@[beam_case pure "mcp.legacy-method-params"]
 def legacyMethods : Except String Unit := do
   let initialized ← parse "legacy initialize params"
     r#"{"protocolVersion":"fixture-version","capabilities":{"sampling":{}},"clientInfo":{"name":"client","version":"1"}}"#
@@ -231,6 +234,7 @@ def legacyMethods : Except String Unit := do
     let params? ← source?.mapM (parse label)
     rejectedExactly label (Beam.Mcp.parseSetLogLevelParams params?) expected
 
+@[beam_case pure "mcp.modern-method-params"]
 def modernMethods : Except String Unit := do
   discard <| (Beam.Mcp.validateDiscoverParams (some (← parse "discover metadata" r#"{"_meta":{}}"#)))
   rejectedExactly "discover requires params" (Beam.Mcp.validateDiscoverParams none)
@@ -298,6 +302,7 @@ def modernMethods : Except String Unit := do
         ("supported", toJson #["2026-07-28"]), ("requested", toJson "future-version")]))
   | .ok _ => throw "unsupported modern protocol version was accepted"
 
+@[beam_case pure "mcp.tool-call-params"]
 def toolCallParams : Except String Unit := do
   let tool ← (Beam.Mcp.parseCallToolParams (some (← parse "minimal tool call" r#"{"name":"lean_sync"}"#)))
   require "valid tool call identifies lean_sync" (tool.name == .leanOperation .sync)
@@ -349,6 +354,7 @@ def toolCallParams : Except String Unit := do
     (Beam.Mcp.parseCallToolParams (some (← parse "bad metadata" r#"{"name":"lean_sync","_meta":[]}"#)))
     "tools/call params _meta must be an object, got []"
 
+@[beam_case pure "mcp.cancellation-params"]
 def cancellationParams : Except String Unit := do
   let expectedNumericId := Beam.Mcp.RequestId.number { mantissa := 10, exponent := 1 } 1
   for (label, requestId, expected) in [
@@ -372,14 +378,5 @@ def cancellationParams : Except String Unit := do
       ("cancel undeclared field", some r#"{"requestId":1,"workspace":{}}"#, "notifications/cancelled params accepts no undeclared fields: workspace")] do
     let params? ← source?.mapM (parse label)
     rejectedExactly label (Beam.Mcp.parseCancelledParams params?) expectedError
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"mcp.json-helpers", fun () => jsonHelpers⟩,
-  ⟨"mcp.incoming-and-ids", fun () => incomingAndIds⟩,
-  ⟨"mcp.legacy-method-params", fun () => legacyMethods⟩,
-  ⟨"mcp.modern-method-params", fun () => modernMethods⟩,
-  ⟨"mcp.tool-call-params", fun () => toolCallParams⟩,
-  ⟨"mcp.cancellation-params", fun () => cancellationParams⟩
-]
 
 end BeamTest.Mcp.ProtocolDecodeTest

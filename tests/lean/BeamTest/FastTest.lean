@@ -71,120 +71,18 @@ import Init.System.IO
 import Std.Data.HashSet.Basic
 
 /-!
-The fast runner validates case IDs and owns selection and reporting.
-Case modules own their setup and assertions.
-Pure checks are functions so registering a case or reading its name does not evaluate it.
+The fast runner collects the cases its imports register (see `BeamTest.Case`), validates their
+IDs, runs each suite's cases sorted by ID, and owns selection and reporting. Case modules own their
+setup and assertions.
 -/
 
 namespace BeamTest.FastTest
 
-private inductive Suite where
-  | pure
-  | runtime
-  | loopback
-  | worker
-  deriving BEq
-
-private def Suite.name : Suite → String
-  | .pure => "pure"
-  | .runtime => "runtime"
-  | .loopback => "loopback"
-  | .worker => "worker"
-
-private def Suite.all : Array Suite := #[.pure, .runtime, .loopback, .worker]
-
-private def pureCases : Array (Case (Unit → Except String Unit)) := Array.flatten #[
-  SystemTimeTest.pureCases,
-  OutputTest.pureCases,
-  OutputEnvelopeTest.pureCases,
-  VersionTest.pureCases,
-  Broker.PureProtocolTest.pureCases,
-  Broker.RequestProtocolTest.pureCases,
-  Broker.RequestValidationTest.pureCases,
-  Broker.WorkspaceResultTest.pureCases,
-  Broker.ReferencesTest.pureCases,
-  LSP.Requests.RunAt.ProfileWireTest.pureCases,
-  LSP.Requests.Todo.ScannerTest.pureCases,
-  Mcp.OperationInputTest.pureCases,
-  Mcp.DiscoveryTest.pureCases,
-  Mcp.ProtocolDecodeTest.pureCases,
-  Mcp.ProtocolStateTest.pureCases,
-  Broker.McpAdmissionTest.pureCases,
-  Mcp.OptionsTest.pureCases,
-  Broker.SyncResultTest.pureCases,
-  Mcp.RenderTest.pureCases,
-  Model.AdmissionTest.pureCases,
-  Model.PublicationTest.pureCases,
-  Model.ClosingTest.pureCases,
-  Broker.PendingTest.pureCases,
-  Broker.FeedbackTest.pureCases,
-  Broker.CliDaemonTest.pureCases,
-  Installation.ConstructionTest.pureCases,
-  Installation.LookupTest.pureCases,
-  Installation.ManifestTest.pureCases,
-  Cli.ClientDoctorTest.pureCases
-]
-
-private def runtimeCases : Array (Case (IO Unit)) := Array.flatten #[
-  AssertTest.runtimeCases,
-  SystemTimeTest.runtimeCases,
-  Broker.StreamDedupTest.runtimeCases,
-  Broker.RequestHandleTest.runtimeCases,
-  Broker.WrapperAuthorizationTest.runtimeCases,
-  Broker.TransportTest.runtimeCases,
-  Broker.StreamContractTest.runtimeCases,
-  Broker.McpProtocolTest.runtimeCases,
-  Broker.McpDropFailureTest.runtimeCases,
-  Broker.BackendProcessTest.runtimeCases,
-  Broker.WorkspaceOutputTest.runtimeCases,
-  TransactionTest.runtimeCases,
-  Broker.PublicationTest.runtimeCases,
-  Installation.PruneLockTest.runtimeCases,
-  Broker.BackendStartupTest.runtimeCases,
-  Broker.OpenDocsTest.runtimeCases,
-  SystemContractTest.runtimeCases,
-  Broker.ProcessScopeTest.runtimeCases,
-  Broker.HelperOutcomeTest.runtimeCases,
-  Broker.CliDaemonTest.runtimeCases,
-  Broker.DocumentStateTest.runtimeCases,
-  Broker.PendingTest.runtimeCases,
-  Broker.FeedbackTest.runtimeCases,
-  Cli.ClientDoctorTest.runtimeCases,
-  Installation.PruneTest.runtimeCases,
-  Installation.ConstructionTest.runtimeCases,
-  Installation.LookupTest.runtimeCases,
-  Installation.ManifestTest.runtimeCases,
-  Broker.WorkspaceLifecycleTest.runtimeCases,
-  Broker.PublicationClaimTest.runtimeCases,
-  Broker.TeardownTest.runtimeCases,
-  Broker.DocumentAdmissionTest.runtimeCases,
-  Broker.McpOutputTest.runtimeCases,
-  Broker.McpRuntimeLifetimeTest.runtimeCases
-]
-
-private def loopbackCases : Array (Case (IO Unit)) := Array.flatten #[
-  Broker.TransportTest.loopbackCases,
-  Broker.StreamContractTest.loopbackCases,
-  Broker.CliDaemonTest.loopbackCases,
-  Broker.OutputTest.loopbackCases
-]
-
-private def workerCases : Array (Case (IO Unit)) := Array.flatten #[
-  Broker.SaveAdmissionTest.workerCases,
-  Broker.McpProtocolTest.workerCases,
-  Broker.SyncConcurrencyProbe.workerCases,
-  Broker.SaveStreamTest.workerCases,
-  Broker.WorkerRoutingTest.workerCases,
-  Broker.SmokeTest.workerCases,
-  Broker.WorkerRecoveryTest.workerCases,
-  Broker.SaveImportTest.workerCases
-]
-
-private def casesFor : Suite → Array (Case (Unit → IO Unit))
-  | .pure => pureCases.map fun test => ⟨test.id, fun () => IO.ofExcept (test.check ())⟩
-  | .runtime => runtimeCases.map fun test => ⟨test.id, fun () => test.check⟩
-  | .loopback => loopbackCases.map fun test => ⟨test.id, fun () => test.check⟩
-  | .worker => workerCases.map fun test => ⟨test.id, fun () => test.check⟩
+private def casesFor : Suite → Array Runnable
+  | .pure => beam_cases% pure
+  | .runtime => beam_cases% runtime
+  | .loopback => beam_cases% loopback
+  | .worker => beam_cases% worker
 
 private def isIdWhitespace (char : Char) : Bool :=
   -- Unicode White_Space, including line separators that would break receipts.
@@ -241,7 +139,7 @@ private def reject (message : String) : IO UInt32 := do
   IO.eprintln s!"usage: beam-fast-test [--list | --suite {suites} | --filter PREFIX]"
   return 2
 
-private def runCases (stdout : IO.FS.Stream) (suite : Suite) (cases : Array (Case (Unit → IO Unit))) :
+private def runCases (stdout : IO.FS.Stream) (suite : Suite) (cases : Array Runnable) :
     IO (Array String) := do
   let mut failed := #[]
   for testCase in cases do
@@ -262,7 +160,7 @@ def main (args : List String) : IO UInt32 := do
   match parseCommand args with
   | .error message => reject message
   | .ok command =>
-    let suites := Suite.all.map fun suite => (suite, casesFor suite)
+    let suites := Suite.all.map fun suite => (suite, (casesFor suite).qsort (·.id < ·.id))
     let ids := suites.flatMap fun (_, cases) => cases.map (·.id)
     if let .error message := validateCaseIds ids then
       IO.eprintln message

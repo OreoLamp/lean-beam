@@ -24,6 +24,7 @@ private def buildLakeTarget (root : System.FilePath) (target : String) : IO Unit
   if out.exitCode != 0 then
     throw <| IO.userError s!"failed to build {target} in {root}\n{out.stderr}"
 
+@[beam_case worker "broker.save-verdict.nonmodule"]
 def checkStandaloneSaveRefusal : IO Unit :=
   withWorkerRuntime "save-nonmodule" copySaveProjectFixture fun root server => do
     IO.FS.writeFile (root / "StandaloneSaveSmoke.lean") "def standalone : Nat := 7\n"
@@ -31,6 +32,7 @@ def checkStandaloneSaveRefusal : IO Unit :=
     expectErrCode (← call server (.saveOlean { path := "StandaloneSaveSmoke.lean" }))
       "saveTargetNotModule"
 
+@[beam_case worker "broker.save-verdict.stale-barrier"]
 def checkStaleBarrier : IO Unit :=
   withWorkerRuntime "save-stale-barrier" copySaveProjectFixture fun root server => do
     buildLakeTarget root "SaveSmoke/A.lean"
@@ -45,6 +47,7 @@ def checkStaleBarrier : IO Unit :=
       expectErrCode response "syncBarrierIncomplete"
       discard <| requireFileProgress s!"{label} terminal response" response
 
+@[beam_case worker "broker.save-verdict.stale-trace"]
 def checkStaleSaveTrace : IO Unit :=
   withWorkerRuntime "save-stale-trace" copySaveProjectFixture fun root server => do
     buildLakeTarget root "SaveSmoke/A.lean"
@@ -52,11 +55,5 @@ def checkStaleSaveTrace : IO Unit :=
     discard <| expectOk (← call server (.syncFile { path }))
     writeSaveWarningFile root "-- broker stream stale trace"
     expectErrCode (← call server (.saveOlean { path })) "saveTraceStale"
-
-def workerCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.save-verdict.nonmodule", checkStandaloneSaveRefusal⟩,
-  ⟨"broker.save-verdict.stale-barrier", checkStaleBarrier⟩,
-  ⟨"broker.save-verdict.stale-trace", checkStaleSaveTrace⟩
-]
 
 end BeamTest.Broker.SaveAdmissionTest

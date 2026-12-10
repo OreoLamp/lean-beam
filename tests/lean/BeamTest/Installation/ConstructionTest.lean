@@ -53,6 +53,7 @@ private def members (directory : System.FilePath) : IO Components := do
     license := "LICENSE", targets
   }
 
+@[beam_case pure "installation.construction.selectors"]
 def selectors : Except String Unit := do
   for (toolchain, version) in [("leanprover/lean4:v4.34.0", "4.34.0"),
       ("leanprover/lean4:v4.34.0-rc2", "4.34.0-rc2"), ("leanprover/lean4:v4.34.2", "4.34.2")] do
@@ -66,6 +67,7 @@ def selectors : Except String Unit := do
   Pure.require "canonical Lean version prefix should use the exact RC"
     (expectedCanonicalLeanVersionPrefix? "leanprover/lean4:v4.34.0-rc2" == some "Lean (version 4.34.0-rc2,")
 
+@[beam_case pure "installation.construction.paths"]
 def paths : Except String Unit := do
   for invalid in [#[], #["lib/lean/../escape.so"], #["lib/lean/a.so", "lib/lean/a.so"], #["other/a.so"]] do
     Pure.require s!"invalid shared-runtime paths were accepted: {invalid}" (!validSharedRuntimePaths invalid)
@@ -74,6 +76,7 @@ def paths : Except String Unit := do
     Pure.require s!"nonportable inventory path was accepted: {path}" (!relativePath path)
 
 /-- Literal lines from `sha256sum`/`shasum --binary`, including the escaped-filename marker. -/
+@[beam_case pure "installation.construction.checksum-output"]
 def checksumOutput : Except String Unit := do
   let escaped := "\\" ++ payloadDigest ++ " *a\\\\b\\nc\n"
   for (label, stdout) in [("plain", payloadDigest ++ " *payload.bin\n"), ("escaped", escaped),
@@ -92,6 +95,7 @@ def checksumOutput : Except String Unit := do
         Pure.require s!"{label} checksum output was refused for the wrong reason: {error}" (error.startsWith message)
 
 /-- Each available checksum tool hashes raw bytes behind a name it must escape. -/
+@[beam_case runtime "installation.construction.checksum-tools"]
 def checksumTools : IO Unit := withScratchDir fun directory => do
   let file := directory / "back\\slash\nnewline"
   IO.FS.writeBinFile file payload
@@ -103,6 +107,7 @@ def checksumTools : IO Unit := withScratchDir fun directory => do
     used := used + 1
   require "no supported checksum tool is available" (used > 0)
 
+@[beam_case runtime "installation.construction.generation-digest"]
 def generationDigest : IO Unit := do
   let fixture ← IO.ofExcept <| Lean.Json.parse (← IO.FS.readFile "tests/fixtures/installation-digests.json")
   let fixture ← IO.ofExcept <| fixture.getObjVal? "standalone"
@@ -121,6 +126,7 @@ def generationDigest : IO Unit := do
       ((← Construction.generation changed) != expected)
 
 /-- Staging copies one regular output, independently of a cache entry hard-linked to it. -/
+@[beam_case runtime "installation.construction.stage-output"]
 def stageOutput : IO Unit := withScratchDir fun directory => do
   let cache := directory / "cache/plugin"
   writeFixtureFile directory "cache/plugin" ""
@@ -146,6 +152,7 @@ def stageOutput : IO Unit := withScratchDir fun directory => do
     (message == "constructed runtime has no declared shared libraries")
 
 /-- An existing `.construction` entry is refused before any build work and left untouched. -/
+@[beam_case runtime "installation.construction.existing-construction-refused"]
 def existingConstructionRefused : IO Unit := withScratchDir fun directory => do
   writeFixtureFile directory "existing-dir/.construction/sentinel" "owned elsewhere"
   writeFixtureFile directory "existing-file/.construction" "not a directory"
@@ -164,6 +171,7 @@ def existingConstructionRefused : IO Unit := withScratchDir fun directory => do
     unpublished s!"existing {kind}" root
 
 /-- Discarding a build directory removes a toolchain link without following it. -/
+@[beam_case runtime "installation.construction.discard-keeps-linked-toolchain"]
 def discardKeepsLinkedToolchain : IO Unit := withScratchDir fun directory => do
   writeFixtureFile directory "toolchain/lib/lean/Init/Prelude.olean" "toolchain bytes"
   let buildDir := directory / "discarded-build"
@@ -175,6 +183,7 @@ def discardKeepsLinkedToolchain : IO Unit := withScratchDir fun directory => do
     ((← IO.FS.readFile (directory / "toolchain/lib/lean/Init/Prelude.olean")) == "toolchain bytes")
 
 /-- One generation per membership and provenance, verified in place and after relocation. -/
+@[beam_case runtime "installation.construction.finalize-verify-relocate"]
 def finalizeVerifyRelocate : IO Unit := withScratchDir fun directory => do
   let members ← members directory
   let one := directory / "one-target"
@@ -216,6 +225,7 @@ def finalizeVerifyRelocate : IO Unit := withScratchDir fun directory => do
     ((← IO.FS.readBinFile (relocated / "manifest.json")) == prior)
 
 /-- Invalid membership and inventories are refused without publishing a manifest. -/
+@[beam_case runtime "installation.construction.invalid-membership"]
 def invalidMembership : IO Unit := withScratchDir fun directory => do
   let members ← members directory
   let some first := members.targets[0]? | throw <| IO.userError "fixture has no first target"
@@ -248,21 +258,5 @@ def invalidMembership : IO Unit := withScratchDir fun directory => do
   writeFixtureFile nonportable "literal\\backslash" "not a directory separator on POSIX"
   rejected "literal backslash filename" (Construction.finalize nonportable none members)
   unpublished "literal backslash filename" nonportable
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"installation.construction.selectors", fun () => selectors⟩,
-  ⟨"installation.construction.paths", fun () => paths⟩,
-  ⟨"installation.construction.checksum-output", fun () => checksumOutput⟩
-]
-
-def runtimeCases : Array (Case (IO Unit)) := #[
-  ⟨"installation.construction.checksum-tools", checksumTools⟩,
-  ⟨"installation.construction.generation-digest", generationDigest⟩,
-  ⟨"installation.construction.stage-output", stageOutput⟩,
-  ⟨"installation.construction.existing-construction-refused", existingConstructionRefused⟩,
-  ⟨"installation.construction.discard-keeps-linked-toolchain", discardKeepsLinkedToolchain⟩,
-  ⟨"installation.construction.finalize-verify-relocate", finalizeVerifyRelocate⟩,
-  ⟨"installation.construction.invalid-membership", invalidMembership⟩
-]
 
 end BeamTest.Installation.ConstructionTest

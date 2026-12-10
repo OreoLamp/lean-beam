@@ -116,6 +116,7 @@ private def withSharedChain (stem : String) (check : System.FilePath → ServerR
   WorkerFixture.withWorkerRuntime stem (fun root => copyTree template root) check
 
 /-- An import rebuilt outside Beam refuses the importer until a refresh reloads it. -/
+@[beam_case worker "broker.save-import.external-rebuild"]
 def externalRebuild : IO Unit :=
   withProject "external-rebuild" (chain "def double (n : Nat) : Nat := n + n\n"
       "import W.A\n\ntheorem dz : double 1 = 2 := rfl\n") fun root server => do
@@ -134,6 +135,7 @@ def externalRebuild : IO Unit :=
     trusted root "W.B"
 
 /-- A transitive import change refuses the importer even when the direct import's olean is unchanged. -/
+@[beam_case worker "broker.save-import.transitive-unchanged-olean"]
 def transitiveUnchangedOlean : IO Unit :=
   withProject "transitive-unchanged-olean" [("W.lean", "import W.B\n"), ("W/C.lean", "def c : Nat := 1\n"),
       ("W/A.lean", "import W.C\n\ndef aa : Nat := 0\n"), ("W/B.lean", "import W.A\n\ntheorem tc : c = 1 := rfl\n")]
@@ -149,6 +151,7 @@ def transitiveUnchangedOlean : IO Unit :=
       untrusted root "W.B"
 
 /-- A legacy importer reaches a private module body through an unchanged direct import trace. -/
+@[beam_case worker "broker.save-import.legacy-private-body"]
 def legacyPrivateBody : IO Unit :=
   withProject "legacy-private-body" [("W.lean", "import W.A\n"),
       ("W/C.lean", "module\n\npublic def value : Nat := 0\n"), ("W/B.lean", "module\n\npublic import W.C\n"),
@@ -165,6 +168,7 @@ def legacyPrivateBody : IO Unit :=
       untrusted root "W.A"
 
 /-- A namespace split across packages resolves each import to its own package's trace. -/
+@[beam_case worker "broker.save-import.split-namespace"]
 def splitNamespace : IO Unit :=
   withProject "split-namespace"
     [("Shared/Local.lean", "def localValue : Nat := 0\n"),
@@ -184,6 +188,7 @@ def splitNamespace : IO Unit :=
       untrusted root "App"
 
 /-- A refused close-save keeps the previous checkpoint, the document, and its proof handles. -/
+@[beam_case worker "broker.save-import.rejected-close-save"]
 def rejectedCloseSave : IO Unit :=
   withSharedChain "rejected-close-save" fun root server => do
       let version := (← sync server "W/ProofB.lean").version
@@ -207,6 +212,7 @@ def rejectedCloseSave : IO Unit :=
 
 /-- An importer saved after Beam saved its dependency recovers through refresh. T8-2 pins which
 refusal the save receives before the refresh. -/
+@[beam_case worker "broker.save-import.beam-saved-dependency"]
 def beamSavedDependency : IO Unit :=
   withSharedChain "beam-saved-dependency" fun root server => do
       discard <| sync server "W/B.lean"
@@ -221,6 +227,7 @@ def beamSavedDependency : IO Unit :=
 
 /-- Once Beam has saved the changed dependency, a plain sync of the open importer reloads it by
 itself, reports that it did, and is save-ready; the next sync is an ordinary one. -/
+@[beam_case worker "broker.save-import.auto-refresh"]
 def autoRefresh : IO Unit :=
   withSharedChain "auto-refresh" fun root server => do
       require "the first sync of the importer reported a refresh" (!(← sync server "W/B.lean").refreshed)
@@ -234,6 +241,7 @@ def autoRefresh : IO Unit :=
       require "the importer lost save readiness after its refresh" settled.readiness.saveReady
 
 /-- Repeated saves with unchanged imports are each accepted. -/
+@[beam_case worker "broker.save-import.unchanged-imports"]
 def unchangedImports : IO Unit :=
   withSharedChain "unchanged-imports" fun root server => do
       for index in [0:3] do
@@ -243,6 +251,7 @@ def unchangedImports : IO Unit :=
       trusted root "W.B"
 
 /-- Re-saving an unchanged import under `srcDir` refuses its importer by its publication record alone. -/
+@[beam_case worker "broker.save-import.source-dir-resave"]
 def sourceDirResave : IO Unit :=
   withProject "source-dir-resave" [("src/W.lean", "import W.B\n"), ("src/W/A.lean", "def a : Nat := 1\n"),
       ("src/W/B.lean", "import W.A\n\ntheorem ta : a = 1 := rfl\n")]
@@ -293,6 +302,7 @@ private def followPlan (server : ServerRuntime) (plan : Array RecoveryStep) : IO
     unless response.ok do break
   pure responses
 
+@[beam_case worker "broker.recovery-plan.regular"]
 def recoveryRegular : IO Unit :=
   withSharedChain "recovery-regular" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := 2\n")
@@ -301,6 +311,7 @@ def recoveryRegular : IO Unit :=
     let refreshed ← requireSyncFileResult "planned refresh" (← expectOk refreshed)
     require "the planned refresh did not restore save readiness" refreshed.readiness.saveReady
 
+@[beam_case worker "broker.recovery-plan.upstream-error"]
 def recoveryUpstreamError : IO Unit :=
   withSharedChain "recovery-upstream-error" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := \"bad\"\n")
@@ -310,6 +321,7 @@ def recoveryUpstreamError : IO Unit :=
       (!(← errorSync "upstream error" (← errorOf "upstream save" saved)).readiness.saveReady)
 
 /-- An unsupported dependency setup is a terminal refusal; after cleanup, a rebuild recovers. -/
+@[beam_case worker "broker.recovery-plan.unsupported-save"]
 def recoveryUnsupportedSave : IO Unit := withScratchProject "recovery-unsupported-save" fun root => do
   let config := lakefile ++ "moreLeanArgs = [\"-Dpp.universes=true\"]\n"
   writeFiles root (("lakefile.toml", config) :: goodFiles)
@@ -329,20 +341,5 @@ def recoveryUnsupportedSave : IO Unit := withScratchProject "recovery-unsupporte
   WorkerFixture.lake root #["build", "W.A"]
   WorkerFixture.withRuntime root fun server => do
     require "a rebuilt dependency did not make the importer save-ready" (← sync server "W/B.lean").readiness.saveReady
-
-def workerCases : Array (Case (IO Unit)) := #[
-  ⟨"broker.save-import.external-rebuild", externalRebuild⟩,
-  ⟨"broker.save-import.transitive-unchanged-olean", transitiveUnchangedOlean⟩,
-  ⟨"broker.save-import.legacy-private-body", legacyPrivateBody⟩,
-  ⟨"broker.save-import.split-namespace", splitNamespace⟩,
-  ⟨"broker.save-import.rejected-close-save", rejectedCloseSave⟩,
-  ⟨"broker.save-import.beam-saved-dependency", beamSavedDependency⟩,
-  ⟨"broker.save-import.auto-refresh", autoRefresh⟩,
-  ⟨"broker.save-import.unchanged-imports", unchangedImports⟩,
-  ⟨"broker.save-import.source-dir-resave", sourceDirResave⟩,
-  ⟨"broker.recovery-plan.regular", recoveryRegular⟩,
-  ⟨"broker.recovery-plan.upstream-error", recoveryUpstreamError⟩,
-  ⟨"broker.recovery-plan.unsupported-save", recoveryUnsupportedSave⟩
-]
 
 end BeamTest.Broker.SaveImportTest

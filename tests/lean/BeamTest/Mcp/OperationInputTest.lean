@@ -40,6 +40,7 @@ private def rejectedExactly (label : String) (op : Beam.Lean.Operation) (input :
   | .error message => require s!"{label}: expected error {expected}, got {message}" (message == expected)
   | .ok _ => throw s!"{label}: invalid input was accepted"
 
+@[beam_case pure "mcp.operation-wrapper"]
 def operationWrapper : Except String Unit := do
   let cases : Array (String × Beam.Lean.Operation × String × Beam.Broker.Op) := #[
     ("run_at", .runAt, "{\"path\":\"A.lean\",\"line\":2,\"character\":3,\"text\":\"exact h\"}", .runAt),
@@ -89,6 +90,7 @@ def operationWrapper : Except String Unit := do
           (message.contains "undeclared input fields" && message.contains field)
     | .ok () => throw s!"MCP argument validation accepted obsolete {field}"
 
+@[beam_case pure "mcp.todo-input"]
 def todoRanges : Except String Unit := do
   let masks : Array (String × Json × Except Unit (Option Beam.Broker.TodoRange)) := #[
     ("0000", json% {path: "A.lean"}, .ok none),
@@ -165,6 +167,7 @@ def todoRanges : Except String Unit := do
 private def positionBase : Json := json% {path: "A.lean", line: 1, character: 0}
 private def runAtBase : Json := positionBase.setObjVal! "text" (json% "#check Nat")
 
+@[beam_case pure "mcp.position-input"]
 def positions : Except String Unit := do
   let base ← parse "position base" "{\"path\":\"A.lean\",\"line\":1,\"character\":0}"
   for op in #[Beam.Lean.Operation.hover, .definition, .references, .goals] do
@@ -250,6 +253,7 @@ def positions : Except String Unit := do
   rejectedField "run_at rejects wrong profile type" .runAt
     (← parse "run_at wrong profile" "{\"path\":\"A.lean\",\"line\":2,\"character\":1,\"text\":\"exact h\",\"profile\":\"yes\"}") "profile"
 
+@[beam_case pure "mcp.search-reference-input"]
 def searchReferences : Except String Unit := do
   let searchBase ← parse "search base" "{\"path\":\"A.lean\",\"query\":\"Nat\"}"
   let (searchDefault, _) ← (Beam.Lean.Operation.decode .search searchBase).mapError fun err => s!"search default: {err}"
@@ -328,6 +332,7 @@ def searchReferences : Except String Unit := do
     rejectedExactly s!"references invalid limit {label}" .references input
       "limit: integer between 1 and 200 expected"
 
+@[beam_case pure "mcp.sync-save-close-input"]
 def syncSaveClose : Except String Unit := do
   let compactCases : Array (String × Option Bool × Bool) := #[("omitted", none, false), ("true", some true, true), ("false", some false, false)]
   for (label, value, compactExpected) in compactCases do
@@ -404,6 +409,7 @@ def syncSaveClose : Except String Unit := do
   rejectedExactly "close refuses refresh control" .close (json% {path: "A.lean", refresh: true})
     "close accepts no undeclared input fields: refresh"
 
+@[beam_case pure "mcp.workspace-descriptor"]
 def workspaceDescriptor : Except String Unit := do
   let descriptor ← expectOk "workspace descriptor valid" <|
     Beam.Workspace.decodeDescriptorField (json% {workspace: {root: "/repo"}})
@@ -429,14 +435,5 @@ def workspaceDescriptor : Except String Unit := do
     | .error message =>
         require s!"workspace descriptor {label}: expected {expected}, got {message}" (message == expected)
     | .ok _ => throw s!"workspace descriptor {label}: expected rejection"
-
-def pureCases : Array (Case (Unit → Except String Unit)) := #[
-  ⟨"mcp.operation-wrapper", fun () => operationWrapper⟩,
-  ⟨"mcp.todo-input", fun () => todoRanges⟩,
-  ⟨"mcp.position-input", fun () => positions⟩,
-  ⟨"mcp.search-reference-input", fun () => searchReferences⟩,
-  ⟨"mcp.sync-save-close-input", fun () => syncSaveClose⟩,
-  ⟨"mcp.workspace-descriptor", fun () => workspaceDescriptor⟩
-]
 
 end BeamTest.Mcp.OperationInputTest

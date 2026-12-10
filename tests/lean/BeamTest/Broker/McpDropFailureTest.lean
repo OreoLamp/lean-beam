@@ -56,7 +56,7 @@ private def successfulResult (label : String) (response : Json) : IO String := d
   let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
   IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
 
-@[beam_case runtime "mcp.lifetime.drop-failure"]
+@[beam_case inprocess "mcp.lifetime.drop-failure"]
 def run : IO Unit := withScratchDir fun base => do
   let state ← Beam.Mcp.Server.ServerState.create
   try

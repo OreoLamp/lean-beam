@@ -1,7 +1,9 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""The keep-going LSP suite, split into independently reportable cases, and its report checks."""
+"""The keep-going LSP suite, split into independently reportable cases, and its report checks.
+
+T1-2 absorbs these cases into `beam-test-engine` and deletes this module."""
 
 from __future__ import annotations
 
@@ -10,9 +12,30 @@ import sys
 from subprocess import CompletedProcess
 from typing import Any
 
-from .installation_fixture import EXE
+from . import REPO_ROOT, processes
+from .env import case_environment
 from .json_wire import decode_json, same_json_scalar
-from .runner import Step
+from .sdk import exe, lake
+
+
+class Context:
+    """Runs this suite's commands from the checkout, in an owned environment under the run's scratch."""
+
+    def __init__(self, run, sdk):
+        self.repo = REPO_ROOT
+        self.lake = lake(sdk)
+        self._root = run.scratch / "env" / "lsp"
+
+    def run(self, *command) -> CompletedProcess[str]:
+        env = case_environment(self._root)
+        result = processes.run(command, cwd=REPO_ROOT, env=env, timeout=900, scratch=env["TMPDIR"])
+        if result.returncode:
+            raise AssertionError(
+                f"{command[2] if len(command) > 2 else command[0]} exited {result.returncode}\n"
+                f"{result.stdout[-4000:]}\n{result.stderr[-4000:]}"
+            )
+        return result
+
 
 INTERACTIVE_RUNNER = "beam-lsp-test"
 SCENARIO_RUNNER = "beam-lsp-scenario-test"
@@ -91,13 +114,13 @@ PROGRAMMATIC_CASES = (
 
 
 def _run_executable(ctx, executable: str, *arguments: str) -> CompletedProcess[str]:
-    binary = ctx.repo / ".lake/build/bin" / f"{executable}{EXE}"
-    return ctx.run(ctx.lake, "env", binary, *arguments, phase="execution", quiet=True)
+    binary = ctx.repo / ".lake/build/bin" / exe(executable)
+    return ctx.run(ctx.lake, "env", binary, *arguments)
 
 
 def _programmatic_case(ctx, name: str, source: str | None, executable: str | None, arguments: tuple[str, ...]) -> None:
     if source is not None:
-        completed = ctx.run(ctx.lake, "env", "lean", "--run", source, *arguments, phase="execution", quiet=True)
+        completed = ctx.run(ctx.lake, "env", "lean", "--run", source, *arguments)
     else:
         assert executable is not None
         completed = _run_executable(ctx, executable, *arguments)
@@ -131,11 +154,7 @@ def _scenario_case(ctx, name: str) -> None:
 
 
 def _metadata_check(ctx) -> None:
-    ctx.run(sys.executable, str(ctx.repo / "tests/lsp-coverage/check.py"), phase="execution", quiet=True)
-
-
-def _build(ctx) -> None:
-    ctx.build(*BUILD_TARGETS)
+    ctx.run(sys.executable, str(ctx.repo / "tests/lsp-coverage/check.py"))
 
 
 def _inventory_check(ctx) -> None:
@@ -154,33 +173,18 @@ def _inventory_check(ctx) -> None:
             )
 
 
-def lsp_steps(ctx) -> list[Step]:
-    """Return the prerequisites and cases of the LSP suite."""
-    steps = [
-        Step("lsp.inventory", lambda: _inventory_check(ctx)),
-        Step("lsp.metadata", lambda: _metadata_check(ctx)),
-        Step("lsp.build", lambda: _build(ctx), needs=("sdk.repo",)),
+def lsp_steps(ctx):
+    """The suite's named checks, in run order, as `(name, action)` pairs."""
+    steps = [("lsp.inventory", lambda: _inventory_check(ctx)), ("lsp.metadata", lambda: _metadata_check(ctx))]
+    steps += [(f"lsp.interactive.{name}", lambda name=name: _interactive_case(ctx, name)) for name in INTERACTIVE_CASES]
+    steps += [(f"lsp.scenario.{name}", lambda name=name: _scenario_case(ctx, name)) for name in SCENARIO_CASES]
+    steps += [
+        (
+            f"lsp.programmatic.{name}",
+            lambda name=name, s=source, e=executable, a=arguments: _programmatic_case(ctx, name, s, e, a),
+        )
+        for name, source, executable, arguments in PROGRAMMATIC_CASES
     ]
-
-    for name in INTERACTIVE_CASES:
-        steps.append(
-            Step(f"lsp.interactive.{name}", lambda name=name: _interactive_case(ctx, name), needs=("lsp.build",))
-        )
-
-    for name in SCENARIO_CASES:
-        steps.append(Step(f"lsp.scenario.{name}", lambda name=name: _scenario_case(ctx, name), needs=("lsp.build",)))
-
-    for name, source, executable, arguments in PROGRAMMATIC_CASES:
-        steps.append(
-            Step(
-                f"lsp.programmatic.{name}",
-                lambda name=name, source=source, executable=executable, arguments=arguments: _programmatic_case(
-                    ctx, name, source, executable, arguments
-                ),
-                needs=("lsp.build",),
-            )
-        )
-
     return steps
 
 

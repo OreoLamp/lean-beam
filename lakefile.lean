@@ -163,9 +163,24 @@ lean_lib BeamPrivateSaveGate where
 lean_lib BeamModel where
   srcDir := "model"
 
-lean_exe "beam-fast-test" where
+lean_exe "beam-test-engine" where
   srcDir := "tests/lean"
-  root := `BeamTest.FastTest
+  root := `BeamTest.Engine
+
+/-- Everything `process`-level and higher tests start or load: shipped executables, test fixture
+executables and plugins. `beam-test` builds it only when it selects such tests. -/
+target beamTestProducts : Unit := do
+  let exes := #[`«beam-cli», `«beam-daemon», `«lean-beam-mcp», `«beam-cli-fixture», `«beam-daemon-fixture»,
+    `«beam-lake-helper-client-fixture», `«beam-installation-construction-fixture»,
+    `«beam-installation-stage-fixture»]
+  let mut jobs : Array (Job Unit) := #[]
+  for name in exes do
+    let some exe ← findLeanExe? name | error s!"beamTestProducts: unknown executable {name}"
+    jobs := jobs.push ((← exe.exe.fetch).map fun _ => ())
+  for name in #[`Beam.LSP, `BeamPrivateSaveGate] do
+    let some lib ← findLeanLib? name | error s!"beamTestProducts: unknown library {name}"
+    jobs := jobs.push ((← (lib.facetCore LeanLib.sharedFacet).fetch).map fun _ => ())
+  return Job.mixArray jobs
 
 lean_exe "beam-lsp-test" where
   srcDir := "tests/lean"

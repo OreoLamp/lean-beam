@@ -11,11 +11,10 @@ from pathlib import Path
 import pytest
 from beam_test import REPO_ROOT
 from beam_test import installed_mcp_smoke as smoke
-from beam_test.fixture_files import write_stub_command
-from beam_test.process_watchdog import run_with_watchdog
-from beam_test.test_env import prepare_execution_environment
+from beam_test.env import case_environment
+from beam_test.processes import run
+from beam_test.scratch import write_stub_command
 
-pytestmark = pytest.mark.unit
 ADAPTER = REPO_ROOT / "tests/lib/installed-mcp-smoke.py"
 FAKE_SERVER = Path(__file__).resolve().parent / "fixtures/fake_installed_mcp.py"
 
@@ -157,7 +156,7 @@ def test_source_errors_reject_incomplete_evidence(failure, label, path, reason, 
         smoke.check_source_error(failure, label, path, reason, modern=True)
 
 
-def test_rejected_reply_still_settles_the_server(tmp_path):
+def test_rejected_reply_still_settles_the_server(spawn, tmp_path):
     # The unit leak detector fails this case if the client leaves its server running.
     with pytest.raises(AssertionError, match="missing-file error expected isError=True"):
         smoke.smoke(
@@ -178,24 +177,24 @@ def run_adapter(tmp_path, mode, *options):
     server = write_stub_command(tmp_path, "fake-mcp", run_fake)
     project = tmp_path / "project"
     project.mkdir()
-    env = prepare_execution_environment(tmp_path / "environment")
+    env = case_environment(tmp_path / "environment")
     command = [sys.executable, ADAPTER, server, project, "--timeout", "5", *options]
-    result = run_with_watchdog(command, env=env, timeout=30, scratch=tmp_path)
+    result = run(command, env=env, timeout=30, scratch=tmp_path)
     # The adapter's client is out of reach of the in-process root registry.
     assert not list(Path(env["TMPDIR"]).glob("beam-mcp-environment-*")), result
     return result
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX server launcher")
-def test_cli_reports_both_protocol_families_as_json(tmp_path):
+@pytest.mark.on("posix")
+def test_cli_reports_both_protocol_families_as_json(spawn, tmp_path):
     result = run_adapter(tmp_path, "success")
     assert (result.returncode, result.stderr) == (0, ""), result.stderr
     progress = {"done": True, "updates": 0}
     assert json.loads(result.stdout) == {"ok": True, "progress": {"legacy": progress, "modern": progress}}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX server launcher")
-def test_cli_traced_failure_exits_nonzero_with_server_stderr(tmp_path):
+@pytest.mark.on("posix")
+def test_cli_traced_failure_exits_nonzero_with_server_stderr(spawn, tmp_path):
     result = run_adapter(tmp_path, "early-exit", "--server-trace")
     assert result.returncode != 0
     assert result.stdout == ""

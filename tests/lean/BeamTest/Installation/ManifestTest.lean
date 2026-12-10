@@ -55,7 +55,7 @@ private def readJson (α) [FromJson α] (path : System.FilePath) : IO α := do
   IO.ofExcept <| Json.parse (← IO.FS.readFile path) >>= fromJson?
 
 /-- The checked-in records carry exactly the declared contract rows, and the reader agrees with each. -/
-@[beam_case runtime "installation.manifest.corpus"]
+@[beam_case inprocess "installation.manifest.corpus"]
 def corpus : IO Unit := do
   let declared ← readJson (Array ContractRow) "tests/fixtures/installation-manifest-contract.json"
   let cases ← readJson (Array ContractCase) "tests/fixtures/installation-manifest-corpus.json"

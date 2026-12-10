@@ -17,23 +17,21 @@ response stay under the case's `tmp_path` as failure evidence.
 
 import json
 import os
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from beam_test import REPO_ROOT
+from beam_test import REPO_ROOT, processes
 from beam_test.cleanup import cleanup_on_exit
-from beam_test.installation_fixture import EXE, PLUGIN
+from beam_test.env import apply_overrides
+from beam_test.installation import PLUGIN
 from beam_test.polling import wait_until
-from beam_test.process_watchdog import run_with_watchdog
+from beam_test.processes import run
+from beam_test.sdk import exe
 from beam_test.standalone_broker import request as broker_request
 from beam_test.standalone_broker import stop_standalone_broker
-from beam_test.test_env import apply_overrides
-
-pytestmark = pytest.mark.component
 
 WORKSPACE = "save-finalization-test"
 SOURCE = "def bVal : Nat := 11\nexample : True := by\n  trivial\n"
@@ -77,7 +75,7 @@ class SaveTools:
 
 
 @pytest.fixture
-def save_tools(checkout_binary, repo_sdk, execution_env):
+def save_tools(products, repo_sdk, execution_env):
     plugin = REPO_ROOT / ".lake/build/lib" / PLUGIN
     gate_plugin = plugin.with_name(plugin.name.replace("Beam_LSP", "BeamPrivateSaveGate"))
     for required in (plugin, gate_plugin):
@@ -86,10 +84,10 @@ def save_tools(checkout_binary, repo_sdk, execution_env):
     # The gated helper child selects `lean` by name; resolve it to the admitted SDK, not a host shim.
     env = dict(execution_env, PATH=f"{repo_sdk / 'bin'}{os.pathsep}{execution_env['PATH']}")
     return SaveTools(
-        lean=repo_sdk / f"bin/lean{EXE}",
+        lean=repo_sdk / f"bin/{exe('lean')}",
         plugin=plugin,
         gate_plugin=gate_plugin,
-        daemon=checkout_binary("beam-daemon-fixture"),
+        daemon=products("beam-daemon-fixture"),
         # The fixture resolves its default plugin as `.lake/build/lib` relative to its working directory,
         # including in the helper child it spawns, so the checkout is the working directory.
         cwd=REPO_ROOT,
@@ -201,7 +199,7 @@ def running_broker(tools, base, gate_operation):
     log_path = base / "daemon.log"
     port = None
     with log_path.open("w") as log:
-        proc = subprocess.Popen(
+        proc = processes.Owned(
             [
                 str(tools.daemon),
                 "--root",
@@ -470,7 +468,7 @@ def run_owner_case(tools, base, case, *, extra_env=None):
         **({"BEAM_TEST_FAKE_PREPARE_SAVE": "1"} if case in SYNTHETIC_REPLY else {}),
         **(extra_env or {}),
     )
-    result = run_with_watchdog(
+    result = run(
         [
             str(tools.daemon),
             "--lean-cmd",
@@ -517,12 +515,9 @@ def test_owner_guards_closure_against_stale_admission_and_late_completion(save_t
     run_owner_case(save_tools, tmp_path, case)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Windows has no permission bits to make removal fail")
-def test_preparation_cleanup_failure_is_reported_without_losing_the_checkpoint(
-    save_tools, tmp_path, require_unprivileged
-):
+@pytest.mark.on("posix")
+def test_preparation_cleanup_failure_is_reported_without_losing_the_checkpoint(save_tools, tmp_path, unprivileged):
     # A real chmod-based removal failure needs an unprivileged account; root ignores the permission.
-    require_unprivileged("preparation-cleanup-failure")
     helper_temporary = tmp_path / "helper-temporary"
     helper_temporary.mkdir()
     run_owner_case(

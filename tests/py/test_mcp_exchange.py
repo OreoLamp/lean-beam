@@ -3,14 +3,11 @@
 
 """Check tracked request identity, reader handoff, and MCP frame validation."""
 
-import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-
-pytestmark = pytest.mark.unit
 
 
 def test_reading_unknown_id_fails_without_waiting(mcp_child):
@@ -69,7 +66,7 @@ def test_partial_request_write_has_uncertain_delivery(mcp_child, tmp_path):
         assert (tmp_path / "started").exists()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="manual deadline reads use POSIX pipe readiness")
+@pytest.mark.on("posix")
 def test_manual_reader_accounts_for_replies_across_handoff(mcp_child):
     replies = b'{"jsonrpc":"2.0","id":2,"result":"second"}\n{"jsonrpc":"2.0","id":1,"result":"first"}\n'
     with mcp_child(
@@ -85,7 +82,7 @@ def test_manual_reader_accounts_for_replies_across_handoff(mcp_child):
         client.finish()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="manual deadline reads use POSIX pipe readiness")
+@pytest.mark.on("posix")
 def test_background_reader_cannot_start_during_manual_read(mcp_child, monkeypatch):
     with mcp_child("reply(); sys.stdin.read()", drain_stdout=False) as client:
         request = client.send_request("fixture")
@@ -120,7 +117,7 @@ def test_tracked_stdout_rejects_unterminated_reply_at_eof(mcp_child):
         client.request("fixture")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="manual deadline reads use POSIX pipe readiness")
+@pytest.mark.on("posix")
 def test_manual_tracking_checks_wire_version(mcp_child):
     frame = b'{"jsonrpc":"1.0","id":1,"result":"reply"}\n'
     with (

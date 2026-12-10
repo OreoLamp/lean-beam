@@ -8,14 +8,11 @@ import importlib.util
 import json
 import re
 import shutil
-import subprocess
 import sys
 
 import pytest
 from beam_test import REPO_ROOT
-from beam_test.test_env import startup_environment
-
-pytestmark = pytest.mark.unit
+from beam_test.env import case_environment
 
 SCRIPT = REPO_ROOT / "scripts/ci-toolchains.py"
 _spec = importlib.util.spec_from_file_location("ci_toolchains", SCRIPT)
@@ -149,32 +146,25 @@ def test_checked_in_policy_is_valid_and_includes_the_pinned_toolchain():
     assert pinned in ci.validated_toolchains(REPO_ROOT)
 
 
-def _run_copied_script(root, cwd):
+def _run_copied_script(spawn, root, cwd):
     (root / "scripts").mkdir()
     shutil.copyfile(SCRIPT, root / "scripts/ci-toolchains.py")
-    return subprocess.run(
-        [sys.executable, str(root / "scripts/ci-toolchains.py")],
-        cwd=cwd,
-        env=startup_environment(),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=10,
-    )
+    env = case_environment(root.parent / "env")
+    return spawn.run([sys.executable, root / "scripts/ci-toolchains.py"], cwd=cwd, env=env, timeout=10)
 
 
-def test_cli_reads_policy_beside_the_script_and_prints_one_compact_line(tmp_path):
+def test_cli_reads_policy_beside_the_script_and_prints_one_compact_line(tmp_path, spawn):
     root = write_policy(tmp_path / "checkout")
     # A conflicting policy in the caller's directory must not be read.
     caller = write_policy(tmp_path / "caller", validated=f"{PINNED}\n")
-    result = _run_copied_script(root, caller)
+    result = _run_copied_script(spawn, root, caller)
     matrix = json.dumps([PINNED, STABLE], separators=(",", ":"))
     assert (result.returncode, result.stdout, result.stderr) == (0, matrix + "\n", "")
 
 
-def test_cli_failure_reports_without_a_partial_matrix_or_traceback(tmp_path):
+def test_cli_failure_reports_without_a_partial_matrix_or_traceback(tmp_path, spawn):
     root = write_policy(tmp_path, validated=None)
-    result = _run_copied_script(root, tmp_path)
+    result = _run_copied_script(spawn, root, tmp_path)
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr.startswith("toolchain CI matrix: ")

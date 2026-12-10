@@ -10,7 +10,7 @@ import BeamTest.Assert
 
 namespace BeamTest.Broker.ProcessScopeTest
 
-/-- The sibling fixture executable built with `beam-fast-test`. -/
+/-- The sibling fixture executable built beside `beam-test-engine`. -/
 private def exitChild : IO System.FilePath :=
   BeamTest.Fixture.fixtureExe "beam-lake-helper-client-fixture"
 
@@ -28,7 +28,7 @@ private def awaitExited (scope : Beam.ProcessJob.Scope) : IO Unit := do
 /-- Retained exit, lost ownership, and closed observation of a session-leader process scope.
 Each child is `beam-lake-helper-client-fixture --process-job-exit`, which exits once told to; an exited
 leader stays unreaped, so its remaining group may contain only zombies. -/
-@[beam_case runtime "system.process-scope.lifetimes"]
+@[beam_case process "system.process-scope.lifetimes"]
 def run : IO Unit := do
   for _ in [:16] do
     let child ← IO.Process.spawn {

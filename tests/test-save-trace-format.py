@@ -11,9 +11,14 @@ import os
 import tempfile
 from pathlib import Path
 
-from beam_test.preflight import require_executable, require_fixture_filesystem, require_pinned_sdk
+from beam_test.legacy import (
+    prepare_execution_environment,
+    prepare_legacy_python,
+    require_executable,
+    require_fixture_filesystem,
+    require_pinned_sdk,
+)
 from beam_test.save_trace import check_target_lake_reads_trace
-from beam_test.test_env import prepare_execution_environment, prepare_legacy_python
 
 if __name__ == "__main__":
     prepare_legacy_python()

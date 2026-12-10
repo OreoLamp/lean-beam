@@ -5,12 +5,13 @@
 """Check the shell registry reader, its suite consumers, and installer policy without building Lean."""
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
-from beam_test.test_env import startup_environment
+from beam_test.legacy import startup_environment
 
 pytestmark = pytest.mark.unit
 
@@ -25,7 +26,8 @@ REGISTRIES = [
     ("compatible-lean-release-lines", "compatible Lean release-line"),
 ]
 # Stops setup at its first command, so valid inputs never build Lean or install Beam.
-GUARD = '#!/bin/sh\nprintf "%s\\n" "$0" >> "$BEAM_REGISTRY_SETUP_MARKER"\nexit 77\n'
+# The marker path is written into the stub: the suite's environment policy drops ambient variables.
+GUARD = '#!/bin/sh\nprintf "%s\\n" "$0" >> {marker}\nexit 77\n'
 
 
 def executable(path, text):
@@ -104,8 +106,10 @@ def test_missing_registry_fails_without_entries(tmp_path):
 
 def run_consumer(tmp_path, script, contents=None, *, partial_read_failure=False):
     shutil.copytree(ROOT / "tests/lib", tmp_path / "tests/lib")
-    (tmp_path / "tests/beam_test").mkdir()
-    shutil.copyfile(ROOT / "tests/beam_test/test_env.py", tmp_path / "tests/beam_test/test_env.py")
+    # The shell adapter reaches the harness through `tests/beam_test/legacy.py`.
+    shutil.copytree(
+        ROOT / "tests/beam_test", tmp_path / "tests/beam_test", ignore=shutil.ignore_patterns("__pycache__")
+    )
     shutil.copyfile(ROOT / "tests" / script, tmp_path / "tests" / script)
     (tmp_path / "scripts").mkdir()
     shutil.copyfile(ROOT / "scripts/shared-lib.sh", tmp_path / "scripts/shared-lib.sh")
@@ -115,14 +119,14 @@ def run_consumer(tmp_path, script, contents=None, *, partial_read_failure=False)
     stubs.mkdir()
     marker = tmp_path / "setup-called"
     for command in ["mktemp", "lake"]:
-        executable(stubs / command, GUARD)
+        executable(stubs / command, GUARD.format(marker=shlex.quote(str(marker))))
     if partial_read_failure:
         executable(
             stubs / "awk", f'#!/bin/sh\nprintf "%s\\n" "{PINNED}"\necho "injected registry read failure" >&2\nexit 23\n'
         )
     env = startup_environment()
     env.pop("BEAM_TOOLCHAIN_COMPAT_TIMEOUT", None)
-    env.update(PATH=str(stubs) + os.pathsep + env["PATH"], BEAM_REGISTRY_SETUP_MARKER=str(marker))
+    env.update(PATH=str(stubs) + os.pathsep + env["PATH"])
     result = subprocess.run(
         ["bash", tmp_path / "tests" / script, STABLE],
         cwd=tmp_path,
@@ -185,7 +189,7 @@ def run_installer(
     marker = tmp_path / "setup-called"
     # No write approval is given. Guard setup and build commands against accidental execution.
     for command in ["elan", "lake", "mkdir", "mktemp"]:
-        executable(stubs / command, GUARD)
+        executable(stubs / command, GUARD.format(marker=shlex.quote(str(marker))))
     env = startup_environment()
     env.update(
         PATH=str(stubs) + os.pathsep + env["PATH"],

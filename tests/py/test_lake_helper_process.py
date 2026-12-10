@@ -14,19 +14,16 @@ cold-start, signal and MCP lifetimes through the installed launchers (integratio
 """
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from beam_test.env import case_environment
 from beam_test.json_wire import decode_json
 from beam_test.pid_receipts import read_helper_pids
 from beam_test.polling import wait_until
-from beam_test.process_watchdog import process_is_running
-from beam_test.test_env import prepare_execution_environment
-
-pytestmark = pytest.mark.component
+from beam_test.processes import Owned, Process
 
 WAIT_SECONDS = 10
 STOP_SECONDS = 5
@@ -100,30 +97,30 @@ def new_project(tmp_path, repo_sdk):
 
 
 @pytest.fixture
-def helper(checkout_installation):
+def helper(installation):
     """The `beam-daemon` of the staged checkout build: a helper refuses to run outside an installation."""
-    record = decode_json((checkout_installation / "manifest.json").read_bytes())
+    record = decode_json((installation / "manifest.json").read_bytes())
     (target,) = record["components"]["targets"]
-    return checkout_installation / target["daemon"]
+    return installation / target["daemon"]
 
 
 @pytest.fixture
-def owner(checkout_binary):
+def owner(products):
     """Start the fixture as owner of one helper; the fixture reaps it whatever the case does."""
-    fixture = checkout_binary("beam-lake-helper-client-fixture")
+    fixture = products("beam-lake-helper-client-fixture")
     started = []
 
     def start(root, helper, *arguments, payload):
         stdout_path, stderr_path = root / "owner.out", root / "owner.err"
         # File capture avoids waiting on an unread, platform-sized stdout pipe buffer.
         with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
-            process = subprocess.Popen(
+            process = Owned(
                 [str(fixture), str(helper), "server-env", *arguments],
                 stdin=subprocess.PIPE,
                 stdout=stdout,
                 stderr=stderr,
                 text=True,
-                env=prepare_execution_environment(root),
+                env=case_environment(root),
             )
         started.append(process)
         process.stdin.write(json.dumps(payload))
@@ -132,8 +129,7 @@ def owner(checkout_binary):
 
     yield start
     for process in started:
-        if process.poll() is None:
-            process.kill()
+        process.close()
         process.wait(timeout=STOP_SECONDS)
 
 
@@ -160,8 +156,14 @@ def entered(root, process):
 
 def stopped(pids):
     for pid in pids:
+        try:
+            process = Process.of(pid)
+        except ProcessLookupError:
+            continue
         wait_until(
-            lambda pid=pid: not process_is_running(pid), f"owned helper/descendant {pid} to stop", timeout=STOP_SECONDS
+            lambda process=process: not process.running(),
+            f"owned helper/descendant {pid} to stop",
+            timeout=STOP_SECONDS,
         )
 
 
@@ -208,17 +210,16 @@ CLEANUP_RESPONSES = {
 }
 
 
-@pytest.mark.skipif(os.name != "posix", reason="the cleanup fault is a POSIX permission fault")
+@pytest.mark.on("posix")
 @pytest.mark.parametrize("response", CLEANUP_RESPONSES.values(), ids=CLEANUP_RESPONSES)
 def test_failed_helper_cleanup_keeps_the_operations_own_response(
-    tmp_path, owner, checkout_binary, require_unprivileged, request, response
+    tmp_path, owner, products, unprivileged, request, response
 ):
-    require_unprivileged("helper-cleanup-permissions")
     root = tmp_path / "cleanup-receipt"
     root.mkdir()
     marker, receipt = root / "operation-finished", root / "job-receipt.json"
     # The fixture is its own helper: it answers the operation with `response`, then its cleanup is made to fail.
-    fixture = checkout_binary("beam-lake-helper-client-fixture")
+    fixture = products("beam-lake-helper-client-fixture")
 
     def restore_protected_directory():
         # Restore only this fixture's obstacle so pytest's own temporary-directory cleanup works.

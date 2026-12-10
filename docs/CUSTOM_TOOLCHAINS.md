@@ -109,7 +109,7 @@ The POSIX fast suite runs
 with the repository SDK.
 It puts Lake modules in a distinct library directory, requires the ordinary Lake invocation to
 fail, then builds a small target through the production construction adapter, stages its outputs,
-and qualifies the staged plugin. `beam-fast-test --filter
+and qualifies the staged plugin. `beam-test-engine --filter
 installation.construction.discard-keeps-linked-toolchain` checks that discarding the build
 directory leaves the SDK's linked modules untouched. This regression qualifies
 the layout adapter; a complete stage0 compiler build still needs the smoke below. Nonstandard

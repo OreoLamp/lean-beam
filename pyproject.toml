@@ -7,7 +7,7 @@ requires-python = ">=3.15"
 dependencies = []
 
 [project.scripts]
-beam-test = "beam_test.cli:main"
+beam-test = "beam_test.runner:main"
 lint = "beam_test.lint:main"
 
 [dependency-groups]
@@ -29,16 +29,10 @@ module-name = "beam_test"
 [tool.pytest.ini_options]
 # Only migrated, import-safe modules live under `tests/py`. Legacy `tests/test-*.py` scripts are
 # not import-safe (several run their whole test at module level), and the `test_*.py` pattern
-# never matches their hyphenated names.
+# never matches their hyphenated names. `tests/fenced/` runs only as its own `FROZEN` step.
 testpaths = ["tests/py"]
 python_files = ["test_*.py"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
-markers = [
-    "unit: offline tests requiring no Lean build or installation",
-    "component: tests requiring checkout build products",
-    "integration: tests requiring a staged single-SDK installation",
-    "slow: tests requiring a staged multi-toolchain installation",
-]
 
 [tool.ruff]
 line-length = 120

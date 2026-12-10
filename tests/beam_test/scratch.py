@@ -1,7 +1,11 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""Files a fixture writes or copies: stub commands, hardlinks with explicit semantics, digests."""
+"""Scratch the harness owns, and files a fixture writes or copies there.
+
+The scratch root is explicit: `beam-test` validates the developer's `BEAM_TEST_TMP_ROOT` (or the
+platform default) once and passes it on. Fixtures write stub commands, links and digests here.
+"""
 
 import errno
 import hashlib
@@ -9,9 +13,8 @@ import os
 import shlex
 import shutil
 import sys
+import tempfile
 from pathlib import Path
-
-from .host_skips import host_skip
 
 _LINK_UNAVAILABLE = {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK}
 
@@ -30,13 +33,6 @@ def link_or_copy(source, destination):
     if not _try_link(source, destination):
         shutil.copy2(source, destination)
     return destination
-
-
-def link_for_test(source, destination, name):
-    if _try_link(source, destination):
-        return True
-    host_skip(name, f"choose scratch with hardlink support for {source}")
-    return False
 
 
 def sha256_file(path):
@@ -74,3 +70,44 @@ def write_stub_command(directory, name, python_body):
     command.write_text("#!/bin/sh\n" + launcher, encoding="utf-8")
     command.chmod(0o755)
     return command
+
+
+def link_directory(target, link):
+    """Link a directory without the Developer Mode that Windows symlinks need.
+
+    On Windows the link is a junction, which `shutil.rmtree` removes without following.
+    """
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        Path(link).symlink_to(target, target_is_directory=True)
+
+
+def _inside_checkout(path):
+    def has_git_layout(candidate):
+        return (candidate / "HEAD").is_file() and (candidate / "objects").is_dir()
+
+    marker = path / ".git"
+    if marker.is_file():
+        with marker.open("rb") as stream:
+            return stream.read(8) == b"gitdir: "
+    return has_git_layout(marker) or has_git_layout(path)
+
+
+def validate_scratch_root(requested):
+    """Resolve a scratch root and check it is an existing absolute directory outside any Git checkout."""
+    requested = Path(requested)
+    if not requested.is_absolute() or not requested.is_dir():
+        raise ValueError(f"the scratch root must be an existing absolute directory: {requested}")
+    root = requested.resolve()
+    if any(_inside_checkout(parent) for parent in (root, *root.parents)):
+        raise ValueError(f"the scratch root must not be inside a Git checkout: {root}")
+    # `/tmp` stays unresolved: socket paths under it must stay short.
+    return requested if requested == Path("/tmp") else root
+
+
+def default_scratch_root():
+    """`/tmp` (short enough for socket paths), or Windows' temporary directory."""
+    return Path(tempfile.gettempdir() if os.name == "nt" else "/tmp")

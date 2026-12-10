@@ -19,12 +19,11 @@ from dataclasses import dataclass
 
 import pytest
 from beam_test import REPO_ROOT
-from beam_test.fixture_files import sha256_file
-from beam_test.preflight import SLOW_TOOLCHAIN_MARKERS, read_selector
+from beam_test.scratch import sha256_file
+from beam_test.sdk import FIXTURE_TOOLCHAIN_MARKER, REPO_TOOLCHAIN_MARKER, read_selector
 
-pytestmark = pytest.mark.slow
-# Parametrized at collection, so read here; `multi_toolchain_runtime` admits the same selectors.
-TOOLCHAINS = [read_selector(REPO_ROOT, marker) for marker in SLOW_TOOLCHAIN_MARKERS]
+# Parametrized at collection, so read here; `toolchains` admits the same selectors.
+TOOLCHAINS = [read_selector(REPO_ROOT, marker) for marker in (REPO_TOOLCHAIN_MARKER, FIXTURE_TOOLCHAIN_MARKER)]
 
 LAKEFILE = """name = "w"
 defaultTargets = ["W", "S"]
@@ -116,16 +115,16 @@ def toolchain(request):
 
 
 @pytest.fixture(scope="module")
-def built_template(multi_toolchain_runtime, tmp_path_factory, toolchain):
-    template = multi_toolchain_runtime.project(tmp_path_factory.mktemp("replay-template"), toolchain=toolchain)
+def built_template(toolchains, tmp_path_factory, toolchain):
+    template = toolchains.project(tmp_path_factory.mktemp("replay-template"), toolchain=toolchain)
     template.project(TEMPLATE, lakefile=LAKEFILE)
     return template.root
 
 
 @pytest.fixture(scope="module")
-def toolchain_context(multi_toolchain_runtime, tmp_path_factory, toolchain):
+def toolchain_context(toolchains, tmp_path_factory, toolchain):
     """Query the toolchain's Lake/Lean versions once per toolchain instead of per case."""
-    probe = multi_toolchain_runtime.project(tmp_path_factory.mktemp("replay-context"), toolchain=toolchain)
+    probe = toolchains.project(tmp_path_factory.mktemp("replay-context"), toolchain=toolchain)
     probe.root.mkdir(parents=True, exist_ok=True)
 
     def observe(*args):
@@ -140,8 +139,8 @@ def toolchain_context(multi_toolchain_runtime, tmp_path_factory, toolchain):
 
 
 @pytest.fixture
-def copy(multi_toolchain_runtime, built_template, toolchain, tmp_path):
-    return lambda name: multi_toolchain_runtime.project(tmp_path / name, toolchain=toolchain, template=built_template)
+def copy(toolchains, built_template, toolchain, tmp_path):
+    return lambda name: toolchains.project(tmp_path / name, toolchain=toolchain, template=built_template)
 
 
 def edit(project, case):
@@ -190,13 +189,11 @@ def record_outputs(project, case, destination):
 
 
 @pytest.mark.parametrize("kind", CASES)
-def test_lake_replays_a_beam_save_instead_of_rebuilding(
-    multi_toolchain_runtime, toolchain_context, copy, failure_evidence, kind
-):
+def test_lake_replays_a_beam_save_instead_of_rebuilding(toolchains, toolchain_context, copy, failure_evidence, kind):
     case, packet = CASES[kind], failure_evidence
 
     control = copy("control")
-    record_context(toolchain_context, multi_toolchain_runtime.root, packet)
+    record_context(toolchain_context, toolchains.root, packet)
     edit(control, case)
     jobs = lake_jobs(control, case, packet / "control.log")
     assert jobs & {"Built", "Building"} and "Replayed" not in jobs, ("plain Lake did not rebuild the edit", jobs)

@@ -83,15 +83,15 @@ private def checkIndependentOverlap (label : String) (payload : RequestPayload) 
       pure slow
     discard <| expectOk (← IO.ofExcept slow.get)
 
-@[beam_case worker "broker.lean.independent-sync-overlap"]
+@[beam_case inprocess "broker.lean.independent-sync-overlap" needs "lean-worker"]
 def independentSyncOverlap : IO Unit :=
   checkIndependentOverlap "independent sync" (.syncFile { path := "Fast.lean" })
 
-@[beam_case worker "broker.lean.independent-hover-overlap"]
+@[beam_case inprocess "broker.lean.independent-hover-overlap" needs "lean-worker"]
 def independentHoverOverlap : IO Unit :=
   checkIndependentOverlap "independent hover" (.hover { path := "Fast.lean", line := 0, character := 5 })
 
-@[beam_case worker "broker.lean.same-file-supersession"]
+@[beam_case inprocess "broker.lean.same-file-supersession" needs "lean-worker"]
 def sameFileSupersession : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-sync-supersession" (fun _ => pure ()) fun root server => do
     let (started, release) ← writeHeldSource root "Main"
@@ -106,7 +106,7 @@ def sameFileSupersession : IO Unit :=
     expectVersionMismatch "superseded same-file sync" (← IO.ofExcept old.get) 1 2
 
 /-- Lose the entire Lean server while a file worker is busy, then exercise the replacement. -/
-@[beam_case worker "broker.lean.backend-restart"]
+@[beam_case inprocess "broker.lean.backend-restart" needs "lean-worker"]
 def backendRestart : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-backend-restart" (fun root =>
     IO.FS.writeFile (root / "Proof.lean") "example : True := by\n  trivial\n") fun root server => do
@@ -152,7 +152,7 @@ def backendRestart : IO Unit :=
       let baseline ← IO.ofExcept <| before.getObjValAs? Int field
       requireJsonInt "backend replacement accounting" field (baseline + increment) after
 
-@[beam_case worker "broker.lean.active-cancellation-settles"]
+@[beam_case inprocess "broker.lean.active-cancellation-settles" needs "lean-worker"]
 def activeCancellationSettles : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-active-cancel" (fun _ => pure ()) fun root server => do
     let (started, release) ← writeHeldSource root "Cancel"

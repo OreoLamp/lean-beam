@@ -12,22 +12,19 @@ component `test_cli_process.py`); feedback input errors, rendering and redaction
 
 import json
 
-import pytest
 from beam_test import REPO_ROOT
-from beam_test.installation_fixture import EXE
-from beam_test.process_watchdog import run_json_command, run_with_watchdog
+from beam_test.env import case_environment
+from beam_test.processes import run, run_json
 from beam_test.project_version import read_project_version
-from beam_test.test_env import prepare_execution_environment
-
-pytestmark = pytest.mark.integration
+from beam_test.sdk import exe
 
 
 def test_version_reports_the_installations_own_identity(installed_runtime, tmp_path):
     root = installed_runtime.root
     manifest = installed_runtime.read_staged_identity()
-    wrapper = root / f"bin/lean-beam{EXE}"
-    env = prepare_execution_environment(tmp_path)
-    result = run_with_watchdog([wrapper, "--version"], cwd=tmp_path, env=env, timeout=30, scratch=env["TMPDIR"])
+    wrapper = root / f"bin/{exe('lean-beam')}"
+    env = case_environment(tmp_path)
+    result = run([wrapper, "--version"], cwd=tmp_path, env=env, timeout=30, scratch=env["TMPDIR"])
     assert (result.returncode, result.stderr) == (0, ""), result
     title, *lines = result.stdout.splitlines()
     assert title == f"lean-beam {read_project_version(REPO_ROOT)}", result.stdout
@@ -50,7 +47,7 @@ def test_a_public_feedback_report_collects_the_live_daemon(installed_runtime, tm
     report.write_text(json.dumps({"title": "Installed feedback", **dict.fromkeys(fields, "Observed.")}))
     command = case.cli_argv("feedback-report")
     with case.owner() as owner:
-        result, public = run_json_command(
+        result, public = run_json(
             [*command, "--input", report], cwd=case.root, env=case.env, timeout=60, scratch=case.env["TMPDIR"]
         )
     assert result.returncode == 0, result

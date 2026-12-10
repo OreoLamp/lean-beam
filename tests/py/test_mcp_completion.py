@@ -4,7 +4,6 @@
 """Exercise MCP completion and disposal with owned fake children."""
 
 import os
-import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -15,8 +14,6 @@ import pytest
 from beam_test import mcp_client
 from beam_test.cleanup import cleanup_on_exit
 from beam_test.polling import wait_until
-
-pytestmark = pytest.mark.unit
 
 
 def wait_for_marker(path):
@@ -268,15 +265,15 @@ def test_blocked_send_has_a_deadline(mcp_child, tmp_path, monkeypatch):
 
 
 def test_reader_start_failure_disposes_the_child_before_the_environment(mcp_child, monkeypatch):
-    popen = Mock(wraps=subprocess.Popen)
+    owned = mcp_client.Owned
     children = []
 
     def record_spawn(*args, **kwargs):
-        child = popen(*args, **kwargs)
+        child = owned(*args, **kwargs)
         children.append(child)
         return child
 
-    monkeypatch.setattr(subprocess, "Popen", record_spawn)
+    monkeypatch.setattr(mcp_client, "Owned", record_spawn)
     start = threading.Thread.start
     starts = 0
 

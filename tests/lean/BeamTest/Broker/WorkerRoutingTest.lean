@@ -22,7 +22,7 @@ private def writeProject (root : System.FilePath) : IO Unit := do
     ""
   ]
 
-@[beam_case worker "broker.lean.workspace-drop-worker-isolation"]
+@[beam_case inprocess "broker.lean.workspace-drop-worker-isolation" needs "lean-worker"]
 def realWorkspaceDropStopsOnlyItsWorker : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-drop" writeProject fun root server => do
     let secondId : WorkspaceId := "other-worker"
@@ -78,7 +78,7 @@ private def versionedRequests (version? : Option Nat) : Array (String × Request
   ("goals", .goals { path := "Main.lean", version?, line := 4, character := 2 })
 ]
 
-@[beam_case worker "broker.lean.request-version-routing"]
+@[beam_case inprocess "broker.lean.request-version-routing" needs "lean-worker"]
 def versionedBrokerRequestSurface : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-versions" writeProject fun _ server => do
     let synced ← expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
@@ -93,7 +93,7 @@ def versionedBrokerRequestSurface : IO Unit :=
       let response ← WorkerFixture.call server payload
       expectVersionMismatch s!"{name} stale version" response 0 1
 
-@[beam_case worker "broker.lean.handle-routing"]
+@[beam_case inprocess "broker.lean.handle-routing" needs "lean-worker"]
 def runAtRunWithReleaseRoutesHandle : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-handle" (fun root => do
     IO.FS.writeFile (root / "Main.lean") "example : True := by\n  trivial\n"

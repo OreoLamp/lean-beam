@@ -162,7 +162,7 @@ private def serverWithSession (session : Session) : IO ServerRuntime := do
     set { state with workspaces := state.workspaces.insert session.workspaceId workspace }
   pure server
 
-@[beam_case runtime "broker-stream.tracked-diagnostics"]
+@[beam_case inprocess "broker-stream.tracked-diagnostics"]
 def trackedDiagnostics : IO Unit := withScratchDir fun root => do
   let uri := sessionUri (root / sourceName)
   let method := "textDocument/waitForDiagnostics"
@@ -187,7 +187,7 @@ def trackedDiagnostics : IO Unit := withScratchDir fun root => do
     unless diagnostics.map (·.message) == #["second warning"] do
       throw <| IO.userError s!"expected only the latest diagnostic snapshot, got {(toJson diagnostics).compress}"
 
-@[beam_case runtime "broker-stream.run-at-setup"]
+@[beam_case inprocess "broker-stream.run-at-setup"]
 def runAtSetup : IO Unit := withScratchDir fun root => do
   let path := root / sourceName
   let text := "def tracked : Nat := 1\n"

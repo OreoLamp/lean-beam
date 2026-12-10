@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from beam_test.test_env import prepare_legacy_python, startup_environment
+from beam_test.legacy import prepare_legacy_python, startup_environment
 
 if __name__ == "__main__":
     prepare_legacy_python()

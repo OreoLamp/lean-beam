@@ -90,7 +90,7 @@ private def checkCompetingOperations (first : FirstOperation) : IO Unit := do
     if let some task ← competingTask?.get then
       discard <| Beam.waitTaskWithTimeout task 5000
 
-@[beam_case runtime "broker.backend-process.retained-wait-failure"]
+@[beam_case inprocess "broker.backend-process.retained-wait-failure"]
 private def checkRetainedWaitFailure : IO Unit := do
   let polls ← IO.mkRef (0 : Nat)
   let kills ← IO.mkRef (0 : Nat)
@@ -109,7 +109,7 @@ private def checkRetainedWaitFailure : IO Unit := do
   require "a failed wait is never retried" ((← polls.get) == 1)
   require "a failed wait never authorizes a PID signal" ((← kills.get) == 0)
 
-@[beam_case runtime "broker.backend-process.termination-outcomes"]
+@[beam_case inprocess "broker.backend-process.termination-outcomes"]
 private def checkTerminationOutcomes : IO Unit := do
   for signalFails in [false, true] do
     for exits in [false, true] do
@@ -138,7 +138,7 @@ private def checkTerminationOutcomes : IO Unit := do
       (some (.userError "signal before wait failed")) => pure ()
   | _ => throw <| IO.userError "termination did not preserve both typed process failures"
 
-@[beam_case runtime "broker.backend-process.competing-operations"]
+@[beam_case inprocess "broker.backend-process.competing-operations"]
 def competingOperations : IO Unit := do
   checkCompetingOperations .observe
   checkCompetingOperations .terminate

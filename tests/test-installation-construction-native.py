@@ -16,8 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from beam_test.host_skips import host_skip
-from beam_test.test_env import legacy_python_environment, prepare_construction_environment, selected_elan_home
+from beam_test.legacy import host_skip, legacy_python_environment, prepare_construction_environment, selected_elan_home
 
 ROOT = Path(__file__).resolve().parent.parent
 

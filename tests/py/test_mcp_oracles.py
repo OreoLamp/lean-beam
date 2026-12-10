@@ -3,15 +3,11 @@
 
 """Test the strict wire decoder and MCP scenario oracles against literal cases."""
 
-import os
-
 import pytest
 from beam_test.json_wire import decode_frame, decode_json
 from beam_test.mcp_protocol import decode_tracked_message
 from beam_test.mcp_scenarios import expect_error_code, expect_null_id_error, require_progress_sequence
 from beam_test.mcp_text import extract_tool_text
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
@@ -63,7 +59,7 @@ def test_error_code_requires_an_integer_even_when_equal_in_python(code):
         expect_error_code(response, 1)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="manual deadline reads use POSIX pipe readiness")
+@pytest.mark.on("posix")
 @pytest.mark.parametrize(
     ("frame", "problem"),
     [

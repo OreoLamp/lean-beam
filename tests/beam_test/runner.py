@@ -1,249 +1,383 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""Execute ordered test steps and own their subprocess environments and diagnostics."""
+"""`beam-test`: select a suite, build what it needs, run both engines, and summarize their records.
 
-import os
+A suite is a selection over levels and needs; nothing here lists cases. A run has fixed phases:
+
+    lint      the suite's lint checks, alongside phase 1
+    phase 1   SDK admission -> `lake build` for the selected levels and needs -> needs checks
+    phase 2   beam-test-engine, pytest, and the suite's other steps, concurrently
+    summary   from both engines' records, plus each other step's exit status
+
+Steps that are not cases of either engine live in `STEPS`. Those whose subject awaits a Track 3
+decision live in `FROZEN`: entries are only removed, by the change that decides the named ID.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
 
-from .process_watchdog import UnsettledGroup, run_with_watchdog
-from .test_env import apply_overrides, prepare_construction_environment, prepare_execution_environment
+from . import REPO_ROOT, lsp_suite, processes
+from .env import EVIDENCE_ROOT, SCRATCH_ROOT, build_environment, case_environment, require_unoptimized_python, setting
+from .guards import Cleanliness
+from .lint import CHECKS
+from .prerequisites import NEEDS, require_known, unavailable
+from .scratch import default_scratch_root, validate_scratch_root
+from .sdk import REPO_TOOLCHAIN_MARKER, admit, exe, lake
 
-# Every step is bounded so a hang ends as a labelled failure with its output tail. The defaults
-# sit well above the slowest observed leaves (Slow stdio ~245 s, LSP request-surface ~146 s) and
-# a cold repository build. Steps with tighter or longer requirements pass an explicit timeout.
+# Every step is bounded, so a hang ends as a labelled failure with its output tail.
 STEP_TIMEOUT = 900
 BUILD_TIMEOUT = 3600
+PYTEST_LEVELS = ("inprocess", "process", "installed", "multitoolchain")
+# Developer inputs pytest receives from the runner (T1-3 retires them with `tests/test-mcp-stdio.py`).
+PYTEST_SETTINGS = ("BEAM_MCP_STDIO_ITERATIONS", "BEAM_MCP_STDIO_RESTART_CYCLES")
+# Named explicitly: pytest registers `tests/py/conftest.py`'s options only for a named path.
+PYTEST_ROOT = "tests/py"
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The levels a suite runs, and whether tests with needs are included."""
+
+    levels: tuple[str, ...]
+    with_needs: bool
+
+
+SELECTIONS = {
+    "unit": Selection(("pure", "inprocess"), with_needs=False),
+    "fast": Selection(("pure", "inprocess", "process", "installed"), with_needs=True),
+    "slow": Selection(("multitoolchain",), with_needs=True),
+}
+# Lint checks each suite runs besides `lint` itself, which runs them all.
+LINT = {
+    "unit": ("daemon-safety", "task-priority", "lean-tests"),
+    "fast": ("daemon-safety", "task-priority", "lean-tests", "markdown"),
+}
+# What a selection builds: the engine always; real Lean workers and anything above `inprocess`
+# need the products, fixtures and plugins that `beamTestProducts` groups.
+ENGINE_TARGET = "beam-test-engine"
+PRODUCTS_TARGET = "beamTestProducts"
 
 
 @dataclass(frozen=True)
 class Step:
+    suite: str
     name: str
-    action: Callable[[], None]
-    needs: tuple[str, ...] = ()
+    command: tuple
+    # What retires the step: a Track 1 change or, in `FROZEN`, the Track 3 decision.
+    retired_by: str
+    construction: bool = False
+    timeout: float = STEP_TIMEOUT
 
 
-@dataclass(frozen=True)
-class Outcome:
-    status: str
-    detail: str = ""
-    skips: tuple[str, ...] = ()
+_PYTHON = sys.executable
+STEPS = [
+    Step("maintainer", "maintainer.macos-profile", (_PYTHON, "tests/test-ci-macos.py"), "T1-5"),
+    Step("maintainer", "maintainer.macos-platform-driver", (_PYTHON, "tests/test-macos-platform-driver.py"), "T1-5"),
+]
+FROZEN = [
+    Step(
+        "fast",
+        "fenced.pytest",
+        (_PYTHON, "-m", "pytest", "-c", "tests/fenced/pytest.ini", "--rootdir", ".", "-q", "tests/fenced"),
+        "T3-1",
+    ),
+    Step("slow", "install.publication", ("bash", "tests/test-install-publication.sh"), "T3-1", construction=True),
+    Step("slow", "install.lock", ("bash", "tests/test-install-lock.sh"), "T3-1", construction=True),
+    Step("install", "install", ("bash", "tests/test-beam-install.sh"), "T3-1", construction=True, timeout=3600),
+]
+SUITES = ("unit", "fast", "slow", "lsp", "install", "maintainer", "lint", "list", "all")
 
 
-class Skipped(Exception):
-    """The entire step was inapplicable on this host."""
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="beam-test", description=__doc__, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "suites", nargs="+", choices=SUITES, metavar="SUITE", help=f"one or more of {', '.join(SUITES)}"
+    )
+    parser.add_argument("-k", metavar="EXPRESSION", help="pytest -k expression; also a Lean case ID substring")
+    parser.add_argument("--forbid-host-skips", action="store_true", help="fail the run for any host skip (CI)")
+    parser.add_argument("-x", action="store_true", help="stop pytest at the first failure")
+    parser.add_argument("-v", action="count", default=0)
+    parser.add_argument("--durations", type=int, default=5, help="pytest's slowest-test report (default 5)")
+    args = parser.parse_args(argv)
+    if len(set(args.suites)) != len(args.suites):
+        parser.error("name each suite once")
+    if ("all" in args.suites or "list" in args.suites) and len(args.suites) > 1:
+        parser.error("`all` and `list` run alone")
+    if args.durations < 0:
+        parser.error("--durations must be nonnegative")
+    return args
 
 
-class CommandFailed(Exception):
-    """The subprocess has already printed its captured output."""
+class Run:
+    """One `beam-test` invocation: its scratch, outcomes and records."""
 
+    def __init__(self, scratch, args):
+        self.scratch = scratch
+        self.args = args
+        self.failures: list[str] = []
+        self.steps: list[tuple[str, str, float]] = []
+        self.records: list[dict] = []
+        self.retain = False
 
-class Runner:
-    def __init__(self):
-        self.outcomes: dict[str, Outcome] = {}
-        self.skips: list[str] = []
-
-    def execute(self, steps):
-        for step in steps:
-            if step.name in self.outcomes:
-                raise ValueError(f"duplicate step {step.name}")
-            blocked = [name for name in step.needs if self.outcomes[name].status != "passed"]
-            if blocked:
-                self.outcomes[step.name] = Outcome("blocked", ", ".join(blocked))
-                print(f"[beam-test] blocked {step.name} (requires {', '.join(blocked)})", flush=True)
-                continue
-
-            print(f"[beam-test] {step.name}", flush=True)
-            start = time.monotonic()
-            self.skips.clear()
-            try:
-                step.action()
-            except KeyboardInterrupt:
-                self.outcomes[step.name] = Outcome("interrupted", "stopped before completion", tuple(self.skips))
-                print(f"[beam-test] interrupted {step.name} after {time.monotonic() - start:.2f}s", flush=True)
-                raise
-            except Skipped as error:
-                status, detail = "skipped", str(error)
-            except SystemExit as error:
-                status, detail = ("passed", "") if error.code in (0, None) else ("failed", str(error))
-            except Exception as error:
-                status, detail = "failed", f"{type(error).__name__}: {error}"
-            else:
-                status, detail = "passed", ""
-            self.outcomes[step.name] = Outcome(status, detail, tuple(self.skips))
-            suffix = f" ({detail})" if detail else ""
-            print(f"[beam-test] {status} {step.name} in {time.monotonic() - start:.2f}s{suffix}", flush=True)
-
-    def summary(self):
-        counts = {
-            status: sum(outcome.status == status for outcome in self.outcomes.values())
-            for status in ("passed", "failed", "blocked", "skipped", "interrupted")
-        }
-        print("[beam-test] " + ", ".join(f"{count} {status}" for status, count in counts.items()))
-        for name, result in self.outcomes.items():
-            if result.status != "passed":
-                print(f"  {result.status} {name}: {result.detail}")
-            for skip in result.skips:
-                print(f"  host skip {name} / {skip}")
-        return int(bool(counts["failed"] or counts["blocked"] or counts["interrupted"]))
-
-
-def _named_skips(*streams):
-    for stream in streams:
-        at_start = True
-        while line := stream.readline(65536):
-            if at_start and line.startswith("host skip ") and not line.startswith("host skip forbidden:"):
-                truncated = len(line) == 65536 and not line.endswith("\n")
-                yield line.removeprefix("host skip ").rstrip() + (" …" if truncated else "")
-            at_start = line.endswith("\n")
-
-
-def _output(stdout, stderr):
-    if stdout:
-        print(stdout, file=sys.stdout, end="" if stdout.endswith("\n") else "\n", flush=True)
-    if stderr:
-        print(stderr, file=sys.stderr, end="" if stderr.endswith("\n") else "\n", flush=True)
-
-
-class SuiteContext:
-    """One suite owns its scratch paths, execution phase, and any retained evidence."""
-
-    def __init__(self, name, repo, scratch_base, source, runner, sdks):
-        self.name = name
-        self.repo = repo
-        self.scratch_base = scratch_base
-        self.source = source
-        self.runner = runner
-        self.sdks = sdks
-        self._retain = False
-
-    @cached_property
-    def work(self):
-        path = Path(tempfile.mkdtemp(prefix=f"beam-{self.name}-", dir=self.scratch_base)).resolve()
-        identity = path.stat()
-        self._scratch_identity = (identity.st_dev, identity.st_ino)
-        return path
-
-    @property
-    def selector(self):
-        return self.sdks["repo"][0]
-
-    @property
-    def sdk(self):
-        return self.sdks["repo"][1]
-
-    @property
-    def lake(self):
-        return self.sdk / "bin" / ("lake.exe" if os.name == "nt" else "lake")
-
-    @cached_property
-    def _construction(self):
-        return prepare_construction_environment(self.work / "construction", self.source)
-
-    @cached_property
-    def _execution(self):
-        return prepare_execution_environment(self.work / "execution", self.source)
-
-    def env(self, phase, overrides=None):
-        if phase == "construction":
-            base = self._construction
-        elif phase == "execution":
-            base = self._execution
-        else:
-            raise ValueError(f"unknown test environment phase: {phase}")
-        return apply_overrides(dict(base), overrides)
-
-    def run(self, *command, phase="execution", overrides=None, timeout=None, quiet=False):
-        """Run one bounded command; `timeout=None` selects the default step deadline."""
-        env = self.env(phase, overrides)
-        timeout = STEP_TIMEOUT if timeout is None else timeout
-
-        def observe(stdout, stderr):
-            self.runner.skips.extend(_named_skips(stdout, stderr))
-
-        first_skip = len(self.runner.skips)
+    def command(self, name, argv, *, construction=False, timeout=STEP_TIMEOUT, owned=None, quiet=False):
+        """Run one bounded command from the checkout; print its output unless it passed quietly."""
+        root = self.scratch / "env" / name
+        env = (build_environment if construction else case_environment)(root, owned)
+        start = time.monotonic()
         try:
-            result = run_with_watchdog(
-                command, cwd=self.repo, env=env, timeout=timeout, scratch=Path(env["TMPDIR"]), observe=observe
-            )
+            result = processes.run(argv, cwd=REPO_ROOT, env=env, timeout=timeout, scratch=env["TMPDIR"])
         except subprocess.TimeoutExpired as error:
-            _output(error.stdout, error.stderr)
-            raise CommandFailed(f"{command[0]} exceeded {error.timeout:g}s") from error
-        except UnsettledGroup as error:
-            _output(error.result.stdout, error.result.stderr)
-            raise CommandFailed(f"{command[0]}: {error}") from error
-        except KeyboardInterrupt as error:
-            # Show what the interrupted command had printed before its group was killed.
-            _output(getattr(error, "output", None), getattr(error, "stderr", None))
-            raise
+            _show(name, error.output, error.stderr)
+            return self._finish(name, start, f"exceeded {timeout:g}s")
+        except processes.UnsettledGroup as error:
+            _show(name, error.result.stdout, error.result.stderr)
+            return self._finish(name, start, str(error))
         if result.returncode or not quiet:
-            _output(result.stdout, result.stderr)
+            _show(name, result.stdout, result.stderr)
+        return self._finish(name, start, f"exited {result.returncode}" if result.returncode else "")
+
+    def _finish(self, name, start, failure):
+        elapsed = time.monotonic() - start
+        self.steps.append((name, failure, elapsed))
+        outcome = f"failed {name} in {elapsed:.1f}s ({failure})" if failure else f"passed {name} in {elapsed:.1f}s"
+        print(f"[beam-test] {outcome}", flush=True)
+        if failure:
+            self.failures.append(f"{name}: {failure}")
+        return not failure
+
+    def records_from(self, path):
+        if path.exists():
+            self.records += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def _show(name, stdout, stderr):
+    for stream, text in ((sys.stdout, stdout), (sys.stderr, stderr)):
+        if text:
+            print(f"--- {name} ---\n{text.rstrip()}", file=stream, flush=True)
+
+
+def _lint(run, names):
+    def check(name):
+        start = time.monotonic()
+        result = CHECKS[name](repo=REPO_ROOT, check_only=True)
+        if not result.ok:
+            _show(f"lint.{name}", result.output, "")
+        return run._finish(f"lint.{name}", start, "" if result.ok else "failed")
+
+    with ThreadPoolExecutor() as pool:
+        return all(pool.map(check, names))
+
+
+def _build(run, targets, sdk):
+    return run.command("build", [lake(sdk), "build", *targets], construction=True, timeout=BUILD_TIMEOUT, quiet=True)
+
+
+def _needs(run, selection):
+    """The unavailable run-level needs; a missing required one fails the run."""
+    if not selection.with_needs:
+        return {}
+    missing = unavailable(NEEDS, run.scratch)
+    for need, reason in missing.items():
+        if NEEDS[need].required:
+            run.failures.append(f"need {need}: {reason}")
+    print(f"[beam-test] unavailable needs: {', '.join(missing) or 'none'}", flush=True)
+    return missing
+
+
+def _lean(run, selection, missing):
+    levels = [level for level in selection.levels if level in ("pure", "inprocess", "process")]
+    if not levels:
+        return
+    report = run.scratch / "lean.jsonl"
+    argv = [REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET), "--level", ",".join(levels), "--report", report]
+    if not selection.with_needs:
+        argv += ["--needs", ""]
+    if missing:
+        argv += ["--unavailable", ",".join(missing)]
+    if run.args.k:
+        argv += ["--filter", run.args.k]
+    run.command("lean", argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
+    run.records_from(report)
+
+
+def _pytest_command(run, *options):
+    """pytest on `tests/py` with this checkout's configuration and the run's scratch."""
+    config = ["-c", REPO_ROOT / "pyproject.toml", "--rootdir", REPO_ROOT, "-p", "no:cacheprovider"]
+    return [_PYTHON, "-m", "pytest", *config, "--basetemp", run.scratch / "pytest", *options, REPO_ROOT / PYTEST_ROOT]
+
+
+def _pytest(run, selection, missing, evidence):
+    levels = [level for level in selection.levels if level in PYTEST_LEVELS]
+    report = run.scratch / "pytest.jsonl"
+    argv = _pytest_command(
+        run,
+        "--beam-levels",
+        ",".join(levels),
+        "--beam-report",
+        report,
+        "--beam-needs",
+        "all" if selection.with_needs else "",
+        "--beam-unavailable",
+        ",".join(missing),
+        "--durations",
+        str(run.args.durations),
+        *(["-q"] if not run.args.v else ["-v"] * run.args.v),
+    )
+    if run.args.k:
+        argv += ["-k", run.args.k]
+    if run.args.x:
+        argv.append("-x")
+    if evidence:
+        argv += ["--beam-evidence-root", evidence]
+    settings = {key: setting(key) for key in PYTEST_SETTINGS if setting(key)}
+    if not run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **settings}):
+        run.retain = True
+    run.records_from(report)
+
+
+def _steps(run, suite):
+    for step in [*STEPS, *FROZEN]:
+        if step.suite == suite:
+            run.command(step.name, list(step.command), construction=step.construction, timeout=step.timeout)
+
+
+def _engines(run, suite, sdk, evidence):
+    """Lint alongside phase 1, then the engines and the suite's other steps concurrently."""
+    selection = SELECTIONS[suite]
+    targets = [ENGINE_TARGET] + ([PRODUCTS_TARGET] if selection.with_needs else [])
+    with ThreadPoolExecutor() as pool:
+        linted = pool.submit(_lint, run, LINT.get(suite, ()))
+        if _build(run, targets, sdk):
+            missing = _needs(run, selection)
+            if not run.failures:
+                lanes = [
+                    pool.submit(_lean, run, selection, missing),
+                    pool.submit(_pytest, run, selection, missing, evidence),
+                    pool.submit(_steps, run, suite),
+                ]
+                for lane in lanes:
+                    lane.result()
+        linted.result()
+
+
+def _lsp(run, sdk):
+    context = lsp_suite.Context(run, sdk)
+    if _build(run, lsp_suite.BUILD_TARGETS, sdk):
+        for name, action in lsp_suite.lsp_steps(context):
+            start = time.monotonic()
+            try:
+                action()
+            except Exception as error:
+                run._finish(name, start, f"{type(error).__name__}: {error}")
+            else:
+                run._finish(name, start, "")
+
+
+def list_cases(run, sdk):
+    """Every case of both engines, one JSON object per line: engine, id, level and needs."""
+    if not _build(run, [ENGINE_TARGET], sdk):
+        return 1
+    engine = processes.run(
+        [REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET), "--list", "--json"],
+        cwd=REPO_ROOT,
+        env=case_environment(run.scratch / "env/list"),
+        timeout=60,
+    )
+    listing = run.scratch / "pytest-list.jsonl"
+    collected = run.command(
+        "pytest.collect", _pytest_command(run, "--collect-only", "-q", "--beam-list", listing), quiet=True
+    )
+    if engine.returncode or not collected:
+        print(engine.stderr, file=sys.stderr)
+        return 1
+    records = [json.loads(line) for line in (engine.stdout + listing.read_text(encoding="utf-8")).splitlines() if line]
+    require_known({need for record in records for need in record["needs"]}, "case listing")
+    for record in records:
+        print(json.dumps(record, sort_keys=True))
+    return 0
+
+
+def summarize(run):
+    """Print the summary; return the exit status."""
+    by_outcome: dict[str, list[dict]] = {}
+    for record in run.records:
+        by_outcome.setdefault(record["outcome"], []).append(record)
+    for record in by_outcome.get("fail", []):
+        print(f"  FAIL {record['engine']} {record['id']} [{record['level']}]: {record['detail']}")
+    skips = by_outcome.get("host-skip", [])
+    for record in skips:
+        print(f"  host-skip {record['engine']} {record['id']}: {record['detail']}")
+    for record in by_outcome.get("known-bug", []):
+        print(f"  known-bug {record['bug']} {record['engine']} {record['id']}")
+    counts: dict[tuple[str, str], int] = {}
+    for record in run.records:
+        counts[record["engine"], record["level"]] = counts.get((record["engine"], record["level"]), 0) + 1
+    print(
+        "[beam-test] cases: "
+        + (", ".join(f"{engine} {level} {count}" for (engine, level), count in sorted(counts.items())) or "none")
+    )
+    print(
+        "[beam-test] outcomes: "
+        + ", ".join(f"{len(by_outcome.get(name, []))} {name}" for name in ("pass", "fail", "host-skip", "known-bug"))
+    )
+    failed = list(run.failures)
+    if skips and run.args.forbid_host_skips:
+        failed.append(f"{len(skips)} host skip(s) under --forbid-host-skips")
+    for failure in failed:
+        print(f"  failed {failure}")
+    return int(bool(failed or by_outcome.get("fail")))
+
+
+def main(argv=None):
+    require_unoptimized_python()
+    args = parse_args(argv)
+    try:
+        root = validate_scratch_root(setting(SCRATCH_ROOT) or default_scratch_root())
+    except ValueError as error:
+        print(f"beam-test: {SCRATCH_ROOT}: {error}", file=sys.stderr)
+        return 2
+    suites = ["unit", "fast", "slow", "lsp"] if args.suites == ["all"] else args.suites
+    scratch = Path(tempfile.mkdtemp(prefix="beam-test-", dir=root)).resolve()
+    run = Run(scratch, args)
+    cleanliness = Cleanliness()
+    try:
+        selector, sdk = admit(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
+        print(f"[beam-test] SDK {selector}: {sdk}", flush=True)
+        if suites == ["list"]:
+            return list_cases(run, sdk)
+        for suite in suites:
+            if suite in SELECTIONS:
+                _engines(run, suite, sdk, setting(EVIDENCE_ROOT))
+            elif suite == "lint":
+                _lint(run, tuple(CHECKS))
+            elif suite == "lsp":
+                _lsp(run, sdk)
+            else:
+                _steps(run, suite)
+    except SystemExit as error:
+        run.failures.append(str(error))
+    except KeyboardInterrupt:
+        run.failures.append("interrupted; later steps did not run")
+    finally:
+        if changes := cleanliness.changes():
+            run.failures.append(
+                "cleanliness: the run changed places tests must not write:\n    " + "\n    ".join(changes)
+            )
+        if run.retain or run.failures:
+            print(f"[beam-test] kept scratch with failure evidence: {scratch}", file=sys.stderr)
         else:
-            for skip in self.runner.skips[first_skip:]:
-                print(f"host skip {skip}", file=sys.stderr, flush=True)
-        if result.returncode:
-            raise CommandFailed(f"{' '.join(map(str, command))} exited {result.returncode}")
-        return result
-
-    def pytest(self, selection, *options, overrides=None):
-        # Pytest requires a fresh base on each selection. Capture and cleanup belong to this suite.
-        self.run(
-            sys.executable,
-            "-m",
-            "pytest",
-            "-c",
-            self.repo / "pyproject.toml",
-            "--rootdir",
-            self.repo,
-            "--basetemp",
-            self.work / f"pytest-{selection}",
-            "-p",
-            "no:cacheprovider",
-            "-m",
-            selection,
-            *options,
-            overrides={**(overrides or {}), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
-        )
-
-    def build(self, *targets):
-        self.run(self.lake, "build", *targets, phase="construction", quiet=True, timeout=BUILD_TIMEOUT)
-
-    def lean_cases(self, selection):
-        suffix = ".exe" if os.name == "nt" else ""
-        self.run(
-            self.repo / ".lake/build/bin" / f"beam-fast-test{suffix}",
-            "--suite",
-            selection,
-            timeout={"pure": 30, "runtime": 120, "loopback": 120, "worker": 300}[selection],
-            overrides={"LEAN_ABORT_ON_PANIC": "1"},
-        )
-
-    def retain(self):
-        self._retain = True
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        work = self.__dict__.get("work")
-        if work is None:
-            return
-        if self._retain:
-            print(f"retained {self.name} workspace with failure evidence: {work}", file=sys.stderr)
-            return
-        try:
-            info = work.lstat()
-            if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != self._scratch_identity:
-                raise OSError(f"refusing to clean replaced scratch directory {work}")
-            shutil.rmtree(work)
-        except OSError as error:
-            self.runner.outcomes[f"{self.name}.cleanup"] = Outcome("failed", str(error))
+            shutil.rmtree(scratch, ignore_errors=True)
+    return summarize(run)

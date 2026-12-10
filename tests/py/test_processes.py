@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""Watchdog output, status, deadlines, and process ownership contracts."""
+"""`processes.run` output, status, deadlines, and process-group ownership contracts."""
 
 import contextlib
 import os
@@ -10,27 +10,24 @@ import stat
 import subprocess
 import sys
 from functools import partial
-from pathlib import Path
 from unittest.mock import Mock, patch
 
+import psutil
 import pytest
-from beam_test import REPO_ROOT
-from beam_test import process_watchdog as watchdog
+from beam_test import REPO_ROOT, processes
+from beam_test.env import case_environment
 from beam_test.polling import wait_until
-from beam_test.test_env import prepare_execution_environment, startup_environment
 
-pytestmark = pytest.mark.unit
-linux_only = pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper contract")
-HELPER = REPO_ROOT / "tests/lib/process_watchdog.py"
+linux_only = pytest.mark.on("linux")
 
 
 @pytest.fixture
-def run_child(tmp_path):
-    return partial(watchdog.run_with_watchdog, cwd=tmp_path, env=startup_environment(), scratch=tmp_path)
+def run_child(tmp_path, spawn):
+    return partial(spawn.run, cwd=tmp_path, env=case_environment(tmp_path / "env"), scratch=tmp_path)
 
 
 @pytest.fixture
-def adopted_child(tmp_path):
+def adopted_child(tmp_path, adopt_fixture_descendants):
     """Reap the case's recorded Linux descendant, even if a watchdog assertion fails."""
     pid_file = tmp_path / "child.pid"
     settled = False
@@ -116,28 +113,13 @@ def test_none_timeout_uses_file_backed_capture_and_explicit_scratch(tmp_path, ru
         return proc
 
     with (
-        patch.object(watchdog.subprocess, "Popen", side_effect=check_regular_capture),
-        patch.object(watchdog.tempfile, "TemporaryFile", wraps=watchdog.tempfile.TemporaryFile) as capture,
+        patch.object(processes.subprocess, "Popen", side_effect=check_regular_capture),
+        patch.object(processes.tempfile, "TemporaryFile", wraps=processes.tempfile.TemporaryFile) as capture,
     ):
         run_child([sys.executable, "-c", "pass"], timeout=None)
-    assert [call.kwargs["dir"] for call in capture.call_args_list] == [tmp_path, tmp_path]
+    assert [call.kwargs["dir"] for call in capture.call_args_list] == [tmp_path] * 3
     (wait,) = waits
     wait.assert_called_once_with(timeout=None)
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX /tmp default")
-def test_scratch_uses_owned_root_or_approved_tmp_not_ambient_tmpdir(tmp_path):
-    owned_tmp = tmp_path / "tmp"
-    ambient_tmp = tmp_path / "ambient"
-    owned_tmp.mkdir()
-    ambient_tmp.mkdir()
-    with patch.dict(
-        os.environ,
-        {"BEAM_TEST_ENV_ROOT": str(tmp_path), "BEAM_TEST_TMP_ROOT": str(ambient_tmp), "TMPDIR": str(ambient_tmp)},
-    ):
-        assert watchdog._scratch_directory(None) == owned_tmp
-    with patch.dict(os.environ, {"TMPDIR": str(ambient_tmp), "BEAM_TEST_TMP_ROOT": ""}, clear=True):
-        assert watchdog._scratch_directory(None) == Path("/tmp")
 
 
 @linux_only
@@ -172,7 +154,7 @@ if not pathlib.Path(sys.argv[3]).exists():
     observed = []
 
     def observe(stdout, _stderr):
-        # The writer emits a second line while the watchdog's observer is still open.
+        # The writer emits a second line while the observer is still open.
         release.touch()
         status = reap()
         assert os.waitstatus_to_exitcode(status) == 0
@@ -199,36 +181,37 @@ sys.exit(int(sys.argv[2]))
 """
     command = [sys.executable, "-c", leader, str(pid_file), str(status)]
     if status == 0:
-        with pytest.raises(watchdog.LeakedProcesses) as raised:
+        with pytest.raises(processes.LeakedProcesses) as raised:
             run_child(command, timeout=5)
         result = raised.value.result
         assert raised.value.survivors[0].startswith(pid_file.read_text() + " ")
     else:
         result = run_child(command, timeout=5)
-        assert f"watchdog killed surviving same-group process(es): {pid_file.read_text()} " in result.stderr
+        assert f"killed surviving same-group process(es): {pid_file.read_text()} " in result.stderr
     assert result.returncode == status
     assert result.stdout == "leader finished\n"
     assert os.waitstatus_to_exitcode(reap()) == -signal.SIGKILL
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group settlement")
+@pytest.mark.on("posix")
 @pytest.mark.parametrize("status", [0, 9], ids=["successful-leader", "failed-leader"])
 def test_unproven_settlement_never_passes_a_successful_leader(run_child, status):
     """A successful leader whose group could not be shown empty fails; a failed one keeps its status."""
     command = [sys.executable, "-c", f"import sys; print('leader finished'); sys.exit({status})"]
-    with patch.object(watchdog, "_settle_group", side_effect=RuntimeError("ps unavailable")):
+    with patch.object(processes, "_settle_group", side_effect=RuntimeError("ps unavailable")):
         if status == 0:
-            with pytest.raises(watchdog.UnsettledGroup, match=r"could not settle.*ps unavailable") as raised:
+            with pytest.raises(processes.UnsettledGroup, match=r"could not settle.*ps unavailable") as raised:
                 run_child(command, timeout=5)
             result = raised.value.result
         else:
             result = run_child(command, timeout=5)
     assert result.returncode == status and result.stdout == "leader finished\n"
-    assert "watchdog cleanup failed: ps unavailable" in result.stderr
+    assert "process cleanup failed: ps unavailable" in result.stderr
 
 
 @linux_only
-def test_timeout_covers_inherited_pipes_partial_output_and_compatibility_cli(tmp_path, adopted_child):
+def test_legacy_watchdog_cli_times_out_with_partial_output(tmp_path, spawn, adopted_child):
+    """The `FROZEN` Bash suites' watchdog adapter: status 124, partial output, no surviving group member."""
     pid_file, reap = adopted_child
     code = (
         "import pathlib, subprocess, sys, time; "
@@ -237,36 +220,22 @@ def test_timeout_covers_inherited_pipes_partial_output_and_compatibility_cli(tmp
         "print('partial response', end='', flush=True); "
         "print('diagnostic before stall', file=sys.stderr, flush=True); time.sleep(60)"
     )
-    script = tmp_path / "child.py"
-    script.write_text(code)
-    with (tmp_path / "out").open("w+b") as out, (tmp_path / "err").open("w+b") as err:
-        result = subprocess.run(
-            [sys.executable, str(HELPER), "--timeout", "0.2", "--", sys.executable, str(script), str(pid_file)],
-            cwd=tmp_path,
-            env=prepare_execution_environment(tmp_path / "watchdog-env"),
-            stdout=out,
-            stderr=err,
-            timeout=15,
-            check=False,
-        )
-        out.seek(0)
-        err.seek(0)
-        assert result.returncode == 124
-        assert b"partial response" in out.read()
-        stderr = err.read()
-        assert b"diagnostic before stall" in stderr
-        assert b"external watchdog expired after 0.2 seconds" in stderr
-        assert b"watchdog cleanup failed" not in stderr
-    pid = int(pid_file.read_text())
-    assert not watchdog.process_is_running(pid), "watchdog left its same-group descendant running"
+    helper = REPO_ROOT / "tests/lib/process_watchdog.py"
+    command = [sys.executable, helper, "--timeout", "0.2", "--", sys.executable, "-c", code, pid_file]
+    result = spawn.run(command, cwd=tmp_path, env=case_environment(tmp_path / "env"), timeout=15)
+    assert result.returncode == 124
+    assert "partial response" in result.stdout
+    assert "diagnostic before stall" in result.stderr
+    assert "external watchdog expired after 0.2 seconds" in result.stderr
+    assert "cleanup failed" not in result.stderr
     assert os.waitstatus_to_exitcode(reap()) == -signal.SIGKILL
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
 def test_invalid_timeout_does_not_launch(run_child, timeout):
     with (
-        patch.object(watchdog.subprocess, "Popen", side_effect=AssertionError("invalid timeout reached Popen")),
-        pytest.raises(ValueError, match="watchdog timeout must be None or finite and positive"),
+        patch.object(processes.subprocess, "Popen", side_effect=AssertionError("invalid timeout reached Popen")),
+        pytest.raises(ValueError, match="process timeout must be None or finite and positive"),
     ):
         run_child([sys.executable], timeout=timeout)
 
@@ -294,8 +263,8 @@ def test_interrupted_command_carries_its_captured_output(tmp_path, run_child, mo
 
 
 @pytest.fixture
-def run_json(tmp_path):
-    return partial(watchdog.run_json_command, cwd=tmp_path, env=startup_environment(), scratch=tmp_path, timeout=5)
+def run_json(tmp_path, spawn):
+    return partial(spawn.run_json, cwd=tmp_path, env=case_environment(tmp_path / "env"), scratch=tmp_path, timeout=5)
 
 
 def _writes(data):
@@ -323,7 +292,7 @@ def test_json_command_decodes_exact_stdout_beyond_the_returned_tail(run_json, st
     ],
 )
 def test_json_command_rejects_stdout_that_is_not_one_strict_value(run_json, stdout):
-    with pytest.raises(watchdog.InvalidJsonOutput, match="invalid JSON stdout") as raised:
+    with pytest.raises(processes.InvalidJsonOutput, match="invalid JSON stdout") as raised:
         run_json([*_writes(stdout), "7"])
     # Callers that record evidence before decoding still receive the receipt.
     assert raised.value.result.returncode == 7
@@ -331,7 +300,7 @@ def test_json_command_rejects_stdout_that_is_not_one_strict_value(run_json, stdo
 
 @linux_only
 def test_descendant_in_its_own_session_is_outside_group_settlement(run_child, adopted_child):
-    # Beam daemons start with setsid; the watchdog owns only the leader's process group.
+    # Beam daemons start with setsid; `run` owns only the leader's process group.
     pid_file, reap = adopted_child
     leader = """
 import pathlib, subprocess, sys
@@ -340,5 +309,52 @@ pathlib.Path(sys.argv[1]).write_text(str(child.pid))
 """
     result = run_child([sys.executable, "-c", leader, str(pid_file)], timeout=5)
     assert (result.returncode, result.stderr) == (0, "")
-    assert watchdog.process_is_running(int(pid_file.read_text())), "watchdog settled a process outside its group"
+    assert processes.Process.of(int(pid_file.read_text())).running(), "run settled a process outside its group"
     assert os.waitstatus_to_exitcode(reap(force=True)) == -signal.SIGKILL
+
+
+def _reap_recorded(pid_file):
+    if pid_file.exists():
+        with contextlib.suppress(psutil.NoSuchProcess):
+            process = psutil.Process(int(pid_file.read_text()))
+            process.kill()
+            psutil.wait_procs([process], timeout=5)
+
+
+@pytest.mark.on("windows")
+def test_success_does_not_wait_for_an_inherited_output_handle(run_child, tmp_path):
+    """*Catches* collection that waits for EOF on output a surviving descendant still holds."""
+    pid_file = tmp_path / "holder.pid"
+    code = f"""
+import subprocess, sys
+from pathlib import Path
+holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+Path({str(pid_file)!r}).write_text(str(holder.pid))
+print('completed with inherited output')
+"""
+    try:
+        result = run_child([sys.executable, "-c", code], timeout=5)
+        assert (result.returncode, result.stdout) == (0, "completed with inherited output\n")
+    finally:
+        _reap_recorded(pid_file)
+
+
+@pytest.mark.on("windows")
+def test_timeout_kills_the_windows_tree_and_keeps_partial_output(run_child, tmp_path):
+    pid_file = tmp_path / "descendant.pid"
+    code = """
+import pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+print('partial response', end='', flush=True)
+print('diagnostic before stall', file=sys.stderr, flush=True)
+time.sleep(60)
+"""
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as raised:
+            run_child([sys.executable, "-c", code, pid_file], timeout=2)
+        assert "partial response" in raised.value.output
+        assert "diagnostic before stall" in raised.value.stderr
+        assert not psutil.pid_exists(int(pid_file.read_text())), "the timeout left a tree member running"
+    finally:
+        _reap_recorded(pid_file)

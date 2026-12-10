@@ -13,11 +13,11 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .cleanup import cleanup_on_exit
+from .env import case_environment
 from .json_wire import same_json_scalar
 from .mcp_client import McpClient
 from .mcp_protocol import MCP_LEGACY_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION, MCP_TRACE_HEADER, OMITTED
 from .mcp_text import ToolText, tool_payload
-from .test_env import prepare_execution_environment
 
 
 def runtime_context_lines():
@@ -96,7 +96,7 @@ def launch_mcp_client(
     cleanup.callback(LIVE_ENVIRONMENT_ROOTS.discard, environment_root)
     cleanup.callback(shutil.rmtree, environment_root)
     with cleanup_on_exit(cleanup.close):
-        env = prepare_execution_environment(environment_root, overrides=overrides)
+        env = case_environment(environment_root, overrides)
         settings = (
             f"diagnostics watchdog (ms): {env.get('LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS', '<unset>')}",
             f"status delay (ms): {env.get('LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS', '<unset>')}",

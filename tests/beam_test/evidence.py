@@ -8,7 +8,6 @@ and writes its packet there. Nothing is copied while the case passes.
 """
 
 import contextlib
-import os
 import re
 import shutil
 import sys
@@ -46,6 +45,12 @@ def retain_failure_evidence(packet, root, label):
     return f"failure evidence copied to {destination}"
 
 
+def pytest_addoption(parser):
+    parser.getgroup("beam").addoption(
+        "--beam-evidence-root", metavar="DIR", help="copy each failed test's evidence packet under DIR"
+    )
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     """Export once the teardown report exists, so a failed fixture teardown counts as well."""
@@ -54,7 +59,7 @@ def pytest_runtest_makereport(item, call):
         item.stash[_FAILED] = True
     packet = item.stash.get(_PACKET, None)
     if report.when == "teardown" and packet is not None and item.stash.get(_FAILED, False):
-        message = retain_failure_evidence(packet, os.environ.get("BEAM_TEST_EVIDENCE_ROOT"), item.name)
+        message = retain_failure_evidence(packet, item.config.getoption("--beam-evidence-root"), item.name)
         capture = item.config.pluginmanager.getplugin("capturemanager")  # absent under `-p no:capture`
         with capture.global_and_fixture_disabled() if capture else contextlib.nullcontext():
             print(message, file=sys.stderr, flush=True)
@@ -66,8 +71,8 @@ def failure_evidence(request, tmp_path):
     """A packet directory in the case's workspace.
 
     The workspace is never removed here. If setup, the call or any fixture teardown failed, the
-    teardown report copies the packet to a new directory under `BEAM_TEST_EVIDENCE_ROOT` when that is
-    set. A copy failure is printed and leaves the case's own failure as its only result.
+    teardown report copies the packet to a new directory under `--beam-evidence-root` when that is
+    given. A copy failure is printed and leaves the case's own failure as its only result.
     """
     packet = tmp_path / "evidence"
     packet.mkdir()

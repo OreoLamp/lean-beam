@@ -24,6 +24,7 @@ from .cleanup import run_cleanup
 from .json_wire import encode_frame
 from .mcp_protocol import MCP_TRACE_HEADER, OMITTED, canonical_request_id, decode_mcp_frame, decode_tracked_message
 from .pipe_lines import PipeLineReader
+from .processes import Owned
 
 # Production terminal frames cap at 8 MiB. The stderr smoke writes a 256 KiB line.
 _STDOUT_FRAME_BYTES = 16 * 1024 * 1024
@@ -214,7 +215,7 @@ class McpClient:
         self.stdin_thread = None
         self.stdout_thread = None
         self.stderr_thread = None
-        self.proc = subprocess.Popen(
+        self.proc = Owned(
             command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
         try:

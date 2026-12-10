@@ -693,7 +693,7 @@ When every stale direct dependency is already saved, `sync` performs the refresh
 Run each step only if the preceding step succeeded. After refresh succeeds, inspect its diagnostics
 and readiness before continuing. The plan does not include an external build.
 For example, when `SaveSmoke/A.lean` imports a changed `SaveSmoke/B.lean`, the plan reads as below.
-The worker case `beam-fast-test --filter broker.recovery-plan.regular` owns this plan:
+The worker case `beam-test-engine --filter broker.recovery-plan.regular` owns this plan:
 
 ```json
 {

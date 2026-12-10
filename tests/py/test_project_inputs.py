@@ -6,8 +6,6 @@ import pytest
 from beam_test import REPO_ROOT
 from beam_test.project_inputs import SAVE_PROJECT_INPUTS, snapshot_inputs, snapshot_save_project
 
-pytestmark = pytest.mark.unit
-
 
 def test_snapshot_copies_only_declared_source_files(tmp_path):
     source = tmp_path / "source"

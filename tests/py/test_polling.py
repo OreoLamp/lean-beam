@@ -4,8 +4,6 @@
 import pytest
 from beam_test.polling import wait_until
 
-pytestmark = pytest.mark.unit
-
 
 def test_wait_until_returns_the_first_truthy_value():
     values = iter([None, 0, "", "ready", "later"])

@@ -48,7 +48,7 @@ private partial def waitForTaskBefore
     IO.sleep 10
     waitForTaskBefore task blockedBy (tries - 1)
 
-@[beam_case runtime "broker.teardown.fixture-cleanup-rejects-wait-failure"]
+@[beam_case inprocess "broker.teardown.fixture-cleanup-rejects-wait-failure"]
 private def checkFixtureCleanupRejectsWaitFailure : IO Unit := do
   let process ← BackendProcess.create 0
     (throw <| IO.userError "controlled fixture wait failure") (pure ())
@@ -61,7 +61,7 @@ private def checkFixtureCleanupRejectsWaitFailure : IO Unit := do
   | .error (.userError "controlled fixture wait failure") => pure ()
   | _ => throw <| IO.userError "fixture cleanup accepted an unverified process reap"
 
-@[beam_case runtime "broker.teardown.fixture-child-cleanup-on-failure"]
+@[beam_case inprocess "broker.teardown.fixture-child-cleanup-on-failure"]
 private def checkFixtureChildCleanupOnFailure : IO Unit := do
   let childRef ← IO.mkRef (none : Option BackendProcess)
   let exitConfirmed ← IO.mkRef false
@@ -592,7 +592,7 @@ private def checkUnconfirmedCleanup
     try runtime.close catch _ => pure ()
 
 /-- Failed readers reject both captured and runtime requests without fencing a healthy backend. -/
-@[beam_case runtime "broker.teardown.failed-reader-admission"]
+@[beam_case inprocess "broker.teardown.failed-reader-admission"]
 private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch => do
   let base := scratch / "failed-reader-admission"
   let failedId := "failed-reader"
@@ -883,7 +883,7 @@ private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit
     catch _ =>
       pure ()
 
-@[beam_case runtime "broker.teardown.dead-session-cleanup-releases-state-mutex"]
+@[beam_case inprocess "broker.teardown.dead-session-cleanup-releases-state-mutex"]
 private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDir fun scratch => do
   let nonce ← IO.monoNanosNow
   let targetId := "dead-session-target"
@@ -1111,7 +1111,7 @@ private partial def waitForCancellation
     IO.sleep 10
     waitForCancellation cancelRef (tries - 1)
 
-@[beam_case runtime "broker.teardown.session-close-admission"]
+@[beam_case inprocess "broker.teardown.session-close-admission"]
 private def checkSessionCloseAdmission : IO Unit := withScratchProject "session-close-admission" fun root => do
   let runtime ← Beam.Broker.ServerRuntime.create
     ({ root } : Beam.Broker.BrokerConfig) "fixture"
@@ -1146,7 +1146,7 @@ private def checkSessionCloseAdmission : IO Unit := withScratchProject "session-
     ((← ActiveRequestRegistry.count runtime.activeRequests) == 0)
   require "closing admission must leave the absent workspace root uncreated" (!(← root.pathExists))
 
-@[beam_cases runtime]
+@[beam_cases inprocess]
 def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.teardown.late-write-failure-open", checkLateWriteFailure .open⟩,
   ⟨"broker.teardown.late-write-failure-closed", checkLateWriteFailure .closed⟩,

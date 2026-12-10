@@ -17,15 +17,15 @@ import time
 import traceback
 from pathlib import Path
 
-from beam_test import process_watchdog as watchdog
-from beam_test.fixture_files import link_or_copy
-from beam_test.host_skips import require_loopback
-from beam_test.test_env import (
+from beam_test import legacy as watchdog
+from beam_test.legacy import (
     prepare_construction_environment,
     prepare_execution_environment,
     prepare_legacy_python,
+    require_loopback,
     validate_scratch_base,
 )
+from beam_test.scratch import link_or_copy
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -234,7 +234,7 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
                 "--timeout",
                 "30",
                 "--",
-                REPO / ".lake/build/bin" / f"beam-fast-test{EXE}",
+                REPO / ".lake/build/bin" / f"beam-test-engine{EXE}",
                 "--filter",
                 prefix,
             ],
@@ -334,7 +334,7 @@ def qualify(args, lean_prefix, scratch):
                 "--no-cache",
                 "build",
                 "beam-cli",
-                "beam-fast-test",
+                "beam-test-engine",
                 "beam-daemon-fixture",
                 "beam-lake-helper-client-fixture",
                 "beam-installation-construction-fixture",

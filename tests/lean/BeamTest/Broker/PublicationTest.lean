@@ -312,7 +312,7 @@ private def checkSymlinkedOutputs : IO Unit := BeamTest.Fixture.withScratchDir f
       throw <| IO.userError s!"publication changed the mode of {target}: {mode.stdout}{mode.stderr}"
   plan.dispose true
 
-@[beam_case runtime "broker.publication.publication-transactions"]
+@[beam_case inprocess "broker.publication.publication-transactions"]
 def publicationTransactions : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Main.olean",

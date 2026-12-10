@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from beam_test.test_env import legacy_python_environment
+from beam_test.legacy import legacy_python_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 

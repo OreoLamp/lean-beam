@@ -10,13 +10,10 @@ installed layout, so no staged installation is involved.
 
 import json
 import os
-import subprocess
 
 import pytest
-from beam_test import REPO_ROOT
+from beam_test import REPO_ROOT, processes
 from beam_test.json_wire import decode_json
-
-pytestmark = pytest.mark.component
 
 BATCH_ONLY_ARGS = '  moreLeanArgs := #["-Dweak.batchOnlySetup=true"]\n'
 STALE_HASH = "0000000000000000"
@@ -52,10 +49,10 @@ def prior_checkpoint(root):
 
 
 @pytest.fixture
-def prepare_save(tmp_path, repo_sdk, checkout_binary, execution_env, repo_selector):
+def prepare_save(tmp_path, repo_sdk, products, execution_env, repo_selector):
     """Run the helper's `prepare-save` on a scope's project; return (response, entered, prior, project)."""
-    client = checkout_binary("beam-lake-helper-client-fixture")
-    helper = checkout_binary("beam-daemon-fixture")
+    client = products("beam-lake-helper-client-fixture")
+    helper = products("beam-daemon-fixture")
     # The helper selects Lean by name; resolve it to the admitted SDK rather than a host shim.
     env = dict(execution_env, PATH=f"{repo_sdk / 'bin'}{os.pathsep}{execution_env['PATH']}")
 
@@ -75,17 +72,10 @@ def prepare_save(tmp_path, repo_sdk, checkout_binary, execution_env, repo_select
             "sourceMTimeNsec": mtime % 1_000_000_000,
         }
         # The fixture resolves its default plugin as `.lake/build/lib` relative to its cwd.
-        result = subprocess.run(
-            [str(client), str(helper), "prepare-save", "30000"],
-            input=json.dumps(request).encode("utf-8"),
-            capture_output=True,
-            cwd=REPO_ROOT,
-            timeout=40,
-            check=False,
-            env=env,
-        )
+        command = [client, helper, "prepare-save", "30000"]
+        result = processes.run(command, input=json.dumps(request).encode(), cwd=REPO_ROOT, timeout=40, env=env)
         assert result.returncode == 0, result
-        response = decode_json(result.stdout)
+        response = decode_json(result.stdout.encode())
         return response, (root / "dependency-entered").exists(), prior
 
     return run

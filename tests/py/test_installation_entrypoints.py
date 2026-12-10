@@ -18,22 +18,20 @@ import json
 import os
 import shlex
 import shutil
-import subprocess
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from beam_test import REPO_ROOT
-from beam_test.fixture_files import write_stub_command
-from beam_test.installation_fixture import EXE, stage
+from beam_test import processes
+from beam_test.env import apply_overrides, host
+from beam_test.installation import stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
-from beam_test.test_env import apply_overrides
-
-pytestmark = pytest.mark.component
+from beam_test.scratch import write_stub_command
+from beam_test.sdk import exe
 
 # The only search path Beam links into its executables (lakefile.lean beamSharedRuntimeLinkArgs).
 BEAM_ELF_RUNPATH = "$ORIGIN/../lib/lean"
@@ -42,7 +40,7 @@ UNAVAILABLE_REMEDY = "restore or link its exact Lean installation, then retry"
 
 def elf_search_path(readelf, executable):
     """Return an ELF executable's RUNPATH/RPATH entries."""
-    result = subprocess.run([readelf, "-d", executable], text=True, capture_output=True, timeout=15)
+    result = processes.run([readelf, "-d", executable], timeout=15)
     assert result.returncode == 0, result.stderr
     entries = []
     for line in result.stdout.splitlines():
@@ -66,9 +64,8 @@ def host_search_path_shadowing(readelf, executable, library):
 
 
 def run(command, *arguments, env, cwd, input=None):
-    return subprocess.run(
-        [command, *arguments], env=env, cwd=cwd, input=input, text=True, capture_output=True, timeout=30
-    )
+    data = input.encode() if input is not None else None
+    return processes.run([command, *arguments], env=env, cwd=cwd, input=data, timeout=30)
 
 
 def invocations(marker):
@@ -118,7 +115,7 @@ class Installations:
 
 
 @pytest.fixture(scope="module")
-def installations(tmp_path_factory, repo_selector, repo_sdk):
+def installations(tmp_path_factory, products, repo_selector, repo_sdk):
     """Stage `G with spaces`, then relocate an independent identical copy beneath its root."""
     directory = tmp_path_factory.mktemp("entrypoints").resolve()
     marker = directory / "construction-invocations"
@@ -129,12 +126,12 @@ def installations(tmp_path_factory, repo_selector, repo_sdk):
     g = directory / "G with spaces"
     selector = repo_selector
     # The fixture captures its compiler first; constructing with it must not reselect via elan.
-    compiler = stage(
+    stage(
         g,
-        repo=REPO_ROOT,
         admitted=(selector, repo_sdk),
+        work=directory / "work",
         extra_target=unrelated_lean,
-        constructor_overrides={"PATH": str(shim) + os.pathsep + os.environ["PATH"]},
+        constructor_overrides={"PATH": str(shim) + os.pathsep + host()["PATH"]},
     )
     reselected = marker.exists()
     sibling = directory / "H"
@@ -144,7 +141,7 @@ def installations(tmp_path_factory, repo_selector, repo_sdk):
     record = decode_json((g / "manifest.json").read_bytes())
     assert decode_json((h / "manifest.json").read_bytes()) == record
     target, _ = record["components"]["targets"]
-    return Installations(g, h, record, target, compiler, unrelated_sdk, unrelated_lean, marker, reselected)
+    return Installations(g, h, record, target, repo_sdk, unrelated_sdk, unrelated_lean, marker, reselected)
 
 
 @dataclass(frozen=True)
@@ -269,7 +266,12 @@ def test_unavailable_target_leaves_cli_identity_and_other_targets_intact(
     g = installations.g
     manifest = (g / "manifest.json").read_bytes()
     unrelated_before = invocations(installations.unrelated_marker)
-    for executable in [installations.cli, installations.mcp, g / f"bin/lean-beam{EXE}", g / f"bin/lean-beam-mcp{EXE}"]:
+    for executable in [
+        installations.cli,
+        installations.mcp,
+        g / f"bin/{exe('lean-beam')}",
+        g / f"bin/{exe('lean-beam-mcp')}",
+    ]:
         for cwd in [project, unavailable_project]:
             version = run(executable, "--version", env=env, cwd=cwd)
             assert version.returncode == 0 and str(g) in version.stdout, (executable, cwd, version)
@@ -409,7 +411,7 @@ def test_source_checkout_without_a_compiler_is_unavailable_not_runtimeless(
 
 @pytest.mark.parametrize("entry", ["cli", "mcp", "daemon"])
 def test_each_executable_carries_its_own_shared_library_closure(
-    installations, env, tmp_path, skip_on_host, require_host_tool, entry
+    installations, env, tmp_path, shared_library_closure, entry
 ):
     core = "libleanshared" + (".dylib" if sys.platform == "darwin" else ".so")
     executable, arguments, library_root = {
@@ -422,15 +424,16 @@ def test_each_executable_carries_its_own_shared_library_closure(
     intact = run(executable, *arguments, env=env, cwd=tmp_path)
     assert intact.returncode == 0, intact
     if sys.platform.startswith("linux"):
-        require_host_tool("readelf", "elf-runtime-closure")
-        shadowing = host_search_path_shadowing(shutil.which("readelf"), executable, library)
+        if (readelf := shutil.which("readelf", path=env["PATH"])) is None:
+            shared_library_closure("install `readelf` to inspect ELF search paths")
+        shadowing = host_search_path_shadowing(readelf, executable, library)
         if shadowing:
             reason = (
                 f"the host linker added RUNPATH entries that also provide {core}: "
                 f"{', '.join(shadowing)}; Beam's own entry is first, so an intact installation "
                 "still loads its own copy, but removing that copy cannot fail here"
             )
-            skip_on_host(f"shared-library-closure:{executable.name}", reason)
+            shared_library_closure(f"{executable.name}: {reason}")
     parked = library.with_name(library.name + ".parked")
     library.rename(parked)
     try:
@@ -536,9 +539,9 @@ def test_daemon_rejects_a_forged_configuration_identity(installations, env, proj
     assert "does not belong" in forged.stderr, forged.stderr
 
 
-def test_lake_helper_refuses_a_foreign_lean_command(installations, checkout_binary, env, project, foreign):
+def test_lake_helper_refuses_a_foreign_lean_command(installations, products, env, project, foreign):
     helper = run(
-        checkout_binary("beam-lake-helper-client-fixture"),
+        products("beam-lake-helper-client-fixture"),
         str(installations.daemon),
         "server-env",
         env=env,

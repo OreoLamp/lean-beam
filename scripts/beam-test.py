@@ -5,7 +5,7 @@
 """Launch `uv run beam-test` for this checkout from a cleaned environment.
 
 Stdlib only, so any `python3` can start it before uv resolves a project. The startup policy in
-`tests/beam_test/test_env.py` drops ambient uv selections, shell startup hooks and Python startup
+`tests/beam_test/env.py` drops ambient uv selections, shell startup hooks and Python startup
 overrides that would otherwise steer uv or the suite.
 """
 
@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def _startup_policy():
-    spec = importlib.util.spec_from_file_location("beam_test_env", REPO / "tests/beam_test/test_env.py")
+    spec = importlib.util.spec_from_file_location("beam_test_env", REPO / "tests/beam_test/env.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

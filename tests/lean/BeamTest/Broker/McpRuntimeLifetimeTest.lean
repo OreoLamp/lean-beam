@@ -17,7 +17,7 @@ open BeamTest.Fixture (withScratchDir)
 
 namespace BeamTest.Broker.McpRuntimeLifetimeTest
 
-@[beam_case runtime "mcp.lifetime.permanent-closure"]
+@[beam_case inprocess "mcp.lifetime.permanent-closure"]
 private def checkPermanentClosure : IO Unit := do
   let state ← ServerState.create
   state.closeRuntime
@@ -44,7 +44,7 @@ private def checkPermanentClosure : IO Unit := do
   | .error error =>
       require "closed eviction reports session closure" (error.code == -32600)
 
-@[beam_case runtime "mcp.lifetime.shared-cleanup-failure"]
+@[beam_case inprocess "mcp.lifetime.shared-cleanup-failure"]
 private def checkSharedCleanupFailure : IO Unit := do
   let state ← ServerState.create
   let completion ← IO.Promise.new
@@ -127,7 +127,7 @@ private def oversizedResponse (id : Json) : Json := Id.run do
   for _ in [:23] do text := text ++ text
   return successResponse id <| Json.mkObj [("text", .str text)]
 
-@[beam_case runtime "mcp.lifetime.oversized-response-isolation"]
+@[beam_case inprocess "mcp.lifetime.oversized-response-isolation"]
 private def checkOversizedResponseIsolation : IO Unit :=
   withCoordinator fun coordinator frames => do
     let large ← registerFixture coordinator "large"
@@ -153,7 +153,7 @@ private def checkOversizedResponseIsolation : IO Unit :=
         (response.getObjValAs? String "id").toOption == some "peer" &&
         (response.getObjVal? "result").isOk)
 
-@[beam_case runtime "mcp.lifetime.unrepresentable-reply-ids"]
+@[beam_case inprocess "mcp.lifetime.unrepresentable-reply-ids"]
 private def checkUnrepresentableReplyIds : IO Unit :=
   withCoordinator fun coordinator _ => do
     let id := String.ofList (List.replicate 5000 'x')
@@ -198,7 +198,7 @@ private def checkUnrepresentableReplyIds : IO Unit :=
     let some (some (.ok ())) ← Beam.waitTaskWithTimeout writer.finishedTask 5000
       | throw <| IO.userError "unrepresentable envelopes retained an output admission"
 
-@[beam_case runtime "mcp.lifetime.reserved-reply-boundary"]
+@[beam_case inprocess "mcp.lifetime.reserved-reply-boundary"]
 private def checkReservedReplyBoundary : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -243,7 +243,7 @@ private def checkReservedReplyBoundary : IO Unit := do
       let some _ ← IO.wait release.result?
         | throw <| IO.userError "boundary fixture release was dropped")
 
-@[beam_case runtime "mcp.lifetime.execution-admission-lifetime"]
+@[beam_case inprocess "mcp.lifetime.execution-admission-lifetime"]
 private def checkExecutionAdmissionLifetime : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -285,7 +285,7 @@ private def checkExecutionAdmissionLifetime : IO Unit := do
       let some _ ← IO.wait release.result?
         | throw <| IO.userError "fixture writer release was dropped")
 
-@[beam_case runtime "mcp.lifetime.diagnostic-omission-projection"]
+@[beam_case inprocess "mcp.lifetime.diagnostic-omission-projection"]
 private def checkDiagnosticOmissionProjection : IO Unit := do
   let result := Json.mkObj [("value", .num 42), ("_meta", Json.mkObj [("existing", .bool true)])]
   let response := successResponse (.str "sync") result
@@ -314,7 +314,7 @@ private def checkDiagnosticOmissionProjection : IO Unit := do
     let retained ← requireObjVal "opaque error diagnostic omission" "original_data" data
     require "omission wrapper preserves opaque data including explicit null" (retained == original)
 
-@[beam_case runtime "mcp.lifetime.live-execution-fence"]
+@[beam_case inprocess "mcp.lifetime.live-execution-fence"]
 private def checkLiveExecutionFence : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -380,7 +380,7 @@ private def checkQueuedEviction (closeBeforeFence : Bool) : IO Unit :=
     let expected := if closeBeforeFence then #[] else #["\"prior\"\n"]
     require "queued eviction and later work emit no terminal response" ((← frames.get) == expected)
 
-@[beam_case runtime "mcp.lifetime.started-eviction"]
+@[beam_case inprocess "mcp.lifetime.started-eviction"]
 private def checkStartedEviction : IO Unit :=
   withCoordinator fun coordinator frames => do
     let drop ← registerFixture coordinator "started-drop" true
@@ -400,7 +400,7 @@ private def checkStartedEviction : IO Unit :=
       ((← frames.get) == #["\"started outcome\"\n"])
     StdioServer.Internal.Coordinator.closeTransport coordinator
 
-@[beam_case runtime "mcp.lifetime.eviction-cleanup-during-eof"]
+@[beam_case inprocess "mcp.lifetime.eviction-cleanup-during-eof"]
 private def checkEvictionCleanupDuringEof : IO Unit :=
   withCoordinator fun coordinator frames => withScratchDir fun root => do
     let cleanupEntered ← IO.Promise.new
@@ -578,7 +578,7 @@ private def checkRecoveryCapacity (ordinary : Nat) : IO Unit :=
 
 /-- An ordinary pool with room does not help when ordinary output storage is full; recovery
 admission then uses the reserve pool together with its own output budget. -/
-@[beam_case runtime "mcp.lifetime.recovery-output-budget"]
+@[beam_case inprocess "mcp.lifetime.recovery-output-budget"]
 private def checkRecoveryOutputBudget : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -609,7 +609,7 @@ private def checkRecoveryOutputBudget : IO Unit := do
 
 /-- Completed drops release execution while their replies stay undelivered. Once those replies
 fill the control output budget, further drops are busy, but observation is still admitted. -/
-@[beam_case runtime "mcp.lifetime.reserve-output-isolation"]
+@[beam_case inprocess "mcp.lifetime.reserve-output-isolation"]
 private def checkReserveOutputIsolation : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -642,7 +642,7 @@ private def checkReserveOutputIsolation : IO Unit := do
         | throw <| IO.userError "isolation fixture release was dropped")
 
 /-- Task-start failure completes through `failOwnedRequest`, which must release reserve capacity. -/
-@[beam_case runtime "mcp.lifetime.reserve-release-on-failure"]
+@[beam_case inprocess "mcp.lifetime.reserve-release-on-failure"]
 private def checkReserveReleaseOnFailure : IO Unit :=
   withCoordinator (limits := { ordinary := 1 }) fun coordinator frames => do
     let stuck ← registerFixture coordinator "stuck"
@@ -668,7 +668,7 @@ private def checkReserveReleaseOnFailure : IO Unit :=
 
 /-- Automatic eviction never removes a workspace with an in-flight call, nor one whose eviction has
 already been claimed; the LRU cap applies the same rule. -/
-@[beam_case runtime "mcp.lifetime.automatic-eviction-selection"]
+@[beam_case inprocess "mcp.lifetime.automatic-eviction-selection"]
 private def checkAutomaticEvictionSelection : IO Unit := withScratchDir fun scratch => do
   let base ← Beam.resolveExistingPath scratch
   let mkRoot (name : String) : IO (System.FilePath × Beam.Broker.WorkspaceId) := do
@@ -710,7 +710,7 @@ private def checkAutomaticEvictionSelection : IO Unit := withScratchDir fun scra
   require "an already-claimed workspace is not evicted twice" (← broker.workspaceRoot? claimedId).isSome
   broker.close
 
-@[beam_cases runtime]
+@[beam_cases inprocess]
 def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"mcp.lifetime.queued-eviction-true", checkQueuedEviction true⟩,
   ⟨"mcp.lifetime.queued-eviction-false", checkQueuedEviction false⟩,

@@ -12,6 +12,8 @@ installed layout and launcher identity are owned by the integration tier.
 import subprocess
 
 import pytest
+from beam_test import processes
+from beam_test.env import apply_overrides
 from beam_test.json_wire import decode_json, same_json_scalar
 from beam_test.mcp_protocol import MCP_MODERN_PROTOCOL_VERSION
 from beam_test.mcp_scenarios import (
@@ -22,9 +24,6 @@ from beam_test.mcp_scenarios import (
     require_modern_result_envelope,
     with_modern_metadata,
 )
-from beam_test.test_env import apply_overrides
-
-pytestmark = pytest.mark.component
 
 DISCOVER = (
     b'{"jsonrpc":"2.0","id":"%s","method":"server/discover","params":{"_meta":{'
@@ -35,8 +34,8 @@ VERSION = MCP_MODERN_PROTOCOL_VERSION.encode("ascii")
 
 
 @pytest.fixture
-def mcp_binary(checkout_binary):
-    return checkout_binary("lean-beam-mcp")
+def mcp_binary(products):
+    return products("lean-beam-mcp")
 
 
 @pytest.fixture
@@ -52,13 +51,14 @@ def discover(request_id):
 def serve_frames(mcp_binary, execution_env, unadmitted_home, tmp_path, stdin):
     """Feed raw bytes, close stdin, and return the exact reply frames after a clean exit."""
     env = apply_overrides(dict(execution_env), {"BEAM_HOME": unadmitted_home})
-    result = subprocess.run(
-        [mcp_binary], input=stdin, capture_output=True, env=env, cwd=tmp_path, timeout=15, check=False
-    )
-    assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr)
+    # Exact bytes: framing is the contract.
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    with processes.Owned([mcp_binary], env=env, cwd=tmp_path, **pipes) as server:
+        stdout, stderr = server.communicate(stdin, timeout=15)
+    assert server.returncode == 0 and not stderr, (server.returncode, stderr)
     assert not unadmitted_home.exists(), "serving created runtime state"
-    assert result.stdout.endswith(b"\n"), result.stdout
-    return result.stdout.removesuffix(b"\n").split(b"\n")
+    assert stdout.endswith(b"\n"), stdout
+    return stdout.removesuffix(b"\n").split(b"\n")
 
 
 def test_discovery_replies_without_resolving_a_runtime(mcp_binary, execution_env, unadmitted_home, tmp_path):

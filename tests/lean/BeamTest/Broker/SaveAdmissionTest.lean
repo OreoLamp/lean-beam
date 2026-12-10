@@ -24,7 +24,7 @@ private def buildLakeTarget (root : System.FilePath) (target : String) : IO Unit
   if out.exitCode != 0 then
     throw <| IO.userError s!"failed to build {target} in {root}\n{out.stderr}"
 
-@[beam_case worker "broker.save-verdict.nonmodule"]
+@[beam_case inprocess "broker.save-verdict.nonmodule" needs "lean-worker"]
 def checkStandaloneSaveRefusal : IO Unit :=
   withWorkerRuntime "save-nonmodule" copySaveProjectFixture fun root server => do
     IO.FS.writeFile (root / "StandaloneSaveSmoke.lean") "def standalone : Nat := 7\n"
@@ -32,7 +32,7 @@ def checkStandaloneSaveRefusal : IO Unit :=
     expectErrCode (← call server (.saveOlean { path := "StandaloneSaveSmoke.lean" }))
       "saveTargetNotModule"
 
-@[beam_case worker "broker.save-verdict.stale-barrier"]
+@[beam_case inprocess "broker.save-verdict.stale-barrier" needs "lean-worker"]
 def checkStaleBarrier : IO Unit :=
   withWorkerRuntime "save-stale-barrier" copySaveProjectFixture fun root server => do
     buildLakeTarget root "SaveSmoke/A.lean"
@@ -47,7 +47,7 @@ def checkStaleBarrier : IO Unit :=
       expectErrCode response "syncBarrierIncomplete"
       discard <| requireFileProgress s!"{label} terminal response" response
 
-@[beam_case worker "broker.save-verdict.stale-trace"]
+@[beam_case inprocess "broker.save-verdict.stale-trace" needs "lean-worker"]
 def checkStaleSaveTrace : IO Unit :=
   withWorkerRuntime "save-stale-trace" copySaveProjectFixture fun root server => do
     buildLakeTarget root "SaveSmoke/A.lean"

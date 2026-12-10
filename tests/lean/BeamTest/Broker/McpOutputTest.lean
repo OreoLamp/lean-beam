@@ -47,7 +47,7 @@ private def requireEmptyBudget (writer : Writer) : IO Unit := do
   require "observation storage was fully released"
     (Internal.State.observationBytes current == 0)
 
-@[beam_case runtime "mcp.output.blocked-writer"]
+@[beam_case inprocess "mcp.output.blocked-writer"]
 private def checkBlockedWriter : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -81,7 +81,7 @@ private def checkBlockedWriter : IO Unit := do
     writer.finish
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.retired-writer-outcome"]
+@[beam_case inprocess "mcp.output.retired-writer-outcome"]
 private def checkRetiredWriterOutcome : IO Unit := do
   let outcome ← do
     let writer ← start fun _ => pure ()
@@ -100,7 +100,7 @@ private def checkRetiredWriterOutcome : IO Unit := do
   requireSuccess (← Internal.Writer.settle writer)
   requireSuccess (← awaitTask writer.finishedTask)
 
-@[beam_case runtime "mcp.output.reservation-capacity"]
+@[beam_case inprocess "mcp.output.reservation-capacity"]
 private def checkReservationCapacity : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -129,7 +129,7 @@ private def checkReservationCapacity : IO Unit := do
     writer.finish
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.rejection-backpressure"]
+@[beam_case inprocess "mcp.output.rejection-backpressure"]
 private def checkRejectionBackpressure : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -171,7 +171,7 @@ private def checkRejectionBackpressure : IO Unit := do
 
 /-- Reserve admissions use their own bounded budgets while ordinary output is full, and undelivered
 replies in one reserve budget never deny the other. -/
-@[beam_case runtime "mcp.output.recovery-budget"]
+@[beam_case inprocess "mcp.output.recovery-budget"]
 private def checkRecoveryBudget : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -217,7 +217,7 @@ private def checkRecoveryBudget : IO Unit := do
     writer.fail (IO.userError "fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.shared-response-budget"]
+@[beam_case inprocess "mcp.output.shared-response-budget"]
 private def checkSharedResponseBudget : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -289,7 +289,7 @@ private def checkFirstFailure (physicalFailure : Bool) : IO Unit := do
     writer.fail (IO.userError "fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.notification-budgets"]
+@[beam_case inprocess "mcp.output.notification-budgets"]
 private def checkNotificationBudgets : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -367,7 +367,7 @@ private def checkDiagnosticOverflow (limits : Limits) : IO Unit := do
     writer.fail (IO.userError "fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.encoded-size"]
+@[beam_case inprocess "mcp.output.encoded-size"]
 private def checkEncodedSize : IO Unit := do
   -- Exercise UTF-8, control escapes, quotes, metadata, and container delimiters at exact limits.
   for json in #[Json.str "αβ😀", .str "\x01\n\"\\",
@@ -396,7 +396,7 @@ private def checkEncodedSize : IO Unit := do
     oversized.finish
     requireSuccess (← awaitTask oversized.finishedTask)
 
-@[beam_case runtime "mcp.output.cancelled-reservation"]
+@[beam_case inprocess "mcp.output.cancelled-reservation"]
 private def checkCancelledReservation : IO Unit := do
   let writer ← start (limits := { pendingBytes := 32, reservedResponseBytes := 32 }) fun _ => pure ()
   let running ← reserve writer
@@ -409,7 +409,7 @@ private def checkCancelledReservation : IO Unit := do
   writer.finish
   requireSuccess (← awaitTask writer.finishedTask)
 
-@[beam_case runtime "mcp.output.cancellation-and-reuse"]
+@[beam_case inprocess "mcp.output.cancellation-and-reuse"]
 private def checkCancellationAndReuse : IO Unit := do
   let writer ← start (limits := { pendingBytes := 32, reservedResponseBytes := 32, progressBytes := 1, responseBytes := 32 }) fun _ => pure ()
   let retired ← (reserve writer)
@@ -425,7 +425,7 @@ private def checkCancellationAndReuse : IO Unit := do
   requireSuccess (← awaitTask current.deliveryTask)
   requireSuccess (← awaitTask writer.finishedTask)
 
-@[beam_case runtime "mcp.output.write-failure"]
+@[beam_case inprocess "mcp.output.write-failure"]
 private def checkWriteFailure : IO Unit := do
   let writer ← start fun _ => throw <| IO.userError "MCP output fixture write failure"
   let response ← (reserve writer)
@@ -461,7 +461,7 @@ private def awaitTextObserver (slot : Slot) : IO Unit := do
     require "writer did not wait for an empty workspace buffer" ((← IO.monoMsNow) < deadline)
     IO.sleep 1
 
-@[beam_case runtime "mcp.output.workspace-text"]
+@[beam_case inprocess "mcp.output.workspace-text"]
 private def checkWorkspaceText : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -514,7 +514,7 @@ private def checkWorkspaceText : IO Unit := do
     writer.fail (IO.userError "workspace text fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.workspace-budget"]
+@[beam_case inprocess "mcp.output.workspace-budget"]
 private def checkWorkspaceBudget : IO Unit := do
   let writer ← start (limits := { pendingBytes := Beam.WorkspaceOutput.byteLimit + 80 * 1024 })
     fun _ => pure ()
@@ -551,7 +551,7 @@ private def checkWorkspaceBudget : IO Unit := do
     writer.fail (IO.userError "workspace metadata fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.workspace-wakeups"]
+@[beam_case inprocess "mcp.output.workspace-wakeups"]
 private def checkWorkspaceWakeups : IO Unit := do
   let delivered ← IO.mkRef 0
   let writer ← start fun _ => delivered.modify (· + 1)
@@ -617,7 +617,7 @@ private def checkWorkspaceLogPolicy (enable : Bool) : IO Unit := do
     writer.fail (IO.userError "workspace policy fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-@[beam_case runtime "mcp.output.workspace-cancellation"]
+@[beam_case inprocess "mcp.output.workspace-cancellation"]
 private def checkWorkspaceCancellation : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -659,7 +659,7 @@ private def checkWorkspaceCancellation : IO Unit := do
     writer.fail (IO.userError "workspace cancellation fixture cleanup")
     discard <| awaitTask writer.finishedTask
 
-@[beam_cases runtime]
+@[beam_cases inprocess]
 def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"mcp.output.first-failure-false", checkFirstFailure false⟩,
   ⟨"mcp.output.first-failure-true", checkFirstFailure true⟩,

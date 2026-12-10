@@ -17,8 +17,8 @@ beam_test_tmp_id() {
 }
 
 beam_test_tmp_root() {
-  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/test_env.py" \
-    scratch-base "${BEAM_TEST_TMP_ROOT:-/tmp}"
+  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/legacy.py" \
+    env scratch-base "${BEAM_TEST_TMP_ROOT:-/tmp}"
 }
 
 beam_test_mktemp_dir() {

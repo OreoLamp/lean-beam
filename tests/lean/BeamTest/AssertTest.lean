@@ -14,7 +14,7 @@ open Lean BeamTest.Assert
 
 /-- `requireFailure` accepts only a failure for the stated, non-empty reason, and says why it
 rejects anything else. -/
-@[beam_case runtime "assert.require-failure"]
+@[beam_case inprocess "assert.require-failure"]
 def requireFailureReason : IO Unit := do
   let fails (cause : String) : IO Unit := throw (IO.userError cause)
   requireFailure "expected reason" "marker" (fails "has marker inside")
@@ -29,7 +29,7 @@ def requireFailureReason : IO Unit := do
     require s!"{input} was rejected as {message.quote}, not {reason.quote}" (message == reason)
 
 /-- The value helpers return what they require and name what they rejected. -/
-@[beam_case runtime "assert.value-helpers"]
+@[beam_case inprocess "assert.value-helpers"]
 def valueHelpers : IO Unit := do
   requireEq "equal values" (1 + 1) 2
   require "requireSome returns the value" ((← requireSome "present" (some 3)) == 3)

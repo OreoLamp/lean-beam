@@ -12,10 +12,8 @@ CLI field shapes and progress (`cli.*`, `broker.open-docs.*`); Lake replay of Be
 """
 
 import pytest
-from beam_test.fixture_files import sha256_file
 from beam_test.installed_project import W_PROVIDERS
-
-pytestmark = pytest.mark.integration
+from beam_test.scratch import sha256_file
 
 OUTPUTS = ("olean", "ilean", "c", "olean_server", "olean_private", "ir", "ir_sig", "bc")
 

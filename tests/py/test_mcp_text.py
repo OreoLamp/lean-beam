@@ -6,8 +6,6 @@
 import pytest
 from beam_test.mcp_text import parse_tool_text
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize(
     ("text", "version", "fields"),

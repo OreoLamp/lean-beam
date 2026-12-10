@@ -318,7 +318,7 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
       (← backendCounters endpoint) == before do
     throw <| IO.userError "oversized results disrupted the existing Lean backend"
 
-@[beam_case runtime "broker.fixture.startup-evidence"]
+@[beam_case inprocess "broker.fixture.startup-evidence"]
 def checkStartupFailureEvidence : IO Unit := withScratchDir fun root => do
   for writeFailure in [false, true] do
     let marker := root / s!"ready-{writeFailure}"
@@ -374,7 +374,7 @@ def checkStartupFailureEvidence : IO Unit := withScratchDir fun root => do
 
 /-- A capture that fails to start after the child and an earlier capture exist must still collect
 the child and drain the earlier capture, with the startup failure as the primary error. -/
-@[beam_case runtime "broker.fixture.capture-startup-evidence"]
+@[beam_case inprocess "broker.fixture.capture-startup-evidence"]
 def checkCaptureStartupFailureEvidence : IO Unit := withScratchDir fun root => do
   let logs := root / "logs"
   let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
@@ -414,7 +414,7 @@ def checkCaptureStartupFailureEvidence : IO Unit := withScratchDir fun root => d
   finally
     if let some owner ← ownerRef.get then discard <| owner.terminate 5000
 
-@[beam_case runtime "broker.fixture.unconfirmed-cleanup-evidence"]
+@[beam_case inprocess "broker.fixture.unconfirmed-cleanup-evidence"]
 def checkUnconfirmedCleanupEvidence : IO Unit := withScratchDir fun root => do
   let marker := root / "ready"
   let release := root / "release"
@@ -492,14 +492,14 @@ private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
       let endpoint ← waitForBoundBroker portFile broker
       check root identity endpoint broker
 
-@[beam_case loopback "broker.daemon.request-rejection"]
+@[beam_case process "broker.daemon.request-rejection" needs "loopback"]
 def checkRequestRejection : IO Unit :=
   withStandaloneDaemon "daemon-request-rejection" false (extraArgs := #["--initial-request-timeout-ms", "600"])
       fun _ _ endpoint _ => do
     checkInitialRequestErrors endpoint
     checkOversizedValidationError endpoint
 
-@[beam_case loopback "broker.daemon.generation"]
+@[beam_case process "broker.daemon.generation" needs "loopback"]
 def checkGeneration : IO Unit :=
   withStandaloneDaemon "daemon-generation" false fun root identity endpoint _ => do
     match ← Beam.Daemon.standaloneDaemonGenerationStatus endpoint testWorkspaceId root identity with
@@ -522,13 +522,13 @@ def checkGeneration : IO Unit :=
     | status =>
         throw <| IO.userError s!"daemon root mismatch was classified as {repr status}"
 
-@[beam_case loopback "broker.daemon.shutdown-acknowledgement"]
+@[beam_case process "broker.daemon.shutdown-acknowledgement" needs "loopback"]
 def checkShutdownAcknowledgement : IO Unit :=
   withStandaloneDaemon "daemon-shutdown-ack" false fun _ _ endpoint broker => do
     discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
     requireGracefulExit "shutdown after its acknowledgement" broker
 
-@[beam_case loopback "broker.daemon.shutdown-after-reset"]
+@[beam_case process "broker.daemon.shutdown-after-reset" needs "loopback"]
 def checkShutdownAfterReset : IO Unit :=
   withStandaloneDaemon "daemon-shutdown-reset" false fun root identity endpoint broker => do
     let .tcp port := endpoint
@@ -541,12 +541,12 @@ def checkShutdownAfterReset : IO Unit :=
 
 -- These cases cross both the daemon wire and a real worker. Their observables
 -- require the actual daemon to deliver (or fail to deliver) output from actual work.
-@[beam_case loopback "broker.daemon.oversized-delivery"]
+@[beam_case process "broker.daemon.oversized-delivery" needs "loopback"]
 def checkOversizedDelivery : IO Unit :=
   withStandaloneDaemon "daemon-oversized-delivery" true fun root _ endpoint _ =>
     checkOversizedResults endpoint root
 
-@[beam_case loopback "broker.daemon.live-stream"]
+@[beam_case process "broker.daemon.live-stream" needs "loopback"]
 def checkDaemonStream : IO Unit :=
   withStandaloneDaemon "daemon-live-stream" true fun root _ endpoint _ => do
     writeSaveWarningFile root "-- broker stream sync"

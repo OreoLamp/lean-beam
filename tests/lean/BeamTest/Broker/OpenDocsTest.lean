@@ -30,7 +30,7 @@ private def requireOnlyFile (label : String) (sessionJson : Json) : IO Json := d
 private def mkDoc (text : String) (version : Nat := 1) : IO DocState :=
   DocumentFixture.accepted (DocumentState.FileSnapshot.ofText text default) version
 
-@[beam_case runtime "broker.open-docs.inactive-payload"]
+@[beam_case inprocess "broker.open-docs.inactive-payload"]
 private def checkInactivePayload : IO Unit := do
   let root := System.FilePath.mk "/workspace"
   let payload ← OpenDocs.payload root none
@@ -41,7 +41,7 @@ private def checkInactivePayload : IO Unit := do
   require "inactive session has empty files"
     ((← requireArray "inactive files" (← requireObjVal "inactive session" "files" session)).isEmpty)
 
-@[beam_case runtime "broker.open-docs.doc-projection"]
+@[beam_case inprocess "broker.open-docs.doc-projection"]
 def docProjection : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "open-docs-project"
   IO.FS.createDirAll root

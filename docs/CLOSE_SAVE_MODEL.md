@@ -127,8 +127,8 @@ reservation, and duplicate finalization.
 
 ```sh
 lake build BeamModel
-lake build beam-fast-test
-LEAN_ABORT_ON_PANIC=1 .lake/build/bin/beam-fast-test --filter model.closing.
+lake build beam-test-engine
+LEAN_ABORT_ON_PANIC=1 .lake/build/bin/beam-test-engine --filter model.closing.
 ```
 
 The fast suite builds the proofs and runs the schedules, including

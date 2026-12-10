@@ -72,10 +72,10 @@ private def testEmpty : IO Unit := do
   | .committed .. => throw <| IO.userError "empty abort incorrectly committed"
 
 /-- Recovery ordering and typed error preservation, independently of filesystem publication. -/
-@[beam_case runtime "installation.transaction.commit"]
+@[beam_case inprocess "installation.transaction.commit"]
 def commit : IO Unit := testCommit
 
-@[beam_case runtime "installation.transaction.abort"]
+@[beam_case inprocess "installation.transaction.abort"]
 def abort : IO Unit := do
   testAbort .operation false #[]
   testAbort .operation true #[]
@@ -83,7 +83,7 @@ def abort : IO Unit := do
   testAbort .operation true #[2, 1]
   testAbort .cancelled true #[2, 1]
 
-@[beam_case runtime "installation.transaction.empty"]
+@[beam_case inprocess "installation.transaction.empty"]
 def empty : IO Unit := testEmpty
 
 end BeamTest.TransactionTest

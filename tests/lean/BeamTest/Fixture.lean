@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.LSP.Lib.NativeLib
 import Beam.System
+import BeamTest.Case
 import Lean
 
 /-! Scratch, fixture-process, and wait primitives shared by every Lean test suite. -/
@@ -58,13 +59,24 @@ by copying a fixture, or keeps it deliberately absent. The stem names the case i
 def withScratchProject (stem : String) (check : System.FilePath → IO α) : IO α :=
   withScratchDir fun scratch => check (scratch / stem)
 
-/-- A Lake-built fixture executable beside the running test executable. -/
-def fixtureExe (name : String) : IO System.FilePath := do
+private def besideEngine (name : String) : IO System.FilePath := do
   let file := if System.Platform.isWindows then name ++ ".exe" else name
   pure <| (← IO.appPath).parent.getD "." / file
 
+/-- A Lake-built fixture executable beside the running engine. Starting one makes the case
+`process` level: the runner builds these only for such cases. -/
+def fixtureExe (name : String) : IO System.FilePath := do
+  requireReach s!"fixture executable `{name}`" .process
+  besideEngine name
+
+/-- The executable that launches a real Lean worker (`Runtime.Description.daemonBin`). -/
+def workerLauncher : IO System.FilePath := do
+  requireReach "a real Lean worker" .process #["lean-worker"]
+  besideEngine "beam-daemon-fixture"
+
 /-- The checkout's built Beam LSP plugin. Runners start every test from the repository root. -/
-def pluginPath : IO System.FilePath :=
+def pluginPath : IO System.FilePath := do
+  requireReach "the Beam LSP plugin" .process #["lean-worker"]
   IO.FS.realPath <| Beam.LSP.Lib.pluginSharedLibPath (System.FilePath.mk ".lake/build/lib")
 
 /-- Run `unblock` after a timeout. Its failure is a note on the timeout, never a replacement. -/

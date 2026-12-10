@@ -3,19 +3,14 @@
 
 """Bounded observation and failure reporting over owned MCP fixture pipes."""
 
-import os
 from unittest.mock import Mock
 
 import pytest
 from beam_test import mcp_client
 from beam_test.mcp_scenarios import trace_phase, wait_for_status_log, wait_for_trace
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.parametrize(
-    "manual", [False, pytest.param(True, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX pipe readiness"))]
-)
+@pytest.mark.parametrize("manual", [False, pytest.param(True, marks=pytest.mark.on("posix"))])
 def test_missing_status_fails_at_stdout_eof(mcp_child, manual):
     with mcp_child("sys.stdin.read()", drain_stdout=not manual) as client:
         request = client.send_request("fixture")

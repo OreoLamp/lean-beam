@@ -94,20 +94,20 @@ def checksumOutput : Except String Unit := do
     | .error error =>
         Pure.require s!"{label} checksum output was refused for the wrong reason: {error}" (error.startsWith message)
 
-/-- Each available checksum tool hashes raw bytes behind a name it must escape. -/
-@[beam_case runtime "installation.construction.checksum-tools"]
+/-- Each checksum tool available on this host hashes raw bytes behind a name it must escape; at
+least one is available on every supported host. -/
+@[beam_case inprocess "installation.construction.checksum-tools"]
 def checksumTools : IO Unit := withScratchDir fun directory => do
   let file := directory / "back\\slash\nnewline"
   IO.FS.writeBinFile file payload
   let mut used := 0
   for tool in Checksum.tools do
-    let some context ← Checksum.probe tool
-      | IO.println s!"host skip installation.construction.checksum-tools: {tool.1} is unavailable"
+    let some context ← Checksum.probe tool | continue
     require s!"{tool.1} changed the raw-byte digest" ((← context.fileHash file) == payloadDigest)
     used := used + 1
   require "no supported checksum tool is available" (used > 0)
 
-@[beam_case runtime "installation.construction.generation-digest"]
+@[beam_case inprocess "installation.construction.generation-digest"]
 def generationDigest : IO Unit := do
   let fixture ← IO.ofExcept <| Lean.Json.parse (← IO.FS.readFile "tests/fixtures/installation-digests.json")
   let fixture ← IO.ofExcept <| fixture.getObjVal? "standalone"
@@ -126,7 +126,7 @@ def generationDigest : IO Unit := do
       ((← Construction.generation changed) != expected)
 
 /-- Staging copies one regular output, independently of a cache entry hard-linked to it. -/
-@[beam_case runtime "installation.construction.stage-output"]
+@[beam_case inprocess "installation.construction.stage-output"]
 def stageOutput : IO Unit := withScratchDir fun directory => do
   let cache := directory / "cache/plugin"
   writeFixtureFile directory "cache/plugin" ""
@@ -152,7 +152,7 @@ def stageOutput : IO Unit := withScratchDir fun directory => do
     (message == "constructed runtime has no declared shared libraries")
 
 /-- An existing `.construction` entry is refused before any build work and left untouched. -/
-@[beam_case runtime "installation.construction.existing-construction-refused"]
+@[beam_case inprocess "installation.construction.existing-construction-refused"]
 def existingConstructionRefused : IO Unit := withScratchDir fun directory => do
   writeFixtureFile directory "existing-dir/.construction/sentinel" "owned elsewhere"
   writeFixtureFile directory "existing-file/.construction" "not a directory"
@@ -171,7 +171,7 @@ def existingConstructionRefused : IO Unit := withScratchDir fun directory => do
     unpublished s!"existing {kind}" root
 
 /-- Discarding a build directory removes a toolchain link without following it. -/
-@[beam_case runtime "installation.construction.discard-keeps-linked-toolchain"]
+@[beam_case inprocess "installation.construction.discard-keeps-linked-toolchain"]
 def discardKeepsLinkedToolchain : IO Unit := withScratchDir fun directory => do
   writeFixtureFile directory "toolchain/lib/lean/Init/Prelude.olean" "toolchain bytes"
   let buildDir := directory / "discarded-build"
@@ -183,7 +183,7 @@ def discardKeepsLinkedToolchain : IO Unit := withScratchDir fun directory => do
     ((← IO.FS.readFile (directory / "toolchain/lib/lean/Init/Prelude.olean")) == "toolchain bytes")
 
 /-- One generation per membership and provenance, verified in place and after relocation. -/
-@[beam_case runtime "installation.construction.finalize-verify-relocate"]
+@[beam_case inprocess "installation.construction.finalize-verify-relocate"]
 def finalizeVerifyRelocate : IO Unit := withScratchDir fun directory => do
   let members ← members directory
   let one := directory / "one-target"
@@ -225,7 +225,7 @@ def finalizeVerifyRelocate : IO Unit := withScratchDir fun directory => do
     ((← IO.FS.readBinFile (relocated / "manifest.json")) == prior)
 
 /-- Invalid membership and inventories are refused without publishing a manifest. -/
-@[beam_case runtime "installation.construction.invalid-membership"]
+@[beam_case inprocess "installation.construction.invalid-membership"]
 def invalidMembership : IO Unit := withScratchDir fun directory => do
   let members ← members directory
   let some first := members.targets[0]? | throw <| IO.userError "fixture has no first target"

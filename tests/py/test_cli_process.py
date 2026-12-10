@@ -10,35 +10,30 @@ import json
 import os
 import shlex
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
-from beam_test.fixture_files import link_or_copy
-from beam_test.installation_fixture import EXE
 from beam_test.json_wire import decode_json, decode_matching_json
+from beam_test.scratch import link_or_copy
+from beam_test.sdk import exe
 
-pytestmark = pytest.mark.component
-
-POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX file and shell fixture")
+POSIX = pytest.mark.on("posix")
 
 
 @pytest.fixture
-def cli(checkout_binary, execution_env, tmp_path):
+def cli(products, spawn, execution_env, tmp_path):
     """Run the checkout `beam-cli` from an empty workspace that must never gain session state."""
-    executable = checkout_binary("beam-cli")
+    executable = products("beam-cli")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     env = dict(execution_env, BEAM_PROGRESS="0")
 
     def invoke(*args, executable=executable, input=None, timeout=15, cwd=workspace, env_overrides=None):
-        return subprocess.run(
+        return spawn.run(
             [executable, *map(str, args)],
             cwd=cwd,
             env=dict(env, **(env_overrides or {})),
-            input=input,
-            capture_output=True,
-            text=True,
+            input=input.encode() if isinstance(input, str) else input,
             timeout=timeout,
         )
 
@@ -103,25 +98,18 @@ def test_human_commands_report_root_failures_without_json(cli, command):
     assert result.stderr == f"beam: workspace root does not exist: {missing}\n"
 
 
-def test_version_reads_its_installation_record(checkout_installation, execution_env, tmp_path):
+def test_version_reads_its_installation_record(installation, spawn, execution_env, tmp_path):
     """`--version` is a human command; a corrupt installation record is a human error."""
-    installation = tmp_path / "installation"
-    shutil.copytree(checkout_installation, installation, symlinks=True, copy_function=link_or_copy)
+    copy = tmp_path / "installation"
+    shutil.copytree(installation, copy, symlinks=True, copy_function=link_or_copy)
 
     def version():
-        return subprocess.run(
-            [installation / f"libexec/beam-cli{EXE}", "--version"],
-            cwd=tmp_path,
-            env=execution_env,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
+        return spawn.run([copy / "libexec" / exe("beam-cli"), "--version"], cwd=tmp_path, env=execution_env, timeout=15)
 
     result = version()
     assert result.returncode == 0 and result.stdout and result.stderr == "", result
-    manifest = installation / "manifest.json"
-    # Replace the file rather than mutating a hard-linked inode shared with `checkout_installation`.
+    manifest = copy / "manifest.json"
+    # Replace the file rather than mutating a hard-linked inode shared with the session's installation.
     manifest.unlink()
     manifest.write_text("invalid installation record")
     human_error(version(), exit_code=1)
@@ -221,8 +209,7 @@ def test_named_input_missing_file_names_option_and_path(cli):
 
 
 @POSIX
-def test_named_input_unreadable_file_is_refused(cli, require_unprivileged):
-    require_unprivileged("named-input-permissions")
+def test_named_input_unreadable_file_is_refused(cli, unprivileged):
     target = cli.workspace / "unreadable-named-input"
     target.write_text("{}")
     target.chmod(0)
@@ -316,9 +303,9 @@ def test_control_bearing_remedy_is_exact_in_json_and_escaped_on_stderr(cli):
     ],
     ids=lambda value: " ".join(value) if isinstance(value, tuple) else None,
 )
-def test_failures_map_to_exit_status_and_one_response(cli, checkout_binary, args, code, exit_code, message):
+def test_failures_map_to_exit_status_and_one_response(cli, products, args, code, exit_code, message):
     """`Cli.run` keeps unexpected faults internal and classifies input-file faults by kind."""
-    result = cli("--cli-error", *args, executable=checkout_binary("beam-cli-fixture"))
+    result = cli("--cli-error", *args, executable=products("beam-cli-fixture"))
     error = failure(result, code, exit_code)
     if message is not None:
         assert error["message"] == message
@@ -326,16 +313,16 @@ def test_failures_map_to_exit_status_and_one_response(cli, checkout_binary, args
         assert "--text-file" in error["message"] and "fixture-input" in error["message"], error
 
 
-def test_broker_failure_code_and_data_survive(cli, checkout_binary):
-    result = cli("--cli-error", "broker", executable=checkout_binary("beam-cli-fixture"))
+def test_broker_failure_code_and_data_survive(cli, products):
+    result = cli("--cli-error", "broker", executable=products("beam-cli-fixture"))
     assert failure(result, "fileChanged", 1)["data"] == {"original_data": {"version": 7}}
     response = decode_json(result.stdout.encode())
     assert response["client_request_id"] == "fixture-request"
     assert response["error"]["document_progress"] == {"updates": 9, "done": False}
 
 
-def test_semantic_failure_is_a_completed_response(cli, checkout_binary):
-    result = cli("--cli-error", "semantic", executable=checkout_binary("beam-cli-fixture"))
+def test_semantic_failure_is_a_completed_response(cli, products):
+    result = cli("--cli-error", "semantic", executable=products("beam-cli-fixture"))
     assert result.returncode == 0, result.stderr
     assert result.stdout == '{"ok":true,"result":{"success":false}}\n'
 
@@ -380,12 +367,12 @@ def test_symlinked_session_root_reports_its_canonical_session_dir_and_stays_empt
 
 
 @POSIX
-def test_status_at_the_filesystem_root_cannot_infer_a_project(cli, skip_on_host):
+def test_status_at_the_filesystem_root_cannot_infer_a_project(cli, filesystem_root_discovery):
     root = Path("/")
     markers = [marker for marker in ("lean-toolchain", "lakefile.toml", "lakefile.lean") if (root / marker).exists()]
     if markers:
         reason = f"the filesystem root carries project markers {markers}, so root discovery succeeds there"
-        skip_on_host("filesystem-root-discovery", reason)
+        filesystem_root_discovery(reason)
     result = cli("status", cwd=root)
     error = failure(result, "invalidParams", 2)
     assert error["message"] == "could not infer project root; use --root PATH"

@@ -11,8 +11,6 @@ from unittest import mock
 import pytest
 from beam_test.pipe_lines import PipeLineReader
 
-pytestmark = pytest.mark.unit
-
 
 @contextmanager
 def pipe():
@@ -45,7 +43,7 @@ def test_an_expired_deadline_still_returns_a_buffered_line():
             reader.read_line(deadline=time.monotonic() - 1)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="deadline pipe readiness is POSIX-only")
+@pytest.mark.on("posix")
 def test_incomplete_line_survives_timeout():
     with pipe() as (reader, writer):
         os.write(writer, b"partial")

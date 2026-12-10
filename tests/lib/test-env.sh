@@ -9,7 +9,7 @@ beam_test_configure_env() {
   beam_test_require_tools python3 || return
   local test_env_action test_env_key test_env_value test_env_delta
   # Capture the result synchronously so the producer is reaped before starting the suite.
-  test_env_delta="$(python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/test_env.py" "$@")" || return
+  test_env_delta="$(python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/legacy.py" env "$@")" || return
   while IFS= read -r test_env_action; do
     case "$test_env_action" in
       set)
@@ -37,11 +37,11 @@ beam_test_configure_env() {
 }
 
 beam_test_host_skip() {
-  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/host_skips.py" "$@"
+  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/legacy.py" host-skip "$@"
 }
 
 beam_test_require_loopback() {
-  beam_test_host_skip loopback
+  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/legacy.py" loopback
 }
 
 beam_test_require_tools() {
@@ -55,7 +55,7 @@ beam_test_require_tools() {
 }
 
 beam_test_preflight() {
-  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/preflight.py" "$@"
+  python3 -E -S "${BASH_SOURCE[0]%/*}/../beam_test/legacy.py" "$@"
 }
 
 beam_test_admit_installation() {

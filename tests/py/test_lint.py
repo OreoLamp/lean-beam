@@ -10,9 +10,7 @@ from pathlib import Path
 
 import pytest
 from beam_test import lint
-from beam_test.fixture_files import write_stub_command
-
-pytestmark = pytest.mark.unit
+from beam_test.scratch import write_stub_command
 
 
 def _make_fake_ruff(tmp_path: Path, body: str) -> tuple[str, Path]:
@@ -56,7 +54,7 @@ def test_filter_ruff_format_output_keeps_reformat_paths():
     assert lint.filter_ruff_format_output("108 files already formatted\n") == ""
 
 
-def test_default_mode_fixes_silently_then_reports_remaining_errors(tmp_path):
+def test_default_mode_fixes_silently_then_reports_remaining_errors(tmp_path, spawn):
     ruff, log = _make_fake_ruff(
         tmp_path,
         "args = sys.argv[1:]\n"
@@ -84,7 +82,7 @@ def test_default_mode_fixes_silently_then_reports_remaining_errors(tmp_path):
     ]
 
 
-def test_default_mode_surfaces_ruff_crash_on_fix_pass(tmp_path):
+def test_default_mode_surfaces_ruff_crash_on_fix_pass(tmp_path, spawn):
     ruff, log = _make_fake_ruff(
         tmp_path, "print('ruff failed: invalid pyproject.toml', file=sys.stderr)\nsys.exit(2)\n"
     )
@@ -94,7 +92,7 @@ def test_default_mode_surfaces_ruff_crash_on_fix_pass(tmp_path):
     assert _read_calls(log) == [["check", "--fix", "--quiet", "tests", "scripts"]]
 
 
-def test_check_mode_never_mutates_and_checks_format(tmp_path):
+def test_check_mode_never_mutates_and_checks_format(tmp_path, spawn):
     ruff, log = _make_fake_ruff(
         tmp_path,
         "args = sys.argv[1:]\n"
@@ -254,61 +252,76 @@ _LAKEFILE = (
     'lean_lib Tests where\n  srcDir := "tests/lean"\n\n'
     'lean_lib Gate where\n  srcDir := "tests/lean"\n  globs := #[.one `Gate]\n\n'
     'lean_exe "runner" where\n  srcDir := "tests/lean"\n  root := `BeamTest.Runner\n\n'
-    'lean_exe "beam-fast-test" where\n  srcDir := "tests/lean"\n  root := `BeamTest.FastTest\n\n'
+    'lean_exe "beam-test-engine" where\n  srcDir := "tests/lean"\n  root := `BeamTest.Engine\n\n'
     'lean_exe "product" where\n  root := `Beam.Product\n'
 )
+_LEAN_TESTS = {
+    "lakefile.lean": _LAKEFILE,
+    # A library without `roots` aggregates its own name, not `BeamTest`.
+    "tests/lean/Tests.lean": "import BeamTest.Orphan\n",
+    "tests/lean/BeamTest.lean": "",
+    "tests/lean/Gate.lean": "def gate := 1\n",
+    "tests/lean/BeamTest/Runner.lean": (
+        "public import BeamTest.Fixture\nprivate meta import BeamTest.Scratch\nimport BeamTest.Faults\n"
+    ),
+    "tests/lean/BeamTest/Engine.lean": "import BeamTest.Cases\n",
+    "tests/lean/BeamTest/Fixture.lean": (
+        "def withScratchDir := IO.FS.createTempDir\ndef start := IO.Process.spawn {}\n"
+    ),
+    # Only `Fixture.lean` owns raw scratch and process starts, even under the same names.
+    "tests/lean/BeamTest/Scratch.lean": "def withScratchDir := IO.FS.createTempDir\n",
+    "tests/lean/BeamTest/Faults.lean": (
+        "def a := IO.FS.withTempDir fun d => pure d\n"
+        "def b := mkIdent (mkPrivateNameCore `Beam.X n)\n"
+        'def c := openDoc "tests/lean/BeamTest/Fixtures/Doc.lean"\n'
+        "-- Mentioning Stem alone names no module, nor IO.Process.output in a comment.\n"
+        'def d := IO.Process.output { cmd := "ln" }\n'
+    ),
+    "tests/lean/BeamTest/Fixtures/Doc.lean": "import BeamTest.Fixtures.Dep\n",
+    "tests/lean/BeamTest/Fixtures/Dep.lean": "def dep := 1\n",
+    "tests/lean/BeamTest/Fixtures/Stem.lean": "def stem := 1\n",
+    "tests/lean/BeamTest/Fixtures/Oracle.lean": "def oracle := 1\n",
+    "tests/py/test_oracle.py": 'ORACLE = "tests/lean/BeamTest/Fixtures/Oracle.lean"\n',
+    "tests/lean/BeamTest/Orphan.lean": "def raw := IO.FS.createTempDir\n",
+    # Registering modules run through the generated aggregator, whatever imports them.
+    "tests/lean/BeamTest/RunCases.lean": '@[beam_case pure "run"] def run : Except String Unit := pure ()\n',
+    "tests/lean/BeamTest/Pending.lean": 'def p := IO.Process.run { cmd := "true" }\n',
+}
 
 
-def test_lean_tests_rejects_private_access_raw_scratch_and_unrun_modules(tmp_path):
-    repo = _write(
-        tmp_path,
-        {
-            "lakefile.lean": _LAKEFILE,
-            # A library without `roots` aggregates its own name, not `BeamTest`.
-            "tests/lean/Tests.lean": "import BeamTest.Orphan\n",
-            "tests/lean/BeamTest.lean": "",
-            "tests/lean/Gate.lean": "def gate := 1\n",
-            "tests/lean/BeamTest/Runner.lean": (
-                "public import BeamTest.Fixture\nprivate meta import BeamTest.Scratch\nimport BeamTest.Cases\n"
-            ),
-            "tests/lean/BeamTest/Fixture.lean": "def withScratchDir := IO.FS.createTempDir\n",
-            # Only `Fixture.lean` owns raw scratch, even for another `withScratchDir`.
-            "tests/lean/BeamTest/Scratch.lean": "def withScratchDir := IO.FS.createTempDir\n",
-            "tests/lean/BeamTest/Cases.lean": (
-                "def a := IO.FS.withTempDir fun d => pure d\n"
-                "def b := mkIdent (mkPrivateNameCore `Beam.X n)\n"
-                'def c := openDoc "tests/lean/BeamTest/Fixtures/Doc.lean"\n'
-                "-- Mentioning Stem alone names no module.\n"
-            ),
-            "tests/lean/BeamTest/Fixtures/Doc.lean": "import BeamTest.Fixtures.Dep\n",
-            "tests/lean/BeamTest/Fixtures/Dep.lean": "def dep := 1\n",
-            "tests/lean/BeamTest/Fixtures/Stem.lean": "def stem := 1\n",
-            "tests/lean/BeamTest/Fixtures/Oracle.lean": "def oracle := 1\n",
-            "tests/py/test_oracle.py": 'ORACLE = "tests/lean/BeamTest/Fixtures/Oracle.lean"\n',
-            "tests/lean/BeamTest/Orphan.lean": "def raw := IO.FS.createTempDir\n",
-            # Registered cases run only through a direct fast-runner import; a commented one is no import.
-            "tests/lean/BeamTest/FastTest.lean": "import BeamTest.RunCases\n-- import BeamTest.LostCases\n",
-            "tests/lean/BeamTest/RunCases.lean": '@[beam_case pure "run"] def run : Except String Unit := pure ()\n',
-            "tests/lean/BeamTest/LostCases.lean": "@[beam_cases runtime] def lost : Array (Case (IO Unit)) := #[]\n",
-        },
-    )
+def test_lean_tests_rejects_private_access_raw_scratch_raw_processes_and_unrun_modules(tmp_path, monkeypatch):
+    monkeypatch.setattr(lint, "_PROCESS_PENDING", frozenset({"BeamTest/Pending.lean", "BeamTest/Gone.lean"}))
+    repo = _write(tmp_path, _LEAN_TESTS)
     result = lint.check_lean_tests(repo=repo)
     assert not result.ok
     assert result.output.splitlines() == [
-        "tests/lean/BeamTest/Cases.lean:1: raw `IO.FS.withTempDir`; allocate scratch through `withScratchDir`",
-        "tests/lean/BeamTest/Cases.lean:2: `mkPrivateNameCore` reaches a private declaration; expose an `Internal` one",
+        "_PROCESS_PENDING: BeamTest/Gone.lean no longer starts processes directly; remove it",
+        "tests/lean/BeamTest/Faults.lean:5: raw `IO.Process.output`; start processes through `BeamTest.Fixture`"
+        " or `ProcessUtil`, which check the case's level and needs",
+        "tests/lean/BeamTest/Faults.lean:1: raw `IO.FS.withTempDir`; allocate scratch through `withScratchDir`",
+        "tests/lean/BeamTest/Faults.lean:2: `mkPrivateNameCore` reaches a private declaration;"
+        " expose an `Internal` one",
         "tests/lean/BeamTest/Orphan.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
         "tests/lean/BeamTest/Scratch.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
-        "tests/lean/BeamTest/LostCases.lean: registers cases, but `BeamTest.FastTest` does not import it",
         "tests/lean/BeamTest.lean: no test executable imports `BeamTest` and no test names it",
         "tests/lean/BeamTest/Fixtures/Stem.lean: no test executable imports `BeamTest.Fixtures.Stem`"
         " and no test names it",
         "tests/lean/BeamTest/Orphan.lean: no test executable imports `BeamTest.Orphan` and no test names it",
+        "tests/lean/BeamTest/Pending.lean: no test executable imports `BeamTest.Pending` and no test names it",
     ]
+    # The fix mode generated the aggregator of registering modules.
+    assert (repo / "tests/lean/BeamTest/Cases.lean").read_text() == lint.cases_aggregator(["BeamTest.RunCases"])
 
 
-def test_python_tests_rejects_file_relative_roots_and_shell_stubs(tmp_path, monkeypatch):
-    monkeypatch.setattr(lint, "FENCED_PY_TESTS", frozenset({"test_fenced.py", "test_deleted.py"}))
+def test_lean_tests_check_mode_reports_a_stale_aggregator_without_writing(tmp_path, monkeypatch):
+    monkeypatch.setattr(lint, "_PROCESS_PENDING", frozenset())
+    repo = _write(tmp_path, {**_LEAN_TESTS, "tests/lean/BeamTest/Cases.lean": "stale\n"})
+    result = lint.check_lean_tests(repo=repo, check_only=True)
+    assert "tests/lean/BeamTest/Cases.lean: stale; run `uv run lint` to regenerate it" in result.output.splitlines()
+    assert (repo / "tests/lean/BeamTest/Cases.lean").read_text() == "stale\n"
+
+
+def test_python_tests_rejects_file_relative_roots_and_shell_stubs(tmp_path):
     faulty = (
         "from pathlib import Path\n"
         "ROOT = Path(__file__).resolve().parents[2]\n"
@@ -321,13 +334,12 @@ def test_python_tests_rejects_file_relative_roots_and_shell_stubs(tmp_path, monk
         "DOC = 'run #!/bin/sh stubs elsewhere'\n"
         'DEDENTED = """\n    #!/bin/sh\n"""\n'
     )
-    repo = _write(tmp_path, {"tests/py/test_a.py": faulty, "tests/py/test_fenced.py": faulty})
+    repo = _write(tmp_path, {"tests/py/test_a.py": faulty, "tests/fenced/test_fenced.py": faulty})
     result = lint.check_python_tests(repo=repo)
     assert not result.ok
     root = "derives the checkout from `__file__`; use the shared `REPO_ROOT`"
     stub = "shell-script stub; write stubs with the cross-platform `write_stub_command`"
     assert result.output.splitlines() == [
-        "FENCED_PY_TESTS: test_deleted.py no longer exists; remove it from the allowlist",
         f"tests/py/test_a.py:2: {root}",
         f"tests/py/test_a.py:3: {root}",
         f"tests/py/test_a.py:5: {stub}",
@@ -336,9 +348,8 @@ def test_python_tests_rejects_file_relative_roots_and_shell_stubs(tmp_path, monk
     ]
 
 
-def test_python_tests_rejects_skips_without_a_receipt(tmp_path, monkeypatch):
-    """*Catches* a skip form that bypasses `skip_on_host`, in any module, even one with no collected case."""
-    monkeypatch.setattr(lint, "FENCED_PY_TESTS", frozenset({"test_fenced.py"}))
+def test_python_tests_rejects_every_skip_form(tmp_path):
+    """*Catches* a skip that bypasses `on`, a need fixture or `known_bug`, in any module, conftest included."""
     skips = (
         "import pytest\n"
         "from pytest import importorskip, skip\n"
@@ -347,27 +358,89 @@ def test_python_tests_rejects_skips_without_a_receipt(tmp_path, monkeypatch):
         "def test_a(): pytest.xfail('later')\n"
         "@pytest.mark.xfail(strict=True)\n"
         "def test_b(): pytest.importorskip('tomllib')\n"
-        '@pytest.mark.skipif(True, reason="allowed")\n'
+        '@pytest.mark.skipif(True, reason="not allowed")\n'
         "def test_c(): pass\n"
+        '@pytest.mark.on("posix")\n'
+        "def test_d(): pass\n"
     )
     repo = _write(
         tmp_path,
         {
             "tests/py/test_a.py": skips,
-            "tests/py/test_fenced.py": skips,
             "tests/py/conftest.py": "import pytest\ndef skip(): pytest.skip('owner')\n",
             "tests/py/test_broken.py": "def broken(:\n",
         },
     )
     result = lint.check_python_tests(repo=repo)
     assert not result.ok
-    receipt = "leaves no receipt; use `skip_on_host` or `skipif`"
+    instead = "declare `on(...)`, a need fixture or `known_bug(...)` instead"
     assert result.output.splitlines() == [
-        f"tests/py/test_a.py:2: `from pytest import importorskip, skip` {receipt}",
-        f"tests/py/test_a.py:3: `pytest.skip` {receipt}",
-        f"tests/py/test_a.py:4: `pytest.mark.skip` {receipt}",
-        f"tests/py/test_a.py:5: `pytest.xfail` {receipt}",
-        f"tests/py/test_a.py:6: `pytest.mark.xfail` {receipt}",
-        f"tests/py/test_a.py:7: `pytest.importorskip` {receipt}",
+        f"tests/py/conftest.py:2: `pytest.skip`; {instead}",
+        f"tests/py/test_a.py:2: `from pytest import importorskip, skip`; {instead}",
+        f"tests/py/test_a.py:3: `pytest.skip`; {instead}",
+        f"tests/py/test_a.py:4: `pytest.mark.skip`; {instead}",
+        f"tests/py/test_a.py:5: `pytest.xfail`; {instead}",
+        f"tests/py/test_a.py:6: `pytest.mark.xfail`; {instead}",
+        f"tests/py/test_a.py:7: `pytest.importorskip`; {instead}",
+        f"tests/py/test_a.py:8: `pytest.mark.skipif`; {instead}",
         "tests/py/test_broken.py:1: does not parse: invalid syntax",
     ]
+
+
+def test_python_tests_keeps_process_environment_and_executable_name_owners(tmp_path):
+    """*Catches* a second process launcher, environment reader or `.exe` spelling, and a `legacy` import."""
+    faulty = (
+        "import os, subprocess\n"
+        "from subprocess import Popen\n"
+        "subprocess.run(['x'])\n"
+        "os.execv('x', ['x'])\n"
+        "home = os.environ['HOME']\n"
+        "name = 'lean' + '.exe'\n"
+        "from beam_test import legacy\n"
+        "subprocess.TimeoutExpired\n"
+        "'subprocess.run in a string'\n"
+    )
+    owners = {f"tests/beam_test/{name}": faulty for name in ("processes.py", "env.py", "sdk.py", "legacy.py")}
+    repo = _write(tmp_path, {"tests/beam_test/helper.py": faulty, **owners})
+    result = lint.check_python_tests(repo=repo)
+    lines = result.output.splitlines()
+    assert [line for line in lines if line.startswith("tests/beam_test/helper.py")] == [
+        "tests/beam_test/helper.py:2: `from subprocess import Popen` starts a process;"
+        " use `processes.run`/`Owned` (tests: the `spawn` fixture)",
+        "tests/beam_test/helper.py:3: `subprocess.run` starts a process;"
+        " use `processes.run`/`Owned` (tests: the `spawn` fixture)",
+        "tests/beam_test/helper.py:4: `os.execv` starts a process;"
+        " use `processes.run`/`Owned` (tests: the `spawn` fixture)",
+        "tests/beam_test/helper.py:5: `os.environ`;"
+        " only `env` reads the host environment (tests: `monkeypatch.setenv`)",
+        "tests/beam_test/helper.py:6: spells the `.exe` suffix; use `sdk.exe(name)`",
+        "tests/beam_test/helper.py:7: imports `beam_test.legacy`, which only retiring callers may use",
+    ]
+    # Each owner may do its own thing; `legacy` is exempt.
+    assert not any(line.startswith("tests/beam_test/legacy.py") for line in lines)
+    assert not any("starts a process" in line for line in lines if line.startswith("tests/beam_test/processes.py"))
+    assert not any("os.environ" in line for line in lines if line.startswith("tests/beam_test/env.py"))
+    assert not any("spells the" in line for line in lines if line.startswith("tests/beam_test/sdk.py"))
+
+
+def test_review_refs_reject_private_notes_in_code(tmp_path, spawn):
+    repo = _write(
+        tmp_path, {"a.py": "# see review/TODO.md\nok = 'preview/x'\n", "notes.md": "review/ is fine in docs\n"}
+    )
+    assert spawn.run(["git", "init", "-q"], cwd=repo, timeout=30).returncode == 0
+    result = lint.check_review_refs(repo=repo)
+    assert result.output.splitlines() == ["a.py:1: refers to the private `review/` notes"]
+
+
+def test_runtime_boundary_reports_the_import_chain(tmp_path, monkeypatch):
+    monkeypatch.setattr(lint, "_BOUNDARIES", ((("Beam.Core",), ("Beam.Install",), "core imports no installer"),))
+    repo = _write(
+        tmp_path,
+        {
+            "Beam/Core.lean": "import Beam.Middle -- comment\n",
+            "Beam/Middle.lean": "public import Beam.Install.Step\n",
+            "Beam/Install/Step.lean": "",
+        },
+    )
+    result = lint.check_runtime_boundary(repo=repo)
+    assert result.output.splitlines() == ["core imports no installer: Beam.Core -> Beam.Middle -> Beam.Install.Step"]

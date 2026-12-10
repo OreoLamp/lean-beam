@@ -8,8 +8,6 @@ import pytest
 from beam_test import standalone_broker
 from beam_test.standalone_broker import stop_standalone_broker
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture
 def daemon():

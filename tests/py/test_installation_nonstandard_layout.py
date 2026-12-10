@@ -10,20 +10,16 @@ staging, are owned by the Lean `installation.construction.{discard-keeps-linked-
 cases.
 """
 
-import os
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
-from beam_test.fixture_files import write_stub_command
+from beam_test import processes
+from beam_test.env import apply_overrides, build_environment
 from beam_test.json_wire import decode_json
-from beam_test.test_env import apply_overrides, prepare_construction_environment
+from beam_test.scratch import write_stub_command
 
-pytestmark = [
-    pytest.mark.component,
-    pytest.mark.skipif(os.name != "posix", reason="nonstandard SDK layouts are supported only on POSIX"),
-]
+pytestmark = pytest.mark.on("posix")
 
 LAKE_VARIABLES = ["LAKE_HOME", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_CC", "LEAN_AR", "LEAN_ABORT_ON_PANIC"]
 
@@ -64,17 +60,17 @@ initialize
 
 
 @pytest.fixture
-def fixture_binary(checkout_binary):
-    return checkout_binary("beam-installation-construction-fixture")
+def fixture_binary(products):
+    return products("beam-installation-construction-fixture")
 
 
 @pytest.fixture
 def construction_env(tmp_path):
-    return prepare_construction_environment(tmp_path / "construction-env")
+    return build_environment(tmp_path / "construction-env")
 
 
 def run(arguments, *, cwd, env, timeout=120):
-    return subprocess.run(arguments, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout)
+    return processes.run(arguments, cwd=cwd, env=env, timeout=timeout)
 
 
 def prepare_sdk(root, original):
@@ -145,7 +141,7 @@ def test_launcher_script_lake_is_refused_before_building(tmp_path, repo_sdk, fix
 
 
 def test_nonstandard_layout_builds_and_stages_a_target_through_one_relocated_lake_file(
-    tmp_path, repo_sdk, fixture_binary, construction_env, skip_on_host
+    tmp_path, repo_sdk, fixture_binary, construction_env, nonstandard_sdk_adapter
 ):
     if is_launcher_script(repo_sdk / "bin/lake"):
         # The adaptation premise is a relocatable Lake executable; this SDK cannot supply one.
@@ -153,7 +149,7 @@ def test_nonstandard_layout_builds_and_stages_a_target_through_one_relocated_lak
             f"host SDK {repo_sdk / 'bin/lake'} is a launcher script (for example a Nix-patched "
             "toolchain), so it cannot model a nonstandard development SDK"
         )
-        skip_on_host("nonstandard-sdk-adapter", reason)
+        nonstandard_sdk_adapter(reason)
     sdk, modules = prepare_sdk(tmp_path, repo_sdk)
     assert modules.resolve() != (sdk / "lib/lean").resolve()
     assert not (sdk / "lib/lean/Lake.olean").exists()

@@ -12,13 +12,10 @@ recovery hint (`cli.presentation.recovery-hints`), derived from the same project
 import shlex
 from dataclasses import dataclass
 
-import pytest
-from beam_test.fixture_files import sha256_file
 from beam_test.json_wire import decode_json
 from beam_test.mcp_scenarios import expect_result, modern_request, require_modern_result_envelope, workspace_arguments
 from beam_test.mcp_text import extract_tool_text, tool_payload
-
-pytestmark = pytest.mark.integration
+from beam_test.scratch import sha256_file
 
 # `W.B` imports `W.A` in the session's built `W` project (`w_project`).
 FILES = ("W/A.lean", "W/B.lean")

@@ -135,7 +135,7 @@ private def requireReleasedDocumentScopes (label : String) (runtime : ServerRunt
     for (_, workspace) in (← get).workspaces.toList do
       require s!"{label}: document scopes are released" workspace.documents.entries.isEmpty
 
-@[beam_case runtime "broker.document-admission.document-source-inputs"]
+@[beam_case inprocess "broker.document-admission.document-source-inputs"]
 private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
   let main := root / "Main.lean"
   let reads ← IO.mkRef (0 : Nat)
@@ -252,7 +252,7 @@ private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
       })
       requireReleasedDocumentScopes "plain close" runtime
 
-@[beam_case runtime "broker.document-admission.source-encoding"]
+@[beam_case inprocess "broker.document-admission.source-encoding"]
 private def checkSourceEncoding : IO Unit := withScratchDir fun root => do
   let path := root / "Encoding.lean"
   let source := "-- valid λ\r\ndef encodingFixture := 1\r\n"
@@ -301,7 +301,7 @@ private def checkSourceEncoding : IO Unit := withScratchDir fun root => do
         ((← writes.get).map Prod.fst == (sent.map Prod.fst).push "textDocument/didClose")
       requireReleasedDocumentScopes "invalid source cleanup" runtime
 
-@[beam_case runtime "broker.document-admission.source-observation-failures"]
+@[beam_case inprocess "broker.document-admission.source-observation-failures"]
 private def checkSourceObservationFailures : IO Unit := withScratchDir fun root => do
   let path := root / "Fault.lean"
   let errors : Array (String × Option IO.Error) := #[
@@ -334,7 +334,7 @@ private def checkSourceObservationFailures : IO Unit := withScratchDir fun root 
       require s!"{label}: failure precedes backend document writes" (← writes.get).isEmpty
       requireReleasedDocumentScopes label runtime
 
-@[beam_case runtime "broker.document-admission.document-admission"]
+@[beam_case inprocess "broker.document-admission.document-admission"]
 private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   let selectedRoot := base / "workspace"
   let external := base / "external"
@@ -438,7 +438,7 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
       ((← writes.get).map Prod.fst == #["textDocument/didOpen", importBasisCaptureMethod])
 
 /-- Rejection must finish while an attempted source read would be blocked by the owned writer. -/
-@[beam_case runtime "broker.document-admission.document-admission-before-read"]
+@[beam_case inprocess "broker.document-admission.document-admission-before-read"]
 private def checkDocumentAdmissionBeforeRead : IO Unit := withScratchDir fun base => do
   IO.FS.createDirAll (base / "workspace")
   let root ← Beam.resolveExistingPath (base / "workspace")
@@ -623,7 +623,7 @@ private def checkRefreshAdmittedIdentity (race : RefreshRace) : IO Unit := withS
         let some _ ← Beam.waitTaskWithTimeout newer 5000
           | throw <| IO.userError "refresh fixture left a newer sync running"
 
-@[beam_case runtime "broker.document-admission.refresh-fences-older-read"]
+@[beam_case inprocess "broker.document-admission.refresh-fences-older-read"]
 private def checkRefreshFencesOlderRead : IO Unit := withScratchDir fun root => do
   let path := root / "Refresh.lean"
   IO.FS.writeFile path "def admittedFixture : Nat := 1\n"
@@ -674,7 +674,7 @@ private def checkRefreshFencesOlderRead : IO Unit := withScratchDir fun root => 
       let some _ ← Beam.waitTaskWithTimeout older 5000
         | throw <| IO.userError "older-read fixture left a source read running"
 
-@[beam_cases runtime]
+@[beam_cases inprocess]
 def refreshRaceCases : Array (Case (IO Unit)) := #[
   ⟨"broker.document-admission.refresh-admitted-identity", checkRefreshAdmittedIdentity .retargetAlias⟩,
   ⟨"broker.document-admission.refresh-admitted-identity-newerupdate", checkRefreshAdmittedIdentity .newerUpdate⟩,

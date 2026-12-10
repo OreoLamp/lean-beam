@@ -1,19 +1,18 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-import os
+"""Staging checks that run before the stage fixture touches the destination."""
+
 from pathlib import Path
 
 import pytest
-from beam_test import installation_fixture
-from beam_test.fixture_files import write_stub_command
-
-pytestmark = pytest.mark.unit
+from beam_test.installation import stage
+from beam_test.scratch import write_stub_command
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Linux/Unix SDK admission probe")
+@pytest.mark.on("posix")
 @pytest.mark.parametrize("reported_prefix", ["/different/sdk", "relative/sdk", ""])
-def test_stage_rejects_compiler_prefix_mismatch_before_staging(tmp_path, monkeypatch, reported_prefix):
+def test_stage_rejects_compiler_prefix_mismatch_before_staging(tmp_path, spawn, reported_prefix):
     selector = "leanprover/lean4:v4.36.0"
     sdk = tmp_path / "elan/toolchains/leanprover--lean4---v4.36.0"
     (sdk / "bin").mkdir(parents=True)
@@ -26,15 +25,10 @@ def test_stage_rejects_compiler_prefix_mismatch_before_staging(tmp_path, monkeyp
     )
     write_stub_command(sdk / "bin", "lean", lean)
     write_stub_command(sdk / "bin", "lake", "")
-    monkeypatch.setenv("ELAN_HOME", str(tmp_path / "elan"))
-
-    repo = tmp_path / "repo"
-    write_stub_command(repo / ".lake/build/bin", "beam-installation-stage-fixture", "raise SystemExit(91)\n")
-    (repo / "lean-toolchain").write_text(selector + "\n", encoding="utf-8")
     destination = tmp_path / "installation"
 
     with pytest.raises(SystemExit, match="Admitted SDK prefix mismatch"):
-        installation_fixture.stage(destination, repo=repo)
+        stage(destination, admitted=(selector, sdk), work=tmp_path / "work")
 
     home, temp, cache = observed_env.read_text(encoding="utf-8").splitlines()
     assert Path(home).name == "home"

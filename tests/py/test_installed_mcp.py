@@ -14,18 +14,15 @@ installed plugin makes `lean_sync` fail while the worker loads it, so the protoc
 already shows that the installed server reaches a worker through the installed plugin.
 """
 
-import pytest
 from beam_test import REPO_ROOT
-from beam_test.installation_fixture import EXE
 from beam_test.installed_mcp_smoke import protocol_families
 from beam_test.mcp_scenarios import call_tool, initialize
 from beam_test.project_version import read_project_version
-
-pytestmark = pytest.mark.integration
+from beam_test.sdk import exe
 
 
 def server(installation):
-    return installation.root / f"bin/lean-beam-mcp{EXE}"
+    return installation.root / f"bin/{exe('lean-beam-mcp')}"
 
 
 def test_beam_version_reports_the_installations_own_identity(installed_runtime, tmp_path):

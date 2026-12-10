@@ -27,8 +27,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from beam_test.host_skips import host_skip
-from beam_test.test_env import prepare_execution_environment
+from beam_test.legacy import host_skip, prepare_execution_environment
 
 pytestmark = pytest.mark.component
 

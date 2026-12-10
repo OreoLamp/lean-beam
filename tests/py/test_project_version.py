@@ -4,8 +4,6 @@
 import pytest
 from beam_test.project_version import read_project_version
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize(
     ("source", "expected", "error"),

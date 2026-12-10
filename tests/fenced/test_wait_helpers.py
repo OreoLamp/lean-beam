@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from beam_test.test_env import startup_environment
+from beam_test.legacy import startup_environment
 
 pytestmark = pytest.mark.unit
 WAIT = Path(__file__).resolve().parents[1] / "lib/wait.sh"

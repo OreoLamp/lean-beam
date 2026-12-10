@@ -31,7 +31,7 @@ private def mkDoc (version : Nat := 1) (moduleName? : Option String := none)
     textMTime := default, moduleName?
   } version
 
-@[beam_case runtime "broker.document-state.tracked-module-name"]
+@[beam_case inprocess "broker.document-state.tracked-module-name"]
 private def checkTrackedModuleName : IO Unit := do
   let root := System.FilePath.mk "/workspace"
   require "lean module path"
@@ -63,7 +63,7 @@ private def mkSnapshot
   moduleName?
 }
 
-@[beam_case runtime "broker.document-state.sync-file-decision-open"]
+@[beam_case inprocess "broker.document-state.sync-file-decision-open"]
 private def checkSyncFileDecisionOpen : IO Unit := do
   let uri := "file:///workspace/Foo.lean"
   let decision := DocumentState.syncFileDecision {} uri
@@ -75,7 +75,7 @@ private def checkSyncFileDecisionOpen : IO Unit := do
   require "syncFileDecision open records hash" (doc.rawSourceHash == 10)
   require "syncFileDecision open records module" (doc.moduleName? == some "Foo")
 
-@[beam_case runtime "broker.document-state.sync-file-decision-unchanged"]
+@[beam_case inprocess "broker.document-state.sync-file-decision-unchanged"]
 private def checkSyncFileDecisionUnchanged : IO Unit := do
   let uri := "file:///workspace/Foo.lean"
   let docs : DocumentState.Docs := Std.TreeMap.empty.insert uri (← mkDoc 5 (some "OldFoo") 10)
@@ -92,7 +92,7 @@ private def checkSyncFileDecisionUnchanged : IO Unit := do
   require "syncFileDecision unchanged refreshes module" (doc.moduleName? == some "Foo")
   require "syncFileDecision unchanged preserves sync event seq" (doc.lastSyncEventSeq == 8)
 
-@[beam_case runtime "broker.document-state.sync-file-decision-change"]
+@[beam_case inprocess "broker.document-state.sync-file-decision-change"]
 private def checkSyncFileDecisionChange : IO Unit := do
   let uri := "file:///workspace/Foo.lean"
   let docs : DocumentState.Docs := Std.TreeMap.empty.insert uri (← mkDoc 5 (some "OldFoo") 10)
@@ -151,7 +151,7 @@ private def checkMarkSyncedVersion : IO Unit := do
     | throw <| IO.userError "stale markSyncedVersion erased existing doc"
   require "stale markSyncedVersion keeps sync event seq" (staleDoc.lastSyncEventSeq == 7)
 
-@[beam_case runtime "broker.document-state.line-ending-version"]
+@[beam_case inprocess "broker.document-state.line-ending-version"]
 private def checkLineEndingVersion : IO Unit := do
   let uri := "file:///workspace/Foo.lean"
   let lf := "def value := 1\n"
@@ -191,7 +191,7 @@ private def checkMarkSavedVersion : IO Unit := do
     | throw <| IO.userError "stale markSavedVersion erased existing doc"
   require "stale markSavedVersion keeps sync event seq" (staleDoc.lastSyncEventSeq == 9)
 
-@[beam_case runtime "broker.document-state.accepted-basis"]
+@[beam_case inprocess "broker.document-state.accepted-basis"]
 private def checkAcceptedBasis : IO Unit := do
   let uri := "file:///workspace/Foo.lean"
   let opened := DocumentState.syncFileDecision {} uri { mkSnapshot 10 with readSeq := 1 }
@@ -263,7 +263,7 @@ private def checkAcceptedBasis : IO Unit := do
   require "unchanged acceptance still records matching progress"
     ((← DocumentState.requireDocState progressed uri).fileProgress? == matchingProgress)
 
-@[beam_case runtime "broker.document-state.worker-failure-projection"]
+@[beam_case inprocess "broker.document-state.worker-failure-projection"]
 private def checkWorkerFailure : IO Unit := do
   let uri := "file:///workspace/Foo.lean"
   let sibling := "file:///workspace/Other.lean"
@@ -312,7 +312,7 @@ private def checkWorkerFailure : IO Unit := do
   require "recovery preserves the sibling document"
     ((← DocumentState.requireDocState recovered.docs sibling).version == 2)
 
-@[beam_case runtime "broker.document-state.worker-failure-admissions"]
+@[beam_case inprocess "broker.document-state.worker-failure-admissions"]
 private def checkWorkerFailureAdmissions : IO Unit := do
   let accepted := fun {α : Type} (result : Except DocumentAdmission.Conflict α) =>
     IO.ofExcept <| result.mapError fun conflict => IO.userError s!"unexpected {repr conflict}"
@@ -373,7 +373,7 @@ private def checkPositionBounds : IO Unit := do
     require "a late source read preserves shorter and longer accepted bounds"
       ((current.positionBounds.validate { line := 0, character := 5 }).isOk == valid)
 
-@[beam_case runtime "broker.document-state.save-hash-decision"]
+@[beam_case inprocess "broker.document-state.save-hash-decision"]
 private def checkHashBasedNeedsSave : IO Unit := do
   let hashA := Lake.Hash.ofText "def x := 1\n"
   let hashB := Lake.Hash.ofText "def x := 2\n"
@@ -418,16 +418,16 @@ private def checkHashBasedNeedsSave : IO Unit := do
   require "importer synced before an unsaved dep edit reports needsSave"
     (hintsUnsaved.size == 1 && hintsUnsaved[0]!.needsSave == true)
 
-@[beam_case runtime "broker.document-state.position-bounds"]
+@[beam_case inprocess "broker.document-state.position-bounds"]
 def positionBounds : IO Unit := checkPositionBounds
 
-@[beam_case runtime "broker.document-state.record-file-progress"]
+@[beam_case inprocess "broker.document-state.record-file-progress"]
 def recordFileProgress : IO Unit := checkRecordFileProgress
 
-@[beam_case runtime "broker.document-state.mark-synced-version"]
+@[beam_case inprocess "broker.document-state.mark-synced-version"]
 def markSyncedVersion : IO Unit := checkMarkSyncedVersion
 
-@[beam_case runtime "broker.document-state.mark-saved-version"]
+@[beam_case inprocess "broker.document-state.mark-saved-version"]
 def markSavedVersion : IO Unit := checkMarkSavedVersion
 
 end BeamTest.Broker.DocumentStateTest

@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from beam_test.test_env import prepare_legacy_python
+from beam_test.legacy import prepare_legacy_python
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -89,8 +89,8 @@ class PlatformDriverTest(unittest.TestCase):
         for record in records[:2]:
             self.assertIsNone(record["session_root"], result)
         for record in records[2:]:
-            if ".lake/build/bin/beam-fast-test" in record["args"]:
-                # beam-fast-test refuses a session root: its cases own their sessions.
+            if ".lake/build/bin/beam-test-engine" in record["args"]:
+                # beam-test-engine refuses a session root: its cases own their sessions.
                 self.assertIsNone(record["session_root"], record)
             else:
                 self.assertFalse(Path(record["session_root"]).parent.exists(), result)
@@ -116,7 +116,7 @@ class PlatformDriverTest(unittest.TestCase):
             ),
         )
         self.assertEqual(build["command"], "lake")
-        for target in ["beam-fast-test", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
+        for target in ["beam-test-engine", "beam-installation-stage-fixture", "beam-lake-helper-client-fixture"]:
             self.assertIn(target, build["args"])
         commands = [(r["command"], r["args"]) for r in records]
         self.assertIn(
@@ -154,7 +154,7 @@ class PlatformDriverTest(unittest.TestCase):
                         "--timeout",
                         "90",
                         "--",
-                        ".lake/build/bin/beam-fast-test",
+                        ".lake/build/bin/beam-test-engine",
                         "--filter",
                         prefix,
                     ],
@@ -193,7 +193,7 @@ class PlatformDriverTest(unittest.TestCase):
                 leaves.append(Path(arguments[3]).name)
             else:
                 self.assertEqual(arguments[1:5], [str(ROOT / "tests/lib/process_watchdog.py"), "--timeout", "30", "--"])
-                self.assertEqual(Path(arguments[5]).name.removesuffix(".exe"), "beam-fast-test")
+                self.assertEqual(Path(arguments[5]).name.removesuffix(".exe"), "beam-test-engine")
                 self.assertEqual(arguments[6], "--filter")
                 self.assertEqual(call.kwargs["env"], {**env, "LEAN_ABORT_ON_PANIC": "1"})
                 leaves.append(arguments[7])
@@ -230,7 +230,7 @@ class PlatformDriverTest(unittest.TestCase):
         self.assertEqual(trace_call.args[0][-2:], ["--lean-prefix", sdk])
 
     def test_failure_stops_and_preserves_status(self):
-        for failure in [".lake/build/bin/beam-fast-test", "tests/py/test_installation_entrypoints.py"]:
+        for failure in [".lake/build/bin/beam-test-engine", "tests/py/test_installation_entrypoints.py"]:
             with self.subTest(failure=failure):
                 result, records = self.run_driver(failure)
                 self.assertEqual(result.returncode, 73, result)

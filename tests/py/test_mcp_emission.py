@@ -9,9 +9,6 @@ import pytest
 from beam_test.mcp_protocol import OMITTED
 from beam_test.mcp_scenarios import call_tool, with_modern_metadata, workspace_arguments
 
-pytestmark = pytest.mark.unit
-
-
 LITERALS = [None, False, 0, "", [], [["path", "Main.lean"]]]
 
 

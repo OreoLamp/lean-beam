@@ -199,7 +199,7 @@ private def checkInputRoundTrip : Except String Unit := do
   requireJsonString "feedback evidence json" "name" "trace.json" evidenceJson
   requireFieldAbsent "feedback evidence json" "content?" evidenceJson
 
-@[beam_case runtime "broker.feedback.confidential-output"]
+@[beam_case inprocess "broker.feedback.confidential-output"]
 private def checkConfidentialOutput : IO Unit := do
   let home ← homeFixture
   let secretCode := "PRIVATE_LEAN_CODE_7f9d"
@@ -357,7 +357,7 @@ private def checkInputErrorMessages : Except String Unit := do
       require "feedback response should require a JSON object"
         (err.contains "invalid 'response': expected a JSON object")
 
-@[beam_case runtime "broker.feedback.bundle-write"]
+@[beam_case inprocess "broker.feedback.bundle-write"]
 private def checkBundleWrite : IO Unit := do
   let home ← homeFixture
   withTempDir "beam-feedback-test" fun root => do
@@ -417,7 +417,7 @@ private def checkBundleWrite : IO Unit := do
     | .absent => pure ()
     | state => throw <| IO.userError s!"a feedback bundle changed the session state: {state.status}"
 
-@[beam_case runtime "broker.feedback.evidence-path-boundary"]
+@[beam_case inprocess "broker.feedback.evidence-path-boundary"]
 private def checkEvidencePathBoundary : IO Unit := do
   let home ← homeFixture
   withTempDir "beam-feedback-allowed-root" fun root =>
@@ -507,7 +507,7 @@ private def checkConfidentialBundleWrite (mode : Beam.Feedback.BundleMode) : IO 
           (result.collectionWarnings.any (·.contains "zip"))
     | _, _ => pure ()
 
-@[beam_case runtime "broker.feedback.zip-bundle-round-trip"]
+@[beam_case inprocess "broker.feedback.zip-bundle-round-trip"]
 private def checkZipBundleReportRoundTrip : IO Unit := do
   let home ← homeFixture
   withTempDir "beam-feedback-zip-test" fun root => do
@@ -534,7 +534,7 @@ private def checkZipBundleReportRoundTrip : IO Unit := do
         require "feedback zip warning is recorded in report"
           (warnings.compress.contains "zip")
 
-@[beam_case runtime "broker.feedback.unredacted-bundle-paths"]
+@[beam_case inprocess "broker.feedback.unredacted-bundle-paths"]
 private def checkUnredactedBundlePaths : IO Unit := do
   let home ← homeFixture
   withTempDir "beam-feedback-unredacted-root" fun root =>
@@ -558,14 +558,14 @@ private def checkUnredactedBundlePaths : IO Unit := do
       let report ← expectOk "parse unredacted feedback report bundle json" <| Json.parse reportText
       requireJsonString "unredacted feedback bundle report" "bundle_dir" bundleDirText report
 
-@[beam_case runtime "broker.feedback.rendering"]
+@[beam_case inprocess "broker.feedback.rendering"]
 def feedbackRendering : IO Unit := do
   checkRenderAndRedaction
 
-@[beam_case runtime "broker.feedback.confidential-directory-bundle"]
+@[beam_case inprocess "broker.feedback.confidential-directory-bundle"]
 def feedbackConfidentialDirectoryBundle : IO Unit := checkConfidentialBundleWrite .dir
 
-@[beam_case runtime "broker.feedback.confidential-zip-bundle"]
+@[beam_case inprocess "broker.feedback.confidential-zip-bundle"]
 def feedbackConfidentialZipBundle : IO Unit := checkConfidentialBundleWrite .zip
 
 end BeamTest.Broker.FeedbackTest

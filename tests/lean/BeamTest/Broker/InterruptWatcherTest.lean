@@ -87,7 +87,7 @@ private def cancelledOwnerAcquisition : IO UInt32 := BeamTest.Fixture.withScratc
   let root ← IO.currentDir
   let runtime : Beam.Runtime.Description := {
     command := "lean", plugin := ← BeamTest.Fixture.pluginPath
-    daemonBin := ← BeamTest.Fixture.fixtureExe "beam-daemon-fixture"
+    daemonBin := ← BeamTest.Fixture.workerLauncher
     toolchain := "library fixture", identity := ⟨root, "library fixture"⟩
   }
   let control := temporary / "session"

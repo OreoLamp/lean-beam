@@ -9,8 +9,8 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+from beam_test.legacy import prepare_legacy_python
 from beam_test.pid_receipts import _windows_api, read_helper_pids, read_pid_receipt
-from beam_test.test_env import prepare_legacy_python
 
 
 @unittest.skipUnless(os.name == "nt", "requires real Windows file sharing")

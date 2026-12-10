@@ -6,9 +6,8 @@ from __future__ import annotations
 import json
 
 import pytest
+from beam_test import REPO_ROOT, lsp_suite
 from beam_test.lsp_suite import validate_search_workload
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
@@ -102,3 +101,23 @@ def test_search_workload_requires_observed_zero_goal_bucket(search_workload_repo
     search_workload_report["goalHistogram"] = [bucket]
     with pytest.raises(ValueError, match=error):
         validate_search_workload(json.dumps(search_workload_report))
+
+
+def test_lsp_inventory_matches_the_fixture_folders(tmp_path):
+    class Context:
+        repo = REPO_ROOT
+
+    lsp_suite._inventory_check(Context)
+    for folder in ("tests/interactive", "tests/scenario"):
+        (tmp_path / folder).mkdir(parents=True)
+    for name in lsp_suite.INTERACTIVE_CASES:
+        (tmp_path / "tests/interactive" / f"{name}.lean").touch()
+    for name in lsp_suite.SCENARIO_CASES[1:]:
+        (tmp_path / "tests/scenario" / f"{name}.scn").touch()
+    (tmp_path / "tests/scenario/unregistered.scn").touch()
+    Context.repo = tmp_path
+    with pytest.raises(AssertionError) as raised:
+        lsp_suite._inventory_check(Context)
+    message = str(raised.value)
+    assert "unregistered ['unregistered']" in message
+    assert f"missing [{lsp_suite.SCENARIO_CASES[0]!r}]" in message

@@ -194,19 +194,19 @@ private def checkStartupFailure
   finally
     runtime.close
 
-@[beam_case runtime "broker.startup.workspace-fallback-environment"]
+@[beam_case inprocess "broker.startup.workspace-fallback-environment"]
 def workspaceFallbackEnvironment : IO Unit := withScratchDir checkWorkspaceFallbackEnv
 
-@[beam_case runtime "broker.startup.compiler-mismatch"]
+@[beam_case process "broker.startup.compiler-mismatch"]
 def compilerMismatch : IO Unit := withScratchDir fun root => do
   checkCompilerMismatch root
 
-@[beam_case runtime "broker.startup.startup-response-failure"]
+@[beam_case process "broker.startup.startup-response-failure"]
 def startupResponseFailure : IO Unit := withScratchDir fun root => do
   let responseErrorServer ← writeResponseErrorServer root
   checkStartupFailure root responseErrorServer "initialize failed" (checkPidGone := true)
 
-@[beam_case runtime "broker.startup.startup-abrupt-exit"]
+@[beam_case process "broker.startup.startup-abrupt-exit"]
 def startupAbruptExit : IO Unit := withScratchDir fun root => do
   let abruptExitServer ← writeAbruptExitServer root
   checkStartupFailure root abruptExitServer "stderr-tail-marker"

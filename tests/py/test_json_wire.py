@@ -4,8 +4,6 @@
 import pytest
 from beam_test.json_wire import decode_matching_json
 
-pytestmark = pytest.mark.unit
-
 
 def test_format_comparison_accepts_whitespace_and_complete_utf8():
     compact = '{"label":"α","entries":[1,true]}\n'.encode()

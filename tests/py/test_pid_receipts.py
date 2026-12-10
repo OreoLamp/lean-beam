@@ -11,8 +11,6 @@ import pytest
 from beam_test import pid_receipts
 from beam_test.pid_receipts import _windows_read, read_pid_receipt
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize(
     ("files", "expected"),

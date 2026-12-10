@@ -18,9 +18,8 @@ import os
 import subprocess
 
 import pytest
-from beam_test.host_skips import host_skip
 from beam_test.json_wire import decode_json
-from beam_test.test_env import apply_overrides, prepare_construction_environment
+from beam_test.legacy import apply_overrides, host_skip, prepare_construction_environment
 
 pytestmark = [
     pytest.mark.component,

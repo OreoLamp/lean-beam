@@ -68,7 +68,7 @@ private def requireFrameStop (label : String) (expected : FrameStop)
   | .error actual => require label (actual == expected)
   | .ok _ => throw <| IO.userError label
 
-@[beam_case runtime "broker.transport.buffered-framing"]
+@[beam_case inprocess "broker.transport.buffered-framing"]
 def checkBufferedFraming : IO Unit := do
   -- A complete burst performs one receive, not one receive/poll per header character.
   let messages := #["", "λ🙂"] ++ Array.replicate 20 (String.ofList (List.replicate 128 'x'))
@@ -220,7 +220,7 @@ private def withTcpPair
       if let .ok server ← IO.wait accepted then
         Transport.closeConnection server
 
-@[beam_case loopback "broker.transport.tcp-stops"]
+@[beam_case inprocess "broker.transport.tcp-stops" needs "loopback"]
 def checkBufferedTcpStops : IO Unit := do
   withTcpPair fun client server => do
     -- With no bytes consumed, exercise raw UV cancellation independently of partial framing.

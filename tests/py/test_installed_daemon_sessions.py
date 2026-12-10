@@ -28,12 +28,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from beam_test.installation_fixture import EXE
 from beam_test.json_wire import decode_json
 from beam_test.polling import wait_until
-from beam_test.process_tree import Process, descendants, still_running
-
-pytestmark = pytest.mark.integration
+from beam_test.processes import Owned, Process, descendants, run, still_running
+from beam_test.sdk import exe
 
 HOLD = """import Lean.Elab.Command
 open Lean Elab Command
@@ -66,7 +64,7 @@ def case(tmp_path, installed_runtime, repo_selector):
 
 @dataclass
 class HeldRequest:
-    process: subprocess.Popen
+    process: Owned
     release: Path
     stdout_path: Path
     stderr_path: Path
@@ -91,14 +89,13 @@ def held(case, tmp_path):
         stdout_path, stderr_path = tmp_path / f"{name}.stdout", tmp_path / f"{name}.stderr"
         probe = f"hold_request {json.dumps(str(marker))} {json.dumps(str(release))}"
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            process = subprocess.Popen(
+            process = Owned(
                 case.cli_argv("run-at", "Hold.lean", str(version), PROBE_LINE, "0", probe),
                 cwd=case.root,
                 env=case.env,
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=stderr,
-                start_new_session=True,
             )
         request = HeldRequest(process, release, stdout_path, stderr_path)
         requests.append(request)
@@ -120,8 +117,7 @@ def held(case, tmp_path):
         try:
             request.process.wait(timeout=30)
         except subprocess.TimeoutExpired:
-            request.process.kill()
-            request.process.wait()
+            request.process.close()
             unsettled.append(request.evidence())
     assert not unsettled, ("held requests did not finish after release; killed them", unsettled)
 
@@ -197,9 +193,7 @@ def test_readiness_receipt_names_the_published_generation(case):
         assert modes == {"session directory": 0o700, "descriptor": 0o600, "startup log": 0o600}, modes
         status = case.ok("status")
         assert (status["state"], status["generation"]) == ("running", published["daemonId"]), status
-        doctor = subprocess.run(
-            case.cli_argv("doctor"), cwd=case.root, env=case.env, capture_output=True, text=True, timeout=60
-        )
+        doctor = run(case.cli_argv("doctor"), cwd=case.root, env=case.env, timeout=60)
         assert doctor.returncode == 0, doctor
         assert {"daemon status: live", f"daemon pid: {daemon.pid}"} <= set(doctor.stdout.splitlines()), doctor.stdout
 
@@ -207,9 +201,7 @@ def test_readiness_receipt_names_the_published_generation(case):
 def test_a_second_command_attaches_while_a_request_is_in_flight(case, held):
     with case.owner():
         request = held()
-        attached = subprocess.run(
-            case.cli_argv("stats"), cwd=case.root, env=case.env, capture_output=True, text=True, timeout=60
-        )
+        attached = run(case.cli_argv("stats"), cwd=case.root, env=case.env, timeout=60)
         assert attached.returncode == 0 and attached.stderr == "", attached
         assert request.process.poll() is None, request.evidence()
         request.release.touch()
@@ -224,12 +216,10 @@ def test_a_refused_attach_for_another_configuration_leaves_the_session_and_reque
         daemon = daemon_of(owner)
         request = held()
         before = owner.descriptor.read_bytes()
-        other = second_installation.root / "bin" / f"lean-beam{EXE}"
-        refused = subprocess.run(
-            case.cli_argv("stats", wrapper=other), cwd=case.root, env=case.env, capture_output=True, timeout=60
-        )
+        other = second_installation.root / "bin" / exe("lean-beam")
+        refused = run(case.cli_argv("stats", wrapper=other), cwd=case.root, env=case.env, timeout=60)
         assert refused.returncode == 1, refused
-        error = decode_json(refused.stdout)["error"]
+        error = decode_json(refused.stdout.encode())["error"]
         assert error["code"] == "setupError" and error["data"]["generation"] == descriptor(owner)["daemonId"], error
         assert owner.process.poll() is None and daemon.running(), owner.evidence()
         assert request.process.poll() is None, request.evidence()

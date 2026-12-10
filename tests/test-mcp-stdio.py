@@ -15,7 +15,13 @@ from functools import partial
 from pathlib import Path
 
 from beam_test.cleanup import cleanup_on_exit
-from beam_test.host_skips import host_skip, require_loopback
+from beam_test.legacy import (
+    host_skip,
+    prepare_legacy_python,
+    process_is_running,
+    require_installation,
+    require_loopback,
+)
 from beam_test.mcp_protocol import (
     MCP_LEGACY_PROTOCOL_VERSION,
     MCP_MODERN_PROTOCOL_VERSION,
@@ -46,11 +52,8 @@ from beam_test.mcp_scenarios import (
     workspace_descriptor,
 )
 from beam_test.mcp_text import extract_tool_text, tool_payload
-from beam_test.preflight import require_installation
-from beam_test.process_watchdog import process_is_running
 from beam_test.project_inputs import snapshot_save_project
 from beam_test.project_version import read_project_version
-from beam_test.test_env import prepare_legacy_python
 
 
 def env_enabled(name):

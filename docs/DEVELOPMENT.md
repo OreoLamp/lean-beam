@@ -114,8 +114,3 @@ support:
   bridges `c` (4.34–4.35) vs `c?` (4.36+).
 - **UV signal teardown** (`Beam/Cli/Interrupt.lean`): stops watchers with `Std.Internal.UV.Signal.stop`
   without an extra `cancel`; Lean 4.34–4.35 retain an upstream one-shot teardown race fixed in 4.36+.
-
-## Optional Local Scripts
-
-- `scripts/validate-defensive.sh`: slower guarded validation in a cloned sandbox under
-  `BEAM_TEST_TMP_ROOT` (default `/tmp`)

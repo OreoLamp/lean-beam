@@ -3,15 +3,13 @@
 
 """A failed case's packet is copied to a new directory under the evidence root, never over existing files."""
 
-import pytest
-from beam_test.fixture_files import sha256_file
+from beam_test.scratch import sha256_file
 
-pytestmark = pytest.mark.unit
 pytest_plugins = ["pytester"]
 
 CASE = """
 import pytest
-from beam_test.fixture_files import sha256_file
+from beam_test.scratch import sha256_file
 
 @pytest.fixture
 def owner():
@@ -25,10 +23,10 @@ def test_case(owner, failure_evidence):
 
 
 def run_case(pytester, monkeypatch, root, *, passes, settles=True):
-    monkeypatch.setenv("BEAM_TEST_EVIDENCE_ROOT", str(root))
+    options = ["--beam-evidence-root", str(root)]
     pytester.makeini("[pytest]\n")
     pytester.makepyfile(CASE.format(passes=passes, settles=settles))
-    return pytester.runpytest_inprocess("-p", "beam_test.evidence", "-p", "no:cacheprovider")
+    return pytester.runpytest_inprocess("-p", "beam_test.evidence", "-p", "no:cacheprovider", *options)
 
 
 def snapshot(root):

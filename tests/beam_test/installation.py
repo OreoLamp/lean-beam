@@ -1,0 +1,318 @@
+# Copyright (c) 2026 Lean FRO LLC. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
+
+"""Checkout build products and staged installations, as pytest fixtures.
+
+`products` names a checkout build product; requesting it makes a test `process` level.
+`installation` stages the checkout's build once per run, for `installed` tests, and `toolchains`
+stages a two-toolchain installation, for `multitoolchain` tests. Staging happens on first use,
+behind a lock in the run's scratch, so concurrent pytest workers share one installation, and it
+always stages the current build: nothing is reused from an earlier run.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import shutil
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+
+import pytest
+
+from . import REPO_ROOT, processes
+from .env import build_environment
+from .installed_project import W_TEMPLATE, InstalledProject
+from .json_wire import decode_json
+from .mcp_scenarios import launch_mcp_client
+from .scratch import link_directory, link_or_copy
+from .sdk import (
+    FIXTURE_TOOLCHAIN_MARKER,
+    REPO_TOOLCHAIN_MARKER,
+    admit,
+    admit_installation,
+    admit_pinned_sdk,
+    elan_toolchain_directory,
+    exe,
+    lake,
+    lean,
+    read_selector,
+)
+
+# The checkout's `Beam.LSP:shared` build product, as staged beside each target's daemon.
+PLUGIN = {"darwin": "libbeam_Beam_LSP.dylib", "win32": "beam_Beam_LSP.dll"}.get(sys.platform, "libbeam_Beam_LSP.so")
+_BUILD = REPO_ROOT / ".lake/build"
+# Sources a secondary toolchain's build needs; its `.lake/build` persists between runs.
+_TARGET_BUILD_ROOT_FILES = (
+    "LICENSE",
+    "Beam.lean",
+    "lakefile.lean",
+    "lake-manifest.json",
+    "lean-toolchain",
+    "validated-lean-toolchains",
+    "compatible-lean-release-lines",
+)
+
+
+def product(name):
+    """A checkout build product; a missing one names the Lake target that builds it."""
+    path = _BUILD / "bin" / exe(name)
+    if not path.is_file() or not os.access(path, os.X_OK):
+        pytest.fail(f"missing checkout build product {path}; run `lake build {name}`", pytrace=False)
+    return path
+
+
+def stage(
+    root, *, admitted, work, extra_target=None, extra_target_builds=(), elan_home=None, constructor_overrides=None
+):
+    """Stage the checkout's build into `root` with the Lean stage fixture.
+
+    `extra_target` is a further `lean` to record as a runtime; `extra_target_builds` are
+    `(selector, lean, workspace)` triples whose Beam builds to stage beside the checkout's.
+    """
+    selector, sdk = admitted
+    env = build_environment(work, {"ELAN_HOME": elan_home} if elan_home else None)
+    prefix = processes.run([lean(sdk), "--print-prefix"], cwd=REPO_ROOT, env=env, timeout=15)
+    reported = Path(prefix.stdout.strip()) if prefix.returncode == 0 and prefix.stdout.strip() else None
+    if reported is None or not reported.is_absolute() or reported.resolve() != Path(sdk):
+        raise SystemExit(
+            f"Admitted SDK prefix mismatch for {selector}: lean reports {prefix.stdout.strip()!r}, "
+            f"but the admitted SDK is {sdk}. Repair the host Elan selector and retry."
+        )
+    commit = processes.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, env=env, timeout=15)
+    assert commit.returncode == 0, commit.stderr
+    extra = ["--extra-lean", str(extra_target)] if extra_target is not None else []
+    for extra_selector, extra_lean, workspace in extra_target_builds:
+        extra += ["--target-build", str(extra_selector), str(extra_lean), str(workspace)]
+    constructor_env = dict(env, **(constructor_overrides or {}))
+    command = [product("beam-installation-stage-fixture"), REPO_ROOT, root, lean(sdk), selector]
+    result = processes.run([*command, commit.stdout.strip(), *extra], cwd=REPO_ROOT, env=constructor_env, timeout=90)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+@dataclass(frozen=True)
+class StagedInstallation:
+    """A staged installation. Each test owns its projects and child state."""
+
+    root: Path
+    lean_by_toolchain: Mapping[str, Path]
+    # The SDK store its children select toolchains from.
+    elan_home: Path | None = None
+
+    @classmethod
+    def admit(cls, root, selectors, elan_home=None):
+        root = Path(root).resolve()
+        targets = admit_installation(root, selectors, [f"bin/{exe('lean-beam')}", f"bin/{exe('lean-beam-mcp')}"])
+        lean_by_toolchain = MappingProxyType({selector: root / target["lean"] for selector, target in targets.items()})
+        return cls(root, lean_by_toolchain, elan_home)
+
+    def read_staged_identity(self):
+        """The manifest, after checking the identity fields its version reports print."""
+        manifest = decode_json((self.root / "manifest.json").read_bytes())
+        assert re.fullmatch(r"[0-9a-f]{64}", manifest.get("payloadHash", "")), manifest
+        assert re.fullmatch(r"[0-9a-f]{40}", manifest.get("sourceCommit", "")), manifest
+        return manifest
+
+    def _owned(self):
+        return {"ELAN_HOME": str(self.elan_home)} if self.elan_home else None
+
+    def project(self, base, *, toolchain, template=None):
+        """A project under `base`; `template` is a built project root to copy, which Lake trusts as is."""
+        project = InstalledProject(base, self.root, self.lean_by_toolchain[toolchain], toolchain, self._owned())
+        if template is not None:
+            shutil.copytree(template, project.root, symlinks=True)
+        return project
+
+    def mcp(self, *, cwd, timeout, extra_env=None, **options):
+        env = {**(self._owned() or {}), **(extra_env or {})}
+        return launch_mcp_client(
+            [self.root / "bin" / exe("lean-beam-mcp")], cwd=cwd, timeout=timeout, extra_env=env, **options
+        )
+
+
+@contextlib.contextmanager
+def _exclusive(path):
+    """Hold an exclusive lock on `path` across processes."""
+    with open(path, "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    continue
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _shared_root(tmp_path_factory, worker_id):
+    """Scratch shared by this run's pytest workers."""
+    base = tmp_path_factory.getbasetemp()
+    return base.parent if worker_id != "master" else base
+
+
+def _once(root, build):
+    """Run `build(root)` unless a worker already completed it; failures are not cached."""
+    root.parent.mkdir(parents=True, exist_ok=True)
+    done = root.parent / (root.name + ".done")
+    with _exclusive(root.parent / (root.name + ".lock")):
+        if not done.exists():
+            if root.exists():
+                shutil.rmtree(root)
+            build(root)
+            done.write_bytes(b"")
+    return root
+
+
+@pytest.fixture(scope="session")
+def worker_id():
+    """`master` unless pytest-xdist overrides this fixture with the worker's name."""
+    return "master"
+
+
+@pytest.fixture(scope="session")
+def repo_selector():
+    """The checkout's own toolchain selector, from its `lean-toolchain`."""
+    return read_selector(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
+
+
+@pytest.fixture(scope="session")
+def repo_sdk(repo_selector):
+    """The admitted SDK the checkout's `lean-toolchain` pins."""
+    try:
+        return admit_pinned_sdk(repo_selector)
+    except SystemExit as error:
+        pytest.fail(str(error), pytrace=False)
+
+
+@pytest.fixture(scope="session")
+def products():
+    """Look up checkout build products. Requesting it makes a test `process` level."""
+    return product
+
+
+@pytest.fixture(scope="session")
+def installation(tmp_path_factory, worker_id, repo_selector, repo_sdk):
+    """The checkout's current build, staged once per run. Requesting it makes a test `installed`."""
+    shared = _shared_root(tmp_path_factory, worker_id) / "staged"
+    admitted = (repo_selector, repo_sdk)
+    return _once(shared / "installation", lambda root: stage(root, admitted=admitted, work=shared / "work"))
+
+
+@pytest.fixture(scope="session")
+def installed_runtime(installation, repo_selector):
+    """The staged installation. Projects and MCP clients belong to individual tests."""
+    return StagedInstallation.admit(installation, [repo_selector])
+
+
+@pytest.fixture(scope="session")
+def second_installation(installed_runtime, tmp_path_factory):
+    """An independent copy of the staged installation, for tests that need two installations.
+
+    Files are hard-linked where the filesystem allows; no test may modify them in place.
+    """
+    root = tmp_path_factory.mktemp("second-installation") / "installation"
+    shutil.copytree(installed_runtime.root, root, symlinks=True, copy_function=link_or_copy)
+    return StagedInstallation.admit(root, list(installed_runtime.lean_by_toolchain))
+
+
+@pytest.fixture(scope="session")
+def w_template(installed_runtime, tmp_path_factory, repo_selector):
+    """One `lake build` of `W_TEMPLATE`, shared by installed tests; only copies of it change."""
+    template = installed_runtime.project(tmp_path_factory.mktemp("w-template"), toolchain=repo_selector)
+    template.project(W_TEMPLATE)
+    return template.root
+
+
+@pytest.fixture
+def w_project(installed_runtime, tmp_path, repo_selector, w_template):
+    """The test's own copy of the built `W` project, which Lake trusts as built."""
+    return installed_runtime.project(tmp_path, toolchain=repo_selector, template=w_template)
+
+
+def _sync_sources(workspace):
+    """Mirror Beam's sources into a secondary-toolchain workspace, keeping its `.lake/build`."""
+    workspace.mkdir(parents=True, exist_ok=True)
+    expected = set()
+
+    def sync(source, relative):
+        expected.add(relative)
+        destination = workspace / relative
+        data = source.read_bytes()
+        if not (destination.is_file() and destination.read_bytes() == data):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+
+    for name in _TARGET_BUILD_ROOT_FILES:
+        if (REPO_ROOT / name).is_file():
+            sync(REPO_ROOT / name, Path(name))
+    for tree in (Path("Beam"), Path(".lake/packages")):
+        for source in (REPO_ROOT / tree).rglob("*") if (REPO_ROOT / tree).is_dir() else ():
+            if source.is_file():
+                sync(source, source.relative_to(REPO_ROOT))
+        for existing in sorted((workspace / tree).rglob("*"), reverse=True) if (workspace / tree).is_dir() else ():
+            if existing.is_file() and existing.relative_to(workspace) not in expected:
+                existing.unlink()
+            elif existing.is_dir() and not any(existing.iterdir()):
+                existing.rmdir()
+
+
+def _stage_toolchains(root, work, admitted):
+    """Stage both toolchains into `root`, with a private SDK store that borrows exactly them."""
+    elan = root.parent / "elan"
+    shutil.rmtree(elan, ignore_errors=True)
+    (elan / "toolchains").mkdir(parents=True)
+    for selector, sdk in admitted:
+        link_directory(sdk, elan / "toolchains" / elan_toolchain_directory(selector))
+    (repo_selector, repo_sdk), *others = admitted
+    extra = []
+    for selector, sdk in others:
+        # Secondary toolchains build in a persistent workspace (H6 decides whether that stays).
+        workspace = REPO_ROOT / ".lake/slow-target-cache" / elan_toolchain_directory(selector)
+        _sync_sources(workspace)
+        sdk = Path(sdk).resolve()
+        built = processes.run(
+            [lake(sdk), "-d", workspace, "build", "Beam.LSP:shared", "beam-daemon"],
+            cwd=REPO_ROOT,
+            env=build_environment(work, {"LEAN": lean(sdk), "LEAN_SYSROOT": sdk}),
+            timeout=3600,
+        )
+        assert built.returncode == 0, (built.stdout, built.stderr)
+        extra.append((selector, lean(sdk), workspace))
+    stage(root, admitted=(repo_selector, repo_sdk), work=work, extra_target_builds=extra, elan_home=elan)
+    return elan
+
+
+@pytest.fixture(scope="session")
+def toolchains(tmp_path_factory, worker_id, repo_selector, repo_sdk):
+    """A two-toolchain installation. Requesting it makes a test `multitoolchain` level."""
+    try:
+        fixture = admit(REPO_ROOT, FIXTURE_TOOLCHAIN_MARKER)
+    except SystemExit as error:
+        pytest.fail(str(error), pytrace=False)
+    if fixture[0] == repo_selector:
+        pytest.fail("multi-toolchain tests require distinct repository and save-project selectors", pytrace=False)
+    shared = _shared_root(tmp_path_factory, worker_id) / "toolchains"
+    root = _once(
+        shared / "installation",
+        lambda root: _stage_toolchains(root, shared / "work", [(repo_selector, repo_sdk), fixture]),
+    )
+    return StagedInstallation.admit(root, [repo_selector, fixture[0]], elan_home=shared / "elan")

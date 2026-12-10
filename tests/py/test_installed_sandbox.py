@@ -14,17 +14,14 @@ the typed recovery decisions (`cli.daemon-control.*`).
 """
 
 import shutil
-import subprocess
-import sys
 import time
 
 import pytest
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
-from beam_test.process_tree import descendants, still_running
-from beam_test.process_watchdog import run_json_command
+from beam_test.processes import descendants, run_json, still_running
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.on("linux")
 
 NAMESPACE = ["--new-session", "--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
 NAMESPACE += ["--proc", "/proc", "--unshare-pid"]
@@ -36,16 +33,9 @@ LEASE_NAMES = ("*.lease", "*.revoked", "*retir*")
 
 
 @pytest.fixture
-def bwrap(skip_on_host):
-    """The `bwrap` executable on a host that permits PID namespaces, or a recorded host skip."""
-    path = shutil.which("bwrap") if sys.platform == "linux" else None
-    reason = "install bubblewrap (bwrap) on Linux and put it on PATH"
-    if path is not None:
-        probe = subprocess.run([path, *NAMESPACE, "--", "/bin/true"], capture_output=True, text=True, timeout=30)
-        if probe.returncode == 0:
-            return path
-        reason = f"run on a Linux host that permits bwrap PID namespaces ({probe.stderr.strip()})"
-    skip_on_host("sandbox-namespaces", reason)
+def sandbox(bwrap):
+    """The `bwrap` executable; the `bwrap` need confirms it can create PID namespaces."""
+    return shutil.which("bwrap")
 
 
 @pytest.fixture
@@ -55,16 +45,16 @@ def case(tmp_path, installed_runtime, repo_selector):
     return project
 
 
-def contained(bwrap, case, *argv):
+def contained(sandbox, case, *argv):
     """Run `argv` in its own PID namespace, with only the case's directory writable."""
     base = str(case.root.parent)
-    return [bwrap, *NAMESPACE, "--bind", base, base, "--chdir", str(case.root), "--", *argv]
+    return [sandbox, *NAMESPACE, "--bind", base, base, "--chdir", str(case.root), "--", *argv]
 
 
-def client(bwrap, case, *args):
+def client(sandbox, case, *args):
     """One CLI command in a fresh PID namespace: its exit status and strictly decoded response."""
-    argv = contained(bwrap, case, *case.cli_argv(*args))
-    result, response = run_json_command(argv, cwd=case.root, env=case.env, timeout=60, scratch=case.env["TMPDIR"])
+    argv = contained(sandbox, case, *case.cli_argv(*args))
+    result, response = run_json(argv, cwd=case.root, env=case.env, timeout=60, scratch=case.env["TMPDIR"])
     return result.returncode, response
 
 
@@ -79,19 +69,19 @@ def lease_artifacts(case):
 
 
 @pytest.fixture
-def sandboxed_owner(bwrap, case, tmp_path):
+def sandboxed_owner(sandbox, case, tmp_path):
     release = tmp_path / "release-namespace"
     serve = case.cli_argv("serve")
 
     def stop(_owner):
         try:
-            status, response = client(bwrap, case, "stop")
+            status, response = client(sandbox, case, "stop")
             assert status == 0, response
         finally:
             release.touch()
 
     with foreground_owner(
-        contained(bwrap, case, "/bin/sh", "-c", HOLDER, "holder", *serve),
+        contained(sandbox, case, "/bin/sh", "-c", HOLDER, "holder", *serve),
         session_dir=case.session_dir,
         cwd=case.root,
         env=dict(case.env, BEAM_TEST_RELEASE=str(release)),
@@ -101,25 +91,25 @@ def sandboxed_owner(bwrap, case, tmp_path):
         yield owner, release
 
 
-def test_a_client_in_another_namespace_attaches_to_the_owners_session(bwrap, case, sandboxed_owner):
+def test_a_client_in_another_namespace_attaches_to_the_owners_session(sandbox, case, sandboxed_owner):
     owner, _ = sandboxed_owner
     assert contained_process(owner, "beam-cli").running()
-    status, response = client(bwrap, case, "stats")
+    status, response = client(sandbox, case, "stats")
     assert status == 0 and response["ok"] is True, response
 
 
-def test_a_paused_holder_keeps_the_session_usable(bwrap, case, sandboxed_owner):
+def test_a_paused_holder_keeps_the_session_usable(sandbox, case, sandboxed_owner):
     owner, _ = sandboxed_owner
     holder = contained_process(owner, "beam-cli")
     with holder.paused():
         # Longer than the owner's own poll; nothing renews ownership while the holder is stopped.
         time.sleep(3)
-        status, response = client(bwrap, case, "stats")
+        status, response = client(sandbox, case, "stats")
         assert status == 0 and response["ok"] is True, response
     assert lease_artifacts(case) == []
 
 
-def test_killing_the_holder_stops_the_daemon_and_leaves_a_dead_endpoint_incident(bwrap, case, sandboxed_owner):
+def test_killing_the_holder_stops_the_daemon_and_leaves_a_dead_endpoint_incident(sandbox, case, sandboxed_owner):
     owner, release = sandboxed_owner
     holder = contained_process(owner, "beam-cli")
     daemon = contained_process(owner, "beam-daemon")
@@ -127,7 +117,7 @@ def test_killing_the_holder_stops_the_daemon_and_leaves_a_dead_endpoint_incident
     holder.kill()
     assert not still_running([daemon], 30), "the daemon outlived its holder"
     assert owner.process.poll() is None, "the holder's namespace ended with it"
-    status, response = client(bwrap, case, "stats")
+    status, response = client(sandbox, case, "stats")
     assert status != 0 and response["error"]["data"]["generation"] == generation, response
     incidents = [decode_json(path.read_bytes()) for path in case.session_dir.rglob("daemon-failures/*.json")]
     assert [(incident["kind"], incident["registry"]["daemonId"]) for incident in incidents] == [

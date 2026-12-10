@@ -236,7 +236,7 @@ private def inspect (root : System.FilePath) : IO Unit := do
     if ← deniedByHost blockedChild then
       requirePathRefusals "denied path" blockedChild (root / "unused-denied-output") permissionDenied
     else
-      IO.println "host skip system.exact-leaf.inspect: host privileges bypass the mode-000 ancestor"
+      hostSkip "unprivileged" "host privileges bypass the mode-000 ancestor"
   if !System.Platform.isWindows then
     rejectedAs wrongEntryType (Beam.pathIsLink (root / "file/child")) "a non-directory ancestor became absent"
     rejectedAs wrongEntryType (Beam.observePrivateDir (root / "file/child")) "a non-directory ancestor became absent"
@@ -323,7 +323,7 @@ private def setInspectionPermissions (root : System.FilePath) : IO Unit := do
     IO.FS.createDir (root / "blocked/child")
     discard <| runTool "chmod" #["000", (root / "blocked").toString]
 
-@[beam_case runtime "system.exact-leaf.inspect"]
+@[beam_case inprocess "system.exact-leaf.inspect" needs "unprivileged"]
 def checkExactLeaf : IO Unit := withScratchDir fun root => do
   let check := do
     createFixture root
@@ -359,7 +359,7 @@ def checkExactLeaf : IO Unit := withScratchDir fun root => do
       discard <| runTool "chmod" #["700", (root / "blocked").toString]
   withFixtureCleanup check cleanup
 
-@[beam_case runtime "system.exact-leaf.publication"]
+@[beam_case inprocess "system.exact-leaf.publication"]
 def checkPublicationSafety : IO Unit := withScratchDir fun root => do
   createFixture root
   for name in ["file-link", "dangling-file", "link", "dangling"] do
@@ -368,7 +368,7 @@ def checkPublicationSafety : IO Unit := withScratchDir fun root => do
       posixPublicationBeforeimage root name
   if !System.Platform.isWindows then posixPublicationBeforeimage root "fifo"
 
-@[beam_case runtime "system.exact-leaf.create-race"]
+@[beam_case inprocess "system.exact-leaf.create-race"]
 def checkConcurrentCreation : IO Unit := withScratchDir fun root => do
   concurrentCreation root
 
@@ -388,13 +388,11 @@ def checkForeignOwner : IO Unit := do
   ]
   let selected := (← runPython script #["/root", "/var/root", "/"]).trimAscii.toString
   if selected.isEmpty then
-    IO.println "host skip system.exact-leaf.foreign-owner: no existing foreign-owned directory is observable"
+    hostSkip "foreign-owned-directory" "no existing foreign-owned directory is observable"
   else
     foreignOwner (System.FilePath.mk selected)
 
--- No foreign-owned directory is observable on Windows.
-@[beam_cases runtime]
-def foreignOwnerCases : Array (Case (IO Unit)) :=
-  if System.Platform.isWindows then #[] else #[⟨"system.exact-leaf.foreign-owner", checkForeignOwner⟩]
+@[beam_case inprocess "system.exact-leaf.foreign-owner" needs "foreign-owned-directory" on posix]
+def foreignOwnerCase : IO Unit := checkForeignOwner
 
 end BeamTest.SystemContractTest

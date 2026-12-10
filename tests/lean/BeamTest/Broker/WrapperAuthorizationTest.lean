@@ -16,7 +16,7 @@ open Beam.Broker
 open BeamTest.Assert
 open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 
-@[beam_case runtime "broker.wrapper-authorization"]
+@[beam_case inprocess "broker.wrapper-authorization"]
 def run : IO Unit := withScratchDir fun base => do
   let rootPath := base / "workspace"
   IO.FS.createDirAll rootPath

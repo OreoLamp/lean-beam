@@ -104,7 +104,7 @@ private def checkOverflow : IO Unit := do
   require "record overflow lost its omission indication"
     (chunks[0]?.any (·.omittedBefore))
 
-@[beam_case runtime "broker.workspace-output.forwarded-omission"]
+@[beam_case inprocess "broker.workspace-output.forwarded-omission"]
 private def checkForwardedOmission : IO Unit := do
   let buffer ← Buffer.create
   let publisher ← borrow buffer
@@ -124,7 +124,7 @@ private def checkForwardedOmission : IO Unit := do
     ((chunks.filter (·.omittedBefore)).size == 1)
   require "splitting forwarded text changed its contents" (text chunks == oversized)
 
-@[beam_case runtime "broker.workspace-output.responsive-consumer"]
+@[beam_case inprocess "broker.workspace-output.responsive-consumer"]
 private def checkResponsiveConsumer : IO Unit := do
   let buffer ← Buffer.create
   let publisher ← borrow buffer
@@ -202,19 +202,19 @@ private def checkPromptCapture (cancel : Bool) : IO Unit := do
   require "unconsumed helper output omitted its overflow indication"
     (chunks[0]?.any (·.omittedBefore))
 
-@[beam_case runtime "broker.workspace-output.retirement"]
+@[beam_case inprocess "broker.workspace-output.retirement"]
 def retirement : IO Unit := checkRetirement
 
-@[beam_case runtime "broker.workspace-output.readiness"]
+@[beam_case inprocess "broker.workspace-output.readiness"]
 def readiness : IO Unit := checkReadiness
 
-@[beam_case runtime "broker.workspace-output.overflow"]
+@[beam_case inprocess "broker.workspace-output.overflow"]
 def overflow : IO Unit := checkOverflow
 
-@[beam_case runtime "broker.workspace-output.prompt-capture"]
+@[beam_case process "broker.workspace-output.prompt-capture"]
 def promptCapture : IO Unit := checkPromptCapture false
 
-@[beam_case runtime "broker.workspace-output.cancellation-capture"]
+@[beam_case process "broker.workspace-output.cancellation-capture"]
 def cancellationCapture : IO Unit := checkPromptCapture true
 
 end BeamTest.Broker.WorkspaceOutputTest

@@ -686,7 +686,7 @@ private def recoveryCase (name : String)
     BeamTest.Fixture.withScratchProject name fun root => do
       check (← WorkerFixture.runtimeDescription root) root⟩
 
-@[beam_cases worker]
+@[beam_cases inprocess needs "lean-worker"]
 def workerCases : Array (Case (IO Unit)) := #[
   recoveryCase "exited" fun runtime root => runCase runtime root .workerExited false .sync,
   recoveryCase "crashed" fun runtime root => runCase runtime root .workerCrashed false .update,

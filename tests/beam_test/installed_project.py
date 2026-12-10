@@ -3,28 +3,16 @@
 
 """Own a temporary Lake project, its installed CLI commands and foreground session owners."""
 
-import os
-import re
-import shutil
 import subprocess
-from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 
 from .cleanup import cleanup_on_exit
+from .env import apply_overrides, case_environment
 from .json_wire import decode_json
-from .mcp_scenarios import launch_mcp_client
 from .polling import wait_until
-from .preflight import admit_installation
-from .process_tree import descendants, still_running
-from .process_watchdog import run_json_command, run_with_watchdog
-from .test_env import apply_overrides, prepare_execution_environment
-
-_EXE = ".exe" if os.name == "nt" else ""
-# How long an owner's daemon and backends may take to exit after the owner does.
-DESCENDANT_SETTLE_SECONDS = 15
+from .processes import Owned, descendants, run, run_json, still_running
+from .sdk import exe
 
 W_PROVIDERS = {
     "ordinary": "namespace Provider\ndef value : Nat := 7\ntheorem value_eq : value = 7 := rfl\nend Provider\n",
@@ -145,9 +133,7 @@ def foreground_owner(command, *, session_dir, cwd, env, logs, stop, wait_ready=T
     logs.mkdir(parents=True, exist_ok=True)
     stdout_path, stderr_path = logs / "owner.stdout", logs / "owner.stderr"
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        process = subprocess.Popen(
-            command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True
-        )
+        process = Owned(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
     owner = ForegroundOwner(process, session_dir, stdout_path, stderr_path)
 
     def stop_owner():
@@ -162,7 +148,7 @@ def foreground_owner(command, *, session_dir, cwd, env, logs, stop, wait_ready=T
                 assert status == 0, ("owner did not exit cleanly after stop", status, owner.evidence())
 
     def reap_descendants():
-        survivors = still_running(owner.tracked, DESCENDANT_SETTLE_SECONDS)
+        survivors = still_running(owner.tracked)
         for survivor in survivors:
             survivor.kill()
         unkilled = still_running(survivors, 5)
@@ -175,44 +161,16 @@ def foreground_owner(command, *, session_dir, cwd, env, logs, stop, wait_ready=T
         yield owner
 
 
-@dataclass(frozen=True)
-class StagedInstallation:
-    """Borrow an already staged installation. Each case owns its project and child state."""
-
-    root: Path
-    lean_by_toolchain: Mapping[str, Path]
-
-    @classmethod
-    def admit(cls, root, selectors):
-        root, targets = admit_installation(root, selectors, [f"bin/lean-beam{_EXE}", f"bin/lean-beam-mcp{_EXE}"])
-        return cls(root, MappingProxyType({selector: root / target["lean"] for selector, target in targets.items()}))
-
-    def read_staged_identity(self):
-        """The manifest, after checking the identity fields its version reports print."""
-        manifest = decode_json((self.root / "manifest.json").read_bytes())
-        assert re.fullmatch(r"[0-9a-f]{64}", manifest.get("payloadHash", "")), manifest
-        assert re.fullmatch(r"[0-9a-f]{40}", manifest.get("sourceCommit", "")), manifest
-        return manifest
-
-    def project(self, base, *, toolchain, template=None):
-        """A project under `base`; `template` is a built project root to copy, which Lake trusts as is."""
-        project = InstalledProject(base, self.root, self.lean_by_toolchain[toolchain], toolchain)
-        if template is not None:
-            shutil.copytree(template, project.root, symlinks=True)
-        return project
-
-    def mcp(self, *, cwd, timeout, **options):
-        return launch_mcp_client([self.root / "bin" / f"lean-beam-mcp{_EXE}"], cwd=cwd, timeout=timeout, **options)
-
-
 class InstalledProject:
-    def __init__(self, base, installation, lean, toolchain):
+    """A project under `base` that runs an installation's commands in an environment it owns."""
+
+    def __init__(self, base, installation, lean, toolchain, owned=None):
         self.root = base / "project"
         self.session_dir = base / "session"
-        self.wrapper = installation / "bin" / f"lean-beam{_EXE}"
-        self.lake = lean.parent / f"lake{_EXE}"
+        self.wrapper = installation / "bin" / exe("lean-beam")
+        self.lake = lean.parent / exe("lake")
         self.toolchain = toolchain
-        self.env = prepare_execution_environment(base)
+        self.env = case_environment(base, owned)
 
     def write(self, files, root=None):
         for name, text in files.items():
@@ -235,9 +193,7 @@ class InstalledProject:
         return [wrapper or self.wrapper, "--root", self.root, "--session-dir", self.session_dir, *args]
 
     def lake_run(self, *args, check=True, root=None):
-        result = run_with_watchdog(
-            [self.lake, *args], cwd=root or self.root, env=self.env, timeout=300, scratch=self.env["TMPDIR"]
-        )
+        result = run([self.lake, *args], cwd=root or self.root, env=self.env, timeout=300, scratch=self.env["TMPDIR"])
         if check:
             assert result.returncode == 0, (args, result.stdout, result.stderr)
         return result
@@ -245,7 +201,7 @@ class InstalledProject:
     def beam(self, *args, timeout=300):
         command = self.cli_argv(*args)
         try:
-            result, response = run_json_command(
+            result, response = run_json(
                 command, cwd=self.root, env=self.env, timeout=timeout, scratch=self.env["TMPDIR"]
             )
         except ValueError as error:

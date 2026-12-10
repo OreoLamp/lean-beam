@@ -8,29 +8,20 @@ emitted text, executed by a shell in a checkout, passes the exact install root a
 target set to the installer despite quotes in every path and name.
 """
 
-import os
-import subprocess
-
 import pytest
-from beam_test.fixture_files import write_stub_command
 from beam_test.json_wire import decode_json
+from beam_test.scratch import write_stub_command
 
-pytestmark = [pytest.mark.component, pytest.mark.skipif(os.name != "posix", reason="the remedy is a POSIX command")]
+pytestmark = pytest.mark.on("posix")
 
 
 def test_remedy_command_runs_the_source_installer_with_the_exact_root_and_targets(
-    tmp_path, checkout_binary, execution_env, require_host_tool
+    tmp_path, products, spawn, execution_env, bash
 ):
-    require_host_tool("bash", "installation-lookup-remedy")
-    recipe = subprocess.run(
-        [checkout_binary("beam-installation-construction-fixture"), "lookup-remedy", tmp_path],
-        cwd=tmp_path,
-        env=execution_env,
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
-    remedy = decode_json(recipe.stdout)
+    command = [products("beam-installation-construction-fixture"), "lookup-remedy", tmp_path]
+    recipe = spawn.run(command, cwd=tmp_path, env=execution_env, timeout=30)
+    assert recipe.returncode == 0, recipe.stderr
+    remedy = decode_json(recipe.stdout.encode())
     # Execute only a stand-in source installer that records its root and arguments.
     checkout = tmp_path / "Beam checkout's"
     installer = (
@@ -41,9 +32,7 @@ def test_remedy_command_runs_the_source_installer_with_the_exact_root_and_target
     )
     write_stub_command(checkout / "scripts", "install-beam.sh", installer)
 
-    executed = subprocess.run(
-        ["bash", "-c", remedy["command"]], cwd=checkout, env=execution_env, capture_output=True, timeout=15
-    )
+    executed = spawn.run(["bash", "-c", remedy["command"]], cwd=checkout, env=execution_env, timeout=15)
 
     assert executed.returncode == 0, executed
     arguments = (checkout / "remedy-arguments").read_bytes().split(b"\0")

@@ -14,9 +14,9 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from beam_test.cleanup import cleanup_on_exit
+from beam_test.legacy import legacy_python_environment
 from beam_test.mcp_scenarios import expect_error_code, initialize, launch_mcp_client, modern_request
 from beam_test.mcp_text import extract_tool_text, parse_tool_text
-from beam_test.test_env import legacy_python_environment
 
 
 @contextmanager

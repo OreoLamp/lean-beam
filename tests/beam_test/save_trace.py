@@ -8,14 +8,13 @@ Owned here so that the component case (repository SDK) and `tests/test-save-trac
 pytest) execute the same check. Keep this module importable without pytest.
 """
 
-import os
-import subprocess
 from pathlib import Path
 
 from . import REPO_ROOT
+from .processes import run
+from .sdk import exe
 
 ORACLE = REPO_ROOT / "tests/lean/BeamTest/Broker/SaveTraceOracle.lean"
-EXE = ".exe" if os.name == "nt" else ""
 
 
 def check_target_lake_reads_trace(fixture, root, env, prefixes):
@@ -24,14 +23,16 @@ def check_target_lake_reads_trace(fixture, root, env, prefixes):
     `fixture` is the built `beam-lake-helper-client-fixture`. It writes the trace and artifacts under
     `root`, then each SDK in `prefixes` runs the Beam-independent oracle (a Lake reader) over them.
     """
-    subprocess.run([str(fixture), "save-trace-fixture", str(root)], cwd=root.parent, check=True, timeout=30, env=env)
+
+    def check(command, timeout):
+        result = run(command, cwd=root.parent, env=env, timeout=timeout)
+        assert result.returncode == 0, (command, result.stdout, result.stderr)
+        return result.stdout
+
+    check([fixture, "save-trace-fixture", root], 30)
     for prefix in prefixes:
-        compiler = prefix / "bin" / ("lean" + EXE)
-        actual = Path(
-            subprocess.check_output([str(compiler), "--print-prefix"], text=True, env=env, timeout=10).strip()
-        )
+        compiler = prefix / "bin" / exe("lean")
+        actual = Path(check([compiler, "--print-prefix"], 10).strip())
         assert actual.resolve() == prefix.resolve(), (prefix, actual)
-        subprocess.run(
-            [str(compiler), "--run", str(ORACLE), str(root)], cwd=root.parent, env=env, check=True, timeout=30
-        )
+        check([compiler, "--run", ORACLE, root], 30)
         print(f"save trace format: {prefix}: passed", flush=True)

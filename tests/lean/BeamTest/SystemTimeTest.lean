@@ -27,7 +27,7 @@ def formatUtc : Except String Unit := do
       throw s!"{name}: expected {expected}, got {actual}"
 
 /-- Compare the production UTC spelling with an independently sampled wall-clock interval. -/
-@[beam_case runtime "system-time.wall-clock"]
+@[beam_case inprocess "system-time.wall-clock"]
 def wallClock : IO Unit := do
   let before ← Timestamp.now
   let text ← Beam.utcTimestamp

@@ -18,7 +18,7 @@ private def copyScenarioFile (relative : String) (root : System.FilePath) : IO U
   let source ← IO.FS.readFile ((← repoRoot) / "tests" / "scenario" / "docs" / relative)
   IO.FS.writeFile (root / "Main.lean") source
 
-@[beam_case worker "broker.lean.error-only-sync"]
+@[beam_case inprocess "broker.lean.error-only-sync" needs "lean-worker"]
 def errorOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-error-only" (fun root => do
   IO.FS.writeFile (root / "Main.lean") "def brokenValue : Nat := \"broken\"\n"
   ) fun _ server => do
@@ -39,7 +39,7 @@ def errorOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-error-only"
       (diagnostics.all (·.severity? == some .error))
 
 /-- `#guard_msgs` consumes what `IO.eprintln` prints: nothing is counted or streamed. -/
-@[beam_case worker "broker.lean.guard-msgs-captures-stderr"]
+@[beam_case inprocess "broker.lean.guard-msgs-captures-stderr" needs "lean-worker"]
 def guardMsgsCapturesStderr : IO Unit := WorkerFixture.withWorkerRuntime "lean-guard-msgs-stderr" (fun root => do
   IO.FS.writeFile (root / "Main.lean") <|
     "/--\ninfo: stderr from IO.eprintln\n---\ninfo: true\n-/\n#guard_msgs in\n" ++
@@ -58,7 +58,7 @@ def guardMsgsCapturesStderr : IO Unit := WorkerFixture.withWorkerRuntime "lean-g
 
 /-- A real unused-variable warning is counted and does not block saving; only the `all`
 diagnostic scope streams it. -/
-@[beam_case worker "broker.lean.warning-only-sync"]
+@[beam_case inprocess "broker.lean.warning-only-sync" needs "lean-worker"]
 def warningOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-warning-only" (fun root => do
   let source := "def bVal : Nat := 1\n\nset_option linter.unusedVariables true in\n" ++
     "theorem warnOnly (n : Nat) : True := by\n  trivial\n"
@@ -85,7 +85,7 @@ def warningOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-warning-o
               item.path == path && item.severity? == some .warning &&
                 item.message.contains "`n`" && !item.completionBlocking)
 
-@[beam_case worker "broker.lean.interactive-only-diagnostic"]
+@[beam_case inprocess "broker.lean.interactive-only-diagnostic" needs "lean-worker"]
 def interactiveOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-interactive-diagnostic"
     (copyScenarioFile "InteractiveOnlyDiagnostic.lean") fun _ server => do
   let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
@@ -101,7 +101,7 @@ def interactiveOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean
   require "interactive error reaches the broker stream"
     (diagnostics.any (fun item => item.message.contains "interactive-only diagnostic"))
 
-@[beam_case worker "broker.lean.reported-only-diagnostic"]
+@[beam_case inprocess "broker.lean.reported-only-diagnostic" needs "lean-worker"]
 def reportedOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-reported-diagnostic"
     (copyScenarioFile "ReportedOnlyError.lean") fun _ server => do
   let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
@@ -117,7 +117,7 @@ def reportedOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-re
   require "reported-only diagnostic completes progress" (progress.back?.map (·.done) == some true)
   require "reported-only diagnostic is not streamed" diagnostics.isEmpty
 
-@[beam_case worker "broker.lean.todo-then-sync-diagnostic-summary"]
+@[beam_case inprocess "broker.lean.todo-then-sync-diagnostic-summary" needs "lean-worker"]
 def todoThenSyncDiagnosticSummary : IO Unit := WorkerFixture.withWorkerRuntime "lean-todo-sync-summary"
     (copyScenarioFile "InteractiveOnlyDiagnostic.lean") fun _ server => do
   let todo ← expectOk (← WorkerFixture.call server (.todo {
@@ -133,7 +133,7 @@ def todoThenSyncDiagnosticSummary : IO Unit := WorkerFixture.withWorkerRuntime "
   require "todo-warmed sync keeps the diagnostic blocking" (!verdict.readiness.saveReady &&
     verdict.readiness.blockingErrorCount > 0 && verdict.diagnostics.counts.error > 0)
 
-@[beam_case worker "broker.lean.update-and-reject-stale-version"]
+@[beam_case inprocess "broker.lean.update-and-reject-stale-version" needs "lean-worker"]
 def updateAndRejectStaleVersion : IO Unit := WorkerFixture.withWorkerRuntime "lean-update-version" (fun root => do
   let path := root / "Main.lean"
   IO.FS.writeFile path "def updateValue : Nat := 1\n"
@@ -158,7 +158,7 @@ def updateAndRejectStaleVersion : IO Unit := WorkerFixture.withWorkerRuntime "le
     require "an unannounced edit explains why the version changed"
       (observed.error?.any (fun error => error.message.contains "source changed on disk"))
 
-@[beam_case worker "broker.lean.todo-resolve-and-reject-stale"]
+@[beam_case inprocess "broker.lean.todo-resolve-and-reject-stale" needs "lean-worker"]
 def todoResolveAndRejectStale : IO Unit := WorkerFixture.withWorkerRuntime "lean-todo-resolve"
     copySaveProjectFixture fun _ server => do
   let path := "TodoCodeActionSmoke.lean"
@@ -190,7 +190,7 @@ def todoResolveAndRejectStale : IO Unit := WorkerFixture.withWorkerRuntime "lean
   })
   expectErrCode stale "contentModified"
 
-@[beam_case worker "broker.lean.references-after-update"]
+@[beam_case inprocess "broker.lean.references-after-update" needs "lean-worker"]
 def referencesAfterUpdate : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-reference-index" (fun _ => pure ()) fun root server => do
     let body := "def referenceTarget : Nat := 0\ndef referenceUse : Nat := referenceTarget + 1\n"
@@ -207,7 +207,7 @@ def referencesAfterUpdate : IO Unit :=
       let actual := result.locations.map (·.range.start.line)
       require s!"version {version} references: expected {lines}, got {actual}" (actual == lines)
 
-@[beam_case worker "broker.lean.search-stamps-version-and-honors-limit"]
+@[beam_case inprocess "broker.lean.search-stamps-version-and-honors-limit" needs "lean-worker"]
 def searchStampsVersionAndHonorsLimit : IO Unit := WorkerFixture.withWorkerRuntime "lean-search" (fun root => do
   IO.FS.writeFile (root / "Main.lean") <| String.intercalate "\n" [
     "def workerSearchSampleAlpha : Nat := 1",

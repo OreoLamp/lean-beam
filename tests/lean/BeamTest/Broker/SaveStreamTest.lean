@@ -55,7 +55,7 @@ private def expectErrorSyncVerdict
       s!"expected {label} sync.readiness.saveReady = {expectedSaveReady}, got {(toJson sync).compress}"
   pure sync
 
-@[beam_case worker "broker.save-verdict.crlf-sync-save-replay"]
+@[beam_case inprocess "broker.save-verdict.crlf-sync-save-replay" needs "lean-worker"]
 def crlfSyncSaveReplay : IO Unit := WorkerFixture.withWorkerRuntime "crlf-save-replay"
     (fun root => copySaveProjectFixture root) fun root server => do
   let source := root / "SaveSmoke" / "B.lean"
@@ -132,7 +132,7 @@ private def deferredSaveRefused (stem : String) (deferral : System.FilePath → 
     unless (← moduleBArtifacts root) == (← family.get) do
       throw <| IO.userError s!"{stem}: a refused save replaced the prior ModuleB artifacts or trace"
 
-@[beam_case worker "broker.save-verdict.deferred-lake-option"]
+@[beam_case inprocess "broker.save-verdict.deferred-lake-option" needs "lean-worker"]
 def deferredSaveLakeOption : IO Unit :=
   deferredSaveRefused "deferred-save-lake-option" fun root => do
     -- A Lake option configures the server as well as the pending declarations.
@@ -141,12 +141,12 @@ def deferredSaveLakeOption : IO Unit :=
         "[leanOptions]\ncompiler.postponeCompile = true\n\n[[lean_lib]]"
     pure "module\n\n"
 
-@[beam_case worker "broker.save-verdict.deferred-scoped-option"]
+@[beam_case inprocess "broker.save-verdict.deferred-scoped-option" needs "lean-worker"]
 def deferredSaveScopedOption : IO Unit :=
   deferredSaveRefused "deferred-save-scoped-option" fun _ =>
     pure "module\n\nset_option compiler.postponeCompile true in\n"
 
-@[beam_case worker "broker.save-verdict.unsupported-setup-sync-verdict"]
+@[beam_case inprocess "broker.save-verdict.unsupported-setup-sync-verdict" needs "lean-worker"]
 def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "unsupported-save-setup"
     (fun root => copySaveProjectFixture root) fun root server => do
   IO.FS.writeFile (root / "lakefile.toml") <| String.intercalate "\n" [
@@ -193,7 +193,7 @@ def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "un
           | .error _ => false) do
         throw <| IO.userError "unsupported save closed its document"
 
-@[beam_case worker "broker.save-verdict.diagnostic-save-verdict"]
+@[beam_case inprocess "broker.save-verdict.diagnostic-save-verdict" needs "lean-worker"]
 def diagnosticSaveVerdict : IO Unit := WorkerFixture.withWorkerRuntime "save-diagnostic-verdict"
     (fun root => copySaveProjectFixture root) fun root server => do
   writeSaveWarningFile root "-- default warning-only save"

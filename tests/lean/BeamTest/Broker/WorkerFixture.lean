@@ -17,7 +17,7 @@ def runtimeDescription (root : System.FilePath) : IO Beam.Runtime.Description :=
   pure {
     command := "lean"
     plugin := ← BeamTest.Fixture.pluginPath
-    daemonBin := ← BeamTest.Fixture.fixtureExe "beam-daemon-fixture"
+    daemonBin := ← BeamTest.Fixture.workerLauncher
     toolchain := "test worker"
     identity := ⟨root, "test worker"⟩
   }

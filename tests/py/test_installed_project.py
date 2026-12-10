@@ -7,13 +7,12 @@ import os
 
 import psutil
 import pytest
-from beam_test import installed_project
-from beam_test.fixture_files import write_placeholder_executable, write_stub_command
-from beam_test.installation_fixture import EXE
-from beam_test.installed_project import InstalledProject, StagedInstallation, foreground_owner
+from beam_test import processes
+from beam_test.installation import StagedInstallation
+from beam_test.installed_project import InstalledProject, foreground_owner
 from beam_test.polling import wait_until
-
-pytestmark = pytest.mark.unit
+from beam_test.scratch import write_placeholder_executable, write_stub_command
+from beam_test.sdk import exe
 
 
 def project(tmp_path, stdout, status):
@@ -38,7 +37,7 @@ def project(tmp_path, stdout, status):
         (b'{"ok":false,"error":{"code":"invalidParams"}}\n', 1, {"ok": False, "error": {"code": "invalidParams"}}),
     ],
 )
-def test_cli_reply_agrees_with_exit_status(tmp_path, stdout, status, expected):
+def test_cli_reply_agrees_with_exit_status(spawn, tmp_path, stdout, status, expected):
     assert project(tmp_path, stdout, status).beam("status") == expected
 
 
@@ -54,7 +53,7 @@ def test_cli_reply_agrees_with_exit_status(tmp_path, stdout, status, expected):
         (b'{"ok":true,"result":{},"error":{}}\n', 0),
     ],
 )
-def test_cli_reply_rejects_lossy_or_misaligned_output(tmp_path, stdout, status):
+def test_cli_reply_rejects_lossy_or_misaligned_output(spawn, tmp_path, stdout, status):
     with pytest.raises(AssertionError):
         project(tmp_path, stdout, status).beam("status")
 
@@ -73,7 +72,7 @@ def staged_tree(root, toolchains):
             write_placeholder_executable(root / target[component])
         targets.append(target)
     for command in ("lean-beam", "lean-beam-mcp"):
-        write_placeholder_executable(root / "bin" / (command + EXE))
+        write_placeholder_executable(root / "bin" / exe(command))
     (root / "manifest.json").write_text(json.dumps({"components": {"targets": targets}}), encoding="utf-8")
     return root
 
@@ -97,7 +96,7 @@ def test_staged_installation_gives_each_case_its_own_project(tmp_path):
     first = staged.project(tmp_path / "first", toolchain="save-sdk")
     second = staged.project(tmp_path / "second", toolchain="save-sdk")
     assert first.root != second.root and first.env["TMPDIR"] != second.env["TMPDIR"]
-    assert first.lake == staged.root / f"runtime-0/bin/lake{EXE}"
+    assert first.lake == staged.root / f"runtime-0/bin/{exe('lake')}"
     assert first.toolchain == "save-sdk"
 
 
@@ -105,7 +104,10 @@ def test_staged_installation_gives_each_case_its_own_project(tmp_path):
     ("damage", "selector", "message"),
     [
         pytest.param(
-            lambda root: (root / f"bin/lean-beam-mcp{EXE}").unlink(), "save-sdk", "Missing executable", id="missing-mcp"
+            lambda root: (root / f"bin/{exe('lean-beam-mcp')}").unlink(),
+            "save-sdk",
+            "Missing executable",
+            id="missing-mcp",
         ),
         pytest.param(
             lambda root: (root / "runtime-0/lib/plugin.so").unlink(), "save-sdk", "Missing plugin", id="missing-plugin"
@@ -167,7 +169,7 @@ def owner_command(tmp_path):
     return case, [*case.cli_argv("serve"), tmp_path]
 
 
-def test_an_owner_yielded_before_readiness_is_stopped_once_ready(tmp_path):
+def test_an_owner_yielded_before_readiness_is_stopped_once_ready(spawn, tmp_path):
     """*Catches* an owner that waits for readiness anyway, or is never stopped after it."""
     case, command = owner_command(tmp_path)
     stops = []
@@ -188,7 +190,7 @@ def test_an_owner_yielded_before_readiness_is_stopped_once_ready(tmp_path):
     assert stops == [{"state": "running"}] and owner.process.returncode == 0
 
 
-def test_an_owner_that_never_became_ready_is_terminated_not_stopped(tmp_path):
+def test_an_owner_that_never_became_ready_is_terminated_not_stopped(spawn, tmp_path):
     case, command = owner_command(tmp_path)
     logs = tmp_path / "owner"
     with foreground_owner(
@@ -200,9 +202,9 @@ def test_an_owner_that_never_became_ready_is_terminated_not_stopped(tmp_path):
     assert owner.receipt is None and owner.process.returncode == (1 if os.name == "nt" else 143)
 
 
-def test_an_owner_whose_stop_fails_still_has_its_descendants_reaped(tmp_path, monkeypatch):
+def test_an_owner_whose_stop_fails_still_has_its_descendants_reaped(spawn, tmp_path, monkeypatch):
     """*Catches* a teardown that re-raises the stop failure before reaping the owner's processes."""
-    monkeypatch.setattr(installed_project, "DESCENDANT_SETTLE_SECONDS", 0.5)
+    monkeypatch.setattr(processes, "SETTLE_SECONDS", 0.5)
     case, command = owner_command(tmp_path)
     (tmp_path / "spawn-helper").touch()
     (tmp_path / "release").touch()

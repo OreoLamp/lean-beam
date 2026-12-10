@@ -17,8 +17,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from beam_test.fixture_files import link_for_test
-from beam_test.test_env import legacy_python_environment
+from beam_test.legacy import legacy_python_environment, link_for_test
 
 REPO = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""

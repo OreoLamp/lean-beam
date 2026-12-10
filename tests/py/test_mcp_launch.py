@@ -9,12 +9,10 @@ import pytest
 from beam_test import mcp_client
 from beam_test.mcp_scenarios import initialize, launch_mcp_client
 
-pytestmark = pytest.mark.unit
-
 TRACE_VARIABLES = ("LEAN_BEAM_MCP_TRACE", "LEAN_BEAM_BROKER_TRACE", "LEAN_BEAM_BROKER_WAIT_DIAGNOSTICS_WATCHDOG_MS")
 
 
-def test_failed_negotiation_disposes_the_launched_client(tmp_path):
+def test_failed_negotiation_disposes_the_launched_client(spawn, tmp_path):
     child = """
 import json, sys
 request = json.loads(sys.stdin.readline())
@@ -29,7 +27,7 @@ sys.stdin.read()
 
 
 @pytest.mark.parametrize(("server_trace", "expected"), [(False, [None, None, None]), (True, ["1", "1", "1234"])])
-def test_explicit_mcp_trace_settings_reach_the_child(tmp_path, monkeypatch, server_trace, expected):
+def test_explicit_mcp_trace_settings_reach_the_child(spawn, tmp_path, monkeypatch, server_trace, expected):
     monkeypatch.setenv("BEAM_MCP_STDIO_SERVER_TRACE", "1")
     monkeypatch.setenv("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "9999")
     for key in TRACE_VARIABLES:
@@ -66,7 +64,7 @@ def test_trace_off_rejects_explicit_trace_overrides(tmp_path, monkeypatch, varia
 
 
 @pytest.mark.parametrize(("server_trace", "watchdog"), [(False, "<unset>"), (True, "1234")])
-def test_report_uses_effective_trace_settings(tmp_path, monkeypatch, server_trace, watchdog):
+def test_report_uses_effective_trace_settings(spawn, tmp_path, monkeypatch, server_trace, watchdog):
     monkeypatch.setenv("BEAM_MCP_STDIO_SERVER_TRACE", "1")
     monkeypatch.setenv("BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS", "9999")
     with launch_mcp_client(

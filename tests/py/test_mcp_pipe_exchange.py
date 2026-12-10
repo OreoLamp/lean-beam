@@ -4,7 +4,6 @@
 """Check pipe framing and notification/reply exchange through McpClient."""
 
 import json
-import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,8 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 from beam_test import mcp_client, pipe_lines
-
-pytestmark = pytest.mark.unit
 
 
 def _wire(message):
@@ -42,7 +39,7 @@ def test_unexpected_reply_id_fails_the_waiting_request(mcp_child):
         client.request("fixture")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="manual deadline reads use POSIX pipe readiness")
+@pytest.mark.on("posix")
 def test_partial_response_timeout_leaves_the_frame_for_completion(mcp_child, monkeypatch):
     receipt = ("partial frame ready", None)
     action = (

@@ -5,10 +5,8 @@
 
 import re
 
-import pytest
 from beam_test import REPO_ROOT
 
-pytestmark = pytest.mark.unit
 SKILL_DIR = REPO_ROOT / "skills" / "lean-beam"
 SKILL = SKILL_DIR / "SKILL.md"
 # Agents load the whole body whenever the skill triggers. Raising this needs a reason; prefer

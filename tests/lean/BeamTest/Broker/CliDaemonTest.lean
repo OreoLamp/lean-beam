@@ -242,7 +242,7 @@ private def withClosingBrokerEndpoint
       discard <| IO.wait acceptTask
 
 /-- Exercise the actual framing boundary: a greeting failure must not look like a lost reply. -/
-@[beam_case loopback "cli.broker-client.request-delivery-evidence"]
+@[beam_case inprocess "cli.broker-client.request-delivery-evidence" needs "loopback"]
 private def checkRequestDeliveryEvidence : IO Unit := do
   let identity : Beam.Broker.DaemonIdentity := { daemonId := "delivery", configHash := "delivery" }
   let receipt := Beam.Broker.Response.success <| Json.mkObj [("fixtureReceipt", toJson true)]
@@ -301,7 +301,7 @@ private def checkRequestDeliveryEvidence : IO Unit := do
         release.resolve ()
         IO.ofExcept (← IO.wait server)
 
-@[beam_case loopback "cli.broker-client.silent-endpoint-probe-timeout"]
+@[beam_case inprocess "cli.broker-client.silent-endpoint-probe-timeout" needs "loopback"]
 private def checkSilentEndpointProbeTimeout : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let release ← IO.Promise.new
@@ -328,7 +328,7 @@ private def checkSilentEndpointProbeTimeout : IO Unit := withScratchDir fun root
       | .ok () => pure ()
       | .error err => throw err
 
-@[beam_case loopback "cli.broker-client.silent-shutdown-timeout"]
+@[beam_case inprocess "cli.broker-client.silent-shutdown-timeout" needs "loopback"]
 private def checkSilentShutdownTimeout : IO Unit := do
   withBrokerListener fun listener endpoint => do
     let release ← IO.Promise.new
@@ -368,7 +368,7 @@ private def serveDisconnectCancelledPlainRequest
   finally
     Beam.Broker.Transport.closeConnection requestConn
 
-@[beam_case loopback "cli.broker-client.plain-task-cancellation"]
+@[beam_case inprocess "cli.broker-client.plain-task-cancellation" needs "loopback"]
 private def checkPlainBrokerTaskCancellation : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let requestObserved ← IO.Promise.new
@@ -425,7 +425,7 @@ private def serveInterruptionGate
   finally
     Beam.Broker.Transport.closeConnection conn
 
-@[beam_case loopback "cli.broker-client.send-interruption"]
+@[beam_case inprocess "cli.broker-client.send-interruption" needs "loopback"]
 private def checkBrokerSendInterruption : IO Unit := do
   let largeText := String.ofList (List.replicate (8 * 1024 * 1024) 'x')
   for submit in [false, true] do
@@ -504,7 +504,7 @@ private def serveWrongDaemonGreeting
   finally
     Beam.Broker.Transport.closeConnection conn
 
-@[beam_case loopback "cli.broker-client.wrong-greeting"]
+@[beam_case inprocess "cli.broker-client.wrong-greeting" needs "loopback"]
 private def checkWrongGreetingProtectsRequest : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
@@ -527,7 +527,7 @@ private def checkWrongGreetingProtectsRequest : IO Unit := withScratchDir fun ro
           (!requestSeen)
     | .error err => throw err
 
-@[beam_case runtime "cli.stderr-capture.sink-failure"]
+@[beam_case inprocess "cli.stderr-capture.sink-failure"]
 private def checkStderrCaptureSurvivesSinkFailure : IO Unit := withScratchDir fun scratch => do
   let path := scratch / "stderr-capture.txt"
   let contents := String.ofList (List.replicate 20000 'x')
@@ -556,7 +556,7 @@ private abbrev stderrDescendantStdio : IO.Process.StdioConfig where
   stdout := .null
   stderr := .piped
 
-@[beam_case runtime "cli.stderr-capture.disable-synchronization"]
+@[beam_case inprocess "cli.stderr-capture.disable-synchronization"]
 private def checkStderrSinkDisableIsSynchronized : IO Unit := withScratchDir fun scratch => do
   let path := scratch / "stderr-sink-sync.txt"
   let entered ← IO.mkRef false
@@ -598,7 +598,7 @@ private def checkStderrSinkDisableIsSynchronized : IO Unit := withScratchDir fun
     if ← path.pathExists then
       IO.FS.removeFile path
 
-@[beam_case runtime "cli.stderr-capture.inherited-pipe"]
+@[beam_case inprocess "cli.stderr-capture.inherited-pipe"]
 private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := withScratchDir fun scratch => do
   let release := scratch / "release"
   let proc ← IO.Process.spawn {
@@ -683,7 +683,7 @@ private def checkClientResponsePresentation : Except String Unit := do
       throw s!"presentation-decorated response decoded as semantic response: {(toJson response).compress}"
   | .error _ => pure ()
 
-@[beam_case runtime "cli.presentation.final-response-write"]
+@[beam_case inprocess "cli.presentation.final-response-write"]
 private def checkFinalResponseWriteEvidence : IO Unit := do
   let saved := Json.mkObj [("module", toJson "Main"), ("sourceHash", toJson "committed")]
   let typedSave : Beam.Broker.SaveOleanResult := {
@@ -840,7 +840,7 @@ private def literalBackslashNewlineHint (clientRequestId? : Option String := non
 
 /-- The failed-probe notes: the "failed inside Lean" summary needs a completed `success: false`
 result, and the literal `\n` hint also needs text with no real newline. -/
-@[beam_case runtime "cli.presentation.probe-failure-notes"]
+@[beam_case inprocess "cli.presentation.probe-failure-notes"]
 private def checkProbeFailureNotes : IO Unit := do
   let summary := some "beam: run_at probe failed inside Lean; the request completed and returned result.success=false"
   require "a completed unsuccessful probe is reported as failed inside Lean"
@@ -1034,7 +1034,7 @@ private def checkGlobalArgs : Except String Unit := do
     pureRequire s!"{args} selects its format" (failure.jsonOutputFormat == format)
 
 /-- Explicit roots and session directories resolve to distinct, typed errors. -/
-@[beam_case runtime "cli.args.root-parsing"]
+@[beam_case inprocess "cli.args.root-parsing" needs "unprivileged"]
 private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
   let missing := scratch / "missing-root"
   require "a missing root has concise wording"
@@ -1055,7 +1055,7 @@ private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
   IO.setAccessRights ancestor {}
   try
     if ← requested.pathExists then
-      IO.println "host skip cli.args.root-parsing: host privileges bypass the mode-000 ancestor"
+      hostSkip "unprivileged" "host privileges bypass the mode-000 ancestor"
     else
       require "an unreadable ancestor is not reported as missing"
         ((← expectCliErrorMessage "unreadable ancestor"
@@ -1102,7 +1102,7 @@ private def checkArgumentErrors : Except String Unit := do
   for control in ['\n', '\r', '\t', '\x1b', '\x7f', '\u0085'] do
     pureRequire s!"control {control.toNat} is escaped" !(failure.failure.error.message.contains control)
 
-@[beam_case runtime "cli.args.project-root-selection"]
+@[beam_case inprocess "cli.args.project-root-selection"]
 private def checkProjectRootSelection : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "cli-root-selection"
   let leanRoot := root / "lean"
@@ -1302,7 +1302,7 @@ private def checkDiagnosticScopeArgs : Except String Unit := do
     expectRefused s!"{label} diagnostic scope should reject obsolete +full"
       "+all-diagnostics" (parse ["+full"])
 
-@[beam_case runtime "cli.daemon-control.failure-context"]
+@[beam_case inprocess "cli.daemon-control.failure-context"]
 private def checkDaemonFailureContext : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-failure-context"
   IO.FS.createDirAll root
@@ -1369,7 +1369,7 @@ private def checkDaemonFailureContext : IO Unit := withScratchDir fun scratch =>
   requireJsonString "daemon failure incident should include startup log tail"
     "startupLogTail" "line 1\nline 2" incidentJson
 
-@[beam_case runtime "cli.daemon-control.unreadable-startup-log"]
+@[beam_case inprocess "cli.daemon-control.unreadable-startup-log"]
 private def checkDaemonFailureUnreadableStartupLog : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-unreadable-startup-log"
   IO.FS.createDirAll root
@@ -1393,7 +1393,7 @@ private def checkDaemonFailureUnreadableStartupLog : IO Unit := withScratchDir f
   requireJsonNull "unreadable startup log incident should omit startup log tail"
     "startupLogTail" incidentJson
 
-@[beam_case runtime "cli.daemon-control.typed-failure-classification"]
+@[beam_case inprocess "cli.daemon-control.typed-failure-classification"]
 private def checkTypedDaemonFailureClassification : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-typed-failure"
   IO.FS.createDirAll root
@@ -1641,7 +1641,7 @@ private def checkSessionDecisions : Except String Unit := do
 
 /-- With no owner, attaching, stopping, recovering and observing write nothing; an exact session
 path that is not private, or is a symbolic link, is refused without writing through it. -/
-@[beam_case runtime "cli.daemon-control.absent-session-commands"]
+@[beam_case inprocess "cli.daemon-control.absent-session-commands"]
 private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "absent-session"
   IO.FS.createDirAll root
@@ -1693,7 +1693,7 @@ private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch =
 failure and changes nothing in the exact session directory: unusable leaves (undecodable,
 directory, symbolic link), a configuration mismatch, an unconfirmed shutdown, and a recovery
 generation mismatch, which is refused before ownership admission. -/
-@[beam_case runtime "cli.daemon-control.descriptor-remedies"]
+@[beam_case inprocess "cli.daemon-control.descriptor-remedies"]
 private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "project ' with spaces"
   IO.FS.createDirAll root
@@ -1800,7 +1800,7 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
   require "a refused startup log leaves the session directory unchanged" ((← snapshot control) == before)
   require "a refused startup log is never written through" ((← IO.FS.readFile logTarget) == "keep these bytes")
 
-@[beam_case loopback "cli.daemon-control.recovery-generation-recheck"]
+@[beam_case inprocess "cli.daemon-control.recovery-generation-recheck" needs "loopback"]
 private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "recovery-generation-test"
   IO.FS.createDirAll root
@@ -1830,7 +1830,7 @@ private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scrat
     require "recovery must not quarantine a replacement generation"
       (!leaf.fileName.startsWith "beam-daemon.recovered-")
 
-@[beam_case loopback "cli.daemon-control.serve-does-not-probe"]
+@[beam_case inprocess "cli.daemon-control.serve-does-not-probe" needs "loopback"]
 private def checkServeDoesNotProbe : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "serve-no-probe ' "
   let runtime : Beam.Runtime.Description := {
@@ -1877,7 +1877,7 @@ private def checkServeDoesNotProbe : IO Unit := withScratchDir fun scratch => do
       require "serve preserves descriptor bytes" ((← IO.FS.readFile registry) == original)
     ) (backlog := 3)
 
-@[beam_case loopback "cli.daemon-control.unconfirmed-shutdown"]
+@[beam_case inprocess "cli.daemon-control.unconfirmed-shutdown" needs "loopback"]
 private def checkUnconfirmedShutdown : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "unconfirmed-shutdown ' "
   let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
@@ -1937,7 +1937,7 @@ private def checkUnconfirmedShutdown : IO Unit := withScratchDir fun scratch => 
 
 /-- A descriptor whose authenticated endpoint answers for another root: `stop` and recovery each
 probe it with `stats` only, refuse with their typed failure, and preserve the descriptor bytes. -/
-@[beam_case loopback "cli.daemon-control.wrong-root-endpoint"]
+@[beam_case inprocess "cli.daemon-control.wrong-root-endpoint" needs "loopback"]
 private def checkWrongRootEndpoint : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "wrong-root-endpoint"
   let elsewhere := scratch / "served-elsewhere"
@@ -1979,7 +1979,7 @@ private def checkWrongRootEndpoint : IO Unit := withScratchDir fun scratch => do
       requireSubstring s!"{label} names the root the endpoint serves" message failure.failure.error.message
       require s!"{label} preserves the descriptor bytes" ((← IO.FS.readBinFile registry) == bytes)
 
-@[beam_case runtime "cli.daemon-control.typed-registry-reads"]
+@[beam_case inprocess "cli.daemon-control.typed-registry-reads"]
 private def checkTypedRegistryReads : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "typed-registry-test"
   IO.FS.createDirAll root
@@ -2163,7 +2163,7 @@ private def checkTypedRegistryReads : IO Unit := withScratchDir fun scratch => d
   require "registry operations must not mutate a symlink target"
     ((← IO.FS.readFile symlinkTarget) == targetText)
 
-@[beam_case loopback "cli.broker-client.connection-closed-incident"]
+@[beam_case inprocess "cli.broker-client.connection-closed-incident" needs "loopback"]
 private def checkBrokerConnectionClosedIncident : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "broker-connection-closed-incident"
   IO.FS.createDirAll root
@@ -2197,7 +2197,7 @@ private def checkBrokerConnectionClosedIncident : IO Unit := withScratchDir fun 
     requireJsonString "broker close incident should include endpoint summary"
       "registryEndpoint" (Beam.Daemon.endpointSummary endpoint) incidentJson
 
-@[beam_case runtime "cli.daemon-control.incident-retention"]
+@[beam_case inprocess "cli.daemon-control.incident-retention"]
 private def checkDaemonFailureIncidentRetention : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-incident-retention"
   IO.FS.createDirAll root
@@ -2219,7 +2219,7 @@ private def checkDaemonFailureIncidentRetention : IO Unit := withScratchDir fun 
   require "daemon incident filename should use sortable timestamp prefix"
     (newIncident.fileName.startsWith "incident-")
 
-@[beam_case runtime "cli.daemon-control.doctor-incident-lines"]
+@[beam_case inprocess "cli.daemon-control.doctor-incident-lines"]
 private def checkDoctorDaemonFailureIncidentLines : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "doctor-daemon-incidents"
   IO.FS.createDirAll root
@@ -2242,7 +2242,7 @@ private def checkDoctorDaemonFailureIncidentLines : IO Unit := withScratchDir fu
 
 /-- Project doctor keeps the session report when Lean setup cannot be inspected, never writes,
 and reports the same diagnostics as text and JSON. -/
-@[beam_case runtime "cli.daemon-control.project-doctor-report"]
+@[beam_case inprocess "cli.daemon-control.project-doctor-report"]
 private def checkProjectDoctorReport : IO Unit := withScratchDir fun scratch => do
   let project := scratch / "project"
   IO.FS.createDirAll project
@@ -2297,7 +2297,7 @@ private def checkProjectDoctorReport : IO Unit := withScratchDir fun scratch => 
   require "doctor never writes the selected session" ((← BeamTest.Fixture.snapshot control) == before)
   require "doctor never creates the default session" !(← defaultControl.pathExists)
 
-@[beam_case runtime "cli.daemon-control.incident-does-not-recreate-root"]
+@[beam_case inprocess "cli.daemon-control.incident-does-not-recreate-root"]
 private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "daemon-incident-deleted-root"
   IO.FS.createDirAll root
@@ -2310,7 +2310,7 @@ private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := withScrat
   require "incident logging must not recreate a deleted project root"
     (!(← root.pathExists))
 
-@[beam_case runtime "cli.daemon-control.path-canonicalization"]
+@[beam_case inprocess "cli.daemon-control.path-canonicalization"]
 private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "canonical-root"
   let alias := scratch / "canonical-alias"
@@ -2343,7 +2343,7 @@ private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch =>
   require "symlink-dotdot path identity should remain stable after creation"
     ((← Beam.resolveExistingPath missingAfterSymlinkDotdot) == resolvedAfterSymlinkDotdot)
 
-@[beam_case runtime "cli.daemon-control.lock-lifecycle"]
+@[beam_case inprocess "cli.daemon-control.lock-lifecycle"]
 private def checkLockLifecycle : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "cli-lock-test"
   let lockPath := root / "lock"
@@ -2399,7 +2399,7 @@ private def checkSdkRuntimeAdmission : Except String Unit := do
       (!(Beam.Installation.Bundled.validateProvenance (layout.home / "provenance.json")
         { compiled with compilerRevision := revision } Lean.githash p).isOk)
 
-@[beam_case runtime "cli.presentation.client-doctor-isolation"]
+@[beam_case inprocess "cli.presentation.client-doctor-isolation"]
 private def checkClientDoctorFailureIsolation : IO Unit := do
   let failed ← Beam.Cli.ClientDoctor.inspectSafely .codex false do
     throw <| IO.userError "DOCTOR_SECRET_SENTINEL"
@@ -2424,7 +2424,7 @@ private def clientReport (severity : String) : Beam.Cli.ClientDoctor.Report := {
   }]
 }
 
-@[beam_case runtime "cli.presentation.client-report-output"]
+@[beam_case inprocess "cli.presentation.client-report-output"]
 private def checkClientReportOutput : IO Unit := do
   for severity in ["0", "1", "2"] do
     let report := clientReport severity

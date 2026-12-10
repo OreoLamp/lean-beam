@@ -26,52 +26,42 @@ from beam_test.json_wire import decode_json, same_json_scalar
 from beam_test.pipe_lines import PipeLineReader
 from beam_test.polling import wait_until
 
-pytestmark = pytest.mark.component
-
 WAIT = 5  # seconds; the bound of every readiness wait
 SIGNAL_NAMES = {"INT": signal.SIGINT, "TERM": signal.SIGTERM, "HUP": signal.SIGHUP}
 HELLO = {"schemaVersion": 1, "identity": {"daemonId": "test-generation", "configHash": "test-config"}}
-needs_signals = pytest.mark.usefixtures("default_signals")
 
 
 @pytest.fixture
-def default_signals(skip_on_host):
-    """Children inherit this process's dispositions; a fixture that expects death needs them enabled."""
-    ignored = [name for name, number in SIGNAL_NAMES.items() if signal.getsignal(number) == signal.SIG_IGN]
-    if ignored:
-        skip_on_host("cli-signals", f"launch this fixture with SIG{', SIG'.join(ignored)} enabled")
+def fixture_cli(products, spawn, execution_env, tmp_path):
+    """Run `beam-cli-fixture` to completion, or start it with `spawn`; every child is reaped.
 
-
-@pytest.fixture
-def fixture_cli(checkout_binary, execution_env, tmp_path):
-    """Run `beam-cli-fixture` to completion, or start it with `spawn`; every child is reaped."""
-    binary = str(checkout_binary("beam-cli-fixture"))
+    Children start with default `SIGINT`/`SIGTERM`/`SIGHUP` dispositions whatever this process
+    ignores, since these tests expect signals to end them.
+    """
+    binary = products("beam-cli-fixture")
 
     def run(*args, env=None, cwd=None, timeout=15):
-        return subprocess.run(
-            [binary, *args],
-            cwd=cwd or tmp_path,
-            env=env or execution_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
+        output = {}
+
+        def observe(out, err):
+            output.update(stdout=out.buffer.read(), stderr=err.buffer.read())
+
+        command = [binary, *args]
+        result = spawn.run(
+            command, cwd=cwd or tmp_path, env=env or execution_env, timeout=timeout, reset_signals=True, observe=observe
         )
+        return SimpleNamespace(returncode=result.returncode, **output)
 
     @contextmanager
-    def spawn(*args, env=None, **options):
+    def start(*args, env=None, **options):
         options.setdefault("stdin", subprocess.DEVNULL)
         options.setdefault("stdout", subprocess.PIPE)
         options.setdefault("stderr", subprocess.PIPE)
-        with subprocess.Popen([binary, *args], cwd=tmp_path, env=env or execution_env, **options) as child:
-            try:
-                yield child
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                child.wait(timeout=WAIT)
+        command = [binary, *args]
+        with spawn.Owned(command, cwd=tmp_path, env=env or execution_env, reset_signals=True, **options) as child:
+            yield child
 
-    return SimpleNamespace(run=run, spawn=spawn)
+    return SimpleNamespace(run=run, spawn=start)
 
 
 def read_line(child_reader, what):
@@ -180,25 +170,21 @@ def run_watcher_mode(fixture_cli, mode, final_signal):
     assert result.returncode == -final_signal, result.stderr
 
 
-@needs_signals
 @pytest.mark.parametrize("mode", ["return", "throw-INT"])
 def test_watcher_release_restores_sigint_default(fixture_cli, mode):
     run_watcher_mode(fixture_cli, mode, signal.SIGINT)
 
 
-@needs_signals
 @pytest.mark.parametrize("name", ["TERM", "HUP"])
 def test_watcher_throw_restores_other_owner_signal(fixture_cli, name):
     run_watcher_mode(fixture_cli, "throw-" + name, SIGNAL_NAMES[name])
 
 
-@needs_signals
 @pytest.mark.parametrize("name", ["INT", "TERM", "HUP"])
 def test_watcher_delivery_and_later_watcher_are_isolated(fixture_cli, name):
     run_watcher_mode(fixture_cli, "signal-" + name, SIGNAL_NAMES[name])
 
 
-@needs_signals
 @pytest.mark.parametrize("name", ["INT", "TERM", "HUP"])
 def test_repeated_signals_leave_owner_scope_alive(fixture_cli, name):
     with fixture_cli.spawn("--interrupt-watcher", "owner-held") as child:
@@ -213,16 +199,15 @@ def test_repeated_signals_leave_owner_scope_alive(fixture_cli, name):
             child.wait(timeout=0.2)
 
 
-def test_cancellation_during_owner_acquisition_fails_before_readiness(fixture_cli, checkout_binary):
+def test_cancellation_during_owner_acquisition_fails_before_readiness(fixture_cli, products):
     # The child starts a real daemon fixture and plugin from the checkout build tree, located from its cwd.
-    checkout_binary("beam-daemon-fixture")
+    products("beam-daemon-fixture")
     result = fixture_cli.run("--interrupt-watcher", "owner-acquisition", cwd=REPO_ROOT, timeout=30)
     assert result.returncode == 130, result.stderr
     assert decode_json(result.stdout)["error"]["code"] == "requestCancelled"
     assert b"Beam request interrupted" in result.stderr
 
 
-@needs_signals
 def test_initial_progress_has_an_active_interrupt_watcher(fixture_cli, execution_env, loopback):
     # Gate the progress rendering boundary so the signal cannot miss the startup window. The listener
     # never accepts: any connection racing the signal stays pending until cancellation.
@@ -246,7 +231,6 @@ def test_initial_progress_has_an_active_interrupt_watcher(fixture_cli, execution
             assert b"Beam request interrupted" in stderr
 
 
-@needs_signals
 @pytest.mark.parametrize("kind", ["text", "handle"])
 def test_pending_input_sigint_uses_inherited_disposition_before_dispatch(fixture_cli, tmp_path, kind):
     with fixture_cli.spawn("--cli-error", "pre-input", kind, stdin=subprocess.PIPE) as child:
@@ -312,7 +296,6 @@ def blocked_request(fixture_cli, execution_env, stream):
                 str(broker.port),
                 env=dict(execution_env, BEAM_PROGRESS="0"),
                 stderr=stderr_write if stream == "stderr" else subprocess.DEVNULL,
-                start_new_session=True,
             ) as child:
                 if stderr_write is not None:
                     os.close(stderr_write)
@@ -334,7 +317,6 @@ def blocked_request(fixture_cli, execution_env, stream):
     assert broker.requests[0]["path"] == "Main.lean"
 
 
-@needs_signals
 @pytest.mark.parametrize("stream", ["stdout", "stdout-progress"])
 def test_completed_output_has_default_signal_policy(fixture_cli, execution_env, loopback, stream):
     with blocked_request(fixture_cli, execution_env, stream) as child:
@@ -342,7 +324,6 @@ def test_completed_output_has_default_signal_policy(fixture_cli, execution_env, 
         assert child.wait(timeout=3) == -signal.SIGINT
 
 
-@needs_signals
 def test_repeated_sigint_can_terminate_blocked_diagnostic_output(fixture_cli, execution_env, loopback):
     with blocked_request(fixture_cli, execution_env, "stderr") as child:
         child.send_signal(signal.SIGINT)
@@ -352,7 +333,6 @@ def test_repeated_sigint_can_terminate_blocked_diagnostic_output(fixture_cli, ex
         assert child.wait(timeout=3) == -signal.SIGINT
 
 
-@needs_signals
 @pytest.mark.parametrize("name", ["TERM", "HUP"])
 def test_request_does_not_intercept_other_termination_signals(fixture_cli, execution_env, loopback, name):
     with blocked_request(fixture_cli, execution_env, "stderr") as child:

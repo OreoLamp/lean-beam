@@ -18,7 +18,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from beam_test.installed_mcp_smoke import protocol_families
-from beam_test.test_env import prepare_legacy_python
+from beam_test.legacy import prepare_legacy_python
 
 
 def main():

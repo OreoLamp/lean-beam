@@ -8,8 +8,6 @@ import pytest
 from beam_test import broker_wire, standalone_broker
 from beam_test.broker_wire import BrokerConnection
 
-pytestmark = pytest.mark.unit
-
 
 class Wire:
     """Supply raw TCP chunks, including reads that only partly consume a chunk."""

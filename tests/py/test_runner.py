@@ -1,0 +1,156 @@
+# Copyright (c) 2026 Lean FRO LLC. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
+
+"""`beam-test`: suite arguments, bounded steps, the summary from records, and the launch script."""
+
+import os
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+from beam_test import REPO_ROOT, runner
+from beam_test.env import case_environment
+from beam_test.lint import CHECKS
+from beam_test.scratch import write_stub_command
+
+
+def make_run(tmp_path, *argv):
+    return runner.Run(tmp_path, runner.parse_args(["unit", *argv]))
+
+
+@pytest.mark.parametrize(
+    "arguments", [["unit", "unit"], ["all", "unit"], ["list", "fast"], ["unknown"], ["unit", "--durations", "-1"]]
+)
+def test_suite_selection_rejects_ambiguous_requests(arguments):
+    with pytest.raises(SystemExit):
+        runner.parse_args(arguments)
+
+
+def test_every_step_names_a_known_suite_once_and_its_retirement():
+    steps = [*runner.STEPS, *runner.FROZEN]
+    assert len({step.name for step in steps}) == len(steps)
+    for step in steps:
+        assert step.suite in runner.SUITES and step.retired_by, step
+    assert all(step.retired_by.startswith("T3-") for step in runner.FROZEN)
+    assert all(name in CHECKS for names in runner.LINT.values() for name in names)
+
+
+def test_frozen_pytest_step_selects_the_fenced_modules():
+    (step,) = [step for step in runner.FROZEN if step.name == "fenced.pytest"]
+    config = Path(step.command[step.command.index("-c") + 1])
+    assert (REPO_ROOT / config).is_file() and step.command[-1] == "tests/fenced"
+
+
+def test_a_step_reports_its_exit_status_and_output(tmp_path, spawn, capsys):
+    run = make_run(tmp_path)
+    assert run.command("passes", [sys.executable, "-c", "print('quiet output')"], quiet=True)
+    assert not run.command("fails", [sys.executable, "-c", "import sys; print('evidence'); sys.exit(3)"], quiet=True)
+    out = capsys.readouterr().out
+    assert "quiet output" not in out and "evidence" in out
+    assert run.failures == ["fails: exited 3"]
+
+
+def test_a_hung_step_is_a_labelled_failure(tmp_path, spawn):
+    run = make_run(tmp_path)
+    assert not run.command("hung", [sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.2)
+    assert run.failures == ["hung: exceeded 0.2s"]
+
+
+def record(outcome, **fields):
+    return {
+        "engine": "pytest",
+        "id": f"t::{outcome}",
+        "level": "inprocess",
+        "needs": [],
+        "detail": "d",
+        "outcome": outcome,
+    } | fields
+
+
+def test_summary_fails_only_for_failures(tmp_path, capsys):
+    run = make_run(tmp_path)
+    run.records = [record("pass"), record("known-bug", bug="R25"), record("host-skip")]
+    assert runner.summarize(run) == 0
+    out = capsys.readouterr().out
+    assert "1 pass, 0 fail, 1 host-skip, 1 known-bug" in out and "known-bug R25" in out
+    run.records.append(record("fail"))
+    assert runner.summarize(run) == 1
+
+
+def test_summary_fails_host_skips_when_forbidden_and_failed_steps(tmp_path):
+    run = make_run(tmp_path, "--forbid-host-skips")
+    run.records = [record("pass"), record("host-skip")]
+    assert runner.summarize(run) == 1
+    run = make_run(tmp_path)
+    run.failures.append("build: exited 1")
+    assert runner.summarize(run) == 1
+
+
+def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
+    """The launcher runs before uv resolves anything, so only its own cleanup protects that choice."""
+    leaks = [
+        "UV_PROJECT",
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_WORKING_DIR",
+        "UV_CONFIG_FILE",
+        "UV_ENV_FILE",
+        "VIRTUAL_ENV",
+        "UV_NO_PROJECT",
+        "UV_ISOLATED",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "BASH_ENV",
+        "ENV",
+        "PYTHONPYCACHEPREFIX",
+    ]
+    fake_uv = (
+        "import os, sys\n"
+        f"for key in {leaks!r}:\n"
+        "    if key in os.environ:\n"
+        "        sys.exit(f'leaked {key}')\n"
+        "print(os.getcwd(), os.environ.get('UV_CACHE_DIR', ''), *sys.argv[1:], sep='\\n')\n"
+    )
+    write_stub_command(tmp_path, "uv", fake_uv)
+    before_uv = tmp_path / "before-uv"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"touch -- {shlex.quote(str(before_uv))}\n", encoding="utf-8")
+    env = {
+        **case_environment(tmp_path / "env"),
+        **dict.fromkeys(
+            (
+                "UV_PROJECT",
+                "UV_PROJECT_ENVIRONMENT",
+                "UV_WORKING_DIR",
+                "UV_CONFIG_FILE",
+                "UV_ENV_FILE",
+                "VIRTUAL_ENV",
+                "PYTHONPYCACHEPREFIX",
+            ),
+            str(tmp_path / "foreign"),
+        ),
+        "PATH": f"{tmp_path}{os.pathsep}{case_environment(tmp_path / 'env')['PATH']}",
+        "UV_CACHE_DIR": str(tmp_path / "declared-cache"),
+        "UV_NO_PROJECT": "1",
+        "UV_ISOLATED": "1",
+        "SHELLOPTS": "xtrace",
+        "BASHOPTS": "extdebug",
+        "BASH_ENV": str(hook),
+        "ENV": str(hook),
+    }
+    launch = spawn.run([REPO_ROOT / "scripts/beam-test.py", "unit", "-q"], cwd=tmp_path, env=env, timeout=15)
+    assert launch.returncode == 0, (launch.stdout, launch.stderr)
+    assert launch.stdout.splitlines() == [
+        str(REPO_ROOT),
+        str(tmp_path / "declared-cache"),
+        "--no-config",
+        "run",
+        "--locked",
+        "--no-env-file",
+        "--project",
+        str(REPO_ROOT),
+        "beam-test",
+        "unit",
+        "-q",
+    ]
+    assert not launch.stderr and not before_uv.exists(), launch.stderr

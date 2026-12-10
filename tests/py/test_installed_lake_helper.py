@@ -16,7 +16,6 @@ vs. modern notification rendering (`mcp.progress-notification`, `mcp.tool-status
 
 import json
 import signal
-import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -28,7 +27,7 @@ from beam_test.mcp_scenarios import modern_request, with_modern_metadata
 from beam_test.mcp_text import extract_tool_text
 from beam_test.pid_receipts import read_helper_pids
 from beam_test.polling import wait_until
-from beam_test.process_tree import Process, still_running
+from beam_test.processes import Process, run, still_running
 
 # The descendant inherits the helper's real pipes and writes without a newline, so these arrive
 # only if Beam forwards raw output while Lake is still loading. `run_cmd`'s own Lean streams are
@@ -93,7 +92,8 @@ def local_git_dependency(base, env):
         *("-c", "commit.gpgsign=false"),
     ]
     for arguments in (["init", "--quiet"], ["add", "lakefile.toml"], [*identity, "commit", "--quiet", "-m", "fixture"]):
-        subprocess.run(["git", *arguments], cwd=dependency, env=env, check=True, capture_output=True, timeout=30)
+        result = run(["git", *arguments], cwd=dependency, env=env, timeout=30)
+        assert result.returncode == 0, result.stderr
     return dependency
 
 
@@ -164,7 +164,6 @@ def release_and_stop(project, load, owner):
     assert "forcing daemon termination" not in owner.stderr(), "stop must let the daemon exit gracefully"
 
 
-@pytest.mark.integration
 def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime, tmp_path, repo_selector):
     """*Catches* buffered helper output, a filter that hides Lake's progress, or a forced stop."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
@@ -187,7 +186,6 @@ def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime,
         assert not any(line.startswith("trace:") for line in lines), lines
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize("loss", ["interrupt", "owner-kill"])
 def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, repo_selector, loss):
     """*Catches* an interrupt that leaves the load running or the session needing recovery, and an
@@ -212,7 +210,6 @@ def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, repo_s
         assert project.ok("status")["state"] == "absent", "a handled interrupt must not need manual recovery"
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize("ending", ["eof", "cancel-drop"])
 def test_mcp_lake_load_ends_with_its_request(installed_runtime, tmp_path, repo_selector, ending):
     """*Catches* helper output withheld from `lake.output` until completion, a cancellation that
@@ -254,7 +251,6 @@ def test_mcp_lake_load_ends_with_its_request(installed_runtime, tmp_path, repo_s
         client.finish(unanswered=(request,))
 
 
-@pytest.mark.slow
 def test_a_lake_configuration_hold_outlives_the_old_deadline(installed_runtime, tmp_path, repo_selector):
     """No deadline remains in `LakeHelper.lean`; this guards against reintroducing the old 30 s one.
 

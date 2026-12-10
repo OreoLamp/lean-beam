@@ -10,21 +10,18 @@ failure evidence by `cli.presentation.client-report-output`.
 import json
 import os
 import stat
-import subprocess
+from types import SimpleNamespace
 
 import pytest
-from beam_test.fixture_files import sha256_file, write_stub_command
-from beam_test.installation_fixture import EXE
 from beam_test.json_wire import decode_json, decode_matching_json
-
-pytestmark = pytest.mark.component
-
+from beam_test.scratch import sha256_file, write_stub_command
+from beam_test.sdk import exe
 
 # Project doctor
 
 
 @pytest.fixture
-def project_doctor(checkout_installation, execution_env, tmp_path):
+def project_doctor(installation, execution_env, tmp_path, spawn):
     """A project whose toolchain is unavailable, with an `elan` that records any invocation."""
     project = tmp_path / "project"
     project.mkdir()
@@ -45,14 +42,7 @@ def project_doctor(checkout_installation, execution_env, tmp_path):
     )
 
     def run(*args):
-        return subprocess.run(
-            [checkout_installation / f"libexec/beam-cli{EXE}", *args],
-            env=env,
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
+        return spawn.run([installation / "libexec" / exe("beam-cli"), *args], env=env, cwd=tmp_path, timeout=15)
 
     run.project = project
     yield run
@@ -89,16 +79,10 @@ def test_project_doctor_argument_errors_follow_the_selected_format(project_docto
 
 @pytest.mark.parametrize("stream", ["stdout-fails", "stdout-flush-fails"])
 @pytest.mark.parametrize("mode", ["text", "json"])
-def test_failed_report_output_never_appends_json(checkout_binary, execution_env, tmp_path, mode, stream):
+def test_failed_report_output_never_appends_json(products, spawn, execution_env, tmp_path, mode, stream):
     """A report whose write or flush failed is attempted once and never followed by a JSON error."""
-    result = subprocess.run(
-        [checkout_binary("beam-cli-fixture"), "--doctor-report-output", mode, stream],
-        cwd=tmp_path,
-        env=execution_env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
+    command = [products("beam-cli-fixture"), "--doctor-report-output", mode, stream]
+    result = spawn.run(command, cwd=tmp_path, env=execution_env, timeout=15)
     assert result.returncode == 1, result
     assert "fixture response write attempts: 1" in result.stderr
     if mode == "json" and stream == "stdout-flush-fails":
@@ -111,9 +95,9 @@ def test_failed_report_output_never_appends_json(checkout_binary, execution_env,
 
 
 @pytest.fixture
-def client_doctor(checkout_binary, execution_env, tmp_path):
+def client_doctor(products, spawn, execution_env, tmp_path):
     """Inspect real files under an isolated home; inspection writes nothing and runs nothing."""
-    cli = checkout_binary("beam-cli")
+    cli = products("beam-cli")
     home, workspace = tmp_path / "env/home", tmp_path / "workspace"
     (workspace / ".git").mkdir(parents=True)
     marker = tmp_path / "unexpected-execution"
@@ -140,9 +124,15 @@ def client_doctor(checkout_binary, execution_env, tmp_path):
 
     def run(*args, expected, global_args=(), cwd=workspace):
         before = snapshot()
-        result = subprocess.run(
-            [cli, *global_args, "doctor", "clients", *args], cwd=cwd, env=env, capture_output=True, timeout=15
-        )
+        output = {}
+
+        def observe(out, err):
+            output.update(stdout=out.buffer.read(), stderr=err.buffer.read())
+
+        command = [cli, *global_args, "doctor", "clients", *args]
+        result = spawn.run(command, cwd=cwd, env=env, timeout=15, observe=observe)
+        # Exact bytes: the formats' line structure is part of the contract.
+        result = SimpleNamespace(returncode=result.returncode, **output)
         assert result.returncode == expected, (result.stdout, result.stderr)
         assert snapshot() == before, "client doctor changed inspected files or created state"
         assert not marker.exists(), "client doctor launched a configured executable"

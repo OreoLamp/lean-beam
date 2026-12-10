@@ -18,7 +18,6 @@ import argparse
 import ast
 import functools
 import html
-import os
 import re
 import subprocess
 import sys
@@ -27,7 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
-from beam_test import REPO_ROOT
+from beam_test import REPO_ROOT, processes
+from beam_test.sdk import exe
 
 PYTHON_PATHS = ("tests", "scripts")
 
@@ -66,11 +66,9 @@ def filter_ruff_format_output(text: str) -> str:
     return "\n".join(lines)
 
 
-def _run(
-    command: Sequence[str], *, cwd: Path, env: dict[str, str] | None = None, timeout: float = 300
-) -> subprocess.CompletedProcess[str] | str:
+def _run(command: Sequence[str], *, cwd: Path, timeout: float = 300) -> subprocess.CompletedProcess[str] | str:
     try:
-        return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=timeout)
+        return processes.run(command, cwd=cwd, timeout=timeout)
     except FileNotFoundError:
         return f"missing required tool {command[0]!r} on PATH"
     except subprocess.TimeoutExpired:
@@ -79,7 +77,7 @@ def _run(
 
 def _dev_tool(name: str) -> str:
     """Prefer the tool installed beside this interpreter (a locked dev dependency) over `PATH`."""
-    sibling = Path(sys.executable).parent / (name + (".exe" if os.name == "nt" else ""))
+    sibling = Path(sys.executable).parent / exe(name)
     return str(sibling) if sibling.is_file() else name
 
 
@@ -207,10 +205,13 @@ def _markdown_anchors(path: Path) -> frozenset[str]:
     return frozenset(anchors)
 
 
-def _tracked(repo: Path, *patterns: str) -> list[str]:
-    return subprocess.run(
-        ["git", "ls-files", *patterns], cwd=repo, capture_output=True, text=True, check=True
-    ).stdout.splitlines()
+def _tracked(repo: Path, *patterns: str, untracked: bool = False) -> list[str]:
+    """Files Git tracks, and with `untracked` also unignored new files, matching `patterns`."""
+    extra = ["--others", "--exclude-standard"] if untracked else []
+    result = processes.run(["git", "ls-files", "--cached", *extra, *patterns], cwd=repo, timeout=60)
+    if result.returncode:
+        raise OSError(f"git ls-files exited {result.returncode}: {result.stderr.strip()}")
+    return result.stdout.splitlines()
 
 
 def markdown_failures(repo: Path, md_files: Sequence[str], lean_files: Sequence[str]) -> list[str]:
@@ -306,7 +307,7 @@ def check_markdown(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """Validate internal Markdown links and `docs/INDEX.md` map completeness."""
     try:
         failures = markdown_failures(repo, _tracked(repo, "*.md"), _tracked(repo, "Beam/*.lean", "Beam/**/*.lean"))
-    except (OSError, subprocess.CalledProcessError) as error:
+    except OSError as error:
         return CheckResult("markdown", False, f"could not list tracked files: {error}")
     return CheckResult("markdown", not failures, "\n".join(failures))
 
@@ -427,10 +428,50 @@ def check_task_priority(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
 
 _PRIVATE_BYPASS = re.compile(r"\bmkPrivateNameCore\b")
 _RAW_SCRATCH = re.compile(r"\bIO\.FS\.(?:withTempDir|createTempDir)\b")
+_RAW_PROCESS = re.compile(r"\bIO\.Process\.(?:spawn|output|run)\b")
+# Owners of Lean test process starts, which check the running case's level and needs.
+_PROCESS_OWNERS = frozenset({"BeamTest/Fixture.lean", "BeamTest/Broker/ProcessUtil.lean"})
+# Removal-only: modules that still start processes directly. T1-2 replaces their host-tool
+# shell-outs and Python children with native helpers and the `Peer` executable, emptying this set.
+_PROCESS_PENDING = frozenset(
+    {
+        "BeamTest/Broker/BackendStartupTest.lean",
+        "BeamTest/Broker/CliDaemonTest.lean",
+        "BeamTest/Broker/DocumentAdmissionTest.lean",
+        "BeamTest/Broker/FeedbackTest.lean",
+        "BeamTest/Broker/FixtureChild.lean",
+        "BeamTest/Broker/InterruptWatcherTest.lean",
+        "BeamTest/Broker/OutputTest.lean",
+        "BeamTest/Broker/ProcessScopeTest.lean",
+        "BeamTest/Broker/PublicationTest.lean",
+        "BeamTest/Broker/SaveAdmissionTest.lean",
+        "BeamTest/Broker/SaveImportTest.lean",
+        "BeamTest/Broker/StreamContractTest.lean",
+        "BeamTest/Broker/StreamDedupTest.lean",
+        "BeamTest/Broker/TeardownTest.lean",
+        "BeamTest/Broker/WorkerFixture.lean",
+        "BeamTest/Broker/WorkspaceOutputTest.lean",
+        "BeamTest/Cli/ClientDoctorTest.lean",
+        "BeamTest/Installation/LookupTest.lean",
+        "BeamTest/SystemContractTest.lean",
+    }
+)
 _LAKE_TARGET = re.compile(r"^lean_(exe|lib)\s+(\S+)\s+where\n((?:[ \t]+\S.*(?:\n|$))*)", re.MULTILINE)
 _IMPORT = re.compile(r"^(?:public\s+|private\s+)?(?:meta\s+)?import\s+(?:all\s+)?(\S+)", re.MULTILINE)
-_REGISTERS_CASES = re.compile(r"@\[beam_cases?\s")
-_FAST_RUNNER = "BeamTest.FastTest"
+_REGISTERS_CASES = re.compile(r"@\[beam_case(?:s|_source)?\s")
+CASES_MODULE = "BeamTest.Cases"
+_CASES_HEADER = """/-
+Copyright (c) 2026 Lean FRO LLC. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+
+-- Generated by `uv run lint` from the modules that register cases. Do not edit.
+"""
+
+
+def cases_aggregator(modules: Sequence[str]) -> str:
+    """The text of `BeamTest/Cases.lean`, importing each case-registering module."""
+    return _CASES_HEADER + "".join(f"import {module}\n" for module in sorted(modules))
 
 
 def _lean_test_roots(repo: Path) -> tuple[set[str], set[str]]:
@@ -448,10 +489,12 @@ def _lean_test_roots(repo: Path) -> tuple[set[str], set[str]]:
     return runners, aggregates
 
 
-def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
-    """Lean tests reach no private declarations, allocate scratch only through `withScratchDir`, and run.
+def check_lean_tests(*, repo: Path = REPO_ROOT, check_only: bool = False, **_options) -> CheckResult:
+    """Lean tests reach no private declarations, allocate scratch only through `withScratchDir`, start
+    processes only through the owners that check levels, and run.
 
-    A module that registers cases runs when the fast runner imports it directly. Any other module
+    A module that registers cases runs through the generated `BeamTest.Cases`, which this check
+    writes (or, with `check_only`, requires to be current). Any other module
     runs when a test executable imports it, or, as a document or project fixture, when a running
     module or a Python test names its path or module name.
     """
@@ -460,8 +503,21 @@ def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     texts = {path: path.read_text(encoding="utf-8") for path in paths}
     # The one owner of raw scratch allocation.
     scratch_owner = tests / "BeamTest" / "Fixture.lean"
-    failures = []
+    failures = [
+        f"_PROCESS_PENDING: {name} no longer starts processes directly; remove it"
+        for name in sorted(_PROCESS_PENDING)
+        if not (tests / name).is_file()
+        or not _RAW_PROCESS.search(lean_code((tests / name).read_text(encoding="utf-8")))
+    ]
     for path, text in texts.items():
+        relative = path.relative_to(tests).as_posix()
+        if relative not in _PROCESS_OWNERS | _PROCESS_PENDING:
+            for match in _RAW_PROCESS.finditer(lean_code(text)):
+                line_no = text.count("\n", 0, match.start()) + 1
+                failures.append(
+                    f"{path.relative_to(repo).as_posix()}:{line_no}: raw `{match.group(0)}`; start processes through "
+                    "`BeamTest.Fixture` or `ProcessUtil`, which check the case's level and needs"
+                )
         for line_no, line in enumerate(text.splitlines(), start=1):
             where = f"{path.relative_to(repo).as_posix()}:{line_no}"
             if _PRIVATE_BYPASS.search(line):
@@ -469,13 +525,16 @@ def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
             if path != scratch_owner and (match := _RAW_SCRATCH.search(line)):
                 failures.append(f"{where}: raw `{match.group(0)}`; allocate scratch through `withScratchDir`")
     modules = {path.relative_to(tests).with_suffix("").as_posix().replace("/", "."): path for path in paths}
-    fast = modules.get(_FAST_RUNNER)
-    fast_imports = set(_IMPORT.findall(lean_code(texts[fast]))) if fast else set()
     case_modules = {name for name, path in modules.items() if _REGISTERS_CASES.search(lean_code(texts[path]))}
-    failures += [
-        f"{modules[name].relative_to(repo).as_posix()}: registers cases, but `{_FAST_RUNNER}` does not import it"
-        for name in sorted(case_modules - fast_imports)
-    ]
+    aggregator = tests / (CASES_MODULE.replace(".", "/") + ".lean")
+    expected = cases_aggregator(case_modules)
+    current = texts.get(aggregator)
+    if current != expected:
+        if check_only:
+            failures.append(f"{aggregator.relative_to(repo).as_posix()}: stale; run `uv run lint` to regenerate it")
+        else:
+            aggregator.write_text(expected, encoding="utf-8", newline="\n")
+            modules[CASES_MODULE], texts[aggregator] = aggregator, expected
 
     def names(module: str, text: str) -> bool:
         spellings = (modules[module].relative_to(repo).as_posix(), module)
@@ -498,24 +557,22 @@ def check_lean_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     return CheckResult("lean-tests", not failures, "\n".join(failures))
 
 
-# Phase 3 deletes these Bash/CMake-only modules (review/TODO.md); until then they keep their
-# file-relative roots, shell stubs and direct skips. An entry must name an existing module.
-FENCED_PY_TESTS = frozenset(
-    {
-        "test_ci_steps.py",
-        "test_fixture_workspace.py",
-        "test_installation_construction.py",
-        "test_installation_manifest.py",
-        "test_launcher_scripts.py",
-        "test_toolchain_compat_owner.py",
-        "test_toolchain_registry.py",
-        "test_wait_helpers.py",
-    }
-)
 _SHELL_SHEBANG = re.compile(r"#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba|da|z)?sh\b")
-# Skips and expected failures that leave no host-skip receipt. `conftest.py` owns `skip_on_host`.
-_SILENT_SKIPS = frozenset({"skip", "xfail", "importorskip"})
-_SKIP_OWNER = "conftest.py"
+# Skips and expected failures: a test declares what it cannot run with `on(...)`, a need fixture or
+# `known_bug(...)`, so its record says why. The `cases` plugin fails any other skip at run time.
+_SKIPS = frozenset({"skip", "skipif", "xfail", "importorskip"})
+# Single owners: only `processes` starts children, only `env` reads the host environment, only `sdk`
+# spells executable names. `legacy` re-exports them for retiring callers and is exempt.
+_PROCESS_OWNER, _ENV_OWNER, _EXE_OWNER, _LEGACY = "processes.py", "env.py", "sdk.py", "legacy.py"
+# `REPO_ROOT` and `write_stub_command` own the forms the rules below forbid everywhere else.
+_ROOT_OWNER, _STUB_OWNER = "__init__.py", "scratch.py"
+_PROCESS_STARTS = {
+    "subprocess": {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
+    "os": {"system", "popen", "startfile"},
+    "asyncio": {"create_subprocess_exec", "create_subprocess_shell"},
+}
+_OS_PROCESS_PREFIXES = ("spawn", "exec", "posix_spawn", "fork")
+_ENV_READS = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
 
 
 def _this_file(node: ast.expr) -> bool:
@@ -534,68 +591,211 @@ def _this_file(node: ast.expr) -> bool:
     )
 
 
-def _silent_skip(node: ast.AST) -> str | None:
-    """The form of a direct pytest skip or expected failure: a call, a marker, or an import."""
+def _skip(node: ast.AST) -> str | None:
+    """The form of a pytest skip or expected failure: a call, a marker, or an import."""
     if isinstance(node, ast.ImportFrom) and node.module == "pytest":
-        names = sorted(alias.name for alias in node.names if alias.name in _SILENT_SKIPS)
+        names = sorted(alias.name for alias in node.names if alias.name in _SKIPS)
         return f"`from pytest import {', '.join(names)}`" if names else None
-    if not isinstance(node, ast.Attribute) or node.attr not in _SILENT_SKIPS:
+    if not isinstance(node, ast.Attribute) or node.attr not in _SKIPS:
         return None
     owner = node.value
     if isinstance(owner, ast.Name) and owner.id == "pytest":
         return f"`pytest.{node.attr}`"
-    if (
-        node.attr != "importorskip"
-        and isinstance(owner, ast.Attribute)
-        and owner.attr == "mark"
-        and isinstance(owner.value, ast.Name)
-        and owner.value.id == "pytest"
-    ):
+    if isinstance(owner, ast.Attribute) and owner.attr == "mark" and getattr(owner.value, "id", None) == "pytest":
         return f"`pytest.mark.{node.attr}`"
     return None
 
 
+def _process_start(node: ast.AST) -> str | None:
+    if isinstance(node, ast.ImportFrom) and node.module in _PROCESS_STARTS:
+        names = sorted(alias.name for alias in node.names if alias.name in _PROCESS_STARTS[node.module])
+        return f"`from {node.module} import {', '.join(names)}`" if names else None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        module, name = getattr(node.func.value, "id", None), node.func.attr
+        if name in _PROCESS_STARTS.get(module, ()) or (module == "os" and name.startswith(_OS_PROCESS_PREFIXES)):
+            return f"`{module}.{name}`"
+    return None
+
+
+def _env_read(node: ast.AST) -> str | None:
+    if isinstance(node, ast.ImportFrom) and node.module == "os":
+        names = sorted(alias.name for alias in node.names if alias.name in _ENV_READS)
+        return f"`from os import {', '.join(names)}`" if names else None
+    if isinstance(node, ast.Attribute) and node.attr in _ENV_READS and getattr(node.value, "id", None) == "os":
+        return f"`os.{node.attr}`"
+    return None
+
+
+def _imports_legacy(node: ast.AST) -> bool:
+    if isinstance(node, ast.ImportFrom):
+        return node.module in ("beam_test.legacy", "legacy") or (
+            node.module in ("beam_test", None) and any(alias.name == "legacy" for alias in node.names)
+        )
+    return isinstance(node, ast.Import) and any(alias.name == "beam_test.legacy" for alias in node.names)
+
+
 def python_test_violations(path: Path, repo: Path) -> list[str]:
-    """File-relative checkout roots, shell-script stubs, and silent skips in one `tests/py` module."""
+    """Structural rules for one harness or `tests/py` module; see `check_python_tests`."""
     failures = []
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     except SyntaxError as error:
         return [f"{path.relative_to(repo).as_posix()}:{error.lineno}: does not parse: {error.msg}"]
+    is_test = path.parent.name == "py"
     for node in sorted(ast.walk(tree), key=lambda node: getattr(node, "lineno", 0)):
         where = f"{path.relative_to(repo).as_posix()}:{getattr(node, 'lineno', 0)}"
-        if isinstance(node, ast.Attribute) and (
-            (node.attr == "parents" and _this_file(node.value))
-            or (
-                node.attr == "parent"
-                and isinstance(node.value, ast.Attribute)
-                and node.value.attr == "parent"
-                and _this_file(node.value.value)
+        if (
+            path.name != _ROOT_OWNER
+            and isinstance(node, ast.Attribute)
+            and (
+                (node.attr == "parents" and _this_file(node.value))
+                or (
+                    node.attr == "parent"
+                    and isinstance(node.value, ast.Attribute)
+                    and node.value.attr == "parent"
+                    and _this_file(node.value.value)
+                )
             )
         ):
             failures.append(f"{where}: derives the checkout from `__file__`; use the shared `REPO_ROOT`")
         elif (
-            isinstance(node, ast.Constant) and isinstance(node.value, str) and _SHELL_SHEBANG.match(node.value.lstrip())
+            path.name != _STUB_OWNER
+            and isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _SHELL_SHEBANG.match(node.value.lstrip())
         ):
             failures.append(f"{where}: shell-script stub; write stubs with the cross-platform `write_stub_command`")
-        elif path.name != _SKIP_OWNER and (form := _silent_skip(node)):
-            failures.append(f"{where}: {form} leaves no receipt; use `skip_on_host` or `skipif`")
+        elif is_test and (form := _skip(node)):
+            failures.append(f"{where}: {form}; declare `on(...)`, a need fixture or `known_bug(...)` instead")
+        elif path.name != _PROCESS_OWNER and (form := _process_start(node)):
+            failures.append(
+                f"{where}: {form} starts a process; use `processes.run`/`Owned` (tests: the `spawn` fixture)"
+            )
+        elif path.name != _ENV_OWNER and (form := _env_read(node)):
+            failures.append(f"{where}: {form}; only `env` reads the host environment (tests: `monkeypatch.setenv`)")
+        elif path.name not in (_EXE_OWNER, "lint.py") and isinstance(node, ast.Constant) and node.value == ".exe":
+            failures.append(f"{where}: spells the `.exe` suffix; use `sdk.exe(name)`")
+        elif _imports_legacy(node):
+            failures.append(f"{where}: imports `beam_test.legacy`, which only retiring callers may use")
     return failures
 
 
 def check_python_tests(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
-    """`tests/py` derives no checkout root from `__file__`, writes no shell-script stubs, and skips only
-    through `skip_on_host` or `skipif`."""
-    tests = repo / "tests" / "py"
+    """`tests/beam_test` and `tests/py`: single owners for process starts, the host environment and
+    executable names; no `legacy` imports; no checkout root from `__file__`; no shell-script stubs;
+    and in tests, no skips other than declared platforms, needs and known bugs."""
+    paths = [*sorted((repo / "tests/beam_test").glob("*.py")), *sorted((repo / "tests/py").rglob("*.py"))]
     failures = [
-        f"FENCED_PY_TESTS: {name} no longer exists; remove it from the allowlist"
-        for name in sorted(FENCED_PY_TESTS)
-        if not (tests / name).is_file()
+        failure
+        for path in paths
+        if path.name != _LEGACY or path.parent.name != "beam_test"
+        for failure in python_test_violations(path, repo)
     ]
-    for path in sorted(tests.rglob("*.py")):
-        if path.name not in FENCED_PY_TESTS:
-            failures += python_test_violations(path, repo)
     return CheckResult("python-tests", not failures, "\n".join(failures))
+
+
+# Code may not depend on the gitignored `review/` notes, which other checkouts do not have.
+_REVIEW_REF = re.compile(r"(?<![\w./-])review/")
+_CODE_GLOBS = ("*.py", "*.lean", "*.sh", "*.toml", "*.yml", "*.yaml", "*.json", "scripts/*")
+_REVIEW_REF_OWNERS = {"tests/beam_test/lint.py", "tests/py/test_lint.py"}
+
+
+def check_review_refs(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
+    """Code that is or can be committed names nothing under the private, gitignored `review/` directory."""
+    try:
+        # This check and its test name the directory it guards.
+        files = sorted(set(_tracked(repo, *_CODE_GLOBS, untracked=True)) - _REVIEW_REF_OWNERS)
+    except OSError as error:
+        return CheckResult("review-refs", False, f"could not list tracked files: {error}")
+    failures = []
+    for name in files:
+        path = repo / name
+        if not path.is_file():
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if _REVIEW_REF.search(line):
+                failures.append(f"{name}:{number}: refers to the private `review/` notes")
+    return CheckResult("review-refs", not failures, "\n".join(failures))
+
+
+# Import-graph rules for shipped Beam modules: (roots, forbidden prefixes, why).
+_BOUNDARIES = (
+    (
+        (
+            "Beam.Version",
+            "Beam.Runtime",
+            "Beam.BuildInfo",
+            "Beam.Broker.Config",
+            "Beam.Cli.DaemonConfig",
+            "Beam.Cli.DaemonManager",
+            "Beam.Mcp.Projection",
+            "Beam.Mcp.Protocol",
+            "Beam.Mcp.Reporting",
+            "Beam.Mcp.Server",
+            "Beam.Mcp.StdioServer",
+        ),
+        ("Beam.Install", "Beam.Installation", "Beam.Cli.Installation", "Beam.Mcp.Application"),
+        "shared execution modules import no installation code",
+    ),
+    (
+        (
+            "Beam.Installation.Lookup",
+            "Beam.Installation.Manifest",
+            "Beam.Installation.StandaloneLayout",
+            "Beam.Installation.Bundled",
+            "Beam.Mcp.Application",
+            "Beam.Broker.ServerMain",
+        ),
+        ("Beam.Cli",),
+        "shared installation modules import no CLI code",
+    ),
+    (
+        ("Beam.Mcp.Reporting",),
+        ("Beam.Broker.Server", "Beam.Mcp.Server", "Beam.Mcp.StdioServer", "Beam.Cli.DaemonManager"),
+        "reporting imports no runtime server",
+    ),
+    (
+        ("Beam.Cli", "Beam.Broker.ServerMain", "Beam.Mcp.ServerMain", "Beam.LSP"),
+        ("Beam.Install",),
+        "shipped roots import no source installer",
+    ),
+)
+_BOUNDARY_IMPORT = re.compile(r"^(?:public[ \t]+)?import[ \t]+([^\n]+)", re.MULTILINE)
+
+
+def boundary_violations(repo: Path, roots: Sequence[str], forbidden: Sequence[str]) -> list[str]:
+    """Import chains from `roots` that reach a module under one of `forbidden`."""
+    failures = []
+    for root in roots:
+        if not (repo / (root.replace(".", "/") + ".lean")).is_file():
+            failures.append(f"missing boundary root: {root}")
+            continue
+        pending, visited = [(root, [root])], set()
+        while pending:
+            module, chain = pending.pop()
+            if module in visited:
+                continue
+            visited.add(module)
+            if any(module == name or module.startswith(name + ".") for name in forbidden):
+                failures.append(" -> ".join(chain))
+                continue
+            source = repo / (module.replace(".", "/") + ".lean")
+            if module.startswith("Beam.") and not source.is_file():
+                failures.append("missing local module: " + " -> ".join(chain))
+            elif source.is_file():
+                for line in _BOUNDARY_IMPORT.findall(lean_code(source.read_text(encoding="utf-8"))):
+                    pending.extend((name, [*chain, name]) for name in line.split())
+    return failures
+
+
+def check_runtime_boundary(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
+    """Shipped Beam modules keep their import boundaries (installation, CLI, servers, installer)."""
+    failures = [
+        f"{why}: {violation}"
+        for roots, forbidden, why in _BOUNDARIES
+        for violation in boundary_violations(repo, roots, forbidden)
+    ]
+    return CheckResult("runtime-boundary", not failures, "\n".join(failures))
 
 
 # One table for `uv run lint` and the `beam-test` lint steps; every check takes `repo` and `check_only`.
@@ -607,6 +807,8 @@ CHECKS = {
     "task-priority": check_task_priority,
     "lean-tests": check_lean_tests,
     "python-tests": check_python_tests,
+    "review-refs": check_review_refs,
+    "runtime-boundary": check_runtime_boundary,
 }
 TARGETS = tuple(CHECKS)
 

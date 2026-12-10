@@ -6,154 +6,147 @@ principles and Beam's repository risk checklist, see
 [QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md#writing-tests).
 
 This document maps suites, entry points, fixtures and CI. It does not list cases: each case's
-contract lives in its test's docstring, `beam-fast-test --list` names every Lean case, and
+contract lives in its test's docstring, `beam-test list` names every case of both engines, and
 [tests/lsp-coverage](../tests/lsp-coverage) ties every registered LSP method to its cases.
 
 ## Choosing a Suite
 
 Choose a suite by the behavior being changed. Iterate with the focused command, and run the
-qualification command when a broader local signal is useful. [Suites and Entry
-Points](#suites-and-entry-points) lists each suite's steps. The [CI map](#ci-map) lists the suites
+qualification command when a broader local signal is useful. The [CI map](#ci-map) lists the suites
 run by each job.
 
 Run `python3 scripts/beam-test.py <suite>`. The stdlib-only launcher selects its own checkout and
 clears inherited uv project selectors and shell and Python startup hooks before it invokes
 `uv run beam-test`. With ordinary project settings, `uv run beam-test <suite>` from the checkout also
 works. Name several suites to run them in one invocation, such as
-`python3 scripts/beam-test.py install slow`.
-Checks shared by the selected suites run once, and the final summary covers all of them.
+`python3 scripts/beam-test.py unit lsp`.
+
+A suite is a selection over [case levels and needs](#cases-levels-and-needs), not a list of cases:
 
 | Suite | Coverage |
 | --- | --- |
-| `unit` | Lean pure cases and Python unit cases. When `unit` is the only suite, use `-k`, `-q`, `-v`, `-x`, or `--durations N` to adjust the Python run. |
-| `fast` | All four Lean selections, Python unit cases, checkout process checks, and same-compiler installed workflows. |
-| `slow` | Multi-toolchain MCP and save workflows through a temporary installation. |
+| `unit` | `pure` and `inprocess` cases of both engines that declare no needs, plus the cheap static lint checks. |
+| `fast` | `pure` through `installed` cases with their needs, the Markdown check, and the frozen `tests/fenced` modules. |
+| `slow` | `multitoolchain` cases (including the retiring MCP stdio workflows) and the frozen installer publication and lock scripts. |
 | `lsp` | Coverage metadata, interactive goldens, DSL scenarios, and programmatic scenarios. |
-| `install` | Installer and runtime layout qualification. |
-| `maintainer` | macOS workflow drivers, Codex harness, and defensive isolation. |
-| `lint` | Read-only shell and Markdown checks. |
-| `all` | All seven suites with shared checks executed once. Whenever `install` is selected, the installer owns its publication and lock checks. |
+| `install` | Installer and runtime layout qualification (frozen). |
+| `maintainer` | macOS workflow drivers. |
+| `lint` | Every `uv run lint` check, read-only. |
+| `all` | `unit`, `fast`, `slow` and `lsp`. |
+| `list` | Every case of both engines as JSON lines: engine, ID, level, needs and any known bug. |
 
-Failed prerequisites block their dependent steps. The other steps continue, and the final
-summary names failures, blocked steps, and host skips.
-Each step runs in its own process group under a deadline: 15 minutes by default, and one hour for
-builds and the installer suite. A step fails if any member of its group is still running when
-its leader exits; the runner kills those processes and names them. Processes that start their
-own session, as Beam daemons do with `setsid`, are outside this check. Interrupting a run prints
-the interrupted step's captured output and the summary of the finished steps, then exits 130.
+`-k EXPRESSION` narrows both engines (a pytest `-k` expression; a substring of Lean case IDs),
+`-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report, and
+`--forbid-host-skips` (CI) fails the run for any host skip.
 
-The `unit` runner prints its five slowest Python cases. It also checks the `beam-fast-test` build
-and runs its pure cases.
+A run has fixed phases. The suite's lint checks run alongside phase 1: SDK admission, one
+`lake build` of what the selected levels and needs require (`beam-test-engine`, plus the
+`beamTestProducts` group for anything beyond needless `inprocess` cases), and the run-level need
+checks. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
+command runs in its own process group under a deadline (15 minutes; one hour for builds and the
+installer suite); a hang ends as a labelled failure with its output tail. The summary is built
+from both engines' per-case records: counts by engine and level, then each failure, host skip and
+known bug. Around the whole run the runner snapshots the checkout's Git status and `.beam/` and the
+host's real Beam locations (install root, command wrappers, home `.beam/`, installed client skills),
+and fails the run if any changed. A failed run keeps its scratch and prints the path.
 
 | Change | While iterating | Qualification command |
 | --- | --- | --- |
 | Plugin requests, positions, cancellation, or handles | `python3 scripts/beam-test.py lsp` | `python3 scripts/beam-test.py all` |
-| Broker protocol, streams, barriers, or MCP projection | `python3 scripts/beam-test.py fast` | `python3 scripts/beam-test.py all` |
-| MCP stdio lifecycle or workspace routing | `python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60` | `python3 scripts/beam-test.py all` |
-| Save replay | `pytest -m slow tests/py/test_save_replay.py` | `python3 scripts/beam-test.py all` |
-| Wrapper or installation lookup | `python3 scripts/beam-test.py slow` | `python3 scripts/beam-test.py all` |
-| Installer or runtime layout | `python3 scripts/beam-test.py install` | `python3 scripts/beam-test.py all` |
+| Broker protocol, streams, barriers, or MCP projection | `python3 scripts/beam-test.py fast -k broker.` | `python3 scripts/beam-test.py all` |
+| MCP stdio lifecycle or workspace routing | `python3 scripts/beam-test.py slow -k stdio` | `python3 scripts/beam-test.py all` |
+| Save replay | `python3 scripts/beam-test.py slow -k save_replay` | `python3 scripts/beam-test.py all` |
+| Wrapper or installation lookup | `python3 scripts/beam-test.py fast slow` | `python3 scripts/beam-test.py all` |
+| Installer or runtime layout | `python3 scripts/beam-test.py install` | `python3 scripts/beam-test.py all install` |
 | A bundled distribution for any release or nightly SDK | — | `python3 tests/test-native-toolchain.py /path/to/SDK` |
 | Standalone admission for a particular Lean version | — | `bash tests/test-beam-toolchain-compat.sh TOOLCHAIN` |
-| Maintainer workflow helpers | `python3 scripts/beam-test.py maintainer` | `python3 scripts/beam-test.py all` |
+| Maintainer workflow helpers | `python3 scripts/beam-test.py maintainer` | `python3 scripts/beam-test.py all maintainer` |
 | Shell scripts | `uv run lint --check shell` | `uv run beam-test lint` |
-| Test structure: private access, scratch allocation, unregistered Lean modules, file-relative roots, shell stubs | `uv run lint --check lean-tests python-tests` | `uv run beam-test lint` |
+| Test structure and harness ownership | `uv run lint --check lean-tests python-tests` | `uv run beam-test lint` |
 
-The focused stdio script and `pytest -m slow` need `BEAM_TEST_INSTALLATION`; see
-[Persistent test installations](#persistent-test-installations). A relative installation path is
-resolved from the directory where you invoke the script. These workflows require IPv4 loopback and
-an installation that contains the runtimes named by their fixtures. For risky installation or
-wrapper validation, the defensive wrapper runs in a cloned checkout with fake homes. By default it
-runs `python3 scripts/beam-test.py install slow` there; pass `-- <command...>` to run something else. The
-clone and its nested scratch use `/tmp` by default. Select a disk-backed root for a cold build on
-hosts with a small `/tmp`.
-
-```bash
-BEAM_TEST_TMP_ROOT=/var/tmp bash scripts/validate-defensive.sh
-```
+These workflows require IPv4 loopback. Run scratch lives under `/tmp` by default; select a
+disk-backed parent for a cold build on hosts with a small `/tmp` with
+`BEAM_TEST_TMP_ROOT=/var/tmp python3 scripts/beam-test.py slow`.
 
 A new compiler version should be an input to an existing qualification command, not another runner
 with its own checkout, cleanup, and reporting behavior.
 
 ## Suites and Entry Points
 
-### Runner steps
+### Cases, levels and needs
 
-| Suite | Steps, in order |
-| --- | --- |
-| Shared checks | `sdk.repo` (Unit, Fast, Slow, LSP); `sdk.fixture` (Slow); `loopback` (Fast, Slow); one `lint.<check>` per [`lint.CHECKS`](../tests/beam_test/lint.py) entry (Lint), with `lint.markdown` also in Fast and `lint.daemon-safety` and `lint.task-priority` also in Unit and Fast; `defensive-isolation` (Fast, Maintainer); `python.unit` (Unit, Fast) |
-| `unit` | `unit.build` and `lean.pure`, when Fast is not also selected |
-| `fast` | `fast.build`; `lean.pure`, `lean.runtime`, `lean.loopback`, `lean.worker`; `fast.stage`; `python.component`; `python.integration` |
-| `slow` | `slow.install-publication` and `slow.install-lock` (only when `install` is not selected); `slow.build`; `slow.stage`; `python.slow`; `slow.mcp-stdio`; `slow.mcp-multi-toolchain` |
-| `lsp` | `lsp.inventory`, `lsp.metadata`, `lsp.build`, then one step per `lsp.interactive.*`, `lsp.scenario.*` and `lsp.programmatic.*` case |
-| `install` | `install` ([tests/test-beam-install.sh](../tests/test-beam-install.sh)) |
-| `maintainer` | `maintainer.macos-profile`, `maintainer.macos-platform-driver` |
+Both engines share one case model ([Case.lean](../tests/lean/BeamTest/Case.lean),
+[cases.py](../tests/beam_test/cases.py)). A case's **level** says what the run must provide:
+
+| Level | The case may | Lean | pytest |
+| --- | --- | --- | --- |
+| `pure` | compute only: codecs, parsing, policy and decisions | `@[beam_case pure …]` | — |
+| `inprocess` | use state, owned files and threads in the test process; a Lean case that declares `needs "lean-worker"` may also start a real Lean worker | `@[beam_case inprocess …]` | the default |
+| `process` | start processes, including checkout build products and fixture executables | `@[beam_case process …]` | requests `spawn` or `products` |
+| `installed` | run the checkout build staged as an installation | — | requests `installation` (or a fixture built on it) |
+| `multitoolchain` | run a two-toolchain installation | — | requests `toolchains` |
+
+A pytest level is derived from the fixtures a test requests, transitively, so it cannot drift from
+what the test does: the `guards` plugin fails an `inprocess` test that starts a process, and the
+Lean fixture helpers refuse a case whose level or needs do not cover the product it reaches.
+
+**Needs** are host prerequisites from the closed table in
+[prerequisites.py](../tests/beam_test/prerequisites.py). A Lean case declares them as
+`needs "unprivileged"`; a pytest test requests the need's fixture (`unprivileged`,
+`filesystem_root_discovery`, …). The runner checks run-level needs once and reports each case that
+needs an unavailable one as `host-skip`; `loopback` and `lean-worker` are required, so the run
+fails without them. An in-case need is observed by the case itself, which calls `hostSkip need
+reason` (Lean) or the need fixture's `skip(reason)` (pytest). **Platforms** are declared with `on`
+(`on posix` in Lean, `@pytest.mark.on("posix")` in pytest); other platforms neither run nor report
+the case. A **known bug** (`bug "R25"`, `@pytest.mark.known_bug("R25")`) must fail; once it passes,
+the run fails until the marker is removed. Nothing else may skip: `uv run lint` bans `skip`,
+`skipif`, `xfail` and `importorskip`, and the `cases` plugin fails any skip that happens anyway.
+
+Every case produces one record (engine, ID, level, needs, outcome `pass`/`fail`/`host-skip`/
+`known-bug`, detail, duration). `beam-test list` prints every case's facts without running it.
 
 ### Lean cases
 
 Importable Lean test code lives under [tests/lean/BeamTest](../tests/lean/BeamTest) and is exposed
-to Lake as the `BeamTest` library. The single test binary `beam-fast-test` has four selections,
-which Fast runs before installation staging:
+to Lake as the `BeamTest` library. A case module registers each check beside its definition with
+`@[beam_case LEVEL "id" …clauses]`, a parameterized table with `@[beam_cases LEVEL …]`, or a
+computed table with `@[beam_case_source LEVEL …]`; a registration of the wrong type fails the build.
+`uv run lint` generates [Cases.lean](../tests/lean/BeamTest/Cases.lean), which imports every
+registering module, and `uv run lint --check` fails while it is stale.
+[Engine.lean](../tests/lean/BeamTest/Engine.lean) builds the single binary `beam-test-engine`:
+it validates IDs, selects by `--level`, `--needs` (cases whose needs are among those given),
+`--filter SUBSTRING` and platform, reports `--unavailable` needs as host skips, prints
+`start`/outcome lines, and writes JSON records to `--report`.
 
-- `pure` evaluates pure case bodies: codecs, parsing, policy and decisions. They perform no
-  subprocess or clock I/O.
-- `runtime` covers in-process state, owned files, and controlled child processes without TCP
-  loopback or a real Lean backend. It needs Python for the fake peer.
-- `loopback` covers transports. Live daemon delivery cases also need the Lean plugin.
-- `worker` uses in-process broker or MCP dispatch with a real Lean worker and plugin.
-
-`--list` shows suite names and case IDs. `--suite NAME` runs one selection, `--filter PREFIX`
-runs matching IDs across suites, and an invocation with no arguments runs every selection. The
-runner prints `start <suite> <id>` and `pass <suite> <id>` receipts and reports failed case IDs
-together. Standalone daemon fixtures bind port zero and publish their actual endpoint from the
-daemon process.
-
-A case module registers each check beside its definition with `@[beam_case SUITE "id"]`, and a
-parameterized table with `@[beam_cases SUITE]` ([Case.lean](../tests/lean/BeamTest/Case.lean)); a
-registration of the wrong type fails the build. [FastTest.lean](../tests/lean/BeamTest/FastTest.lean)
-imports every case module directly (`uv run lint` enforces this), validates IDs, runs each suite
-sorted by ID, and owns selection and reporting. Assertions come from
-[Assert.lean](../tests/lean/BeamTest/Assert.lean): `require label condition`, `requireEq`,
-`requireSome`, `requireErr`, the JSON and broker response forms, and
-`requireFailure label needle action` for an action that must fail for a stated reason. Scratch, fixture executables, the plugin path, bounded waits, and LSP frame parsing come
-from [Fixture.lean](../tests/lean/BeamTest/Fixture.lean). Cases reach product internals only through
-the `Internal` declarations the product exposes (for example `Beam.Mcp.Server.Internal`), never
+Assertions come from [Assert.lean](../tests/lean/BeamTest/Assert.lean): `require label condition`,
+`requireEq`, `requireSome`, `requireErr`, the JSON and broker response forms, and
+`requireFailure label needle action` for an action that must fail for a stated reason. Scratch,
+fixture executables, the plugin path, bounded waits, and LSP frame parsing come from
+[Fixture.lean](../tests/lean/BeamTest/Fixture.lean). Cases reach product internals only through the
+`Internal` declarations the product exposes (for example `Beam.Mcp.Server.Internal`), never
 through Lean's private-name API.
 
-For focused execution from the repository root, use the fixture-owned scratch paths described in
-[Test Environments](#test-environments) and set `LEAN_ABORT_ON_PANIC=1` after applying the
-environment policy, with `BEAM_SESSION_ROOT` unset: each case places its sessions under its own
-scratch root, so `beam-fast-test` refuses a session root. Listing works with either variable set.
-
-```sh
-lake build beam-fast-test
-python3 tests/lib/process_watchdog.py --timeout 60 -- env LEAN_ABORT_ON_PANIC=1 \
-  .lake/build/bin/beam-fast-test --filter broker.transport.buffered-framing
-```
+For focused execution, run the suite with `-k`: `python3 scripts/beam-test.py unit -k
+broker.transport.buffered-framing`. The engine refuses an ambient `BEAM_SESSION_ROOT` when it runs
+anything beyond `pure` cases: each case places its sessions under its own scratch root.
 
 Model proofs and negative elaboration checks run at build time through their existing targets
 and dependencies.
 
-### Python tiers
+### Python cases
 
-[tests/py](../tests/py) holds one `pytest` engine with four markers. Each component, integration
-and slow module's docstring states the contract it owns and what lower tiers own instead.
+[tests/py](../tests/py) holds the pytest engine; each module's docstring states the contract it
+owns. Fixtures come from the harness plugins: `spawn` (the process launcher), `products`
+(checkout build products), `installation` (the checkout build staged once per run, behind a lock so
+parallel workers share it), `toolchains` (the two-toolchain installation and its private SDK
+store), `installed_runtime` / `w_project` / `second_installation` (projects and copies on the staged
+installation), `execution_env` (an owned child environment), `failure_evidence`, and one fixture per
+need. Installed modules start real owners, daemons and backends and assert process facts only:
+liveness, exit statuses, and descriptor bytes.
 
-| Marker | Step | Subject |
-| --- | --- | --- |
-| `unit` | `python.unit` | Harness helpers and Python-only logic, in process |
-| `component` | `python.component` | Checkout build products and fixture executables |
-| `integration` | `python.integration` | Fast's staged installation (`BEAM_TEST_INSTALLATION`, through the `installed_runtime` fixture) |
-| `slow` | `python.slow` | Slow's staged two-toolchain installation |
-
-Cases that need the installed layout without the integration tier use the session
-`checkout_installation` fixture. In Fast, it is `fast.stage`'s installation, which the runner names
-in `BEAM_TEST_STAGED_CHECKOUT` (and clears if staging failed, so the fixture stages its own). The
-fixture fails if a named installation's executables differ from the checkout build. Cases that
-need TCP request the `loopback` fixture. Installed modules start real owners, daemons and backends
-and assert process facts only: liveness, exit statuses, and descriptor bytes. An empty
-`component` or `integration` selection fails its step. A failure in either retains the Fast
-workspace, including each case's `tmp_path`.
+[tests/fenced](../tests/fenced) holds modules frozen until their Track 3 decisions. They run only as
+the `fenced.pytest` step of the runner's removal-only `FROZEN` block, with their own configuration,
+and import only `beam_test.legacy`.
 
 ### LSP suite
 
@@ -195,19 +188,27 @@ These run outside the runner's steps, under system `python3` or `bash`:
   [Native Toolchain Qualification](#native-toolchain-qualification).
 - **Stage0 qualification:** [tests/test-stage0-toolchain.sh](../tests/test-stage0-toolchain.sh); see
   [CUSTOM_TOOLCHAINS.md](CUSTOM_TOOLCHAINS.md).
-- **MCP stdio:** [tests/test-mcp-stdio.py](../tests/test-mcp-stdio.py), run by `slow.mcp-stdio` and
-  `slow.mcp-multi-toolchain`; see [MCP Stdio Investigation](#mcp-stdio-investigation).
-- **Platform tooling:** [tests/test-process-watchdog.py](../tests/test-process-watchdog.py) (Windows
-  native job) and [tests/test-macos-platform.sh](../tests/test-macos-platform.sh) (combined macOS
-  job).
+- **MCP stdio:** [tests/test-mcp-stdio.py](../tests/test-mcp-stdio.py), run against the
+  `toolchains` installation by [test_legacy_stdio.py](../tests/py/test_legacy_stdio.py); see
+  [MCP Stdio Investigation](#mcp-stdio-investigation).
+- **Platform tooling:** [tests/test-macos-platform.sh](../tests/test-macos-platform.sh) (combined
+  macOS job).
 - **Maintainer:** see [Maintainer Surface](#maintainer-surface).
 
-The shell helpers under [tests/lib](../tests/lib) serve only these standalone suites.
+The shell helpers under [tests/lib](../tests/lib) serve only these standalone suites. They and the
+retiring Python scripts reach the harness only through
+[legacy.py](../tests/beam_test/legacy.py), which is deleted part by part with its last caller.
 
 ### Persistent test installations
 
-Focused stdio runs and `pytest -m slow` consume a complete installation through
-`BEAM_TEST_INSTALLATION`. For a persistent fixture covering the repository and save-project
+The pytest engine stages its own installations: `installation` once per run, and `toolchains` (for
+`slow`) with the checkout's build for the repository toolchain and, for the save-project
+toolchain, the build kept incrementally in `.lake/slow-target-cache/<toolchain>` (about 360 MB,
+safe to delete). Neither runs the installer or Beam's target construction; real construction and
+qualification of each target belong to the `install` suite.
+
+A focused run of the retiring stdio script outside the runner still consumes a complete
+installation through `BEAM_TEST_INSTALLATION`. For one covering the repository and save-project
 selectors, run the installer with test-owned destinations from the repository root.
 
 ```bash
@@ -220,36 +221,25 @@ fixture_root="$(mktemp -d)" &&
   python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60
 ```
 
-`python3 scripts/beam-test.py slow` stages its own two-toolchain installation before invoking these
-scripts. It does not run the installer or Beam's target construction: it stages the checkout's
-build for the repository toolchain and, for the save-project toolchain, the build kept
-incrementally in `.lake/slow-target-cache/<toolchain>` (about 360 MB, safe to delete). Real
-construction and qualification of each target belong to the `install` suite.
-For focused same-compiler checks, `uv run python -m beam_test.installation_fixture <DIR>` stages the
-already built repository SDK artifacts. Fast's `fast.stage` uses the same staging helper.
-
 ## Test Environments
 
-[The shared policy](../tests/beam_test/test_env.py) keeps tool discovery, the selected SDK store,
-and compiler and linker inputs for construction. Ordinary runtime launches clear compiler
-overrides and use fixture-owned home, client, temporary, and Lake cache paths. Client and
-installer defaults follow the fixture home. The default wrapper case uses the project's
-`.beam`; a case that exercises an external session root supplies its own path. Apply
-case-specific environment settings after the policy, including any trace flags the case needs.
-The slow and toolchain compatibility suites give Elan a fixture-owned store and reuse SDKs
-already installed on the host when available.
+[env.py](../tests/beam_test/env.py) is the only harness module that reads the host environment. A
+child never inherits it wholesale: `case_environment(root, owned)` keeps an allowlist of host
+variables (OS essentials and tool discovery), adds a home, temporary, client and Lake cache
+directories under the case's root and the selected SDK store, then applies the case's explicit
+settings, where `None` removes a variable. `build_environment` also keeps the host's compiler,
+linker and platform SDK selection and `LEAN_NUM_THREADS`. Anything else a developer has set, such
+as `BEAM_SESSION_ROOT`, `LEAN_PATH` or a client home, cannot reach a child unless the case passes
+it. Git fixture processes clear inherited repository selectors, user config, templates and hooks.
+Pass `McpClient` only per-case overrides in `extra_env`, not a copy of the caller's environment.
 
-The launcher suppresses shell startup hooks before starting Bash. The shared policy clears shell
-and Python startup variables before launching children. For a focused Bash script, clear
-`BASH_ENV` and `ENV` before invoking `bash` if the caller sets them.
-For a direct system-Python runner, `python3 -E tests/test-mcp-stdio.py …` ignores Python startup
-variables before importing the harness. Run the combined unit suite with `python3 scripts/beam-test.py unit`.
-The Python test entrypoints reject optimized execution because it removes test assertions.
-Owned environments carry `BEAM_TEST_ENV_ROOT`. A legacy Python runner applies its declared phase
-at entry. Under an aggregate it allocates its root inside the aggregate's temporary directory.
-Git fixture processes clear inherited repository selectors, user config, templates and hooks.
-Explicit test settings are applied after that baseline. Pass `McpClient` only per-case
-overrides in `extra_env`, not a copy of the caller's environment.
+The launcher drops shell, Python and uv startup injection before uv starts, and the harness
+rejects optimized Python, which removes test assertions. [processes.py](../tests/beam_test/processes.py)
+is the only module that starts processes: `run` captures output in files and returns bounded tails,
+kills the whole tree on timeout or interruption, and on POSIX fails a successful leader whose
+process group outlives it (`reset_signals` gives a child default `SIGINT`/`SIGTERM`/`SIGHUP`); `Owned`
+is a started child whose tree closing kills. A descendant in its own session, as Beam daemons
+start, is outside the group and belongs to the case.
 
 The installer suite and its publication and lock scripts create their temporary trees under
 `/tmp`. Where `/tmp` is a small tmpfs, set `BEAM_TEST_TMP_ROOT` to an existing absolute directory
@@ -260,10 +250,10 @@ The policy passes `LEAN_NUM_THREADS` through, so `LEAN_NUM_THREADS=4 python3 scr
 limits that parallelism. The cleanup
 guards in [tmp-guards.sh](../tests/lib/tmp-guards.sh) accept only that root's owned
 trees registered at allocation. Missing Elan SDKs cause the install and slow fixture seeding
-steps to report the required selector. A host skip names the case and its prerequisite. Quiet
-steps still print these records. CI and `BEAM_TEST_FORBID_HOST_SKIPS=1` reject them.
+steps to report the required selector. A host skip names the case and its need; CI passes
+`--forbid-host-skips`, and the frozen Bash suites also refuse host skips under `CI`.
 
-The installer, slow, and compatibility suites seed fake `ELAN_HOME` stores with symlinks to the
+The installer, `toolchains`, and compatibility fixtures seed fake `ELAN_HOME` stores with symlinks to the
 exact toolchains already present in the host Elan store. They require those SDKs by default and
 report how to install a missing SDK. For the installer suite, set
 `BEAM_INSTALL_TEST_PRESEED_ELAN=0` to exercise fresh Elan stores and explicitly allow toolchain
@@ -285,7 +275,7 @@ are documented in [SETUP.md](SETUP.md).
 ## Race-Test Discipline
 
 `lake build BeamModel` checks the independent specification library, including proofs for the
-[exclusive close-save model](CLOSE_SAVE_MODEL.md). The explicit transition schedules run in `beam-fast-test --filter model.closing.`.
+[exclusive close-save model](CLOSE_SAVE_MODEL.md). The explicit transition schedules run in `beam-test unit -k model.closing.`.
 These checks validate the abstract model; the broker's runtime guarantees also require integration
 tests.
 
@@ -350,50 +340,48 @@ cleanup helpers, which also verify resolved parent paths when removing a descend
 read toolchain registries through [toolchain-registry.sh](../tests/lib/toolchain-registry.sh),
 which matches the installer's parsing and stops on a read failure.
 
-**Python resources.** Collection fails for a case without a tier marker, and for a direct
-`pytest.skip` call: a host premise skips through the `skip_on_host` (or `require_unprivileged`,
-`require_host_tool`) fixture, which leaves a runner receipt, and a platform gate uses `skipif`. The
-autouse `settled_resources` fixture fails a case that leaves a running process, an open
+**Python resources.** The autouse `settled_resources` fixture from
+[guards.py](../tests/beam_test/guards.py) fails a case that leaves a running process, an open
 descriptor (Linux), a thread, a temporary file or an MCP client environment root, and kills the
 leaked processes first so they cannot poison later cases. On Linux it adopts orphaned fixture
-descendants so it can detect them after their original parent exits; elsewhere, non-unit cases also
-find orphans by the per-case `BEAM_TEST_CASE_MARKER` their environments inherit. The non-unit tiers
-give leftover processes a bounded settle, and those that already exited are reaped. A session that
-adds paths to the checkout, including under ignored `.beam/`, fails. Fast and Unit run the unit
-selection under a suite-owned pytest temporary base.
+descendants so it can detect them after their original parent exits; elsewhere it also finds
+orphans by the per-case `BEAM_TEST_CASE_MARKER` their environments inherit. Leftover processes get
+a bounded settle, and those that already exited are reaped. A standalone pytest session that
+changes the checkout or the host's real Beam locations fails, as a runner run does.
 
 **Shared helpers.** Cases name the checkout as `beam_test.REPO_ROOT`, poll with `wait_until` from
 [polling.py](../tests/beam_test/polling.py), and write stand-in commands with `write_stub_command`
-from [fixture_files.py](../tests/beam_test/fixture_files.py): a Python body behind a POSIX `/bin/sh`
-launcher or a Windows `.cmd`, never a shell script. The `python-tests` lint check enforces the
-first and last.
+from [scratch.py](../tests/beam_test/scratch.py): a Python body behind a POSIX `/bin/sh`
+launcher or a Windows `.cmd`, never a shell script. Executable names come from `exe` in
+[sdk.py](../tests/beam_test/sdk.py). The `python-tests` lint check gives each of these rules, the
+environment reader and the process starter one owning module.
 
-**Installed processes.** Staged cases request `installed_runtime` or `multi_toolchain_runtime` from
-[conftest.py](../tests/py/conftest.py). These fixtures admit an existing staged installation and
-give each case its own CLI project and MCP client. A missing or incomplete installation fails the
+**Installed processes.** Staged cases request `installed_runtime` or `toolchains` from
+[installation.py](../tests/beam_test/installation.py), which give each case its own CLI project
+and MCP client on an admitted installation. A missing or incomplete installation fails the
 requesting case with the admission's recovery message. The shared `foreground_owner` helper in
 [installed_project.py](../tests/beam_test/installed_project.py) decodes the stdout readiness
 receipt (at once, or when a case that holds `serve` before readiness calls `ready()`) and, on exit,
 requires a ready owner to stop with exit 0, terminates one that never became ready, and requires
 that the daemon and every process the owner started are gone; survivors are killed and the case
 fails. `InstalledProject.cli_argv` always passes an explicit `--session-dir`. Cases that need a
-built project copy the session's `w_project`, one `lake build` of `W_TEMPLATE`. [process_tree.py](../tests/beam_test/process_tree.py) identifies processes by
+built project copy the session's `w_project`, one `lake build` of `W_TEMPLATE`. [processes.py](../tests/beam_test/processes.py) identifies processes by
 PID and creation time (through `psutil`) so a reused PID is never signalled. The session `second_installation`
 fixture is a hard-linked copy of the staged installation. Save replay runs each project's Lake from
 the installation target its `lean-toolchain` selects, never an ambient or Elan-resolved command, so
 the SDK used to build Beam cannot choose the oracle.
 
-**Strict JSON and watchdogs.** Rebuilt suites and the native driver run JSON-producing commands
-through `run_json_command` in [process_watchdog.py](../tests/beam_test/process_watchdog.py). It
-decodes the complete stdout bytes strictly, before the bounded tails, and rejects anything other
-than one JSON value. The watchdog captures stdout/stderr in files and reads at most the final 1 MiB
-of each, so inherited writers cannot keep output collection waiting for EOF. This bounds the
-returned strings, not disk usage. On timeout it exits 124 after cleanup, targeting only its owned
-POSIX process group or its Windows process tree through
-[`taskkill /PID ... /T /F`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill).
-Process creation is outside the wait deadline; cleanup has separate five-second bounds for the
-Windows tree-termination command and direct-child reaping. A descendant in its own session stays
-outside it.
+**Strict JSON and bounded runs.** JSON-producing commands run through `run_json` in
+[processes.py](../tests/beam_test/processes.py) (the retiring scripts reach it through
+`legacy.py`). It decodes the complete stdout bytes strictly, before the bounded tails, and rejects
+anything other than one JSON value. `run` captures stdout/stderr in files and reads at most the
+final 1 MiB of each, so inherited writers cannot keep output collection waiting for EOF. This
+bounds the returned strings, not disk usage. On timeout it kills its owned POSIX process group or
+its Windows process tree through
+[`taskkill /PID ... /T /F`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill)
+and raises with the partial output; [tests/lib/process_watchdog.py](../tests/lib/process_watchdog.py)
+exposes the same run to shell callers and exits 124. A descendant in its own session stays outside
+it.
 
 **MCP client.** [PipeLineReader](../tests/beam_test/pipe_lines.py) keeps one byte buffer per stream.
 The MCP client's paused manual reads and continuous reader share that buffer. Starting the
@@ -424,19 +412,14 @@ case that needs warm artifacts builds them in its own project.
 
 **Failure evidence.** A case that keeps failure evidence requests `failure_evidence` from
 [evidence.py](../tests/beam_test/evidence.py) and writes its packet into its own workspace. A failed
-case keeps that workspace. When `BEAM_TEST_EVIDENCE_ROOT` is set, the packet is also copied into a
-new directory under it; nothing already there is changed. A copy failure is printed and the case's
+case keeps that workspace. With `--beam-evidence-root DIR` (the runner passes its
+`BEAM_TEST_EVIDENCE_ROOT`, which CI sets), the packet is also copied into a new directory under it; nothing already there is
+changed. A copy failure is printed and the case's
 own failure stays its result.
 
 Fast, Slow, and the combined macOS job upload `.beam/test-failures/` through the shared
 [test-evidence action](../.github/actions/test-evidence/action.yml). Packets contain diagnostic data,
-not SDK or compiled-artifact copies, and are retained for 14 days. Under local defensive
-validation, the run writes evidence inside the clone's validation root. When
-`BEAM_TEST_EVIDENCE_ROOT` is set, the wrapper copies that evidence at exit to a new
-`beam-validate-evidence-*` directory under it and prints the path. Nothing already in that
-directory is changed. If the copy fails, the wrapper keeps the validation root and says so. Use
-`--keep-root` to keep the enclosing clone as well as the inner failed workspace. Remove only the
-printed owned scratch directory after the evidence is no longer needed.
+not SDK or compiled-artifact copies, and are retained for 14 days.
 
 ## Local Artifact Cache and CI Caching
 
@@ -474,7 +457,7 @@ The fixture installs and relocates the SDK into distinct paths containing spaces
 then exercises CRLF sources, inferred project roots, save/replay, native consumers, and MCP stdio.
 The native build also checks `BeamTest.PathBoundaryTest` compile-time assertions for filesystem
 roots, native separators, Unicode module names, and sibling-prefix rejection. The fast CLI tests
-import those same assertions. It also runs the portable `beam-fast-test` groups by `--filter`.
+import those same assertions. It also runs the portable `beam-test-engine` groups by `--filter`.
 
 Windows construction uses the configured native SDK headers. Before construction, relative
 system-include and Clang-resource directories vary independently between two caller directories
@@ -507,11 +490,6 @@ or failure, including `.beam` JSON records, without uploading SDK copies or buil
 [test-native-provenance.py](../tests/test-native-provenance.py) covers report failure paths alongside
 construction provenance without downloading or building Lean; it requires CMake 3.21 or later.
 
-For local filesystem isolation, the existing [defensive validation wrapper](../scripts/validate-defensive.sh)
-can run the command in a clone:
-`bash scripts/validate-defensive.sh --keep-root -- python3 tests/test-native-toolchain.py "$lean_prefix" --crlf`.
-The wrapper prints its retained root; SDK relocation may require extra disk space when the clone
-and installed SDK are on different filesystems.
 
 ## Nightly Qualification
 
@@ -588,20 +566,10 @@ this external watchdog covers stalls beyond those individual waits, including bl
 
 ## Maintainer Surface
 
-Run `python3 scripts/beam-test.py maintainer` for local workflow helpers.
-Its component checks are listed here for focused debugging, not as additional required commands:
-
-- [tests/test-validate-defensive.sh](../tests/test-validate-defensive.sh): under the runner, its
-  outside and fixture roots are allocated in the runner-owned `TMPDIR`, so runner cleanup also
-  covers a watchdog kill
-- [tests/test-ci-macos.py](../tests/test-ci-macos.py) and
-  [tests/test-macos-platform-driver.py](../tests/test-macos-platform-driver.py) check the macOS workflow.
-
-Fast also runs defensive isolation. The Python unit selection owns the offline
-toolchain-compatibility ownership checks.
-
-Run these when the change touches [scripts/validate-defensive.sh](../scripts/validate-defensive.sh)
-or the macOS workflow scripts.
+Run `python3 scripts/beam-test.py maintainer` for local workflow helpers:
+[tests/test-ci-macos.py](../tests/test-ci-macos.py) and
+[tests/test-macos-platform-driver.py](../tests/test-macos-platform-driver.py) check the macOS
+workflow. Run it when the change touches the macOS workflow scripts.
 
 ## CI Map
 
@@ -710,7 +678,7 @@ The current GitHub Actions workflow maps to the testing surfaces like this:
 - `macos-platform`: the combined macOS job described above
 - `native-toolchain`: [tests/test-native-toolchain.py](../tests/test-native-toolchain.py), including
   the portable `broker.backend-process.`, `broker.workspace-output.`, and `broker.transport.`
-  selections from `beam-fast-test` under a 30-second watchdog per group.
+  selections from `beam-test-engine` under a 30-second watchdog per group.
 - `lsp`: `python3 scripts/beam-test.py lsp`
 - `beam-fast`: `python3 scripts/beam-test.py fast`
 - `beam-slow`: `python3 scripts/beam-test.py slow`

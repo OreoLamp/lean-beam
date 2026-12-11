@@ -56,6 +56,7 @@ import BeamTest.Installation.ManifestTest
 import BeamTest.Installation.PruneLockTest
 import BeamTest.Installation.SdkRuntimeTest
 import BeamTest.LSP.ImportBasisStateTest
+import BeamTest.LSP.Requests.ConcurrencyTest
 import BeamTest.LSP.Requests.DiagnosticsBarrier.BasicTest
 import BeamTest.LSP.Requests.Goals.BasicTest
 import BeamTest.LSP.Requests.ImportBasis.BasicTest

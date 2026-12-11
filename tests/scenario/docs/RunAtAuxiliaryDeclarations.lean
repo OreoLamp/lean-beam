@@ -1,13 +1,17 @@
-import Lean
+import Lean.Elab.Command
+-- `bv_decide` probes need its library, which `Lean.Elab.Command` does not import.
+import Std.Tactic.BVDecide
 open Lean Elab Tactic
 
 namespace RunAtAuxiliaryDeclarations
 
+-- Only this module's declarations (`map₂`): a document theorem's auxiliaries are never imported,
+-- and scanning every imported `Lean` constant costs about 0.1 s per call.
 private def auxNames : TacticM (List Name) := do
   let some parent ← Term.getDeclName?
     | throwError "missing enclosing declaration context"
   let parent := privateToUserName parent.eraseMacroScopes
-  return ((← getEnv).setExporting false).constants.toList.filterMap fun (name, _) =>
+  return ((← getEnv).setExporting false).constants.map₂.toList.filterMap fun (name, _) =>
     let userName := privateToUserName name.eraseMacroScopes
     if userName != parent && parent.isPrefixOf userName then some name else none
 
@@ -159,7 +163,7 @@ elab "#guard_aux_document_clean" : command => do
     `RunAtAuxiliaryDeclarations.bitvectorSolverGoal,
     `RunAtAuxiliaryDeclarations.handleGoal
   ]
-  for (name, _) in ((← getEnv).setExporting false).constants.toList do
+  for (name, _) in ((← getEnv).setExporting false).constants.map₂.toList do
     let name := privateToUserName name.eraseMacroScopes
     if roots.any (fun root => name != root && root.isPrefixOf name) ||
         (`commandAuxProbe).isPrefixOf name || (`recursiveCommandProbe).isPrefixOf name then

@@ -1,4 +1,4 @@
-import Lean
+import Lean.Elab.Command
 open Lean Elab Tactic
 
 theorem proofInUniverse.{u} (_ : Type u) : True := True.intro

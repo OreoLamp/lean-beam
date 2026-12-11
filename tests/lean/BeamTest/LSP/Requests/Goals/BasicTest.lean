@@ -6,12 +6,10 @@ Author: Emilio J. Gallego Arias
 
 import BeamTest.Case
 import BeamTest.LSP.Requests.Support
-import BeamTest.LSP.Requests.Interference
 
 open Lean
 open BeamTest.LSP.Scenario
 open BeamTest.LSP.Requests.Support
-open BeamTest.LSP.Requests.Interference
 
 namespace BeamTest.LSP.Requests.Goals.BasicTest
 
@@ -118,67 +116,6 @@ def checkGoalsPrevStaleVersion : ScenarioM Unit :=
 def checkGoalsAfterStaleVersion : ScenarioM Unit :=
   runStaleVersion true
 
-def checkGoalsPrevWithStandardLspInterference : ScenarioM Unit := do
-  let goalsDoc ← openDoc goalFixture
-  let editDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let goalsPrevReq ← sendGoals goalsDoc { line := 1, character := 2, useAfter := false }
-
-  syncWhitespacePrefixEdit editDoc
-
-  let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsPrevReq
-  requireGoalTargets "goals prev with LSP interference" goalsPrevRow.expectedTargets goalsPrev
-
-  closeDoc goalsDoc
-  closeDoc editDoc
-
-def checkGoalsAfterWithStandardLspInterference : ScenarioM Unit := do
-  let goalsDoc ← openDoc goalFixture
-  let editDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let goalsAfterReq ← sendGoals goalsDoc { line := 1, character := 2, useAfter := true }
-
-  syncWhitespacePrefixEdit editDoc
-
-  let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsAfterReq
-  requireGoalTargets "goals after with LSP interference" goalsAfterRow.expectedTargets goalsAfter
-
-  closeDoc goalsDoc
-  closeDoc editDoc
-
-def checkGoalsWithMixedConcurrency : ScenarioM Unit := do
-  let goalsDoc ← openDoc goalFixture
-  let slowDoc ← openDoc "tests/scenario/docs/RunWithMixedConcurrencyProof.lean"
-  let cmdDoc ← openDoc "tests/scenario/docs/CommandB.lean"
-  let editDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let slowReqs ← (List.range 3).mapM fun _ =>
-    sendRunAt slowDoc { line := 9, character := 2, text := "mixed_sleep_exact" }
-  let goalsPrevReqs ← (List.range 6).mapM fun _ =>
-    sendGoals goalsDoc { line := 1, character := 2, useAfter := false }
-  let goalsAfterReqs ← (List.range 6).mapM fun _ =>
-    sendGoals goalsDoc { line := 1, character := 2, useAfter := true }
-  let cmdReqs ← (List.range 6).mapM fun _ =>
-    sendRunAt cmdDoc { line := 0, character := 2, text := "#check Nat" }
-
-  syncWhitespacePrefixEdit editDoc
-
-  for req in goalsPrevReqs do
-    let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    requireGoalTargets "goals prev mixed concurrency" goalsPrevRow.expectedTargets goalsPrev
-  for req in goalsAfterReqs do
-    let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    requireGoalTargets "goals after mixed concurrency" goalsAfterRow.expectedTargets goalsAfter
-  for req in slowReqs do
-    discard <| requireRunAtResponseSuccess "goals mixed concurrency slow runAt" req
-  for req in cmdReqs do
-    discard <| requireRunAtResponseSuccess "goals mixed concurrency command runAt" req
-
-  closeDoc goalsDoc
-  closeDoc slowDoc
-  closeDoc cmdDoc
-  closeDoc editDoc
-
 def checkGoalsTermPlaceholdersAndLineHint : ScenarioM Unit := do
   let doc ← openDoc "tests/scenario/docs/RunAtPlaceholders.lean"
   syncDoc doc
@@ -209,9 +146,6 @@ def run : ScenarioM Unit := do
   checkGoalsAfterInvalidCharacter
   checkGoalsPrevStaleVersion
   checkGoalsAfterStaleVersion
-  checkGoalsPrevWithStandardLspInterference
-  checkGoalsAfterWithStandardLspInterference
-  checkGoalsWithMixedConcurrency
   checkGoalsTermPlaceholdersAndLineHint
 
 /-- One Lean server with the Beam plugin runs this family. -/

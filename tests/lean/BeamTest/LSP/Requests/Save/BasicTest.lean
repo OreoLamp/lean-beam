@@ -6,12 +6,10 @@ Author: Emilio J. Gallego Arias
 
 import BeamTest.Case
 import Beam.LSP.Save
-import BeamTest.LSP.Requests.Interference
 import BeamTest.LSP.Requests.Support
 
 open Lean
 open BeamTest.LSP.Scenario
-open BeamTest.LSP.Requests.Interference
 open BeamTest.LSP.Requests.Support
 
 namespace BeamTest.LSP.Requests.Save.BasicTest
@@ -502,91 +500,6 @@ def checkReadinessWithoutFinalState : ScenarioM Unit := do
     throw <| IO.userError s!"missing final state must retain located errors: {(toJson readiness).compress}"
   closeDoc doc
 
-def checkSaveRequestsWithStandardLspInterference : ScenarioM Unit := do
-  let saveDoc ← openDoc depAFixture
-  let editDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let depAText ← IO.FS.readFile depAFixture
-  let outDir ← mkTmpDir "beam-save-lsp-interference"
-
-  let readinessReq ← sendSaveReadiness saveDoc
-  let saveReq ← sendSaveArtifacts saveDoc {
-    expectedVersionOverride? := some 1
-    expectedTextHashOverride? := some (hash depAText)
-    oleanFile := (outDir / "DepA.olean").toString
-    ileanFile := (outDir / "DepA.ilean").toString
-    cFile := (outDir / "DepA.c").toString
-  }
-
-  syncWhitespacePrefixEdit editDoc
-
-  let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs readinessReq
-  requireCleanReadiness "saveReadiness with LSP interference" readiness
-
-  let saved : Beam.LSP.Save.SaveArtifactsResult ← awaitSavedArtifacts saveReq
-  requireSavedArtifacts "saveArtifacts with LSP interference" outDir saved
-
-  closeDoc saveDoc
-  closeDoc editDoc
-
-def checkSaveRequestsWithMixedConcurrency : ScenarioM Unit := do
-  let saveDoc ← openDoc depAFixture
-  let slowDoc ← openDoc "tests/scenario/docs/RunWithMixedConcurrencyProof.lean"
-  let goalsDoc ← openDoc "tests/save_olean_project/GoalSmoke.lean"
-  let cmdDoc ← openDoc "tests/scenario/docs/CommandB.lean"
-  let editDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let depAText ← IO.FS.readFile depAFixture
-  let outDir ← mkTmpDir "beam-save-mixed-concurrency"
-
-  let slowReqs ← (List.range 3).mapM fun _ =>
-    sendRunAt slowDoc { line := 9, character := 2, text := "mixed_sleep_exact" }
-  let readinessReqs ← (List.range 6).mapM fun _ =>
-    sendSaveReadiness saveDoc
-  let artifactReqs ← (List.range 2).mapM fun i => do
-    let artifactDir := outDir / s!"artifact-{i}"
-    let req ← sendSaveArtifacts saveDoc {
-      expectedVersionOverride? := some 1
-      expectedTextHashOverride? := some (hash depAText)
-      oleanFile := (artifactDir / "DepA.olean").toString
-      ileanFile := (artifactDir / "DepA.ilean").toString
-      cFile := (artifactDir / "DepA.c").toString
-    }
-    pure (artifactDir, req)
-  let goalsPrevReqs ← (List.range 3).mapM fun _ =>
-    sendGoals goalsDoc { line := 1, character := 2, useAfter := false }
-  let goalsAfterReqs ← (List.range 3).mapM fun _ =>
-    sendGoals goalsDoc { line := 1, character := 2, useAfter := true }
-  let cmdReqs ← (List.range 6).mapM fun _ =>
-    sendRunAt cmdDoc { line := 0, character := 2, text := "#check Nat" }
-
-  syncWhitespacePrefixEdit editDoc
-
-  for req in readinessReqs do
-    let readiness : Beam.LSP.Save.SaveReadinessResult ← awaitResponseAs req
-    requireCleanReadiness "saveReadiness mixed concurrency" readiness
-  for (artifactDir, req) in artifactReqs do
-    let saved : Beam.LSP.Save.SaveArtifactsResult ← awaitSavedArtifacts req
-    requireSavedArtifacts "saveArtifacts mixed concurrency" artifactDir saved
-  for req in goalsPrevReqs do
-    let goalsPrev : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    requireSingleGoalTarget "save mixed concurrency goalsPrev" "True" goalsPrev
-  for req in goalsAfterReqs do
-    let goalsAfter : Beam.LSP.Lib.ProofState ← awaitResponseAs req
-    if goalsAfter.goals.size != 0 then
-      throw <| IO.userError
-        s!"save mixed concurrency goalsAfter: expected solved proof state, got {goalsAfter.goals.size} goals"
-  for req in slowReqs do
-    discard <| requireRunAtResponseSuccess "save mixed concurrency slow runAt" req
-  for req in cmdReqs do
-    discard <| requireRunAtResponseSuccess "save mixed concurrency command runAt" req
-
-  closeDoc saveDoc
-  closeDoc slowDoc
-  closeDoc goalsDoc
-  closeDoc cmdDoc
-  closeDoc editDoc
-
 def checkReportedOnlyErrorReadiness : ScenarioM Unit := do
   let doc ← openDoc "tests/scenario/docs/ReportedOnlyError.lean"
   syncDoc doc
@@ -636,8 +549,6 @@ def run : ScenarioM Unit := do
   checkRepeatedReadinessErrors
   checkReadinessDeclarationNames
   checkReadinessWithoutFinalState
-  checkSaveRequestsWithStandardLspInterference
-  checkSaveRequestsWithMixedConcurrency
   checkReportedOnlyErrorReadiness
   checkMultilineBlockingDiagnosticPreserved
 

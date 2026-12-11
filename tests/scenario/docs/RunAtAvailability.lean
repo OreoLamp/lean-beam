@@ -1,4 +1,4 @@
-import Lean
+import Lean.Elab.Command
 open Lean Elab Tactic
 
 elab "await_test_gate " entered:str release:str " then " finish:tactic : tactic => do

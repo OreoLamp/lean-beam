@@ -35,7 +35,7 @@ only once the gate is released or the worker cancels the elaboration. -/
 def document (gate : Gate) (name := "Held") : IO System.FilePath := do
   let path := gate.dir / s!"{name}.lean"
   IO.FS.writeFile path <| String.intercalate "\n" [
-    "import Lean",
+    "import Lean.Elab.Command",
     "open Lean Elab Tactic",
     "",
     "elab \"hold\" : tactic => do",
@@ -64,7 +64,7 @@ token. Nothing in the document itself runs them; a case runs them with `runAt`. 
 def pollDocument (gate : Gate) (name := "Poll") : IO System.FilePath := do
   let path := gate.dir / s!"{name}.lean"
   IO.FS.writeFile path <| String.intercalate "\n" [
-    "import Lean",
+    "import Lean.Elab.Command",
     "open Lean Elab Command Tactic",
     "",
     "private def receipt : IO Unit :=",

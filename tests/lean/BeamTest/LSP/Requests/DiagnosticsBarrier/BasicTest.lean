@@ -6,12 +6,10 @@ Author: Emilio J. Gallego Arias
 
 import BeamTest.Case
 import Beam.LSP.DiagnosticsBarrier
-import BeamTest.LSP.Requests.Interference
 import BeamTest.LSP.Requests.Support
 
 open Lean
 open BeamTest.LSP.Scenario
-open BeamTest.LSP.Requests.Interference
 open BeamTest.LSP.Requests.Support
 
 namespace BeamTest.LSP.Requests.DiagnosticsBarrier.BasicTest
@@ -61,24 +59,11 @@ def checkDiagnosticsBarrierAcceptsSatisfiedVersion : ScenarioM Unit := do
 
   closeDoc doc
 
-def checkDiagnosticsBarrierWithStandardLspInterference : ScenarioM Unit := do
-  let barrierDoc ← openDoc depAFixture
-  let editDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let barrierReq ← sendDiagnosticsBarrier barrierDoc
-  syncWhitespacePrefixEdit editDoc
-
-  let result : Beam.LSP.DiagnosticsBarrier.Result ← awaitResponseAs barrierReq
-  requireDepAResult "diagnosticsBarrier with LSP interference" result
-
-  closeDoc barrierDoc
-  closeDoc editDoc
-
 def checkRealFatalSnapshotFlags : ScenarioM Unit := do
   let root ← mkTmpDir "beam-diagnostics-completion"
   for (name, text, hasFatalSnapshot, saveReady) in [
-      ("Valid", "import Lean\ndef value : Nat := 1\n", false, true),
-      ("Nonfatal", "import Lean\ndef value : Nat := \"not a Nat\"\n", false, false),
+      ("Valid", "import Init\ndef value : Nat := 1\n", false, true),
+      ("Nonfatal", "import Init\ndef value : Nat := \"not a Nat\"\n", false, false),
       ("Fatal", "import BeamTest.Fixtures.DefinitelyMissing\n", true, false)] do
     let path := root / s!"{name}.lean"
     IO.FS.writeFile path text
@@ -98,7 +83,6 @@ def checkRealFatalSnapshotFlags : ScenarioM Unit := do
 def run : ScenarioM Unit := do
   checkDiagnosticsBarrier
   checkDiagnosticsBarrierAcceptsSatisfiedVersion
-  checkDiagnosticsBarrierWithStandardLspInterference
   checkRealFatalSnapshotFlags
 
 /-- One Lean server with the Beam plugin runs this family. -/

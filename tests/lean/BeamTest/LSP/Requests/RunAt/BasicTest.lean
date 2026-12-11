@@ -5,13 +5,11 @@ Author: Emilio J. Gallego Arias
 -/
 
 import BeamTest.Case
-import BeamTest.LSP.Requests.Interference
 import BeamTest.LSP.Requests.Support
 import BeamTest.LSP.Requests.RunAt.CommandLinterSupport
 
 open Lean
 open BeamTest.LSP.Scenario
-open BeamTest.LSP.Requests.Interference
 open BeamTest.LSP.Requests.Support
 
 namespace BeamTest.LSP.Requests.RunAt.BasicTest
@@ -575,25 +573,12 @@ def checkRunAtCommandLinters : ScenarioM Unit := do
   releaseHandle doc handle
   closeDoc doc
 
-def checkRunAtWithStandardLspInterference : ScenarioM Unit := do
-  let runAtDoc ← openDoc "tests/scenario/docs/SimpleProof.lean"
-  let editDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let runAtReq ← sendRunAt runAtDoc { line := 1, character := 2, text := "exact trivial" }
-  syncWhitespacePrefixEdit editDoc
-
-  discard <| requireRunAtResponseSuccess "runAt with LSP interference" runAtReq
-
-  closeDoc runAtDoc
-  closeDoc editDoc
-
 def run : ScenarioM Unit := do
   checkRunAtTacticPositions
   checkRunAtTacticSequences
   checkRunAtPlaceholders
   checkRunAtPlaceholderContexts
   checkRunAtElaborationAborts
-  checkRunAtResourceLimits
   checkRunAtSilentDiagnostics
   checkRunAtCommandLinters
   checkRunAtOneCommandOnly
@@ -606,10 +591,13 @@ def run : ScenarioM Unit := do
   checkRunAtMissingVersion
   checkRunAtStaleVersion
   checkRunAtStaleEditConcurrentRequest
-  checkRunAtWithStandardLspInterference
 
 /-- One Lean server with the Beam plugin runs this family. -/
 @[beam_case inprocess "lsp.run-at.basic" needs "lean-worker"]
 def case : IO Unit := BeamTest.LSP.Scenario.run run
+
+/-- Its own server: resource exhaustion is the family's slowest check, so it runs beside the rest. -/
+@[beam_case inprocess "lsp.run-at.resource-limits" needs "lean-worker"]
+def resourceLimits : IO Unit := BeamTest.LSP.Scenario.run checkRunAtResourceLimits
 
 end BeamTest.LSP.Requests.RunAt.BasicTest

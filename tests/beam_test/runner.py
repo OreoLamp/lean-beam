@@ -28,6 +28,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from _pytest.mark.expression import Expression
+
 from . import REPO_ROOT, processes
 from .env import (
     EVIDENCE_ROOT,
@@ -48,8 +50,6 @@ from .sdk import REPO_TOOLCHAIN_MARKER, admit, exe, lake
 STEP_TIMEOUT = 900
 BUILD_TIMEOUT = 3600
 PYTEST_LEVELS = ("inprocess", "process", "installed", "multitoolchain")
-# Developer inputs pytest receives from the runner (T1-3 retires them with `tests/test-mcp-stdio.py`).
-PYTEST_SETTINGS = ("BEAM_MCP_STDIO_ITERATIONS", "BEAM_MCP_STDIO_RESTART_CYCLES")
 # Named explicitly: pytest registers `tests/py/conftest.py`'s options only for a named path.
 PYTEST_ROOT = "tests/py"
 
@@ -78,6 +78,8 @@ LINT = {
 ENGINE_TARGET = "beam-test-engine"
 PEER_TARGET = "beam-test-peer"
 PRODUCTS_TARGET = "beamTestProducts"
+# The semantic models' laws and schedules are checked by building them; no case imports every model.
+MODEL_TARGET = "BeamModel"
 _ENGINE = REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET)
 # Project modules that documents a Lean worker opens import; the worker loads their built `.olean`.
 WORKER_DOCUMENT_TARGETS = (
@@ -157,7 +159,9 @@ def parse_args(argv):
     parser.add_argument(
         "suites", nargs="+", choices=SUITES, metavar="SUITE", help=f"one or more of {', '.join(SUITES)}"
     )
-    parser.add_argument("-k", metavar="EXPRESSION", help="pytest -k expression; also a Lean case ID substring")
+    parser.add_argument(
+        "-k", metavar="EXPRESSION", help="pytest -k expression; Lean case IDs and step names are matched the same way"
+    )
     parser.add_argument("--forbid-host-skips", action="store_true", help="fail the run for any host skip (CI)")
     parser.add_argument("-x", action="store_true", help="stop pytest at the first failure")
     parser.add_argument("-v", action="count", default=0)
@@ -169,7 +173,17 @@ def parse_args(argv):
         parser.error("`all` and `list` run alone")
     if args.durations < 0:
         parser.error("--durations must be nonnegative")
+    if args.k:
+        try:
+            Expression.compile(args.k)
+        except SyntaxError as error:
+            parser.error(f"-k: {error}")
     return args
+
+
+def selects(expression, name):
+    """pytest's `-k` over one name: each identifier matches a case-insensitive substring of it."""
+    return Expression.compile(expression).evaluate(lambda ident: ident.lower() in name.lower())
 
 
 class Run:
@@ -281,7 +295,12 @@ def _lean(run, suite, missing, sdk):
     if not selection.with_needs:
         chosen += ["--needs", ""]
     if run.args.k:
-        chosen += ["--filter", run.args.k]
+        ids = [case for case in _listed(run, chosen) if selects(run.args.k, case)]
+        if not ids:
+            return
+        cases = run.scratch / f"{suite}.lean.cases"
+        cases.write_text("".join(f"{case}\n" for case in ids), encoding="utf-8")
+        chosen += ["--cases", cases]
     argv = [_ENGINE, *chosen, "--report", report]
     # Cases start `lean` and `lake` from the SDK this run admitted and built with.
     argv += ["--scratch", scratch, "--sdk", sdk]
@@ -355,18 +374,19 @@ def _pytest(run, suite, missing, evidence):
         argv.append("-x")
     if evidence:
         argv += ["--beam-evidence-root", evidence]
-    settings = {key: setting(key) for key in PYTEST_SETTINGS if setting(key)}
     # Under `-k`, pytest selecting none of its cases is the filter's answer, not a failure (exit 5);
     # `summarize` fails a run whose filter selects nothing at all.
     accepted = (0, 5) if run.args.k else (0,)
-    if not run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **settings}, accepted=accepted):
+    if not run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, accepted=accepted):
         run.retain = True
     run.records_from(report)
 
 
 def _suite_steps(run, suite):
-    """The suite's steps; `-k` selects them by substring of their name, as the Lean engine's filter does."""
-    return [step for step in [*STEPS, *FROZEN] if step.suite == suite and (not run.args.k or run.args.k in step.name)]
+    """The suite's steps; `-k` selects them by name, as it selects Lean cases by ID."""
+    return [
+        step for step in [*STEPS, *FROZEN] if step.suite == suite and (not run.args.k or selects(run.args.k, step.name))
+    ]
 
 
 def _steps(run, suite, sdk):
@@ -379,7 +399,7 @@ def _steps(run, suite, sdk):
 def _engines(run, suite, sdk, evidence):
     """Lint alongside phase 1, then the engines and the suite's other steps concurrently."""
     selection = SELECTIONS[suite]
-    targets = [ENGINE_TARGET, PEER_TARGET]
+    targets = [ENGINE_TARGET, PEER_TARGET, MODEL_TARGET]
     if selection.with_needs:
         targets += [PRODUCTS_TARGET, *WORKER_DOCUMENT_TARGETS]
     targets += [target for step in _suite_steps(run, suite) for target in step.targets]

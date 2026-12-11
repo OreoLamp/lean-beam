@@ -5,6 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import BeamTest.Case
+import BeamTest.Broker.Backend
 import Beam.Mcp.Server
 import Beam.Mcp.Options
 import BeamTest.Assert
@@ -15,7 +16,7 @@ open Lean Lean.Json
 open BeamTest.Assert
 open BeamTest.Fixture
 
-namespace BeamTest.Broker.McpProtocolTest
+namespace BeamTest.Mcp.DispatchTest
 
 private def requireJsonArray (label : String) : Json → IO (Array Json)
   | Json.arr values => pure values
@@ -128,47 +129,37 @@ private def expectRpcErrorCode (label : String) (expected : Int) (resp : Json) :
   requireJsonInt label "code" expected err
   pure err
 
-private def parseMcpTextHeaderJson (text : String) : Json := Id.run do
-  let mut fields : List (String × Json) := []
-  let lines := text.splitOn "\n"
-  let mut inHeader := true
-  for line in lines do
-    if line.isEmpty then
-      inHeader := false
-    else if inHeader then
-      if line.startsWith "v" && (line.drop 1).toNat?.isSome then
-        if let some v := (line.drop 1).toNat? then
-          fields := fields ++ [("version", toJson v)]
-      else
-        match line.splitOn ": " with
-        | k :: rest =>
-            let v := String.intercalate ": " rest
-            let key := if k == "error" then "code" else k
-            let jsonVal : Json :=
-              if v == "true" then toJson true
-              else if v == "false" then toJson false
-              else match v.toNat? with
-                | some n => toJson n
-                | none => toJson v
-            fields := fields ++ [(key, jsonVal)]
-        | [] => pure ()
-  fields := fields ++ [("_raw", toJson text)]
-  return Json.mkObj fields
-
-private def requireToolPayload (label : String) (result : Json) : IO Json := do
+/-- The single text block of a tool result, as rendered (`Beam.Mcp.Render`). -/
+private def toolText (label : String) (result : Json) : IO String := do
   requireFieldAbsent label "structuredContent" result
   let content ← IO.ofExcept <| (result.getObjValAs? (Array Json) "content").mapError IO.userError
   require s!"{label}: expected single content block" (content.size == 1)
   let some first := content[0]? | throw <| IO.userError s!"{label}: missing content[0]"
-  let text ← IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
-  pure (parseMcpTextHeaderJson text)
+  IO.ofExcept <| (first.getObjValAs? String "text").mapError IO.userError
 
-private def expectToolErrorCode (label expectedCode : String) (resp : Json) : IO Json := do
+/-- The rendered header: the lines before the first blank line. -/
+private def headerLines (text : String) : List String :=
+  (text.splitOn "\n").takeWhile (!·.isEmpty)
+
+private def requireHeader (label : String) (text : String) (lines : List String) : IO Unit :=
+  for line in lines do
+    require s!"{label}: expected header line '{line}' in:\n{text}" ((headerLines text).contains line)
+
+/-- No header line renders `key`. -/
+private def requireNoHeader (label : String) (text : String) (key : String) : IO Unit :=
+  require s!"{label}: unexpected '{key}' header in:\n{text}"
+    (!(headerLines text).any (·.startsWith s!"{key}: "))
+
+private def requireVersionHeader (label : String) (text : String) : IO Unit :=
+  require s!"{label}: expected a version header in:\n{text}"
+    ((headerLines text).any fun line => line.startsWith "v" && (line.drop 1).toNat?.isSome)
+
+private def expectToolErrorCode (label expectedCode : String) (resp : Json) : IO String := do
   let result ← requireObjVal s!"{label} response" "result" resp
   requireJsonBool s!"{label} result" "isError" true result
-  let structured ← requireToolPayload s!"{label} result" result
-  requireJsonString s!"{label} structured error" "code" expectedCode structured
-  pure structured
+  let text ← toolText s!"{label} result" result
+  requireHeader s!"{label} error" text [s!"error: {expectedCode}"]
+  pure text
 
 private def requireRuntimeActiveResult
     (label : String)
@@ -176,8 +167,8 @@ private def requireRuntimeActiveResult
     (response : Json) : IO Unit := do
   let result ← requireObjVal s!"{label} response" "result" response
   requireJsonBool s!"{label} result" "isError" false result
-  let structured ← requireToolPayload s!"{label} result" result
-  requireJsonBool s!"{label} structured" "runtime_active" expected structured
+  let text ← toolText s!"{label} result" result
+  requireHeader s!"{label} result" text [s!"runtime_active: {expected}"]
 
 private def requireLegacyRuntimeActive
     (state : Beam.Mcp.Server.ServerState)
@@ -474,8 +465,8 @@ def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
       let dropped ← IO.ofExcept dropTask.get
       let result ← requireObjVal "drop during admission" "result" dropped
       requireJsonBool "drop during admission result" "isError" false result
-      let structured ← requireToolPayload "drop during admission result" result
-      requireJsonBool "drop during admission" "dropped" true structured
+      let text ← toolText "drop during admission result" result
+      requireHeader "drop during admission" text ["dropped: true"]
       syncOk rootA 10
       release.resolve ()
       IO.ofExcept stalled.get
@@ -496,8 +487,8 @@ def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
       some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootB (Json.mkObj [])
     let dropBResult ← requireObjVal "drop B" "result" dropB
     requireJsonBool "drop B" "isError" false dropBResult
-    let dropBPayload ← requireToolPayload "drop B" dropBResult
-    requireJsonBool "drop B" "dropped" true dropBPayload
+    let dropBText ← toolText "drop B" dropBResult
+    requireHeader "drop B" dropBText ["dropped: true"]
     require "drop and discovery must not resolve or admit" ((← counts.atomically get) == (3, 4))
   finally
     state.closeRuntime
@@ -534,9 +525,8 @@ def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
       "canonical out-of-root document" 3 "tools/call" <| some <| toolCallParams "lean_sync" <|
         withWorkspace root <| Json.mkObj [("path", toJson outside.toString)]
     let outsideError ← expectToolErrorCode "canonical out-of-root document" "invalidParams" outsideResponse
-    requireJsonString "canonical out-of-root document" "message"
-      s!"document '{outside}' resolves outside workspace root '{root}'; select a workspace containing the document"
-      outsideError
+    requireHeader "canonical out-of-root document" outsideError
+      [s!"message: document '{outside}' resolves outside workspace root '{root}'; select a workspace containing the document"]
 
     let some runtime ← Beam.Mcp.Server.Internal.serverRuntime? state
       | throw <| IO.userError "expected MCP runtime to inspect the no-backend receipt"
@@ -570,9 +560,9 @@ def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-li
       "tools/call" <| some <| toolCallParams "lean_drop_workspace" (withWorkspace root (Json.mkObj []))
     let uncachedResult ← requireObjVal "uncached drop" "result" uncachedDrop
     requireJsonBool "uncached drop" "isError" false uncachedResult
-    let uncachedPayload ← requireToolPayload "uncached drop" uncachedResult
-    requireJsonBool "uncached drop" "dropped" false uncachedPayload
-    requireJsonString "uncached drop" "reason" "notFound" uncachedPayload
+    let uncachedText ← toolText "uncached drop" uncachedResult
+    requireHeader "uncached drop" uncachedText ["dropped: false"]
+    requireHeader "uncached drop" uncachedText ["reason: notFound"]
     require "uncached drop does not create a runtime"
       (← Beam.Mcp.Server.Internal.serverRuntime? state).isNone
 
@@ -594,18 +584,18 @@ def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-li
           ]
       let closeResult ← requireObjVal s!"{label} lean_close response" "result" closeResp
       requireJsonBool s!"{label} lean_close result" "isError" false closeResult
-      let closeStructured ← requireToolPayload s!"{label} lean_close result" closeResult
-      requireJsonBool s!"{label} lean_close structured result" "closed" closed closeStructured
+      let closeText ← toolText s!"{label} lean_close result" closeResult
+      requireHeader s!"{label} lean_close result" closeText [s!"closed: {closed}"]
 
     let firstDropResp ← handleRpcRequestWithNotifications state opts notifications
       "first lean drop workspace" 6 "tools/call" <|
         some <| toolCallParams "lean_drop_workspace" <| withWorkspace root (Json.mkObj [])
     let firstDropResult ← requireObjVal "first lean_drop_workspace response" "result" firstDropResp
     requireJsonBool "first lean_drop_workspace result" "isError" false firstDropResult
-    let firstDropStructured ← requireToolPayload "first lean_drop_workspace result" firstDropResult
-    requireJsonBool "first lean_drop_workspace structured result" "dropped" true firstDropStructured
+    let firstDropText ← toolText "first lean_drop_workspace result" firstDropResult
+    requireHeader "first lean_drop_workspace result" firstDropText ["dropped: true"]
     requireFieldAbsent "first lean_drop_workspace omits invalidated_handles" "invalidated_handles"
-      firstDropStructured
+      firstDropText
     require "lifecycle runtime removed dropped workspace"
       ((← runtime.workspaceRoot? workspaceId).isNone)
 
@@ -615,14 +605,12 @@ def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-li
     let repeatedDropResult ←
       requireObjVal "repeated lean_drop_workspace response" "result" repeatedDropResp
     requireJsonBool "repeated lean_drop_workspace result" "isError" false repeatedDropResult
-    let repeatedDropStructured ←
-      requireToolPayload "repeated lean_drop_workspace result" repeatedDropResult
-    requireJsonBool "repeated lean_drop_workspace structured result" "dropped" false
-      repeatedDropStructured
+    let repeatedDropText ←
+      toolText "repeated lean_drop_workspace result" repeatedDropResult
+    requireHeader "repeated lean_drop_workspace result" repeatedDropText ["dropped: false"]
     requireFieldAbsent "repeated lean_drop_workspace omits invalidated_handles" "invalidated_handles"
-      repeatedDropStructured
-    requireJsonString "repeated lean_drop_workspace structured result" "reason" "notFound"
-      repeatedDropStructured
+      repeatedDropText
+    requireHeader "repeated lean_drop_workspace result" repeatedDropText ["reason: notFound"]
 
     state.closeRuntime
     requireLegacyRuntimeActive state opts
@@ -654,12 +642,11 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
     let defaultSyncResp ← callLeanSync state opts notifications root 2 "SaveSmoke/B.lean"
     let defaultSyncResult ← requireObjVal "default lean_sync response" "result" defaultSyncResp
     requireJsonBool "default lean_sync result" "isError" false defaultSyncResult
-    let defaultStructured ← requireToolPayload "default lean_sync result" defaultSyncResult
-    let defaultRaw ← IO.ofExcept <| defaultStructured.getObjValAs? String "_raw"
-    requireFieldAbsent "default lean_sync omits echoed workspace" "workspace" defaultStructured
-    requireFieldAbsent "default lean_sync omits done progress" "progress" defaultStructured
+    let defaultText ← toolText "default lean_sync result" defaultSyncResult
+    requireNoHeader "default lean_sync omits echoed workspace" defaultText "workspace"
+    requireNoHeader "default lean_sync omits done progress" defaultText "progress"
     require "default lean_sync diagnostics omits [diagnostics] section"
-      (!defaultRaw.contains "[diagnostics]")
+      (!defaultText.contains "[diagnostics]")
     expectNoDiagnosticLog
       "default lean_sync with omitted diagnostics at warning log level"
       (← notificationsRef.get)
@@ -672,10 +659,9 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
       (diagnostics? := some .all)
     let syncResult ← requireObjVal "lean_sync response" "result" syncResp
     requireJsonBool "lean_sync result" "isError" false syncResult
-    let syncStructured ← requireToolPayload "lean_sync result" syncResult
-    let syncRaw ← IO.ofExcept <| syncStructured.getObjValAs? String "_raw"
-    require s!"expected lean_sync diagnostics=all to include warning diagnostics, got {syncRaw}"
-      (syncRaw.contains "[diagnostics]" && syncRaw.contains ": warning")
+    let syncText ← toolText "lean_sync result" syncResult
+    require s!"expected lean_sync diagnostics=all to include warning diagnostics, got {syncText}"
+      (syncText.contains "[diagnostics]" && syncText.contains ": warning")
     let warningLog ← requireDiagnosticLog (← notificationsRef.get) "warning" "warning" "SaveSmoke/B.lean"
     let params ← requireObjVal "warning log notification" "params" warningLog
     let data ← requireObjVal "warning log params" "data" params
@@ -697,10 +683,9 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
       (diagnostics? := some .all)
     let suppressedResult ← requireObjVal "suppressed lean_sync response" "result" suppressedResp
     requireJsonBool "suppressed lean_sync result" "isError" false suppressedResult
-    let suppressedStructured ← requireToolPayload "suppressed lean_sync result" suppressedResult
-    let suppressedRaw ← IO.ofExcept <| suppressedStructured.getObjValAs? String "_raw"
+    let suppressedText ← toolText "suppressed lean_sync result" suppressedResult
     require "error log level leaves diagnostics=all in the tool result"
-      (suppressedRaw.contains "[diagnostics]" && suppressedRaw.contains ": warning")
+      (suppressedText.contains "[diagnostics]" && suppressedText.contains ": warning")
     expectNoDiagnosticLogs "warning-only after error log level" (← notificationsRef.get)
 
     let refreshResp ← handleRpcRequestWithNotifications state opts notifications "lean sync refresh" 41
@@ -712,10 +697,10 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
         ]
     let refreshResult ← requireObjVal "lean_sync refresh response" "result" refreshResp
     requireJsonBool "lean_sync refresh result" "isError" false refreshResult
-    let refreshStructured ← requireToolPayload "lean_sync refresh result" refreshResult
-    discard <| IO.ofExcept <| refreshStructured.getObjValAs? Nat "version"
-    requireJsonBool "lean_sync refresh save_ready" "save_ready" true refreshStructured
-    requireFieldAbsent "lean_sync refresh omits echoed workspace" "workspace" refreshStructured
+    let refreshText ← toolText "lean_sync refresh result" refreshResult
+    requireVersionHeader "lean_sync refresh result" refreshText
+    requireHeader "lean_sync refresh save_ready" refreshText ["save_ready: true"]
+    requireNoHeader "lean_sync refresh omits echoed workspace" refreshText "workspace"
 
     let saveResp ← handleRpcRequestWithNotifications state opts notifications "lean save" 42
       "tools/call" <| some <| toolCallParams "lean_save" <|
@@ -724,10 +709,10 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
         ]
     let saveResult ← requireObjVal "lean_save response" "result" saveResp
     requireJsonBool "lean_save result" "isError" false saveResult
-    let saved ← requireToolPayload "lean_save result" saveResult
-    discard <| IO.ofExcept <| saved.getObjValAs? Nat "version"
-    requireJsonBool "lean_save result save_ready" "save_ready" true saved
-    requireFieldAbsent "lean_save omits echoed workspace" "workspace" saved
+    let savedText ← toolText "lean_save result" saveResult
+    requireVersionHeader "lean_save result" savedText
+    requireHeader "lean_save result save_ready" savedText ["save_ready: true"]
+    requireNoHeader "lean_save omits echoed workspace" savedText "workspace"
     let closeResp ← handleRpcRequestWithNotifications state opts notifications "lean close" 43
       "tools/call" <| some <| toolCallParams "lean_close" <|
         withWorkspace root <| Json.mkObj [
@@ -735,8 +720,8 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
         ]
     let closeResult ← requireObjVal "lean_close response" "result" closeResp
     requireJsonBool "lean_close result" "isError" false closeResult
-    let closeStructured ← requireToolPayload "lean_close result" closeResult
-    requireJsonBool "lean_close structured result" "closed" true closeStructured
+    let closeText ← toolText "lean_close result" closeResult
+    requireHeader "lean_close result" closeText ["closed: true"]
 
     notificationsRef.set #[]
     IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := \"broken\"\n"
@@ -751,34 +736,119 @@ def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log
   finally
     state.closeRuntime
 
-/-- `compact` is presentation only. Dispatch must carry each call's choice to the renderer, and the
-choice must not outlive its call. All three calls read the same accepted version. -/
-@[beam_case inprocess "mcp.dispatch.compact" needs "lean-worker"]
-def checkCompactDispatch : IO Unit := withScratchProject "compact-dispatch" fun root => do
+/-- A scratch workspace whose runtime is `backend`, served by a session initialized over a sink that
+records every notification in order. -/
+private def withMemoryServer (name : String) (backend : BeamTest.Broker.Backend)
+    (act : Beam.Mcp.Server.ServerState → Beam.Mcp.Server.Options → Beam.Mcp.Server.NotificationSink →
+      IO (Array Json) → System.FilePath → IO Unit)
+    (statusDelayMs : Nat := 2000) : IO Unit := withScratchDir fun base => do
+  let root := base / name
+  IO.FS.createDirAll root
+  IO.FS.writeFile (root / "lean-toolchain") "in-memory\n"
+  IO.FS.writeFile (root / "Doc.lean") "-- the backend reports this document's diagnostics\n"
+  let opts : Beam.Mcp.Server.Options := {
+    resolveRuntime := fun _ _ => pure (.ok (BeamTest.Broker.Backend.description root))
+    admitRuntime := fun _ _ _ => pure (.ok ())
+    launchBackend := backend.launch
+    statusDelayMs
+  }
+  let sent ← Std.Mutex.new (#[] : Array Json)
+  let notifications : Beam.Mcp.Server.NotificationSink := {
+    send := fun _ json => sent.atomically (modify (·.push json))
+  }
   let state ← Beam.Mcp.Server.ServerState.create
   try
-    copySaveProjectFixture root
-    -- One information diagnostic whose message is exactly this text, at the `#print` keyword.
-    IO.FS.writeFile (root / "CompactDiagnostic.lean") "#print \"first\\n\\nsecond\\n  third\"\n"
-    let opts ← mcpOptionsWithPlugin
-    let notifications : Beam.Mcp.Server.NotificationSink := { send := fun _ _ => pure () }
     initMcpSession state opts notifications
+    act state opts notifications (sent.atomically get) root
+  finally
+    state.closeRuntime
+
+private def syncParams (root : System.FilePath) (arguments : List (String × Json) := [])
+    (progressToken? : Option Json := none) : Json :=
+  let params := toolCallParams "lean_sync" <| withWorkspace root <|
+    Json.mkObj ([("path", toJson "Doc.lean")] ++ arguments)
+  match progressToken? with
+  | some token => params.setObjVal! "_meta" (Json.mkObj [("progressToken", token)])
+  | none => params
+
+private def withMethod (method : String) (notifications : Array Json) : Array Json :=
+  notifications.filter (·.getObjValD "method" == toJson method)
+
+/-- `compact` is presentation only. Dispatch must carry each call's choice to the renderer, and the
+choice must not outlive its call. All three calls read the same accepted version. An in-memory
+backend reports one multi-line diagnostic; exact rendering is `mcp.render.*`'s. -/
+@[beam_case inprocess "mcp.dispatch.compact"]
+def checkCompactDispatch : IO Unit := do
+  let backend ← BeamTest.Broker.Backend.new (diagnostics := #[{
+    range := ⟨⟨0, 0⟩, ⟨0, 6⟩⟩, severity? := some .information, message := "first\n\nsecond\n  third" }])
+  withMemoryServer "compact-dispatch" backend fun state opts notifications _ root => do
     let header := "v1\nsave_ready: true\ncounts: 1 info\n\n[diagnostics]\n1:0-1:6: information\n"
     let full := header ++ "  first\n\n  second\n    third"
     let elided := header ++ "  first (2 more lines)"
     for (id, compact?, expected) in [(2, some true, elided), (3, none, full), (4, some false, full)] do
       let label := s!"lean_sync compact={compact?}"
-      let arguments := withWorkspace root <| Json.mkObj <|
-        [("path", toJson "CompactDiagnostic.lean"), ("diagnostics", toJson "all")] ++
-        (compact?.map fun compact => [("compact", toJson compact)]).getD []
+      let arguments := [("diagnostics", toJson "all")] ++ (compact?.map fun c => [("compact", toJson c)]).getD []
       let response ← handleRpcRequestWithNotifications state opts notifications label id "tools/call" <|
-        some <| toolCallParams "lean_sync" arguments
+        some <| syncParams root arguments
       let result ← requireObjVal s!"{label} response" "result" response
       requireJsonBool label "isError" false result
-      let text ← IO.ofExcept <| (← requireToolPayload label result).getObjValAs? String "_raw"
+      let text ← toolText label result
       require s!"{label}:\n--- actual ---\n{text}\n--- expected ---\n{expected}\n---" (text == expected)
-  finally
-    state.closeRuntime
+
+/-- Progress notifications belong to the call that asked for them: none without a token, and none
+for `beam_version`, which has nothing to report; with one, each carries it with increasing `progress`. Their order against the response is the output
+writer's (`mcp.output.notification-budgets`). -/
+@[beam_case inprocess "mcp.dispatch.progress"]
+def checkProgressDispatch : IO Unit := do
+  withMemoryServer "progress" (← BeamTest.Broker.Backend.new) fun state opts notifications sent root => do
+    let sync (id : Nat) (token? : Option Json) := do
+      let response ← handleRpcRequestWithNotifications state opts notifications s!"sync {id}" id "tools/call" <|
+        some <| syncParams root (progressToken? := token?)
+      let result ← requireObjVal s!"sync {id} response" "result" response
+      requireJsonBool s!"sync {id}" "isError" false result
+    sync 2 none
+    let versionCall := (toolCallParams "beam_version").setObjVal! "_meta" (Json.mkObj [("progressToken", toJson "v")])
+    discard <| handleRpcRequestWithNotifications state opts notifications "beam_version" 5 "tools/call" (some versionCall)
+    let untokened := withMethod "notifications/progress" (← sent)
+    require s!"no progress was due: {untokened.map (·.compress)}" untokened.isEmpty
+    sync 3 (some (toJson "sync-progress"))
+    let progress := withMethod "notifications/progress" (← sent)
+    require "a call with a token got no progress" (!progress.isEmpty)
+    let params := progress.map (·.getObjValD "params")
+    require s!"progress names another token: {progress.map (·.compress)}"
+      (params.all (·.getObjValD "progressToken" == toJson "sync-progress"))
+    let values := params.filterMap fun p => (p.getObjValAs? Nat "progress").toOption
+    require s!"progress values are not increasing: {progress.map (·.compress)}"
+      (values.size == params.size && (values.zip (values.extract 1 values.size)).all fun (a, b) => a < b)
+
+/-- A call without a progress token that is still running after the status delay gets exactly one
+`beam.status` notice, naming the call; finishing does not add another. -/
+@[beam_case inprocess "mcp.dispatch.status-notice"]
+def checkStatusNotice : IO Unit := do
+  let hold ← IO.Promise.new
+  let backend ← BeamTest.Broker.Backend.new (barrierHold := some hold)
+  withMemoryServer "status" backend (statusDelayMs := 0) fun state opts notifications sent root => do
+    let notices : IO (Array Json) := do
+      return (withMethod "notifications/message" (← sent)).filter
+        fun n => (n.getObjValD "params").getObjValD "logger" == toJson "beam.status"
+    let call ← Beam.dedicatedTask <|
+      handleRpcRequestWithNotifications state opts notifications "held sync" 2 "tools/call" <|
+        some <| syncParams root
+    try
+      let deadline := (← IO.monoMsNow) + 20000
+      while (← notices).isEmpty do
+        require "a held call got no status notice" ((← IO.monoMsNow) < deadline)
+        IO.sleep 10
+    finally
+      hold.resolve ()
+    let response ← IO.ofExcept call.get
+    requireJsonBool "held sync" "isError" false (← requireObjVal "held sync response" "result" response)
+    let sentNotices ← notices
+    require s!"expected one status notice: {sentNotices.map (·.compress)}" (sentNotices.size == 1)
+    let status := sentNotices[0]! |>.getObjValD "params" |>.getObjValD "data"
+    require s!"the notice names the running call: {status.compress}"
+      (status.getObjValD "requestId" == toJson 2 && status.getObjValD "tool" == toJson "lean_sync" &&
+        status.getObjValD "state" == toJson "running")
 
 @[beam_case inprocess "mcp.dispatch.eviction" needs "lean-worker"]
 def checkEvictionPolicy : IO Unit := do
@@ -811,37 +881,14 @@ def checkEvictionPolicy : IO Unit := do
       let closeA ← handleRpcRequestWithNotifications state opts notifications "close evicted A" 12
         "tools/call" <| some <| toolCallParams "lean_close" <|
           withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/A.lean")]
-      let closeAPayload ← requireToolPayload "close evicted A" (← requireObjVal "closeA" "result" closeA)
-      requireJsonBool "A was already LRU-evicted by maxOpenDocs=1" "closed" false closeAPayload
+      let closeAText ← toolText "close evicted A" (← requireObjVal "closeA" "result" closeA)
+      requireHeader "A was already LRU-evicted by maxOpenDocs=1" closeAText ["closed: false"]
 
       let closeB ← handleRpcRequestWithNotifications state opts notifications "close live B" 13
         "tools/call" <| some <| toolCallParams "lean_close" <|
           withWorkspace rootA <| Json.mkObj [("path", toJson "SaveSmoke/B.lean")]
-      let closeBPayload ← requireToolPayload "close live B" (← requireObjVal "closeB" "result" closeB)
-      requireJsonBool "B remained open under maxOpenDocs=1" "closed" true closeBPayload
-
-      -- 1b. Versions stay unique to their text across eviction and close: identical text reopens at
-      --     the same version, while changed text never reuses an earlier version.
-      let syncVersion (label : String) (resp : Json) : IO Nat := do
-        let result ← requireObjVal label "result" resp
-        requireJsonBool label "isError" false result
-        IO.ofExcept <| (← requireToolPayload label result).getObjValAs? Nat "version"
-      let versionA ← syncVersion "syncA version" syncA
-      let reopenedA ← syncVersion "reopen unchanged A" <|
-        ← callLeanSync state opts notifications rootA 100 "SaveSmoke/A.lean"
-      require s!"unchanged A reopens at version {versionA}, got {reopenedA}" (reopenedA == versionA)
-      let pathA := rootA / "SaveSmoke" / "A.lean"
-      IO.FS.writeFile pathA ((← IO.FS.readFile pathA) ++ "\n-- edited while closed\n")
-      discard <| callLeanSync state opts notifications rootA 101 "SaveSmoke/B.lean"
-      let editedA ← syncVersion "reopen edited A" <|
-        ← callLeanSync state opts notifications rootA 102 "SaveSmoke/A.lean"
-      require s!"edited A reopens above version {versionA}, got {editedA}" (editedA > versionA)
-      let staleHover ← handleRpcRequestWithNotifications state opts notifications "stale version hover" 103
-        "tools/call" <| some <| toolCallParams "lean_hover" <| withWorkspace rootA <| Json.mkObj [
-          ("path", toJson "SaveSmoke/A.lean"), ("version", toJson versionA),
-          ("line", toJson (1 : Nat)), ("character", toJson (0 : Nat))]
-      discard <| expectToolErrorCode "a pre-eviction version is rejected for edited text"
-        "contentModified" staleHover
+      let closeBText ← toolText "close live B" (← requireObjVal "closeB" "result" closeB)
+      requireHeader "B remained open under maxOpenDocs=1" closeBText ["closed: true"]
 
       -- 2. Workspace LRU cap (maxWorkspaces = 1): syncing rootB evicts idle rootA.
       let syncRootB ← callLeanSync state opts notifications rootB 14 "SaveSmoke/A.lean"
@@ -849,14 +896,8 @@ def checkEvictionPolicy : IO Unit := do
 
       let dropA ← handleRpcRequestWithNotifications state opts notifications "drop evicted rootA" 15
         "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootA (Json.mkObj [])
-      let dropAPayload ← requireToolPayload "drop evicted rootA" (← requireObjVal "dropA" "result" dropA)
-      requireJsonBool "rootA was already LRU-evicted by maxWorkspaces=1" "dropped" false dropAPayload
-
-      -- 2b. Workspace eviction keeps the runtime's version floor for unchanged text.
-      let afterWorkspaceEviction ← syncVersion "resync after workspace eviction" <|
-        ← callLeanSync state opts notifications rootA 104 "SaveSmoke/A.lean"
-      require s!"workspace eviction keeps version {editedA}, got {afterWorkspaceEviction}"
-        (afterWorkspaceEviction == editedA)
+      let dropAText ← toolText "drop evicted rootA" (← requireObjVal "dropA" "result" dropA)
+      requireHeader "rootA was already LRU-evicted by maxWorkspaces=1" dropAText ["dropped: false"]
 
       -- 3. Idle workspace TTL sweeper evicts idle rootB.
       let evictedCount ← state.evictIdleWorkspaces 1
@@ -864,9 +905,9 @@ def checkEvictionPolicy : IO Unit := do
 
       let dropB ← handleRpcRequestWithNotifications state opts notifications "drop idle-evicted rootB" 16
         "tools/call" <| some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootB (Json.mkObj [])
-      let dropBPayload ← requireToolPayload "drop idle-evicted rootB" (← requireObjVal "dropB" "result" dropB)
-      requireJsonBool "rootB was already evicted by idle sweeper" "dropped" false dropBPayload
+      let dropBText ← toolText "drop idle-evicted rootB" (← requireObjVal "dropB" "result" dropB)
+      requireHeader "rootB was already evicted by idle sweeper" dropBText ["dropped: false"]
     finally
       state.closeRuntime
 
-end BeamTest.Broker.McpProtocolTest
+end BeamTest.Mcp.DispatchTest

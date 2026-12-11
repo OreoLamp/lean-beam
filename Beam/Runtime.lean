@@ -27,9 +27,10 @@ structure Description where
   daemonBin : System.FilePath
   toolchain : String
   identity : Identity
-  /-- Environment entries set on every child the runtime starts, after the ones Beam computes: the
-  Lake helper and the Lean server, whose workers inherit them. Empty for installed runtimes; test
-  fixtures use it so each runtime, not the hosting process, owns its children's configuration. -/
+  /-- Environment entries set on every child the runtime starts, as if inherited: the Lake helper
+  and the Lean server, whose workers inherit them; entries Beam computes from Lake win over them.
+  Empty for installed runtimes; test fixtures use it so each runtime, not the hosting process, owns
+  its children's configuration. -/
   childEnv : Array (String × Option String) := #[]
   deriving BEq, Repr
 

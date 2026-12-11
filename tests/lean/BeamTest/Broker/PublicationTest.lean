@@ -6,9 +6,11 @@ import BeamTest.Case
 import Beam.Broker.Publication
 import BeamTest.Fixture
 import BeamTest.Assert
+import BeamTest.ExactLeafFixture
 
 open Lean System Beam.Broker
-open BeamTest.Assert (requireFailure)
+open BeamTest.Assert (require requireFailure)
+open BeamTest.ExactLeafFixture (rejectedAs userError)
 
 namespace BeamTest.Broker.PublicationTest
 
@@ -313,111 +315,203 @@ private def checkSymlinkedOutputs : IO Unit := BeamTest.Fixture.withScratchDir f
       throw <| IO.userError s!"publication changed the mode of {target} to {Beam.permissionModeText mode}"
   plan.dispose true
 
-@[beam_case inprocess "broker.publication.publication-transactions"]
-def publicationTransactions : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
-  let canonical : LeanSaveOutputs := {
-    oleanPath := root / "Main.olean",
-    oleanServerPath? := some (root / "Main.olean.server"),
-    oleanPrivatePath? := some (root / "Main.olean.private"),
-    ileanPath := root / "Main.ilean", irPath? := some (root / "Main.ir"),
-    irSigPath? := some (root / "Main.ir.sig"), cPath := root / "Main.c",
-    bcPath? := some (root / "Main.bc"), tracePath := root / "Main.trace"
-  }
-  writeFamily canonical canonical "prior:"
-  writeHashes canonical
-  let prior ← readFamily canonical
-  let priorHashes ← readHashes canonical
-  let preserved := #[canonical.tracePath.addExtension "hash", root / "Main.ltar.hash",
-    root / "Unrelated.olean.hash"]
-  for path in preserved do IO.FS.writeFile path ("preserved:" ++ path.toString)
-  let preservedHashes ← preserved.mapM IO.FS.readFile
-  let abandoned ← Publication.create canonical
-  for candidate in paths abandoned.outputs do
-    unless candidate.toString.endsWith ".candidate" do
-      throw <| IO.userError "private candidate retained an indexable artifact extension"
-  abandoned.dispose false
-  -- Simulate a genuinely late producer after the broker has returned its failure.
-  writeFamily abandoned.outputs canonical "late:"
-  requireFailure "abandoned preparation regained authority" "no longer preparing" abandoned.ready
-  requireFailure "abandoned plan promoted late outputs" "no promotion authority" abandoned.promote
-  unless (← readFamily canonical) == prior do
-    throw <| IO.userError "late producer changed canonical outputs"
-  unless (← readHashes canonical) == priorHashes do
-    throw <| IO.userError "abandoned publication invalidated canonical hashes"
-  let replacement ← Publication.create canonical
-  unless replacement.outputs.oleanPath != abandoned.outputs.oleanPath do
-    throw <| IO.userError "publication attempts reused private paths"
-  writeFamily replacement.outputs canonical "next:"
-  replacement.ready
-  replacement.promote
-  let committed ← readFamily canonical
-  unless committed == (paths canonical).map (fun path => "next:" ++ path.fileName.getD "") do
-    throw <| IO.userError "broker did not install the complete artifact/trace family"
-  expectNoHashes canonical
-  unless (← preserved.mapM IO.FS.readFile) == preservedHashes do
-    throw <| IO.userError "publication invalidated trace, unwritten archive, or unrelated hashes"
-  -- The first promotion consumed the candidates, so the candidate check refuses before authority.
-  requireFailure "committed plan was promoted again" "save candidate is not a regular file"
-    replacement.promote
-  replacement.dispose true
-  abandoned.dispose true
-  writeHashes canonical
-  let invalid ← Publication.create canonical
-  writeFamily invalid.outputs canonical "invalid:"
-  IO.FS.removeFile invalid.outputs.tracePath
-  invalid.ready
-  requireFailure "missing trace was accepted" "save candidate is not a regular file" invalid.promote
-  unless (← readFamily canonical) == committed do
-    throw <| IO.userError "precommit failure invalidated the existing checkpoint"
-  unless (← readHashes canonical) == priorHashes do
-    throw <| IO.userError "precommit failure invalidated canonical hashes"
+/-- The full canonical family with prior bytes and output hashes, plus hashes publication must
+keep: the trace's own, an unwritten archive's, and an unrelated module's. -/
+private def withPriorFamily (check : LeanSaveOutputs → Array FilePath → IO Unit) : IO Unit :=
+  BeamTest.Fixture.withScratchDir fun root => do
+    let canonical : LeanSaveOutputs := {
+      oleanPath := root / "Main.olean",
+      oleanServerPath? := some (root / "Main.olean.server"),
+      oleanPrivatePath? := some (root / "Main.olean.private"),
+      ileanPath := root / "Main.ilean", irPath? := some (root / "Main.ir"),
+      irSigPath? := some (root / "Main.ir.sig"), cPath := root / "Main.c",
+      bcPath? := some (root / "Main.bc"), tracePath := root / "Main.trace"
+    }
+    writeFamily canonical canonical "prior:"
+    writeHashes canonical
+    let preserved := #[canonical.tracePath.addExtension "hash", root / "Main.ltar.hash",
+      root / "Unrelated.olean.hash"]
+    for path in preserved do IO.FS.writeFile path ("preserved:" ++ path.toString)
+    check canonical preserved
 
-  invalid.dispose true
-  -- A late hash failure must happen before even the first canonical artifact is replaced.
-  let blockedHash := (root / "Main.bc").addExtension "hash"
+private def familyText (canonical : LeanSaveOutputs) (text : String) : Array String :=
+  (paths canonical).map (text ++ ·.fileName.getD "")
+
+private def requirePreserved (label : String) (preserved : Array FilePath) : IO Unit := do
+  require s!"{label} changed trace, unwritten archive or unrelated hashes"
+    ((← preserved.mapM IO.FS.readFile) == preserved.map ("preserved:" ++ ·.toString))
+
+/-- Nothing canonical changed: prior bytes, output hashes and preserved hashes. -/
+private def requireUntouched (label : String) (canonical : LeanSaveOutputs) (preserved : Array FilePath) :
+    IO Unit := do
+  require s!"{label} changed canonical outputs" ((← readFamily canonical) == familyText canonical "prior:")
+  require s!"{label} invalidated canonical hashes"
+    ((← readHashes canonical) == (hashPaths canonical).map ("cached:" ++ ·.toString))
+  requirePreserved label preserved
+
+/-- An abandoned plan keeps no authority: late private output can neither become ready nor promote. -/
+@[beam_case inprocess "broker.publication.abandoned-plan"]
+def abandonedPlan : IO Unit := withPriorFamily fun canonical preserved => do
+  let abandoned ← Publication.create canonical
+  require "private candidates carry no indexable artifact extension"
+    ((paths abandoned.outputs).all (·.toString.endsWith ".candidate"))
+  abandoned.dispose false
+  -- A genuinely late producer, after the broker has returned its failure.
+  writeFamily abandoned.outputs canonical "late:"
+  requireFailure "abandoned preparation regained readiness" "no longer preparing" abandoned.ready
+  requireFailure "abandoned plan promoted late outputs" "no promotion authority" abandoned.promote
+  requireUntouched "late producer" canonical preserved
+  abandoned.dispose true
+
+/-- Promotion installs the complete family once, in a private path of its own, and invalidates
+only the written outputs' hashes. -/
+@[beam_case inprocess "broker.publication.complete-family"]
+def completeFamily : IO Unit := withPriorFamily fun canonical preserved => do
+  let other ← Publication.create canonical
+  let plan ← Publication.create canonical
+  require "publication attempts use distinct private paths" (plan.outputs.oleanPath != other.outputs.oleanPath)
+  other.dispose true
+  writeFamily plan.outputs canonical "next:"
+  plan.ready
+  plan.promote
+  require "promotion installs the complete artifact and trace family"
+    ((← readFamily canonical) == familyText canonical "next:")
+  expectNoHashes canonical
+  requirePreserved "promotion" preserved
+  -- Refill the consumed candidates, so the second promotion meets authority, not the file check.
+  writeFamily plan.outputs canonical "again:"
+  requireFailure "a committed plan regained readiness" "no longer preparing" plan.ready
+  requireFailure "a committed plan was promoted again" "no promotion authority" plan.promote
+  require "a refused second promotion changed canonical outputs"
+    ((← readFamily canonical) == familyText canonical "next:")
+  plan.dispose true
+
+/-- A missing candidate is refused before any canonical output or hash changes. -/
+@[beam_case inprocess "broker.publication.missing-candidate"]
+def missingCandidate : IO Unit := withPriorFamily fun canonical preserved => do
+  let plan ← Publication.create canonical
+  writeFamily plan.outputs canonical "invalid:"
+  IO.FS.removeFile plan.outputs.tracePath
+  plan.ready
+  requireFailure "missing trace was accepted" "save candidate is not a regular file" plan.promote
+  requireUntouched "a refused missing candidate" canonical preserved
+  plan.dispose true
+
+/-- A hash that cannot be removed fails publication before the first canonical artifact is
+replaced; the old trace is already gone, so Lake will not trust the old artifacts. -/
+@[beam_case inprocess "broker.publication.hash-obstruction"]
+def hashObstruction : IO Unit := withPriorFamily fun canonical preserved => do
+  let some bitcode := canonical.bcPath? | throw <| IO.userError "the prior family has no bitcode output"
+  let blockedHash := bitcode.addExtension "hash"
   IO.FS.removeFile blockedHash
   IO.FS.createDir blockedHash
-  let blocked ← Publication.create canonical
-  writeFamily blocked.outputs canonical "blocked:"
-  blocked.ready
-  let outcome : Except IO.Error Unit ←
-    try blocked.promote *> pure (.ok ()) catch error => pure (.error error)
-  match outcome with
+  let plan ← Publication.create canonical
+  writeFamily plan.outputs canonical "blocked:"
+  plan.ready
+  match ← plan.promote.toBaseIO with
   | .ok _ => throw <| IO.userError "hash unlink failure was accepted"
   | .error (.noFileOrDirectory ..) =>
-    throw <| IO.userError "hash obstruction unexpectedly reported a missing file"
+      throw <| IO.userError "hash obstruction unexpectedly reported a missing file"
   | .error _ => pure ()
-  unless (← (artifactPaths canonical).mapM IO.FS.readFile) ==
-      (artifactPaths canonical).map (fun path => "next:" ++ path.fileName.getD "") do
-    throw <| IO.userError "hash unlink failure replaced canonical artifact bytes"
-  unless (← readFamily blocked.outputs) ==
-      (paths canonical).map (fun path => "blocked:" ++ path.fileName.getD "") do
-    throw <| IO.userError "hash unlink failure occurred after a candidate was renamed"
-  if ← canonical.tracePath.pathExists then
-    throw <| IO.userError "hash unlink failure retained the old trace"
-  unless ← blockedHash.isDir do
-    throw <| IO.userError "hash obstruction was removed"
-  unless (← preserved.mapM IO.FS.readFile) == preservedHashes do
-    throw <| IO.userError "hash unlink failure changed unrelated hashes"
-  blocked.dispose true
-  IO.FS.removeDir blockedHash
-  -- Missing output caches are harmless, including after an aborted publication.
+  require "hash unlink failure replaced canonical artifact bytes"
+    ((← (artifactPaths canonical).mapM IO.FS.readFile) == (artifactPaths canonical).map ("prior:" ++ ·.fileName.getD ""))
+  require "hash unlink failure occurred after a candidate was renamed"
+    ((← readFamily plan.outputs) == familyText canonical "blocked:")
+  require "hash unlink failure retained the old trace" !(← canonical.tracePath.pathExists)
+  require "hash obstruction was removed" (← blockedHash.isDir)
+  requirePreserved "hash unlink failure" preserved
+  plan.dispose true
+
+/-- Missing output hashes do not prevent publication. -/
+@[beam_case inprocess "broker.publication.missing-hashes"]
+def missingHashes : IO Unit := withPriorFamily fun canonical preserved => do
+  for path in hashPaths canonical do IO.FS.removeFile path
+  let plan ← Publication.create canonical
+  writeFamily plan.outputs canonical "uncached:"
+  plan.ready
+  plan.promote
+  require "missing hashes prevented complete publication"
+    ((← readFamily canonical) == familyText canonical "uncached:")
   expectNoHashes canonical
-  let uncached ← Publication.create canonical
-  writeFamily uncached.outputs canonical "uncached:"
-  uncached.ready
-  uncached.promote
-  unless (← readFamily canonical) ==
-      (paths canonical).map (fun path => "uncached:" ++ path.fileName.getD "") do
-    throw <| IO.userError "missing hashes prevented complete publication"
-  expectNoHashes canonical
-  unless (← preserved.mapM IO.FS.readFile) == preservedHashes do
-    throw <| IO.userError "uncached publication changed unrelated hashes"
-  uncached.dispose true
-  checkRollback false
-  checkRollback true
-  checkBeforeReplacement .preparing
-  checkBeforeReplacement .committing
-  checkCommittedCleanupFailure
+  requirePreserved "uncached publication" preserved
+  plan.dispose true
+
+@[beam_cases inprocess]
+def failureCases : Array (Case (IO Unit)) := #[
+  ⟨"broker.publication.rollback", checkRollback false⟩,
+  ⟨"broker.publication.rollback-restore-failure", checkRollback true⟩,
+  ⟨"broker.publication.failure-while-preparing", checkBeforeReplacement .preparing⟩,
+  ⟨"broker.publication.failure-while-committing", checkBeforeReplacement .committing⟩,
+  ⟨"broker.publication.committed-cleanup-failure", checkCommittedCleanupFailure⟩
+]
+
+/-- Admission must fail before removing the old trace, invalidating hashes, or copying a link target. -/
+private def rejectedPublication (root : System.FilePath) (leaf : String) : IO Unit := do
+  let canonical : LeanSaveOutputs := {
+    oleanPath := root / leaf, ileanPath := root / s!"{leaf}.ilean",
+    cPath := root / s!"{leaf}.c", tracePath := root / s!"{leaf}.trace"
+  }
+  let stable := #[canonical.ileanPath, canonical.cPath, canonical.tracePath,
+    canonical.oleanPath.addExtension "hash", canonical.ileanPath.addExtension "hash",
+    canonical.cPath.addExtension "hash"]
+  for path in stable do IO.FS.writeFile path "prior bytes"
+  let before ← Beam.observeEntry canonical.oleanPath
+  let plan ← Publication.create canonical
+  try
+    for path in #[plan.outputs.oleanPath, plan.outputs.ileanPath,
+        plan.outputs.cPath, plan.outputs.tracePath] do
+      IO.FS.writeFile path "candidate bytes"
+    plan.ready
+    rejectedAs userError plan.promote s!"publication admitted a non-file target: {leaf}"
+    require "rejected publication changed the target entry"
+      ((← Beam.observeEntry canonical.oleanPath) == before)
+    for path in stable do
+      require "rejection changed an artifact, trace, or hash" ((← IO.FS.readFile path) == "prior bytes")
+    require "rejection modified a linked file's target"
+      ((← IO.FS.readFile (root / "file")) == "ordinary file")
+  finally
+    plan.dispose true
+
+/-- POSIX beforeimages retain a non-directory leaf itself, including dangling links and FIFOs. -/
+private def posixPublicationBeforeimage (root : System.FilePath) (leaf : String) : IO Unit := do
+  let canonical : LeanSaveOutputs := {
+    oleanPath := root / leaf, ileanPath := root / s!"{leaf}.ilean",
+    cPath := root / s!"{leaf}.c", tracePath := root / s!"{leaf}.trace"
+  }
+  for path in #[canonical.ileanPath, canonical.cPath, canonical.tracePath] do
+    IO.FS.writeFile path "prior bytes"
+  let before ← Beam.observeEntry canonical.oleanPath
+  let plan ← Publication.create canonical
+  try
+    for path in #[plan.outputs.oleanPath, plan.outputs.ileanPath,
+        plan.outputs.cPath, plan.outputs.tracePath] do IO.FS.writeFile path "candidate bytes"
+    plan.ready
+    let rename := fun source target => do
+      if source == plan.outputs.cPath then throw <| IO.userError "controlled publication failure"
+      IO.FS.rename source target
+    let result ← (Publication.Internal.promote plan rename IO.FS.removeFile).toBaseIO
+    match result with
+    | .error (.userError "controlled publication failure") => pure ()
+    | .error error => throw error
+    | .ok _ => throw <| IO.userError "controlled publication failure did not occur"
+    let after ← Beam.observeEntry canonical.oleanPath
+    require s!"rollback changed {leaf} from {repr before} to {repr after}"
+      (after == before)
+    require "rollback lost an earlier output" ((← IO.FS.readFile canonical.ileanPath) == "prior bytes")
+    require "rollback restored the old trace" (!(← canonical.tracePath.pathExists))
+    require "publication followed the old link" ((← IO.FS.readFile (root / "file")) == "ordinary file")
+    require "publication created a dangling link's target" (!(← (root / "missing-file").pathExists))
+  finally
+    plan.dispose true
+
+/-- Publication never follows, replaces or rolls back through a linked or special output leaf. -/
+@[beam_case inprocess "broker.publication.exact-leaf" needs "symlinks"]
+def checkPublicationSafety : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
+  BeamTest.ExactLeafFixture.create root
+  for name in BeamTest.ExactLeafFixture.linkedLeaves do
+    if System.Platform.isWindows || name == "link" then rejectedPublication root name
+    if !System.Platform.isWindows && (name == "file-link" || name == "dangling-file") then
+      posixPublicationBeforeimage root name
+  if !System.Platform.isWindows then posixPublicationBeforeimage root "fifo"
 
 end BeamTest.Broker.PublicationTest

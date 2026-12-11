@@ -123,7 +123,7 @@ private def checkEofRejectsSuffix : IO Unit := do
   withResettingPeer fun client =>
     requireEofFailure "a reset" "connection failed instead of a clean EOF" (requirePeerEof client)
 
-@[beam_case inprocess "broker.output.completed-tail" needs "loopback"]
+@[beam_case inprocess "broker.output.completed-tail"]
 private def checkCompletedTail : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let some publisher ← text.borrow | throw <| IO.userError "new output buffer closed"
@@ -156,7 +156,7 @@ private def checkCompletedTail : IO Unit := do
     (messages.back?.any (fun message => match message with | .response .. => true | _ => false) &&
      (messages.filter fun message => match message with | .response .. => true | _ => false).size == 1)
 
-@[beam_case inprocess "broker.output.blocked-writer" needs "loopback"]
+@[beam_case inprocess "broker.output.blocked-writer"]
 private def checkBlockedWriter : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let some publisher ← text.borrow | throw <| IO.userError "new output buffer closed"
@@ -185,7 +185,7 @@ private def checkBlockedWriter : IO Unit := do
     release.resolve ()
     discard <| IO.ofExcept (← IO.wait writer)
 
-@[beam_case inprocess "broker.output.cancelled-output" needs "loopback"]
+@[beam_case inprocess "broker.output.cancelled-output"]
 private def checkCancelledOutput : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let some publisher ← text.borrow | throw <| IO.userError "new output buffer closed"
@@ -235,7 +235,7 @@ private def checkCancelledOutput : IO Unit := do
       | .response _ (.errorResult failure) => failure.error.code == "requestCancelled"
       | _ => false)
 
-@[beam_case inprocess "broker.output.existing-diagnostic-allowance" needs "loopback"]
+@[beam_case inprocess "broker.output.existing-diagnostic-allowance"]
 private def checkExistingDiagnosticAllowance : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let queue ← Output.Queue.create text
@@ -251,7 +251,7 @@ private def requireCapacityError (error : IO.Error) : IO Unit :=
         (message == "broker required diagnostic capacity exhausted")
   | _ => throw <| IO.userError "required diagnostic capacity did not retain its typed IO error"
 
-@[beam_case inprocess "broker.output.accepted-capacity" needs "loopback"]
+@[beam_case inprocess "broker.output.accepted-capacity"]
 private def checkAcceptedCapacity : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let queue ← Output.Queue.create text
@@ -270,7 +270,7 @@ private def checkAcceptedCapacity : IO Unit := do
     (messages.size == 65 && messages.back?.any fun message => match message with
       | .response .. => true | _ => false)
 
-@[beam_case inprocess "broker.output.required-capacity" needs "loopback"]
+@[beam_case inprocess "broker.output.required-capacity"]
 private def checkRequiredCapacity : IO Unit := do
   let text ← Beam.WorkspaceOutput.Buffer.create
   let queue ← Output.Queue.create text

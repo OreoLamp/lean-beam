@@ -28,7 +28,7 @@ private def requireOnlyFile (label : String) (sessionJson : Json) : IO Json := d
   pure files[0]!
 
 private def mkDoc (text : String) (version : Nat := 1) : IO DocState :=
-  DocumentFixture.accepted (DocumentState.FileSnapshot.ofText text default) version
+  IO.ofExcept <| DocumentFixture.accepted (DocumentState.FileSnapshot.ofText text default) version
 
 @[beam_case inprocess "broker.open-docs.inactive-payload"]
 private def checkInactivePayload : IO Unit := do

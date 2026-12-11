@@ -11,7 +11,7 @@ open Beam.Mcp
 open Beam.Mcp.Admission
 open BeamTest.Assert
 
-namespace BeamTest.Broker.McpAdmissionTest
+namespace BeamTest.Mcp.AdmissionTest
 
 /-- Admission class dispatch is pure policy. Each receipt names the method/tool combination. -/
 @[beam_case pure "mcp.admission-classification"]
@@ -75,4 +75,4 @@ def checkPoolPrimitives : Except String Unit := do
       (.observationReserve, { ordinary := 3, controlReserve := 1, observationReserve := 1 })] do
     Pure.require s!"release {repr pool} returns only that pool's charge" (full.release pool == released)
 
-end BeamTest.Broker.McpAdmissionTest
+end BeamTest.Mcp.AdmissionTest

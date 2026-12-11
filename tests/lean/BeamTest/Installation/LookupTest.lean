@@ -128,6 +128,22 @@ def selectorFiles : IO Unit := withTree fun tree => do
   finally
     IO.setAccessRights blocked ⟨{ read := true, write := true, execution := true }, {}, {}⟩
 
+/-- A selector root that is missing or not a directory is an I/O failure, never "no selector".
+Windows reports the absent selector beneath a file root before refusing the root itself; POSIX
+reports ENOTDIR. -/
+@[beam_case inprocess "installation.lookup.selector-root"]
+def selectorRoot : IO Unit := withScratchDir fun root => do
+  IO.FS.writeFile (root / "file") "ordinary file"
+  match ← LocalTarget.resolve (root / "absent-parent") none with
+  | .error (.io (.noFileOrDirectory ..)) => pure ()
+  | _ => throw <| IO.userError "missing selector root lost its typed absence error"
+  match ← LocalTarget.resolve (root / "file") none with
+  | .error (.io error) =>
+      let expected := if System.Platform.isWindows then error matches .userError _
+        else error matches .inappropriateType ..
+      require s!"file selector root lost its directory refusal: {error}" expected
+  | _ => throw <| IO.userError "file selector root did not report an I/O failure"
+
 /-- Elan links, path selectors and exact descriptors select recorded targets; others are refused. -/
 @[beam_case inprocess "installation.lookup.elan-links"]
 def elanLinks : IO Unit := withTree fun tree => do
@@ -166,6 +182,28 @@ def elanLinks : IO Unit := withTree fun tree => do
   IO.FS.removeFile (tree.project / "lean-toolchain")
   let .error .noTarget ← tree.lookup installation
     | throw <| IO.userError "a project without a selector was not reported as having no target"
+
+/-- A source checkout selects its stage directory by relative path. A compiler there that this
+installation has no runtime for is an unavailable target, explained without an installer command;
+once the compiler is gone the selection itself fails, rather than naming a runtimeless target. -/
+@[beam_case inprocess "installation.lookup.path-selector"]
+def pathSelector : IO Unit := withTree fun tree => do
+  discard <| tree.stage (tree.dir / "installation-G")
+  let installation ← Tree.open (tree.dir / "installation-G")
+  let stage := "project/build/release/stage1"
+  tree.writeCompiler stage
+  tree.select "build/release/stage1"
+  let .error (.unavailable target) ← tree.lookup installation
+    | throw <| IO.userError "a checkout compiler without a runtime was not an unavailable target"
+  require "the target lost its compiler"
+    (target.selected.command == (← Beam.resolveExistingPath (tree.compiler stage)))
+  require "a direct path gained an installer selector" target.selected.installerToolchain?.isNone
+  let message := (Failure.unavailable target).message
+  for part in [s!"has no runtime for {target.selected.command}", "compiler was found", "docs/CUSTOM_TOOLCHAINS.md"] do
+    require s!"the explanation lost '{part}': {message}" (message.contains part)
+  IO.FS.removeFile (tree.compiler stage)
+  let .error (.selection (.unavailable "build/release/stage1")) ← tree.lookup installation
+    | throw <| IO.userError "a checkout without a compiler was not a selection failure"
 
 /-- A process bound to one generation never borrows a target from another installation. -/
 @[beam_case inprocess "installation.lookup.retained-generation"]

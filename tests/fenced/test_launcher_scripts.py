@@ -12,8 +12,8 @@ companion: exit status and stream bytes unchanged, argv and stdin handed over ex
 companion fixed by the script's own resolved location (not by a symlink, `BEAM_HOME`, a checkout
 build or `readlink -f`), and the search helper's subcommand-to-argv mapping.
 
-The real `beam-cli` behaviour is owned by `test_cli_process.py`, `test_cli_signals.py` and the
-installation modules.
+The real `beam-cli` behaviour is owned by `test_cli_process.py`, `test_cli_signals.py`,
+`test_cli_output_faults.py` and the installation modules.
 """
 
 import os

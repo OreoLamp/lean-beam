@@ -514,19 +514,20 @@ private def checkSyncErrorReason : Except String Unit := do
   requireEq "sync error with reason" (Beam.Mcp.renderToolError error)
     "error: saveUnsupportedSetup\nmessage: Lake refused\nreason: lakeSetupRefused\npath: Main.lean\n\n[sync]\nv2\nsave_ready: true"
 
-@[beam_case pure "mcp.render.literal-text"]
-def renderContracts : Except String Unit := do
-  checkTsvCell
-  checkBeamVersion
-  checkSyncAndProgress
-  checkSaveReceipt
-  checkRunAtAndProfile
-  checkTodo
-  checkHoverSearchLocationsGoalsCloseDrop
-  checkResourceOpOptions
-  checkSyncErrorReason
-  checkErrors
-  checkRecoveryCommands
-  pure ()
+/-- One case per renderer, so a failure in one does not hide another. -/
+@[beam_cases pure]
+def renderCases : Array (Case (Except String Unit)) := #[
+  ⟨"mcp.render.tsv-cell", checkTsvCell⟩,
+  ⟨"mcp.render.beam-version", checkBeamVersion⟩,
+  ⟨"mcp.render.sync-and-progress", checkSyncAndProgress⟩,
+  ⟨"mcp.render.save-receipt", checkSaveReceipt⟩,
+  ⟨"mcp.render.run-at-and-profile", checkRunAtAndProfile⟩,
+  ⟨"mcp.render.todo", checkTodo⟩,
+  ⟨"mcp.render.hover-search-locations-goals-close-drop", checkHoverSearchLocationsGoalsCloseDrop⟩,
+  ⟨"mcp.render.resource-op-options", checkResourceOpOptions⟩,
+  ⟨"mcp.render.sync-error-reason", checkSyncErrorReason⟩,
+  ⟨"mcp.render.errors", checkErrors⟩,
+  ⟨"mcp.render.recovery-commands", checkRecoveryCommands⟩
+]
 
 end BeamTest.Mcp.RenderTest

@@ -35,7 +35,7 @@ private def withProject (stem : String) (files : List (String × String)) (check
     check
 
 private def ok (server : ServerRuntime) (payload : RequestPayload) : IO Json := do
-  expectOk (← WorkerFixture.call server payload)
+  requireResponseResult "WorkerFixture" (← WorkerFixture.call server payload)
 
 private def sync (server : ServerRuntime) (path : String) : IO SyncFileResult := do
   requireSyncFileResult s!"sync {path}" (← ok server (.syncFile { path }))
@@ -49,7 +49,7 @@ private def errorSync (label : String) (error : Error) : IO SyncFileResult := do
 
 /-- A checkpoint refused for changed imports names them and plans exactly one refresh. -/
 private def refused (label : String) (response : Response) (path : String) (changed : Array String) : IO Error := do
-  expectErrCode response "saveImportsChanged"
+  discard <| requireErrorCode "response" "saveImportsChanged" response
   let error ← errorOf label response
   let data ← requireErrorData label error
   let reported ← IO.ofExcept <| data.getObjValAs? (Array String) "changedImports"
@@ -219,6 +219,9 @@ def autoRefresh : IO Unit :=
       let settled ← sync server "W/B.lean"
       require "a later sync repeated the refresh report" (!settled.refreshed)
       require "the importer lost save readiness after its refresh" settled.readiness.saveReady
+      let explicit ← requireSyncFileResult "explicit refresh"
+        (← ok server (.refreshFile { path := "W/B.lean" }))
+      require "an explicit refresh reported `refreshed`" (!explicit.refreshed)
 
 /-- Repeated saves with unchanged imports are each accepted. -/
 @[beam_case inprocess "broker.save-import.unchanged-imports" needs "lean-worker"]
@@ -260,7 +263,7 @@ private def changedDependencyPlan (root : System.FilePath) (server : ServerRunti
   discard <| ok server (.updateFile { path := "W/A.lean" })
   discard <| sync server "W/A.lean"
   let response ← WorkerFixture.call server (.syncFile { path := "W/B.lean" })
-  expectErrCode response "syncBarrierIncomplete"
+  discard <| requireErrorCode "response" "syncBarrierIncomplete" response
   let error ← errorOf "stale importer sync" response
   let data ← requireErrorData "stale importer sync" error
   require s!"stale importer named the wrong dependencies: {data.compress}"
@@ -287,8 +290,8 @@ def recoveryRegular : IO Unit :=
   withSharedChain "recovery-regular" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := 2\n")
     let #[saved, refreshed] := completed | throw <| IO.userError s!"plan did not run both steps: {completed.size}"
-    discard <| expectOk saved
-    let refreshed ← requireSyncFileResult "planned refresh" (← expectOk refreshed)
+    discard <| requireResponseResult "saved" saved
+    let refreshed ← requireSyncFileResult "planned refresh" (← requireResponseResult "refreshed" refreshed)
     require "the planned refresh did not restore save readiness" refreshed.readiness.saveReady
 
 @[beam_case inprocess "broker.recovery-plan.upstream-error" needs "lean-worker"]
@@ -296,7 +299,7 @@ def recoveryUpstreamError : IO Unit :=
   withSharedChain "recovery-upstream-error" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := \"bad\"\n")
     let #[saved] := completed | throw <| IO.userError s!"plan did not stop at the failed save: {completed.size}"
-    expectErrCode saved "invalidParams"
+    discard <| requireErrorCode "saved" "invalidParams" saved
     require "the failed dependency save reported save readiness"
       (!(← errorSync "upstream error" (← errorOf "upstream save" saved)).readiness.saveReady)
 
@@ -309,13 +312,11 @@ def recoveryUnsupportedSave : IO Unit := withScratchProject "recovery-unsupporte
   WorkerFixture.withRuntime root fun server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := 2\n")
     let #[saved] := completed | throw <| IO.userError s!"plan did not stop at the refused save: {completed.size}"
-    expectErrCode saved "saveUnsupportedSetup"
+    discard <| requireErrorCode "saved" "saveUnsupportedSetup" saved
     let error ← errorOf "unsupported save" saved
     require s!"unsupported save lost its reason: {(← requireErrorData "unsupported save" error).compress}"
       (((← requireErrorData "unsupported save" error).getObjValAs? String "reason").toOption ==
         some "Lake module uses batch-only moreLeanArgs")
-    for part in ["drop the MCP workspace and confirm cleanup", "rebuild only after cleanup completes"] do
-      require s!"unsupported save omitted {part.quote}: {error.message}" (error.message.contains part)
     discard <| errorSync "unsupported save" error
   -- The first session has settled; the rebuild precedes the next session.
   WorkerFixture.lake root #["build", "W.A"]

@@ -28,7 +28,7 @@ export BEAM_SESSION_ROOT="$platform_state_root/sessions"
 export LEAN_ABORT_ON_PANIC=1
 engine_scratch="$platform_state_root/engine"
 mkdir "$engine_scratch"
-for prefix in cli.args. cli.presentation. cli.daemon-control. cli.broker-client. cli.stderr-capture. broker.output.; do
+for prefix in cli.args. cli.presentation. cli.daemon-control. cli.broker-client. system.stderr-capture. broker.output.; do
   run_step "Lean ${prefix%.}" env -u BEAM_SESSION_ROOT python3 tests/lib/process_watchdog.py \
     --timeout 90 -- .lake/build/bin/beam-test-engine --filter "$prefix" --scratch "$engine_scratch"
 done

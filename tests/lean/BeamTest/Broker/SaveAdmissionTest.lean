@@ -8,31 +8,25 @@ import BeamTest.Case
 import BeamTest.Broker.WorkerFixture
 import BeamTest.Broker.ClientUtil
 
-/-! Save admission verdicts require the worker's loaded imports, irrespective of transport. -/
+/-! Save admission refusals: a non-module target, an incomplete sync barrier on every save path,
+and a dependency edited since sync. -/
 namespace BeamTest.Broker.SaveAdmissionTest
 
 open Beam.Broker
 open BeamTest.Fixture BeamTest.Broker.ClientUtil
 open WorkerFixture (call withWorkerRuntime)
 
-private def buildLakeTarget (root : System.FilePath) (target : String) : IO Unit := do
-  let out ← output (← Program.sdk "lake") #["--no-cache", "build", target] (cwd := root)
-    (env := #[("LAKE_ARTIFACT_CACHE", some "false")])
-  if out.exitCode != 0 then
-    throw <| IO.userError s!"failed to build {target} in {root}\n{out.stderr}"
-
 @[beam_case inprocess "broker.save-verdict.nonmodule" needs "lean-worker"]
 def checkStandaloneSaveRefusal : IO Unit :=
   withWorkerRuntime "save-nonmodule" copySaveProjectFixture fun root server => do
     IO.FS.writeFile (root / "StandaloneSaveSmoke.lean") "def standalone : Nat := 7\n"
-    discard <| expectOk (← call server (.syncFile { path := "StandaloneSaveSmoke.lean" }))
-    expectErrCode (← call server (.saveOlean { path := "StandaloneSaveSmoke.lean" }))
-      "saveTargetNotModule"
+    discard <| requireResponseResult "syncFile" (← call server (.syncFile { path := "StandaloneSaveSmoke.lean" }))
+    discard <| requireErrorCode "saveOlean" "saveTargetNotModule"
+      (← call server (.saveOlean { path := "StandaloneSaveSmoke.lean" }))
 
 @[beam_case inprocess "broker.save-verdict.stale-barrier" needs "lean-worker"]
 def checkStaleBarrier : IO Unit :=
   withWorkerRuntime "save-stale-barrier" copySaveProjectFixture fun root server => do
-    buildLakeTarget root "SaveSmoke/A.lean"
     IO.FS.writeFile (root / "SaveSmoke" / "B.lean") "def bVal : Nat := \"broken\"\n"
     let path := "SaveSmoke/A.lean"
     for (label, payload) in #[
@@ -41,16 +35,15 @@ def checkStaleBarrier : IO Unit :=
         ("close-save", .close { path, saveArtifacts? := some true })
       ] do
       let response ← call server payload
-      expectErrCode response "syncBarrierIncomplete"
+      discard <| requireErrorCode "response" "syncBarrierIncomplete" response
       discard <| requireFileProgress s!"{label} terminal response" response
 
 @[beam_case inprocess "broker.save-verdict.stale-trace" needs "lean-worker"]
 def checkStaleSaveTrace : IO Unit :=
   withWorkerRuntime "save-stale-trace" copySaveProjectFixture fun root server => do
-    buildLakeTarget root "SaveSmoke/A.lean"
     let path := "SaveSmoke/A.lean"
-    discard <| expectOk (← call server (.syncFile { path }))
+    discard <| requireResponseResult "syncFile" (← call server (.syncFile { path }))
     writeSaveWarningFile root "-- broker stream stale trace"
-    expectErrCode (← call server (.saveOlean { path })) "saveTraceStale"
+    discard <| requireErrorCode "saveOlean" "saveTraceStale" (← call server (.saveOlean { path }))
 
 end BeamTest.Broker.SaveAdmissionTest

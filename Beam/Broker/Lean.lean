@@ -47,7 +47,8 @@ def leanCommand (config : BrokerConfig) (control : LakeHelperControl := {}) :
     leanConfig.command,
     #["--server"] ++ lakeEnv.moreServerArgs ++
       #[s!"--plugin={plugin}", "-Dexperimental.module=true"],
-    lakeEnv.env ++ leanConfig.childEnv)
+    -- The runtime's child environment stands in for an inherited one: Lake's entries win over it.
+    leanConfig.childEnv ++ lakeEnv.env)
 
 def initializeParams (root : System.FilePath) : Json :=
   let rootUri := System.Uri.pathToUri root

@@ -12,9 +12,9 @@ open Lean
 open Beam.Mcp.StdioOutput
 open BeamTest.Assert
 
-namespace BeamTest.Broker.McpOutputTest
+namespace BeamTest.Mcp.OutputTest
 
-/-- A deadlocked writer fails the case instead of hanging `beam-fast-test`. -/
+/-- A deadlocked writer fails the case instead of hanging the engine. -/
 private def awaitTask (task : Task (Option α)) : IO α := do
   let some (some value) ← Beam.waitTaskWithTimeout task 5000
     | throw <| IO.userError "MCP output fixture task did not settle, or dropped its promise"
@@ -671,4 +671,4 @@ def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"mcp.output.workspace-log-policy-true", checkWorkspaceLogPolicy true⟩
 ]
 
-end BeamTest.Broker.McpOutputTest
+end BeamTest.Mcp.OutputTest

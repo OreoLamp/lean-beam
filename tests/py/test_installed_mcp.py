@@ -6,7 +6,7 @@
 These are the MCP smoke checks of an installation. Not owned here: the tool set and discovery
 text (`mcp.description-budget`, `Mcp/DiscoveryTest`); an unused runtime staying inactive at
 startup (component `test_installation_entrypoints.py`); the reply checks themselves (unit
-`test_installed_mcp_smoke.py`); MCP dispatch and the worker's plugin requests (`McpProtocolTest`,
+`test_installed_mcp_smoke.py`); MCP dispatch and the worker's plugin requests (`Mcp/DispatchTest`,
 `broker.lean.*`).
 
 The plugin-backed `sync → todo → search` composition was deleted rather than moved: a corrupt
@@ -16,7 +16,7 @@ already shows that the installed server reaches a worker through the installed p
 
 from beam_test import REPO_ROOT
 from beam_test.installed_mcp_smoke import protocol_families
-from beam_test.mcp_scenarios import call_tool, initialize
+from beam_test.mcp import call_tool, field, initialize
 from beam_test.project_version import read_project_version
 from beam_test.sdk import exe
 
@@ -38,8 +38,8 @@ def test_beam_version_reports_the_installations_own_identity(installed_runtime, 
         "runtime_payload": manifest["payloadHash"],
         "source_commit": manifest["sourceCommit"],
     }
-    assert {name: identity.field(name) for name in expected} == expected, identity.text
-    assert "source_branch" not in identity.fields and "source_dirty" not in identity.fields, identity.text
+    assert {name: field(identity, name) for name in expected} == expected, identity
+    assert field(identity, "source_branch") is None and field(identity, "source_dirty") is None, identity
 
 
 def test_both_protocol_families_sync_through_the_installed_plugin(installed_runtime, tmp_path, repo_selector):
@@ -51,5 +51,5 @@ def test_both_protocol_families_sync_through_the_installed_plugin(installed_runt
             "Smoke.lean": "theorem smoke : 1 + 1 = 2 := rfl\n",
         }
     )
-    progress = protocol_families([server(installed_runtime)], project.root, "Smoke.lean")
-    assert progress.keys() == {"modern", "legacy"}, progress
+    versions = protocol_families([server(installed_runtime)], project.root, "Smoke.lean")
+    assert versions == {"modern": 1, "legacy": 1}, versions

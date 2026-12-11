@@ -134,17 +134,6 @@ def test_staged_identity_requires_the_hashes_version_reports_print(tmp_path):
         staged.read_staged_identity()
 
 
-def test_module_artifacts_are_exactly_one_modules_build_files(tmp_path):
-    case = InstalledProject(tmp_path / "case", tmp_path / "installation", tmp_path / "sdk/bin/lean", "fixture")
-    build = case.root / ".lake/build"
-    owned = [build / "ir/W/A.c", build / "lib/lean/W/A.olean", build / "lib/lean/W/A.olean.hash"]
-    others = [build / "lib/lean/W/AB.olean", build / "lib/lean/W/A/Sub.olean", build / "lib/lean/A.olean"]
-    for path in owned + others:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"")
-    assert case.module_artifacts("W.A") == sorted(owned)
-
-
 SERVE = """\
 import json, pathlib, signal, sys, time
 import os

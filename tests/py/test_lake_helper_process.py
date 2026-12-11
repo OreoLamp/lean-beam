@@ -7,9 +7,10 @@ The helper under test is the `beam-daemon` of the staged checkout build, driven 
 over a project whose Lake configuration spawns a descendant. The fixture is the owner: each
 scenario fixes how the helper's operation ends (success, abrupt helper exit, request cancellation,
 owner loss) and checks the owner's response and that the helper and its descendant are gone.
-A second case fixes a helper whose cleanup fails, after a successful and after a failed operation.
+A second case checks that a real helper's cleanup failure reaches the owner's projection; the
+projection's other outcomes are owned by `broker.lake-helper.completion-projection`.
 
-Not owned here: the `HelperOutcomeTest` and process-job suites (Lean cases in `beam-fast-test`), and
+Not owned here: the `HelperOutcomeTest` and process-job suites (Lean cases), and
 cold-start, signal and MCP lifetimes through the installed launchers (integration).
 """
 
@@ -197,28 +198,18 @@ def test_helper_and_descendant_stop_whatever_ends_the_operation(new_project, own
     stopped(pids)
 
 
-CLEANUP_RESPONSES = {
-    "operation-succeeded": {"ok": True, "result": {"env": [], "moreServerArgs": []}},
-    "operation-failed": {
-        "ok": False,
-        "error": {
-            "code": "contentModified",
-            "message": "fixture changed",
-            "data": {"reason": "fixture", "snapshot": 42},
-        },
-    },
-}
+# The operation's own outcome; the full projection under every outcome is
+# `broker.lake-helper.completion-projection`.
+CLEANUP_RESPONSE = {"ok": True, "result": {"env": [], "moreServerArgs": []}}
 
 
 @pytest.mark.on("posix")
-@pytest.mark.parametrize("response", CLEANUP_RESPONSES.values(), ids=CLEANUP_RESPONSES)
-def test_failed_helper_cleanup_keeps_the_operations_own_response(
-    tmp_path, owner, products, unprivileged, request, response
-):
+def test_a_real_helper_cleanup_failure_reaches_the_projection(tmp_path, owner, products, unprivileged, request):
+    """A real job-directory removal failure is reported as a helper cleanup failure, and the job stops."""
     root = tmp_path / "cleanup-receipt"
     root.mkdir()
     marker, receipt = root / "operation-finished", root / "job-receipt.json"
-    # The fixture is its own helper: it answers the operation with `response`, then its cleanup is made to fail.
+    # The fixture is its own helper: it answers the operation, then its cleanup is made to fail.
     fixture = products("beam-lake-helper-client-fixture")
 
     def restore_protected_directory():
@@ -229,21 +220,16 @@ def test_failed_helper_cleanup_keeps_the_operations_own_response(
                 protected.chmod(0o700)
 
     request.addfinalizer(restore_protected_directory)
-    process = owner(root, fixture, payload={"response": response, "marker": str(marker), "receipt": str(receipt)})
+    payload = {"response": CLEANUP_RESPONSE, "marker": str(marker), "receipt": str(receipt)}
+    process = owner(root, fixture, payload=payload)
     process.wait(timeout=10)
     assert process.returncode == 0, (root / "owner.err").read_text()
     assert marker.read_text() == "operation finished\n", "operation did not finish"
     failure = decode_json((root / "owner.out").read_bytes())
     assert failure["ok"] is False, failure
-    assert failure["error"]["code"] == "internalError", failure
     data = failure["error"]["data"]
     assert data["reason"] == "helperCleanupFailed", failure
-    assert data["operationResponse"] == response, failure
     assert "temporaryDirectory" in data["cleanup"], failure
-    if response["ok"]:
-        assert data["operationOutcome"] == {"status": "succeeded"}, failure
-    else:
-        assert data["operationOutcome"] == {"status": "failed", "error": response["error"]}, failure
     job = decode_json(receipt.read_bytes())
     stopped([job["pid"]])
     protected = Path(job["directory"])

@@ -7,13 +7,17 @@ import BeamTest.Cases
 
 /-!
 `beam-test-engine` collects the cases its imports register (see `BeamTest.Case`), selects them by
-level, ID substring and platform, runs them sorted by ID, and reports one record per case.
+level, needs, IDs and platform, runs them sorted by ID, and reports one record per case.
 
 ```
 beam-test-engine --list [--json]
-beam-test-engine [--level L,...] [--needs NEED,...] [--filter SUBSTRING] [--unavailable NEED,...]
-                 [--scratch DIR] [--sdk DIR] [--report FILE]
+beam-test-engine [--level L,...] [--needs NEED,...] [--cases FILE | --filter SUBSTRING]
+                 [--unavailable NEED,...] [--scratch DIR] [--sdk DIR] [--report FILE]
 ```
+
+`--cases` selects exactly the IDs FILE lists, one per line; an ID no case has is an error. `beam-test`
+passes it after evaluating its `-k` expression. `--filter` selects IDs containing SUBSTRING, for direct
+use (and the legacy maintainer drivers until T1-5).
 
 `--needs` selects only cases whose needs are among those given (`--needs ''`: cases without needs).
 `--scratch` names an existing directory that non-pure cases allocate their scratch under; it is
@@ -57,6 +61,7 @@ structure Options where
   /-- Select only cases whose needs are among these. -/
   needs? : Option (Array String) := none
   filter? : Option String := none
+  casesFile? : Option System.FilePath := none
   unavailable : Array String := #[]
   scratch? : Option System.FilePath := none
   sdk? : Option System.FilePath := none
@@ -81,6 +86,8 @@ private def parseOptions : Options → List String → Except String Options
   | options, "--filter" :: value :: rest =>
       if value.isEmpty then .error "--filter needs a nonempty substring"
       else parseOptions { options with filter? := some value } rest
+  | options, "--cases" :: value :: rest =>
+      parseOptions { options with casesFile? := some value } rest
   | options, "--unavailable" :: value :: rest =>
       parseOptions { options with unavailable := splitList value } rest
   | options, "--scratch" :: value :: rest =>
@@ -93,11 +100,12 @@ private def parseOptions : Options → List String → Except String Options
 
 private def usage : String :=
   "usage: beam-test-engine --list [--json]\n" ++
-  "       beam-test-engine [--level L,...] [--needs NEED,...] [--filter SUBSTRING]\n" ++
+  "       beam-test-engine [--level L,...] [--needs NEED,...] [--cases FILE | --filter SUBSTRING]\n" ++
   "                        [--unavailable NEED,...] [--scratch DIR] [--sdk DIR] [--report FILE]"
 
-private def selected (options : Options) (case : Runnable) : Bool :=
+private def selected (options : Options) (ids? : Option (Std.HashSet String)) (case : Runnable) : Bool :=
   case.facts.runsHere &&
+  (ids?.map (·.contains case.id) |>.getD true) &&
   (options.levels?.map (·.contains case.facts.level) |>.getD true) &&
   (options.needs?.map (fun allowed => case.facts.needs.all allowed.contains) |>.getD true) &&
   (options.filter?.map (case.id.contains ·) |>.getD true)
@@ -191,7 +199,18 @@ def main (args : List String) : IO UInt32 := do
   if let .error message := validateCaseIds (cases.map (·.id)) then
     IO.eprintln message
     return 2
-  let chosen := cases.filter (selected options)
+  if options.casesFile?.isSome && options.filter?.isSome then
+    IO.eprintln "--cases and --filter are exclusive"
+    return 2
+  let ids? ← options.casesFile?.mapM fun file => do
+    let ids := (← IO.FS.lines file).filter (!·.isEmpty)
+    pure (Std.HashSet.ofArray ids)
+  if let some ids := ids? then
+    let known := Std.HashSet.ofArray (cases.map (·.id))
+    if let some unknown := ids.toArray.qsort (· < ·) |>.find? (!known.contains ·) then
+      IO.eprintln s!"--cases names no case: {unknown}"
+      return 2
+  let chosen := cases.filter (selected options ids?)
   let stdout ← IO.getStdout
   if options.list then
     for case in chosen do

@@ -44,22 +44,25 @@ def callWithStream (server : ServerRuntime) (request : Request) :
     (some fun event => diagnostics.modify (·.push event))
   pure (response, ← progress.get, ← diagnostics.get)
 
-/-- One broker runtime over `root` with a real Lean worker, closed when `check` returns. -/
-def withRuntime (root : System.FilePath) (check : ServerRuntime → IO α) : IO α := do
-  let description ← runtimeDescription root
+/-- One broker runtime over `root` with a real Lean worker, closed when `check` returns. Its
+children start with `childEnv` as their inherited environment. -/
+def withRuntime (root : System.FilePath) (check : ServerRuntime → IO α)
+    (childEnv : Array (String × Option String) := #[]) : IO α := do
+  let description := { ← runtimeDescription root with childEnv }
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
   BeamTest.Fixture.withFixtureCleanup (check server) server.close
 
 /-- Run one broker case in an owned project with a real Lean worker and no daemon transport. -/
 def withWorkerRuntime (stem : String) (prepare : System.FilePath → IO Unit)
-    (check : System.FilePath → ServerRuntime → IO α) : IO α :=
+    (check : System.FilePath → ServerRuntime → IO α)
+    (childEnv : System.FilePath → Array (String × Option String) := fun _ => #[]) : IO α :=
   BeamTest.Fixture.withScratchProject stem fun root => do
     IO.FS.createDirAll root
     prepare root
     unless ← (root / "lakefile.toml").pathExists do
       IO.FS.writeFile (root / "lakefile.toml")
         "name = \"WorkerTest\"\n[[lean_lib]]\nname = \"WorkerTest\"\n"
-    withRuntime root (check root)
+    withRuntime root (check root) (childEnv root)
 
 /-- Run the broker compiler's own Lake in `root`; a copied fixture may declare an older release. -/
 def runLake (root : System.FilePath) (args : Array String) : IO IO.Process.Output := do

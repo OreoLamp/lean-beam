@@ -136,16 +136,15 @@ as described above. Neither limitation allows output waits under broker or coord
 
 ## Verification
 
-The existing `BeamTest.Broker.McpOutputTest` and `McpRuntimeLifetimeTest` fixtures check storage
+The existing `BeamTest.Mcp.OutputTest` and `RuntimeLifetimeTest` fixtures check storage
 accounting, reserved errors, rejection backpressure and resumption, execution/delivery separation,
 exact-generation cancellation, and first-failure settlement. Reply-ID boundary models check
 ordinary, invalid, and control envelopes before admission, and exercise an exactly representable
-fallback after oversized output and diagnostic omissions. They run through the existing MCP
-protocol test executable in `python3 scripts/beam-test.py fast`.
-
-`python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60` checks oversized
-results alongside another workspace, 40 gated concurrent calls, 150 diagnostics followed by a
-slow reader, and blocked-output EOF cleanup below complete rejection saturation. While stdout is
-blocked, a committed save/close, live workspace drop, and subsequent sync finish before delivery
-resumes. A coordinator model independently checks execution-admission release under blocked output.
-The existing slow suite owns longer stdio stress. Platform qualification follows [TESTING.md](TESTING.md).
+fallback after oversized output and diagnostic omissions. `BeamTest.Mcp.FramingTest` runs `runStdio`
+in process over buffered streams for line framing: line endings, rejected frames and reader
+recovery, and request ID spelling; `tests/py/test_mcp_application.py` keeps what only the process's
+own stdin shows (a CRLF frame, a final frame ended by EOF). All of these run in
+`python3 scripts/beam-test.py unit`. A coordinator model independently checks execution-admission
+release under blocked output. `tests/py/test_installed_mcp_workflow.py` checks the installed server's
+composition: an agent's edit loop, concurrent first use, and workspaces on two toolchains in one
+process. Platform qualification follows [TESTING.md](TESTING.md).

@@ -41,12 +41,11 @@ def outgoingJsonLabel (json : Json) : String :=
     else if (json.getObjVal? "error").isOk then "error" else "response"
   s!"kind={kind} id={idLabel} method={methodLabel}"
 
-private def writeFrame (frame : Beam.Mcp.StdioOutput.Frame) : IO Unit := do
+private def writeFrame (stdout : IO.FS.Stream) (frame : Beam.Mcp.StdioOutput.Frame) : IO Unit := do
   let trace := ← Internal.traceEnabled "LEAN_BEAM_MCP_TRACE"
   if trace then
     let now ← IO.monoNanosNow
     IO.eprintln s!"lean-beam-mcp trace {now}: stdout write start {frame.label} chars={frame.text.length}"
-  let stdout ← IO.getStdout
   stdout.putStr frame.text
   if trace then
     let now ← IO.monoNanosNow
@@ -114,8 +113,8 @@ def Coordinator.ofOutput (output : Beam.Mcp.StdioOutput.Writer) (limits : Admiss
     IO Coordinator := do
   pure { state := ← ServerState.create, routing := ← Std.Mutex.new {}, output, limits }
 
-private def Coordinator.create (limits : Admission.Limits) : IO Coordinator := do
-  Coordinator.ofOutput (← Beam.Mcp.StdioOutput.start writeFrame) limits
+private def Coordinator.create (stdout : IO.FS.Stream) (limits : Admission.Limits) : IO Coordinator := do
+  Coordinator.ofOutput (← Beam.Mcp.StdioOutput.start (writeFrame stdout)) limits
 
 /-- The routing state's current value, for the coordinator's lifetime cases. -/
 def Coordinator.routingSnapshot (coordinator : Coordinator) : IO RoutingState :=
@@ -623,7 +622,7 @@ private def Coordinator.handleControlToolRequest
           match parsedParams with
           | .ok params =>
               Internal.createPreDispatchReporter?
-                coordinator.state req.id admitted params notifications
+                coordinator.state opts req.id admitted params notifications
           | .error _ => pure none
         let run (initialProgress : Nat) : IO Json := do
           -- Only unfinished, uncancelled execution and cleanup fence a drop. Output cannot delay
@@ -780,9 +779,11 @@ end Beam.Mcp.StdioServer
 namespace Beam.Mcp.Server
 
 open Beam.Mcp.StdioServer.Internal in
+/-- Serve the calling thread's stdin and stdout: both are taken here, once, so the reader and writer
+threads use the streams the caller set. -/
 partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Unit := do
   let stdin ← IO.getStdin
-  let coordinator ← Coordinator.create limits
+  let coordinator ← Coordinator.create (← IO.getStdout) limits
   let sweeper ← startIdleWorkspaceSweeper coordinator.state opts.eviction.workspaceIdleTimeoutSec
   let readerDone : IO.Promise (Except IO.Error Unit) ← IO.Promise.new
   let rec loop : IO Unit := do

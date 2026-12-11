@@ -65,4 +65,24 @@ theorem valid_commit_bound (state : State) (h : state.Valid) :
   have hc := h.2
   split at hc <;> omega
 
+/-! Schedules: concrete runs of the model, checked when the model builds. -/
+
+/-- Completed private preparation publishes once. -/
+example : (run {} [.privateWrite, .workerComplete, .traceComplete, .promote]).phase = .committed ∧
+    (run {} [.privateWrite, .workerComplete, .traceComplete, .promote]).canonicalCommits = 1 := by
+  decide
+
+/-- Late private work cannot regain publication authority. -/
+example : run {} [.abandon, .privateWrite, .workerComplete, .traceComplete, .promote] =
+    { phase := .abandoned, privateWrites := 1 } := by
+  decide
+
+/-- A replaced owner cannot promote a prepared candidate. -/
+example : (run {} [.workerComplete, .traceComplete, .ownerLost, .promote]).phase = .abandoned ∧
+    (run {} [.workerComplete, .traceComplete, .ownerLost, .promote]).canonicalCommits = 0 := by
+  decide
+
+/-- Promotion needs worker completion. -/
+example : (run {} [.traceComplete, .promote]).canonicalCommits = 0 := by decide
+
 end BeamModel.Publication

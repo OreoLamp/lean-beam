@@ -181,6 +181,19 @@ def test_daemon_safety_rejects_exits_and_lake_configs_outside_their_owner(tmp_pa
     ]
 
 
+def test_daemon_safety_rejects_a_lake_helper_deadline(tmp_path):
+    # The rule owns "no fixed deadline" for the helper's wait; a comment or string cannot trip it.
+    clean = '/- no deadline -/ def wait := IO.wait task -- timeout\ndef note := "deadline"\n'
+    assert lint.check_daemon_safety(repo=_write(tmp_path / "clean", {"Beam/Broker/LakeHelper.lean": clean})).ok
+    faulty = "def wait (deadline : Nat) := do\n  let now ← IO.monoMsNow\n  pure ()\n"
+    result = lint.check_daemon_safety(repo=_write(tmp_path / "faulty", {"Beam/Broker/LakeHelper.lean": faulty}))
+    assert [line.split(": ", 1)[0] for line in result.output.splitlines()] == [
+        "Beam/Broker/LakeHelper.lean:1",
+        "Beam/Broker/LakeHelper.lean:2",
+    ], result.output
+    assert not result.ok
+
+
 def test_daemon_safety_fails_without_broker_sources(tmp_path):
     result = lint.check_daemon_safety(repo=_write(tmp_path, {"Beam/Other.lean": ""}))
     assert (result.ok, result.output) == (False, "Beam/Broker: missing broker sources")

@@ -26,7 +26,7 @@ open BeamTest.Assert
 open BeamTest.Broker.ClientUtil (requireError requireErrorData requireResponseResult)
 open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
-open BeamTest.Broker.FixtureChild
+open BeamTest.Broker.FixtureChild (withShutdownObservedSession)
 
 private def documentAdmissionRequests (workspaceId path : String) : Array Request :=
   let handle : Handle := {
@@ -53,12 +53,6 @@ private def requireDocumentBoundaryFailure
   discard <| requireError "document admission" "invalidParams"
     s!"document '{path}' resolves outside workspace root '{root}'; select a workspace containing the document"
     response
-
-/-- A writer that opens `fifo` (blocking until a reader opens it), reports ready, and writes the
-source only once released. -/
-private def heldSourceWriter (fifo writerReady releaseWriter : System.FilePath) : Array String :=
-  #["open", fifo.toString, "write", writerReady.toString, "ready", "await", releaseWriter.toString,
-    "60000", "put", "def admittedFixture : Nat := 1\n"]
 
 /-- A controlled LSP channel records document operations and answers the real sync barrier. -/
 private def withDocumentAdmissionSession
@@ -121,100 +115,195 @@ private def withDocumentAdmissionSession
         set { state with workspaces := state.workspaces.insert workspaceId workspace }
       withFixtureCleanup (act runtime writes) runtime.close
 
-private def requireSourceInputFailure (label : String) (response : Response) : IO Unit := do
-  let some error := response.error?
-    | throw <| IO.userError s!"{label}: expected a document input failure"
-  require s!"{label}: expected invalidParams, got {error.code}: {error.message}"
-    (error.code == "invalidParams")
-
 private def requireReleasedDocumentScopes (label : String) (runtime : ServerRuntime) : IO Unit :=
   runtime.state.atomically do
     for (_, workspace) in (← get).workspaces.toList do
       require s!"{label}: document scopes are released" workspace.documents.entries.isEmpty
 
-@[beam_case inprocess "broker.document-admission.document-source-inputs" on posix]
-private def checkDocumentSourceInputs : IO Unit := withScratchDir fun root => do
-  let main := root / "Main.lean"
+private def requireNoBackend (label : String) (runtime : ServerRuntime) : IO Unit :=
+  runtime.state.atomically do
+    let some workspace := (← get).workspaces.get? "document-admission"
+      | throw <| IO.userError s!"{label}: workspace is missing"
+    require s!"{label}: no backend is allocated"
+      (workspace.lean.session?.isNone && workspace.metrics.sessionStarts == 0)
+
+/-- A content reader that counts its calls and refuses anything but a regular file, so a forbidden
+read fails visibly and never blocks on a FIFO. -/
+private def countingReader : IO (IO.Ref Nat × (System.FilePath → IO ByteArray)) := do
   let reads ← IO.mkRef (0 : Nat)
-  let readSource := fun (path : System.FilePath) => do
+  pure (reads, fun path => do
     reads.modify (· + 1)
-    -- Record a forbidden call before an assertion that the handler may catch; never block on FIFO.
     require "a content reader receives only regular sources" ((← path.metadata).type == .file)
-    IO.FS.readBinFile path
+    IO.FS.readBinFile path)
+
+private def updateFile (path : String) : Request :=
+  { workspaceId? := some "document-admission", payload := .updateFile { path } }
+
+/-- One rejected source input: how to create it under the root, and its documented reason. -/
+private structure RejectedInput where
+  label : String
+  path : String
+  create : System.FilePath → IO Unit := fun _ => pure ()
+  reason : System.FilePath → String
+
+private def missing (root : System.FilePath) (path : String) : String :=
+  s!"document '{root / path}' does not exist in workspace '{root}'"
+
+private def notRegular (root : System.FilePath) (path : String) : String :=
+  s!"document '{root / path}' is not a regular source file in workspace '{root}'"
+
+private def notLean (root : System.FilePath) (path : String) : String :=
+  s!"document '{root / path}' is not a .lean source file in workspace '{root}'"
+
+private def unresolvable (root : System.FilePath) (path : String) : String :=
+  s!"document path '{root / path}' cannot be resolved in workspace '{root}'"
+
+private def portableInputs : Array RejectedInput := #[
+  { label := "a missing source", path := "Missing.lean", reason := (missing · "Missing.lean") },
+  { label := "a missing ancestor", path := "Absent/Child.lean",
+    reason := (missing · "Absent/Child.lean") },
+  { label := "`..` through a missing directory", path := "Absent/../Main.lean",
+    reason := (missing · "Absent/../Main.lean") },
+  { label := "a file used as a directory", path := "Main.lean/x",
+    reason := (notRegular · "Main.lean/x") },
+  { label := "an empty path", path := "", reason := fun _ => "document path must not be empty" },
+  { label := "a directory", path := "Directory.lean",
+    create := fun root => IO.FS.createDirAll (root / "Directory.lean"),
+    reason := (notRegular · "Directory.lean") },
+  { label := "a non-Lean suffix", path := "notes.txt",
+    create := fun root => IO.FS.writeFile (root / "notes.txt") "ordinary notes\n",
+    reason := (notLean · "notes.txt") },
+  { label := "a case-mismatched suffix", path := "UPPER.LEAN",
+    create := fun root => IO.FS.writeFile (root / "UPPER.LEAN") "def uppercaseFixture := 1\n",
+    reason := (notLean · "UPPER.LEAN") }
+]
+
+private def linkInputs : Array RejectedInput := #[
+  { label := "an alias to a non-Lean file", path := "Notes.lean",
+    create := fun root => do
+      IO.FS.writeFile (root / "notes.txt") "ordinary notes\n"
+      BeamTest.Fixture.symlink (root / "notes.txt") (root / "Notes.lean") .file,
+    reason := (notLean · "notes.txt") },
+  { label := "a dangling link", path := "Dangling.lean",
+    create := fun root =>
+      BeamTest.Fixture.symlink (root / "Missing.lean") (root / "Dangling.lean") .file,
+    reason := (missing · "Dangling.lean") },
+  { label := "a link loop", path := "Loop.lean",
+    create := fun root => BeamTest.Fixture.symlink (root / "Loop.lean") (root / "Loop.lean") .file,
+    reason := (unresolvable · "Loop.lean") },
+  { label := "a path through a link loop", path := "Loop/Child.lean",
+    create := fun root => BeamTest.Fixture.symlink (root / "Loop") (root / "Loop") .dir,
+    reason := (unresolvable · "Loop/Child.lean") }
+]
+
+private def fifoInputs : Array RejectedInput := #[
+  { label := "a FIFO", path := "Stream.lean", create := fun root => BeamTest.Fixture.fifo (root / "Stream.lean"),
+    reason := (notRegular · "Stream.lean") }
+]
+
+/-- Every request kind rejects each input with its exact reason before any content read, backend
+start or document write, and releases its admission, on a cold runtime and on a warm one. -/
+private def checkRejectedInputs (inputs : Array RejectedInput) : IO Unit := withScratchDir fun base => do
+  let root ← Beam.resolveExistingPath base
+  IO.FS.writeFile (root / "Main.lean") "def sourceInputFixture : Nat := 1\n"
+  for input in inputs do input.create root
+  let (reads, readSource) ← countingReader
+  let rejectAll := fun (phase : String) (runtime : ServerRuntime) => do
+    for input in inputs do
+      for request in documentAdmissionRequests "document-admission" input.path do
+        discard <| requireError s!"{phase} {input.label} ({repr request.op.key})" "invalidParams"
+          (input.reason root) (← runtime.dispatchRequest request)
+      requireReleasedDocumentScopes s!"{phase} {input.label}" runtime
   let cold ← ServerRuntime.create { root } "document-admission" (readSource := readSource)
   withFixtureCleanup (cleanup := cold.close) do
-    IO.FS.writeFile main "def sourceInputFixture : Nat := 1\n"
-    IO.FS.writeFile (root / "notes.txt") "ordinary notes\n"
-    IO.FS.writeFile (root / "UPPER.LEAN") "def uppercaseFixture := 1\n"
-    IO.FS.createDirAll (root / "Directory.lean")
-    BeamTest.Fixture.symlink main (root / "Alias.txt") .file
-    BeamTest.Fixture.symlink (root / "notes.txt") (root / "Notes.lean") .file
-    BeamTest.Fixture.symlink (root / "Missing.lean") (root / "Dangling.lean") .file
-    BeamTest.Fixture.symlink (root / "Loop.lean") (root / "Loop.lean") .file
-    let fifo := root / "Stream.lean"
-    BeamTest.Fixture.fifo fifo
-    let rejected := #["Missing.lean", "Absent/Child.lean", "Absent/../Main.lean", "Main.lean/x", "",
-      "Directory.lean", "notes.txt", "UPPER.LEAN", "Notes.lean", "Dangling.lean",
-      "Loop.lean", "Loop.lean/Child.lean", "Stream.lean"]
-    for path in rejected do
-      for request in documentAdmissionRequests "document-admission" path do
-        let response ← cold.dispatchRequest request
-        requireSourceInputFailure s!"cold source {path}" response
-        if #["Missing.lean", "Absent/Child.lean", "Absent/../Main.lean", "Dangling.lean"].contains path then
-          require "missing sources are reported directly"
-            (response.error?.any (·.message.contains "does not exist"))
-        if #["Loop.lean", "Loop.lean/Child.lean"].contains path then
-          require "unresolvable sources are not reported as missing"
-            (response.error?.any (·.message.contains "cannot be resolved"))
-        requireReleasedDocumentScopes "rejected cold source" cold
-    require "rejected source inputs never invoke the content reader" ((← reads.get) == 0)
-    cold.state.atomically do
-      let some workspace := (← get).workspaces.get? "document-admission"
-        | throw <| IO.userError "source-input workspace is missing"
-      require "rejected source inputs never allocate a backend"
-        (workspace.lean.session?.isNone && workspace.metrics.sessionStarts == 0)
-    withDocumentAdmissionSession root (readSource := readSource) fun runtime writes => do
-      for path in #["Main.lean", "Alias.txt"] do
-        require "aliases follow the canonical Lean target" (← runtime.dispatchRequest {
-          workspaceId? := some "document-admission", payload := .updateFile { path }
-        }).ok
-      require "aliases of one Lean target share didOpen"
-        ((← writes.get).map Prod.fst == #["textDocument/didOpen", importBasisCaptureMethod])
-      for (path, text) in #[("Empty.lean", ""), ("Space λ.lean", "-- λ\r\ndef crlfFixture := 1\r\n"),
-          ("Malformed.lean", "this is not valid Lean\n")] do
-        IO.FS.writeFile (root / path) text
-        require "source admission does not filter source contents" (← runtime.dispatchRequest {
-          workspaceId? := some "document-admission", payload := .updateFile { path }
-        }).ok
-      let before ← writes.get
-      let readCount ← reads.get
-      for path in rejected do
-        for request in documentAdmissionRequests "document-admission" path do
-          requireSourceInputFailure s!"warm source {path}" (← runtime.dispatchRequest request)
-      require "rejected warm inputs do not read source" ((← reads.get) == readCount)
-      require "rejected warm inputs do not write document operations" ((← writes.get) == before)
-      requireReleasedDocumentScopes "rejected warm source" runtime
-      -- A formerly admitted source can cease to be a regular file; cleanup still owns its URI.
-      IO.FS.removeFile main
-      IO.FS.createDir main
-      requireSourceInputFailure "refresh of a replaced source" (← runtime.dispatchRequest {
+    rejectAll "cold" cold
+    require "cold rejections never read source" ((← reads.get) == 0)
+    requireNoBackend "cold rejections" cold
+  withDocumentAdmissionSession root (readSource := readSource) fun runtime writes => do
+    require "the warm fixture opens its source" (← runtime.dispatchRequest (updateFile "Main.lean")).ok
+    let before ← writes.get
+    let readCount ← reads.get
+    rejectAll "warm" runtime
+    require "warm rejections never read source" ((← reads.get) == readCount)
+    require "warm rejections write no document operations" ((← writes.get) == before)
+
+@[beam_case inprocess "broker.document-admission.rejected-inputs"]
+private def checkPortableRejectedInputs : IO Unit := checkRejectedInputs portableInputs
+
+@[beam_case inprocess "broker.document-admission.rejected-link-inputs" needs "symlinks"]
+private def checkLinkRejectedInputs : IO Unit := checkRejectedInputs linkInputs
+
+@[beam_case inprocess "broker.document-admission.rejected-fifo-input" on posix]
+private def checkFifoRejectedInput : IO Unit := checkRejectedInputs fifoInputs
+
+@[beam_case inprocess "broker.document-admission.alias-shares-document" needs "symlinks"]
+private def checkAliasSharesDocument : IO Unit := withScratchDir fun base => do
+  let root ← Beam.resolveExistingPath base
+  IO.FS.writeFile (root / "Main.lean") "def aliasFixture : Nat := 1\n"
+  BeamTest.Fixture.symlink (root / "Main.lean") (root / "Alias.txt") .file
+  withDocumentAdmissionSession root fun runtime writes => do
+    for path in #["Main.lean", "Alias.txt"] do
+      require s!"{path} follows the canonical Lean target"
+        (← runtime.dispatchRequest (updateFile path)).ok
+    require "aliases of one Lean target share one didOpen"
+      ((← writes.get).map Prod.fst == #["textDocument/didOpen", importBasisCaptureMethod])
+
+@[beam_case inprocess "broker.document-admission.contents-not-filtered"]
+private def checkContentsNotFiltered : IO Unit := withScratchDir fun base => do
+  let root ← Beam.resolveExistingPath base
+  withDocumentAdmissionSession root fun runtime _ => do
+    for (path, text) in #[("Empty.lean", ""), ("Space λ.lean", "-- λ\r\ndef crlfFixture := 1\r\n"),
+        ("Malformed.lean", "this is not valid Lean\n")] do
+      IO.FS.writeFile (root / path) text
+      let response ← runtime.dispatchRequest (updateFile path)
+      require s!"admission does not filter the contents of {path}: {(toJson response).compress}"
+        response.ok
+
+/-- A tracked source replaced by a directory fails refresh with its reason and stays tracked. -/
+@[beam_case inprocess "broker.document-admission.refresh-replaced-source"]
+private def checkRefreshReplacedSource : IO Unit := withScratchDir fun base => do
+  let root ← Beam.resolveExistingPath base
+  let main := root / "Main.lean"
+  IO.FS.writeFile main "def replacedFixture : Nat := 1\n"
+  withDocumentAdmissionSession root fun runtime writes => do
+    require "the fixture opens its source" (← runtime.dispatchRequest (updateFile "Main.lean")).ok
+    let before ← writes.get
+    IO.FS.removeFile main
+    IO.FS.createDir main
+    discard <| requireError "refresh of a replaced source" "invalidParams" (notRegular root "Main.lean")
+      (← runtime.dispatchRequest {
         workspaceId? := some "document-admission", payload := .refreshFile { path := "Main.lean" }
       })
-      require "failed refresh preserves the tracked document" ((← writes.get) == before)
-      for (path, closed) in #[("Never.lean", false), ("notes.txt", false),
-          ("Main.lean", true), ("Main.lean", false)] do
-        let result ← requireResponseResult "plain close removal" (← runtime.dispatchRequest {
-          workspaceId? := some "document-admission", payload := .close { path }
-        })
-        requireJsonBool "plain close removal" "closed" closed result
-      require "plain close sends exactly one didClose"
-        (((← writes.get).filter (fun write => write.1 == "textDocument/didClose")).size == 1)
-      require "cleanup never reads contents" ((← reads.get) == readCount)
-      requireSourceInputFailure "an unresolvable cleanup path" (← runtime.dispatchRequest {
+    require "a failed refresh preserves the tracked document" ((← writes.get) == before)
+    requireReleasedDocumentScopes "refresh of a replaced source" runtime
+
+/-- Plain close removes only a tracked document, once, without reading contents. -/
+@[beam_case inprocess "broker.document-admission.plain-close"]
+private def checkPlainClose : IO Unit := withScratchDir fun base => do
+  let root ← Beam.resolveExistingPath base
+  IO.FS.writeFile (root / "Main.lean") "def closeFixture : Nat := 1\n"
+  IO.FS.writeFile (root / "notes.txt") "ordinary notes\n"
+  let (reads, readSource) ← countingReader
+  withDocumentAdmissionSession root (readSource := readSource) fun runtime writes => do
+    require "the fixture opens its source" (← runtime.dispatchRequest (updateFile "Main.lean")).ok
+    let readCount ← reads.get
+    for (path, closed) in #[("Never.lean", false), ("notes.txt", false),
+        ("Main.lean", true), ("Main.lean", false)] do
+      let result ← requireResponseResult s!"close {path}" (← runtime.dispatchRequest {
+        workspaceId? := some "document-admission", payload := .close { path }
+      })
+      requireJsonBool s!"close {path}" "closed" closed result
+    require "plain close sends exactly one didClose"
+      (((← writes.get).filter (fun write => write.1 == "textDocument/didClose")).size == 1)
+    require "cleanup never reads contents" ((← reads.get) == readCount)
+    -- Close names the requested path, where source admission names it joined to the root.
+    discard <| requireError "an unresolvable cleanup path" "invalidParams"
+      s!"document path 'Absent/../Main.lean' cannot be resolved in workspace '{root}'"
+      (← runtime.dispatchRequest {
         workspaceId? := some "document-admission"
         payload := .close { path := "Absent/../Main.lean" }
       })
-      requireReleasedDocumentScopes "plain close" runtime
+    requireReleasedDocumentScopes "plain close" runtime
 
 /-- A source whose ancestor the process cannot traverse is a genuine I/O failure, not a missing or
 rejected input, and it never reaches the content reader. Root traverses mode-000 directories. -/
@@ -246,25 +335,20 @@ private def checkInaccessibleSource : IO Unit := withScratchDir fun root => do
       require "an inaccessible source never invokes the content reader" ((← reads.get) == 0)
 
 @[beam_case inprocess "broker.document-admission.source-encoding"]
-private def checkSourceEncoding : IO Unit := withScratchDir fun root => do
+private def checkSourceEncoding : IO Unit := withScratchDir fun base => do
+  let root ← Beam.resolveExistingPath base
   let path := root / "Encoding.lean"
   let source := "-- valid λ\r\ndef encodingFixture := 1\r\n"
   let invalid := ByteArray.mk #[0xff]
-  let requireEncodingFailure := fun label response => do
-    requireSourceInputFailure label response
-    require s!"{label}: identifies invalid encoding"
-      (response.error?.any (·.message.contains "not valid UTF-8"))
+  let requireEncodingFailure := fun label response => discard <| requireError label "invalidParams"
+    s!"document '{path}' is not valid UTF-8 source in workspace '{root}'" response
   let cold ← ServerRuntime.create { root } "document-admission"
   withFixtureCleanup (cleanup := cold.close) do
     IO.FS.writeBinFile path invalid
     for request in documentAdmissionRequests "document-admission" path.toString do
       requireEncodingFailure "cold source encoding" (← cold.dispatchRequest request)
     requireReleasedDocumentScopes "cold source encoding" cold
-    cold.state.atomically do
-      let some workspace := (← get).workspaces.get? "document-admission"
-        | throw <| IO.userError "source-encoding workspace is missing"
-      require "invalid source encoding never allocates a backend"
-        (workspace.lean.session?.isNone && workspace.metrics.sessionStarts == 0)
+    requireNoBackend "invalid source encoding" cold
     withDocumentAdmissionSession root fun runtime writes => do
       IO.FS.writeFile path source
       let before ← requireResponseResult "valid UTF-8 source" (← runtime.dispatchRequest {
@@ -327,7 +411,7 @@ private def checkSourceObservationFailures : IO Unit := withScratchDir fun root 
       require s!"{label}: failure precedes backend document writes" (← writes.get).isEmpty
       requireReleasedDocumentScopes label runtime
 
-@[beam_case inprocess "broker.document-admission.document-admission"]
+@[beam_case inprocess "broker.document-admission.document-admission" needs "symlinks"]
 private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   let selectedRoot := base / "workspace"
   let external := base / "external"
@@ -346,7 +430,8 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   BeamTest.Fixture.symlink (external / "nested") (root / "outside-directory") .dir
   BeamTest.Fixture.symlink (root / "sub") (base / "root-alias") .dir
   BeamTest.Fixture.symlink root (base / "workspace-alias") .dir
-  let cold ← ServerRuntime.create { root } "document-admission"
+  let (reads, readSource) ← countingReader
+  let cold ← ServerRuntime.create { root } "document-admission" (readSource := readSource)
   withFixtureCleanup (cleanup := cold.close) do
     for path in #[outside.toString, (sibling / "Other.lean").toString,
         "../external/Other.lean", "outside-alias.lean", "outside-directory/Other.lean",
@@ -367,6 +452,7 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
     let metrics ← requireObjVal "rejected document stats" "metrics" stats
     require "rejected documents start no session"
       ((← IO.ofExcept <| metrics.getObjValAs? Nat "sessionStarts") == 0)
+    require "external documents are rejected before any content read" ((← reads.get) == 0)
   withDocumentAdmissionSession root fun runtime writes => do
     for path in #["Main.lean", inside.toString, "sub/../Main.lean", "inside-alias.lean",
         (base / "root-alias" / ".." / "Main.lean").toString] do
@@ -406,7 +492,8 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
     let failedRefresh ← runtime.dispatchRequest {
       workspaceId? := some "document-admission", payload := .refreshFile { path := gone.toString }
     }
-    require "refresh reports a structured failure for missing source" failedRefresh.error?.isSome
+    discard <| requireError "refresh of a deleted source" "invalidParams"
+      s!"document '{gone}' does not exist in workspace '{root}'" failedRefresh
     require "failed refresh leaves the tracked document open" ((← writes.get) == before)
     for _ in [:2] do
       require "plain close remains available after source deletion" (← runtime.dispatchRequest {
@@ -429,34 +516,6 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
     require "a symlinked workspace root admits its canonical document" response.ok
     require "a symlinked workspace root opens exactly one document"
       ((← writes.get).map Prod.fst == #["textDocument/didOpen", importBasisCaptureMethod])
-
-/-- Rejection must finish while an attempted source read would be blocked by the owned writer. -/
-@[beam_case inprocess "broker.document-admission.document-admission-before-read" on posix]
-private def checkDocumentAdmissionBeforeRead : IO Unit := withScratchDir fun base => do
-  IO.FS.createDirAll (base / "workspace")
-  let root ← Beam.resolveExistingPath (base / "workspace")
-  let fifo := base / "Outside.lean"
-  let writerReady := base / "writer-ready"
-  let releaseWriter := base / "release-writer"
-  let runtime ← ServerRuntime.create { root } "document-admission"
-  withFixtureCleanup (cleanup := runtime.close) do
-    BeamTest.Fixture.fifo fifo
-    withFixtureChild (heldSourceWriter fifo writerReady releaseWriter) fun _ writer => do
-      let task ← Beam.dedicatedTask <| runtime.dispatchRequest {
-        workspaceId? := some "document-admission"
-        payload := .updateFile { path := fifo.toString }
-      }
-      try
-        let some (.ok response) ← Beam.waitTaskWithTimeout task 5000
-          | throw <| IO.userError "external document rejection waited for source contents"
-        requireDocumentBoundaryFailure root (← Beam.resolveExistingPath fifo) response
-        require "external document rejection did not open its source stream"
-          (!(← writerReady.pathExists))
-      finally
-        IO.FS.writeFile releaseWriter "release"
-        cleanupFixtureChild writer
-        let some _ ← Beam.waitTaskWithTimeout task 5000
-          | throw <| IO.userError "document admission fixture left a source read running"
 
 private inductive RefreshRace where
   | retargetAlias
@@ -498,7 +557,7 @@ private def checkRefreshAdmittedIdentity (race : RefreshRace) : IO Unit := withS
     let newerDoc ← IO.mkRef (none : Option DocState)
     let newerPermit? ← IO.mkRef (none : Option DocumentAdmission.Permit)
     let uri := sessionUri (← Beam.resolveExistingPath path)
-    let prior ← BeamTest.Broker.DocumentFixture.accepted <|
+    let prior ← IO.ofExcept <| BeamTest.Broker.DocumentFixture.accepted <|
       DocumentState.FileSnapshot.ofText "def prior := 0\n" default
     runtime.state.atomically do
       let state ← get

@@ -9,10 +9,17 @@ import pytest
 pytest.register_assert_rewrite("beam_test")
 
 from beam_test.env import require_unoptimized_python, startup_environment  # noqa: E402 - after rewrite registration
-from beam_test.mcp_client import McpClient  # noqa: E402
+from beam_test.mcp import Client  # noqa: E402
 
-# Levels, needs and records; process, leak and cleanliness guards; staged installations; evidence.
-pytest_plugins = ["beam_test.cases", "beam_test.guards", "beam_test.installation", "beam_test.evidence"]
+# Levels, needs and records; process, leak and cleanliness guards; staged installations; evidence;
+# the CLI fixture binary.
+pytest_plugins = [
+    "beam_test.cases",
+    "beam_test.guards",
+    "beam_test.installation",
+    "beam_test.evidence",
+    "beam_test.cli_fixture",
+]
 
 
 def pytest_configure():
@@ -35,7 +42,7 @@ def reply():
     request = json.loads(sys.stdin.readline())
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": "reply"}), flush=True)
 """
-        return McpClient(
+        return Client(
             [sys.executable, "-c", source + action], cwd=tmp_path, env=startup_environment(), timeout=timeout, **options
         )
 

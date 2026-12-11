@@ -90,7 +90,6 @@ def test_unsupported_setup_is_rejected_before_dependency_fetch(prepare_save, sco
     assert failure["data"]["path"] == "Main.lean", failure
     assert failure["data"]["reason"] == "Lake module uses batch-only moreLeanArgs", failure
     assert "Move shared -D settings from moreLeanArgs to leanOptions" in failure["message"], failure
-    assert "run lake build" in failure["message"], failure
     assert {path: path.read_bytes() for path in prior} == prior
 
 

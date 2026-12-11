@@ -5,27 +5,17 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import BeamTest.Case
 import Beam.System
-import Beam.Cli.Args
-import Beam.Daemon.Registry
-import Beam.Installation.LocalTarget
-import Beam.Install.Construction
-import Beam.Broker.Publication
-import BeamTest.PathBoundaryTest
 import BeamTest.Assert
 import BeamTest.Fixture
+import BeamTest.ExactLeafFixture
 import Beam.Task
 
 open BeamTest.Fixture (withScratchDir withFixtureCleanup)
+open BeamTest.ExactLeafFixture (rejectedAs missingEntry wrongEntryType userError)
 
 namespace BeamTest.SystemContractTest
 
 open BeamTest.Assert (require)
-private def rejectedAs (kind : IO.Error → Bool) (action : IO α) (message : String) : IO Unit := do
-  match ← action.toBaseIO with
-  | .ok _ => throw <| IO.userError s!"{message}: operation unexpectedly succeeded"
-  | .error error =>
-      unless kind error do throw <| IO.userError s!"{message}: expected a named I/O error, got {error}"
-
 private def invalidArgument (error : IO.Error) : Bool := match error with
   | .invalidArgument .. => true
   | _ => false
@@ -37,77 +27,6 @@ private def otherSystemError (error : IO.Error) : Bool := match error with
 private def permissionDenied (error : IO.Error) : Bool := match error with
   | .permissionDenied .. => true
   | _ => false
-
-private def missingEntry (error : IO.Error) : Bool := match error with
-  | .noFileOrDirectory .. => true
-  | _ => false
-
-private def wrongEntryType (error : IO.Error) : Bool := match error with
-  | .inappropriateType .. => true
-  | _ => false
-
-private def userError (error : IO.Error) : Bool := match error with
-  | .userError _ => true
-  | _ => false
-
-/-- Admission must fail before removing the old trace, invalidating hashes, or copying a link target. -/
-private def rejectedPublication (root : System.FilePath) (leaf : String) : IO Unit := do
-  let canonical : Beam.Broker.LeanSaveOutputs := {
-    oleanPath := root / leaf, ileanPath := root / s!"{leaf}.ilean",
-    cPath := root / s!"{leaf}.c", tracePath := root / s!"{leaf}.trace"
-  }
-  let stable := #[canonical.ileanPath, canonical.cPath, canonical.tracePath,
-    canonical.oleanPath.addExtension "hash", canonical.ileanPath.addExtension "hash",
-    canonical.cPath.addExtension "hash"]
-  for path in stable do IO.FS.writeFile path "prior bytes"
-  let before ← Beam.observeEntry canonical.oleanPath
-  let plan ← Beam.Broker.Publication.create canonical
-  try
-    for path in #[plan.outputs.oleanPath, plan.outputs.ileanPath,
-        plan.outputs.cPath, plan.outputs.tracePath] do
-      IO.FS.writeFile path "candidate bytes"
-    plan.ready
-    rejectedAs userError plan.promote s!"publication admitted a non-file target: {leaf}"
-    require "rejected publication changed the target entry"
-      ((← Beam.observeEntry canonical.oleanPath) == before)
-    for path in stable do
-      require "rejection changed an artifact, trace, or hash" ((← IO.FS.readFile path) == "prior bytes")
-    require "rejection modified a linked file's target"
-      ((← IO.FS.readFile (root / "file")) == "ordinary file")
-  finally
-    plan.dispose true
-
-/-- POSIX beforeimages retain a non-directory leaf itself, including dangling links and FIFOs. -/
-private def posixPublicationBeforeimage (root : System.FilePath) (leaf : String) : IO Unit := do
-  let canonical : Beam.Broker.LeanSaveOutputs := {
-    oleanPath := root / leaf, ileanPath := root / s!"{leaf}.ilean",
-    cPath := root / s!"{leaf}.c", tracePath := root / s!"{leaf}.trace"
-  }
-  for path in #[canonical.ileanPath, canonical.cPath, canonical.tracePath] do
-    IO.FS.writeFile path "prior bytes"
-  let before ← Beam.observeEntry canonical.oleanPath
-  let plan ← Beam.Broker.Publication.create canonical
-  try
-    for path in #[plan.outputs.oleanPath, plan.outputs.ileanPath,
-        plan.outputs.cPath, plan.outputs.tracePath] do IO.FS.writeFile path "candidate bytes"
-    plan.ready
-    let rename := fun source target => do
-      if source == plan.outputs.cPath then throw <| IO.userError "controlled publication failure"
-      IO.FS.rename source target
-    let result ← (Beam.Broker.Publication.Internal.promote plan rename IO.FS.removeFile).toBaseIO
-    match result with
-    | .error (.userError "controlled publication failure") => pure ()
-    | .error error => throw error
-    | .ok _ => throw <| IO.userError "controlled publication failure did not occur"
-    let after ← Beam.observeEntry canonical.oleanPath
-    require s!"rollback changed {leaf} from {repr before} to {repr after}"
-      (after == before)
-    require "rollback lost an earlier output" ((← IO.FS.readFile canonical.ileanPath) == "prior bytes")
-    require "rollback restored the old trace" (!(← canonical.tracePath.pathExists))
-    require "publication followed the old link" ((← IO.FS.readFile (root / "file")) == "ordinary file")
-    require "publication created a dangling link's target" (!(← (root / "missing-file").pathExists))
-  finally
-    plan.dispose true
 
 private def concurrentCreation (root : System.FilePath) : IO Unit := do
   for round in [:16] do
@@ -129,12 +48,9 @@ private def currentUserSid : IO String := do
   | [_, sid] => pure (sid.replace "\"" "")
   | _ => throw <| IO.userError s!"unexpected `whoami /user` output: {line.quote}"
 
-private def requirePathRefusals (label : String) (path output : System.FilePath)
+private def requirePathRefusals (label : String) (path : System.FilePath)
     (expected : IO.Error → Bool) : IO Unit := do
   rejectedAs expected (Beam.observeEntry path) s!"{label}: entry observation lost its refusal"
-  rejectedAs expected (Beam.Install.Construction.stageOutput path output)
-    s!"{label}: staging erased the input observation error"
-  require s!"{label}: rejected staging created an output" (!(← output.pathExists))
   require s!"{label}: predicate admitted an observation failure" (!(← Beam.regularNonSymlinkFile path))
   rejectedAs expected (Beam.pathIsLink path) s!"{label}: link observation lost its refusal"
   rejectedAs expected (Beam.observePrivateDir path) s!"{label}: directory observation lost its refusal"
@@ -153,28 +69,6 @@ private def inspect (root : System.FilePath) : IO Unit := do
     ((← Beam.observeEntry (root / "absent-parent/child")) == .absent)
   require "ordinary file was not recognized" ((← Beam.observeEntry (root / "file")) == .file)
   require "directory was not recognized" ((← Beam.observeEntry (root / "target")) == .directory)
-  match ← Beam.Daemon.readRegistryAt missing with
-  | .absent => pure ()
-  | _ => throw <| IO.userError "missing registry did not remain absent"
-  let missingMutation ← (Beam.Daemon.requireRegularRegistryLeaf missing).toBaseIO
-  match missingMutation with
-  | .error (.noFileOrDirectory ..) => pure ()
-  | _ => throw <| IO.userError "missing registry mutation lost its typed absence error"
-  for path in [root / "target", root / "absent-session"] do
-    let parsed ← (Beam.Cli.parseCliOptions ["--session-dir", path.toString, "status"]).run
-    match parsed with
-    | .ok _ => pure ()
-    | .error _ => throw <| IO.userError "session selection rejected a real or absent directory"
-  match ← Beam.Installation.LocalTarget.resolve (root / "absent-parent") none with
-  | .error (.io (.noFileOrDirectory ..)) => pure ()
-  | _ => throw <| IO.userError "missing selector root lost its typed absence error"
-  match ← Beam.Installation.LocalTarget.resolve (root / "file") none with
-  | .error (.io error) =>
-      -- Windows reports absent selector ancestry before rejecting the root itself;
-      -- POSIX reports ENOTDIR while inspecting the selector path.
-      let expected := if System.Platform.isWindows then userError else wrongEntryType
-      require s!"file selector root lost its directory refusal: {error}" (expected error)
-  | _ => throw <| IO.userError "file selector root did not report an I/O failure"
   for name in ["file-link", "dangling-file"] do
     require "file-link observation followed its target"
       ((← Beam.observeEntry (root / name)) == .symlink)
@@ -186,18 +80,6 @@ private def inspect (root : System.FilePath) : IO Unit := do
   for name in ["absent", "target", "file-link", "dangling-file", "link", "dangling"] do
     require s!"non-file entry was admitted as a regular file: {name}"
       (!(← Beam.regularNonSymlinkFile (root / name)))
-  for name in ["file-link", "dangling-file", "link", "dangling"] do
-    match ← Beam.Daemon.readRegistryAt (root / name) with
-    | .invalid (.unsafeLeaf _) => pure ()
-    | _ => throw <| IO.userError s!"registry admission followed a link: {name}"
-    rejectedAs userError (Beam.Daemon.requireRegularRegistryLeaf (root / name))
-      "registry mutation admitted a linked leaf"
-    let parsed ← (Beam.Cli.parseCliOptions ["--session-dir", (root / name).toString, "status"]).run
-    match parsed with
-    | .error failure =>
-        require s!"linked session directory lost its invalid-argument classification: {failure.failure.error.code}"
-          (failure.failure.error.code == "invalidParams")
-    | .ok _ => throw <| IO.userError s!"session selection followed a link: {name}"
   if !System.Platform.isWindows then
     require "FIFO became a regular file" ((← Beam.observeEntry (root / "fifo")) == .other)
     require "FIFO was admitted as a file" (!(← Beam.regularNonSymlinkFile (root / "fifo")))
@@ -224,11 +106,11 @@ private def inspect (root : System.FilePath) : IO Unit := do
   let invalidPath := if System.Platform.isWindows then root / "invalid<leaf"
     else System.FilePath.mk ((root / "link").toString ++ String.singleton (Char.ofNat 0))
   let invalidPathError := if System.Platform.isWindows then otherSystemError else invalidArgument
-  requirePathRefusals "invalid path" invalidPath (root / "unused-invalid-output") invalidPathError
+  requirePathRefusals "invalid path" invalidPath invalidPathError
   if !System.Platform.isWindows then
     let blockedChild := root / "blocked/child"
     if ← deniedByHost blockedChild then
-      requirePathRefusals "denied path" blockedChild (root / "unused-denied-output") permissionDenied
+      requirePathRefusals "denied path" blockedChild permissionDenied
     else
       hostSkip "unprivileged" "host privileges bypass the mode-000 ancestor"
   if !System.Platform.isWindows then
@@ -279,27 +161,10 @@ private def foreignOwner (directory : System.FilePath) : IO Unit := do
 
 /-- A directory link is a junction on Windows (the link kind Beam must refuse there) and a symbolic
 link on POSIX; a file link is a symbolic link everywhere. -/
-private def makeLink (target link : System.FilePath) (directory := false) : IO Unit := do
-  if directory && System.Platform.isWindows then
-    BeamTest.Fixture.junction target link
-  else
-    BeamTest.Fixture.symlink target link (if directory then .dir else .file)
-
 private def createFixture (root : System.FilePath) : IO Unit := do
-  IO.FS.createDir (root / "target")
-  IO.FS.writeFile (root / "target/sentinel") "existing leaf must stay unchanged"
-  IO.FS.createDir (root / "missing-target")
-  makeLink (root / "target") (root / "link") true
-  makeLink (root / "missing-target") (root / "dangling") true
-  IO.FS.removeDir (root / "missing-target")
-  IO.FS.writeFile (root / "file") "ordinary file"
+  ExactLeafFixture.create root
   IO.FS.writeFile (root / "executable") "static inspection must not execute this file"
-  makeLink (root / "file") (root / "file-link")
-  makeLink (root / "missing-file") (root / "dangling-file")
   IO.FS.createDir (root / "non-private")
-  unless System.Platform.isWindows do
-    BeamTest.Fixture.fifo (root / "fifo")
-    BeamTest.Fixture.setModeBits (root / "fifo") 0o600
 
 private def setInspectionPermissions (root : System.FilePath) : IO Unit := do
   if System.Platform.isWindows then
@@ -350,15 +215,6 @@ def checkExactLeaf : IO Unit := withScratchDir fun root => do
     if ← (root / "blocked").pathExists then
       BeamTest.Fixture.setModeBits (root / "blocked") 0o700
   withFixtureCleanup check cleanup
-
-@[beam_case inprocess "system.exact-leaf.publication"]
-def checkPublicationSafety : IO Unit := withScratchDir fun root => do
-  createFixture root
-  for name in ["file-link", "dangling-file", "link", "dangling"] do
-    if System.Platform.isWindows || name == "link" then rejectedPublication root name
-    if !System.Platform.isWindows && (name == "file-link" || name == "dangling-file") then
-      posixPublicationBeforeimage root name
-  if !System.Platform.isWindows then posixPublicationBeforeimage root "fifo"
 
 @[beam_case inprocess "system.exact-leaf.create-race"]
 def checkConcurrentCreation : IO Unit := withScratchDir fun root => do

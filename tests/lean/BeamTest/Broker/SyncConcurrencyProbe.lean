@@ -78,11 +78,11 @@ private def checkIndependentOverlap (label : String) (payload : RequestPayload) 
     let slow ← withHeldRequest "held sync" started release
         (WorkerFixture.call server (.syncFile { path := "Slow.lean" })) fun slow start => do
       let peer ← start label (WorkerFixture.call server payload)
-      discard <| expectOk (← settled s!"{label} while another file is held" peer)
+      discard <| requireResponseResult "settled" (← settled s!"{label} while another file is held" peer)
       require "slow elaboration remains held until the test releases it"
         (!(← IO.hasFinished slow) && !(← release.pathExists))
       pure slow
-    discard <| expectOk (← IO.ofExcept slow.get)
+    discard <| requireResponseResult "IO" (← IO.ofExcept slow.get)
 
 @[beam_case inprocess "broker.lean.independent-sync-overlap" needs "lean-worker"]
 def independentSyncOverlap : IO Unit :=
@@ -100,7 +100,7 @@ def sameFileSupersession : IO Unit :=
     let old ← withHeldRequest "superseded same-file sync" started release request fun old start => do
       IO.FS.writeFile (root / "Main.lean") "def heldProbeValue : Nat := 2\n"
       let newer ← start "newer same-file sync" request
-      let payload ← expectOk (← settled "newer same-file sync" newer)
+      let payload ← requireResponseResult "settled" (← settled "newer same-file sync" newer)
       let result ← requireSyncFileResult "newer same-file sync" payload
       require "new sync observes the second document version" (result.version == 2)
       pure old
@@ -112,15 +112,15 @@ def backendRestart : IO Unit :=
   WorkerFixture.withWorkerRuntime "lean-backend-restart" (fun root =>
     IO.FS.writeFile (root / "Proof.lean") "example : True := by\n  trivial\n") fun root server => do
     let syncProof := WorkerFixture.call server (.syncFile { path := "Proof.lean" })
-    let original ← requireSyncFileResult "before backend exit" (← expectOk (← syncProof))
-    let minted ← expectOk (← WorkerFixture.call server (.runAt {
+    let original ← requireSyncFileResult "before backend exit" (← requireResponseResult "syncProof" (← syncProof))
+    let minted ← requireResponseResult "runAt" (← WorkerFixture.call server (.runAt {
       path := "Proof.lean", version? := some original.version, line := 1, character := 2,
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| minted.getObjValAs? Handle "handle"
     let backend ← WorkerFixture.backendProcess server WorkerFixture.workspaceId
     let stats := WorkerFixture.callRequest server Request.stats
-    let before ← requireObjVal "before backend exit" "metrics" (← expectOk (← stats))
+    let before ← requireObjVal "before backend exit" "metrics" (← requireResponseResult "stats" (← stats))
 
     let (started, release) ← writeHeldSource root "Slow"
     let failure ← withHeldRequest "sync during backend exit" started release
@@ -138,13 +138,13 @@ def backendRestart : IO Unit :=
       (error.message.contains "Lean backend failed after startup" &&
         error.message.contains "backend stderr tail (last 16384 bytes):")
 
-    let reopened ← requireSyncFileResult "after backend restart" (← expectOk (← syncProof))
+    let reopened ← requireSyncFileResult "after backend restart" (← requireResponseResult "syncProof" (← syncProof))
     require "unchanged source reopens at the same document version" (reopened.version == original.version)
     discard <| requireError "old handle after backend restart" "contentModified"
       "handle belongs to a stale backend session" (← WorkerFixture.call server (.runWith {
         path := "Proof.lean", handle, text := "trivial"
       }))
-    let afterStats ← expectOk (← stats)
+    let afterStats ← requireResponseResult "stats" (← stats)
     let session ← requireObjVal "after backend restart" "session" afterStats
     requireJsonBool "replacement backend" "active" true session
     let after ← requireObjVal "after backend restart" "metrics" afterStats
@@ -173,7 +173,7 @@ def activeCancellationSettles : IO Unit :=
       pure pending
     -- Cancellation is cooperative. The gate is released and the producer settled before
     -- the cancellation outcome is required.
-    expectErrCode (← IO.ofExcept pending.get) "requestCancelled"
-    discard <| expectOk (← WorkerFixture.call server (.syncFile { path := "After.lean" }))
+    discard <| requireErrorCode "pending" "requestCancelled" (← IO.ofExcept pending.get)
+    discard <| requireResponseResult "syncFile" (← WorkerFixture.call server (.syncFile { path := "After.lean" }))
 
 end BeamTest.Broker.SyncConcurrencyProbe

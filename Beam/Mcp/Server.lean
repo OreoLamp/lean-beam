@@ -157,6 +157,10 @@ structure Options where
     mcpProtocol? := some Beam.Version.mcpProtocolVersion
   }
   eviction : Beam.Mcp.EvictionPolicy := {}
+  /-- Starts each runtime's Lean server; cases substitute an in-memory backend. -/
+  launchBackend : Beam.Broker.BackendLauncher := Beam.Broker.spawnBackend
+  /-- How long a tool call without a progress token runs before its one "still working" notice. -/
+  statusDelayMs : Nat := 2000
 
 def Internal.traceEnabled (envName : String) : IO Bool := do
   match ← IO.getEnv envName with
@@ -338,11 +342,6 @@ private structure RequestStatusEmitter where
 private def requestStatusProgressHint : String :=
   "For detailed live updates, pass tools/call params._meta.progressToken."
 
-private def requestStatusDelayMs : IO Nat := do
-  match ← IO.getEnv "LEAN_BEAM_MCP_TEST_STATUS_DELAY_MS" with
-  | some value => pure <| value.toNat?.getD 2000
-  | none => pure 2000
-
 private def RequestStatusEmitter.emitOnce
     (emitter : RequestStatusEmitter)
     (statusState : ToolStatusState)
@@ -374,10 +373,10 @@ private def RequestStatusEmitter.finish (emitter : RequestStatusEmitter) : IO Un
 
 private def RequestStatusEmitter.create
     (notifier : Notifier)
+    (delayMs : Nat)
     (requestId : RequestId)
     (tool : ToolName)
     (path? : Option String) : IO RequestStatusEmitter := do
-  let delayMs ← requestStatusDelayMs
   let timer ← Std.Internal.UV.Timer.mk delayMs.toUInt64 false
   try
     let emitter : RequestStatusEmitter := {
@@ -424,6 +423,7 @@ def Internal.PreDispatchReporter.finish
 /-- Report liveness before a request enters a transport-level wait. -/
 def Internal.createPreDispatchReporter?
     (state : ServerState)
+    (opts : Options)
     (requestId : RequestId)
     (admitted : AdmittedRequestContext)
     (params : CallToolParams)
@@ -443,7 +443,8 @@ def Internal.createPreDispatchReporter?
   | none =>
       unless notifier.couldEmitNotice do
         return none
-      let emitter ← RequestStatusEmitter.create notifier requestId params.name (toolPath? params.arguments)
+      let emitter ← RequestStatusEmitter.create notifier opts.statusDelayMs requestId params.name
+        (toolPath? params.arguments)
       pure <| some { stop := emitter.finish }
 
 private structure CallReporter where
@@ -454,6 +455,7 @@ private structure CallReporter where
 
 private def CallReporter.create
     (notifier : Notifier)
+    (statusDelayMs : Nat)
     (requestId : RequestId)
     (params : CallToolParams)
     (progress? : Option ProgressEmitter) : IO CallReporter := do
@@ -463,7 +465,7 @@ private def CallReporter.create
     | some _ => pure none
     | none =>
         if notifier.couldEmitNotice then
-          some <$> RequestStatusEmitter.create notifier requestId params.name path?
+          some <$> RequestStatusEmitter.create notifier statusDelayMs requestId params.name path?
         else
           pure none
   pure { tool := params.name, path?, progress?, status? }
@@ -498,10 +500,11 @@ private def CallReporter.finish (reporter : CallReporter) : IO Unit := do
 
 private def createRuntimeWithConfig
     (workspaceId : Beam.Broker.WorkspaceId)
-    (config : Beam.Broker.BrokerConfig) :
+    (config : Beam.Broker.BrokerConfig)
+    (launchBackend : Beam.Broker.BackendLauncher) :
     IO (Except RpcError Beam.Broker.ServerRuntime) := do
   try
-    pure <| .ok (← Beam.Broker.ServerRuntime.create config workspaceId)
+    pure <| .ok (← Beam.Broker.ServerRuntime.create config workspaceId (launchBackend := launchBackend))
   catch e =>
     pure <| .error <| runtimeSetupError e.toString
 
@@ -646,7 +649,8 @@ partial def Internal.ensureRuntimeForWorkspace
             | .ok description => pure description
             | .error error => return .error error
           if ← isCancelled then return .error cancelledBeforeDispatch
-          match ← createRuntimeWithConfig workspaceId (.ofRuntime root description maxOpenDocs?) with
+          match ← createRuntimeWithConfig workspaceId (.ofRuntime root description maxOpenDocs?)
+              opts.launchBackend with
           | .error error => return .error error
           | .ok broker =>
               let workspace ← freshWorkspace state root description
@@ -863,7 +867,7 @@ def Internal.handleToolCall
           | .error err => return .error err
       | none => pure none
     else pure none
-  let reporter ← CallReporter.create notifier req.id params progress?
+  let reporter ← CallReporter.create notifier opts.statusDelayMs req.id params progress?
   try
     reporter.emitPreparing
     let (runtime, root, workspaceSerial) ←

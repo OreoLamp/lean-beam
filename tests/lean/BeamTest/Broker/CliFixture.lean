@@ -5,7 +5,6 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Cli.Commands
-import Beam.Cli.ClientDoctor
 import BeamTest.Broker.InterruptWatcherTest
 
 open Lean
@@ -85,28 +84,6 @@ def blockedOutput (stream : String) (port : UInt16) : Beam.Cli.CliM Unit := do
         (Beam.Cli.syncWaitSpec "Main.lean")
   | _ => throw <| Beam.Cli.CliFailure.usage s!"unknown blocked output stream: {stream}"
 
-/-- Exercise physical writes and flushes while counting every final response attempt. -/
-def withFailedStdout (stream : String) (action : Beam.Cli.CliM Unit)
-    (output : Beam.Cli.FailureOutput := .jsonAndDiagnostic) : IO UInt32 := do
-  let stdout ← IO.getStdout
-  let attempts ← IO.mkRef 0
-  let failing := if stream == "stdout-fails" then
-      { stdout with putStr := fun text => do
-        attempts.modify (· + 1)
-        stdout.putStr (text.take 12).toString
-        stdout.flush
-        throw <| IO.userError "fixture stdout write failed"
-      }
-    else
-      { stdout with flush := do
-        attempts.modify (· + 1)
-        stdout.flush
-        throw <| IO.userError "fixture stdout flush failed"
-      }
-  let code ← IO.withStdout failing <| Beam.Cli.run (action *> pure 0) output
-  IO.eprintln s!"fixture response write attempts: {← attempts.get}"
-  pure code
-
 def main (args : List String) : IO UInt32 := BeamTest.Fixture.withTemporaryScratchRoot do
   match args with
   | ["--interrupt-watcher", mode] => InterruptWatcherTest.child mode
@@ -114,29 +91,7 @@ def main (args : List String) : IO UInt32 := BeamTest.Fixture.withTemporaryScrat
       let some port := port.toNat?
         | throw <| IO.userError "invalid fixture port"
       unless port > 0 && port < 65536 do throw <| IO.userError "invalid fixture port"
-      if stream == "stdout-fails" || stream == "stdout-flush-fails" then
-        withFailedStdout stream <| blockedOutput "stdout" port.toUInt16
-      else
-        Beam.Cli.run <| blockedOutput stream port.toUInt16 *> pure 0
-  | ["--cli-error", "owner-output", stream] =>
-      withFailedStdout stream <|
-        Beam.Cli.withOwnerResponse fun printReadiness => do
-          try
-            printReadiness <| Beam.Broker.Response.success <| Json.mkObj [("state", toJson "running")]
-          finally
-            -- A raw cleanup error replaces the typed writer failure, just as an
-            -- owner finalizer can. The enclosing output scope must retain the guard.
-            let cleanup : IO Unit := throw <| IO.userError "fixture owner cleanup failed"
-            cleanup
-  | ["--doctor-report-output", mode, stream] =>
-      withFailedStdout stream
-        (Beam.Cli.doctor "." (fun _ => pure ["fixture inspection complete"])
-          { explicitRoot? := some "." } (json := mode == "json"))
-        (output := if mode == "json" then .json else .text)
-  | ["--cli-error", "internal"] => Beam.Cli.run do
-      let action : IO Unit := throw <| IO.userError "fixture unexpected fault"
-      action
-      pure 0
+      Beam.Cli.run <| blockedOutput stream port.toUInt16 *> pure 0
   | ["--cli-error", "pre-input", kind] => do
       IO.eprintln "fixture-input-ready"
       (← IO.getStderr).flush
@@ -146,29 +101,6 @@ def main (args : List String) : IO UInt32 := BeamTest.Fixture.withTemporaryScrat
         else
           discard <| Beam.Cli.parseHandleArg "-"
         throw <| Beam.Cli.CliFailure.setup "input fixture unexpectedly reached EOF"
-  | ["--cli-error", "input-io", kind] => Beam.Cli.run do
-      let error : IO.Error := match kind with
-        | "missing" => .noFileOrDirectory "fixture-input" 2 "missing"
-        | "permission" => .permissionDenied (some "fixture-input") 13 "denied"
-        | "eio" => .hardwareFault 5 "fixture IO fault"
-        | _ => .resourceExhausted none 24 "fixture resource exhaustion"
-      throw <| Beam.Cli.CliFailure.inputFile "--text-file" "fixture-input" error
-  | ["--cli-error", "broker"] => Beam.Cli.run do
-      let failure : Beam.Broker.ResponseFailure := {
-        error := {
-          code := "fileChanged"
-          message := "fixture stale file"
-          data? := some (Json.mkObj [("version", toJson (7 : Nat))])
-        }
-        fileProgress? := some { updates := 9, done := false }
-      }
-      Beam.Cli.failOnError (.errorResult failure) (some "fixture-request")
-      pure 0
-  | ["--cli-error", "semantic"] => Beam.Cli.run do
-      let response := Beam.Broker.Response.success (Json.mkObj [("success", toJson false)])
-      Beam.Cli.failOnError response
-      Beam.Cli.printResponse response
-      pure 0
   | _ => throw <| IO.userError "unexpected CLI daemon test arguments"
 
 end BeamTest.Broker.CliFixture

@@ -4,14 +4,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import Beam.Broker.LakeSave
-import BeamTest.Assert
 
-open Lean System Beam.Broker BeamTest.Assert
+open Lean System Beam.Broker
 
 namespace BeamTest.Broker.SaveTraceFixture
 
-/-- Produce a complete trace through the broker writer for independent target-Lake readers. -/
-def write (root : FilePath) : IO Unit := do
+/-- Write a complete artifact family, and its spec as `spec.json`, for the broker trace writer. -/
+def prepare (root : FilePath) : IO LeanSaveSpec := do
   IO.FS.createDirAll root
   let spec : LeanSaveSpec := {
     moduleName := "Saved"
@@ -33,44 +32,11 @@ def write (root : FilePath) : IO Unit := do
     -- Binary bytes and CRLF ensure the trace uses artifact hashing rather than text normalization.
     IO.FS.writeBinFile path <| (path.fileName.getD "").toUTF8 ++ ⟨#[0, 255, 13, 10]⟩
   IO.FS.writeFile (root / "spec.json") (toJson spec).pretty
-  writePrivateSaveTrace spec
-  let original ← IO.FS.readBinFile spec.tracePath
-  let unsupported := { spec with
-    tracePath := root / "unsupported-schema.trace.candidate"
-    traceMetadata :=
-      spec.traceMetadata.setObjVal! "schemaVersion" (toJson ("unknown trace format" : String)) }
-  let rejected ← try writePrivateSaveTrace unsupported *> pure false catch
-    | .userError .. => pure true
-    | error => throw error
-  require "unknown target trace schema is rejected" rejected
-  require "unsupported schema does not create a candidate" (!(← unsupported.tracePath.pathExists))
-  require "unsupported schema preserves the prior trace"
-    ((← IO.FS.readBinFile spec.tracePath) == original)
-  let occupied ← try writePrivateSaveTrace spec *> pure false catch
-    | .alreadyExists .. => pure true
-    | error => throw error
-  require "trace preparation rejects an occupied candidate" occupied
-  require "occupied candidate is not overwritten" ((← IO.FS.readBinFile spec.tracePath) == original)
-  let missingParent := root / "missing-private-parent"
-  let missing := { spec with tracePath := missingParent / "Saved.trace.candidate" }
-  let rejected ← try writePrivateSaveTrace missing *> pure false catch
-    | .noFileOrDirectory .. => pure true
-    | error => throw error
-  require "trace preparation rejects a missing parent" rejected
-  require "trace preparation does not recreate its parent" (!(← missingParent.pathExists))
-  let contents ← IO.FS.readBinFile spec.cPath
-  IO.FS.removeFile spec.cPath
-  try
-    let missingOutput := { spec with tracePath := root / "missing-output.trace.candidate" }
-    let rejected ← try writePrivateSaveTrace missingOutput *> pure false catch
-      | .noFileOrDirectory .. => pure true
-      | error => throw error
-    require "missing C output rejects trace preparation" rejected
-    require "missing C output does not create a trace" (!(← missingOutput.tracePath.pathExists))
-    require "preparation failures preserve the prior trace"
-      ((← IO.FS.readBinFile spec.tracePath) == original)
-  finally
-    IO.FS.writeBinFile spec.cPath contents
+  pure spec
+
+/-- Produce a complete trace through the broker writer for independent target-Lake readers. -/
+def write (root : FilePath) : IO Unit := do
+  writePrivateSaveTrace (← prepare root)
 
 /-- Reuse prepared inputs so the caller can impose an I/O failure only on finalization. -/
 def writePrepared (root : FilePath) : IO Unit := do

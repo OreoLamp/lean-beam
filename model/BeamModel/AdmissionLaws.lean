@@ -74,6 +74,18 @@ theorem retire_valid (state : State) (hv : Valid state) : Valid state.retire := 
   obtain ⟨old, ho, rfl⟩ := List.mem_map.mp he
   exact hv old ho
 
+theorem revokeReading_valid (state : State) (uri : String) (hv : Valid state) :
+    Valid (state.revokeReading uri) := by
+  intro entry he
+  obtain ⟨old, ho, rfl⟩ := List.mem_map.mp he
+  exact hv old ho
+
+/-- A worker failure revokes held reads but never the closing owner's authority. -/
+theorem revokeReading_keeps_closing (state : State) (uri : String) (permit : Permit)
+    (h : (permit, Phase.closing) ∈ state.entries) :
+    (permit, Phase.closing) ∈ (state.revokeReading uri).entries :=
+  List.mem_map.mpr ⟨(permit, .closing), h, by simp⟩
+
 theorem fence_valid (state : State) (permit : Permit) (hv : Valid state) :
     Valid (state.fence permit) := by
   intro entry he

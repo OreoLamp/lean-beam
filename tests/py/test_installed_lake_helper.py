@@ -7,7 +7,8 @@ Each project's own Lake configuration publishes the real helper's PID, starts a 
 publishes its own, and holds until the case releases it. Every case requires both processes gone
 afterwards; the descendant is never released, so only Beam's cleanup can stop it.
 
-Not owned here: direct helper outcomes, abrupt exit and cleanup receipts (component
+Not owned here: the helper wait's lack of a fixed deadline (a static `daemon-safety` lint rule);
+direct helper outcomes, abrupt exit and cleanup receipts (component
 `test_lake_helper_process.py`, runtime `broker.lake-helper.*`); other signals during owner
 acquisition (component `test_cli_signals.py`); waiting-reminder cadence
 (`cli.presentation.wait-reminders`); oversized frames (`broker.daemon.request-rejection`); legacy
@@ -17,14 +18,12 @@ vs. modern notification rendering (`mcp.progress-notification`, `mcp.tool-status
 import json
 import signal
 import sys
-import time
 from contextlib import contextmanager
 
 import pytest
 from beam_test.cleanup import run_cleanup
 from beam_test.json_wire import decode_json, same_json_scalar
-from beam_test.mcp_scenarios import modern_request, with_modern_metadata
-from beam_test.mcp_text import extract_tool_text
+from beam_test.mcp import expect_result, modern_request, tool_text, with_modern_metadata
 from beam_test.pid_receipts import read_helper_pids
 from beam_test.polling import wait_until
 from beam_test.processes import Process, run, still_running
@@ -225,8 +224,8 @@ def test_mcp_lake_load_ends_with_its_request(installed_runtime, tmp_path, repo_s
         )
 
         def require_waiting():
-            assert client.proc.poll() is None, client.diagnostic_context()
-            assert not client.response_ready(request), client.diagnostic_context()
+            assert client.proc.poll() is None, client.context()
+            assert not client.response_ready(request), client.context()
 
         def child_output_notified():
             require_waiting()
@@ -240,29 +239,12 @@ def test_mcp_lake_load_ends_with_its_request(installed_runtime, tmp_path, repo_s
             return CHILD_OUTPUT[0] in streams["stdout"] and CHILD_OUTPUT[1] in streams["stderr"]
 
         load.entered(require_waiting)
-        client.wait_for(child_output_notified, deadline=time.monotonic() + 30, label="lake.output notifications")
+        client.wait_for(child_output_notified, timeout=30, label="lake.output notifications")
         if ending == "cancel-drop":
             client.notify("notifications/cancelled", {"requestId": request})
             drop = {"name": "lean_drop_workspace", "arguments": {"workspace": workspace}}
             dropped = modern_request(client, "tools/call", drop)
-            assert extract_tool_text(dropped["result"], "workspace drop") == "dropped: true", dropped
+            assert tool_text(expect_result(dropped)) == "dropped: true", dropped
             # The drop does not wait for the helper to settle, so check before EOF could stop it.
             load.require_stopped("after cancel and drop, with the server still open")
         client.finish(unanswered=(request,))
-
-
-def test_a_lake_configuration_hold_outlives_the_old_deadline(installed_runtime, tmp_path, repo_selector):
-    """No deadline remains in `LakeHelper.lean`; this guards against reintroducing the old 30 s one.
-
-    Cold `serve` and save preparation share `LakeHelperJob.runRequest`, so one hold covers both.
-    """
-    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
-    write_held_project(project)
-    with held_load(project.root) as load, project.owner(wait_ready=False) as owner:
-        load.entered(owner.require_waiting)
-        until = time.monotonic() + 31
-        while time.monotonic() < until:
-            owner.require_waiting()
-            time.sleep(0.5)
-        assert all(process.running() for process in load.processes), "the held helper stopped before release"
-        release_and_stop(project, load, owner)

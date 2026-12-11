@@ -14,23 +14,12 @@ from .polling import wait_until
 from .processes import Owned, descendants, run, run_json, still_running
 from .sdk import exe
 
-W_PROVIDERS = {
-    "ordinary": "namespace Provider\ndef value : Nat := 7\ntheorem value_eq : value = 7 := rfl\nend Provider\n",
-    "module": (
-        "module\n\nnamespace ModuleProvider\n@[expose] public def value : Nat := 7\n"
-        "public theorem value_eq : value = 7 := rfl\nend ModuleProvider\n"
-    ),
-}
 # The library `W` that conftest's `w_template` builds once per session for installed cases.
 W_TEMPLATE = {
-    "W.lean": "import W.B\nimport W.Value\nimport W.Consumer\nimport W.ModuleConsumer\n",
+    "W.lean": "import W.B\nimport W.Value\n",
     "W/A.lean": "def a : Nat := 1\n",
     "W/B.lean": "import W.A\ndef b : Nat := a\n",
     "W/Value.lean": "def bVal : Nat := 1\n",
-    "W/Provider.lean": W_PROVIDERS["ordinary"],
-    "W/Consumer.lean": "import W.Provider\nexample : Provider.value = 7 := Provider.value_eq\n",
-    "W/ModuleProvider.lean": W_PROVIDERS["module"],
-    "W/ModuleConsumer.lean": "import W.ModuleProvider\nexample : ModuleProvider.value = 7 := ModuleProvider.value_eq\n",
 }
 
 
@@ -181,12 +170,6 @@ class InstalledProject:
     def project(self, files, lakefile='name = "w"\ndefaultTargets = ["W"]\n[[lean_lib]]\nname = "W"\n'):
         self.write({"lean-toolchain": self.toolchain + "\n", "lakefile.toml": lakefile, **files})
         self.lake_run("build")
-
-    def module_artifacts(self, module):
-        """Every file Lake built for the dotted `module`: outputs, traces and output hashes."""
-        *package, leaf = module.split(".")
-        build = self.root / ".lake/build"
-        return sorted(path for tree in ("lib/lean", "ir") for path in build.joinpath(tree, *package).glob(leaf + ".*"))
 
     def cli_argv(self, *args, wrapper=None):
         """A CLI command on this project and its explicit session directory."""

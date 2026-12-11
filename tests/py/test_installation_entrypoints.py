@@ -4,14 +4,15 @@
 """Shipped entry points cannot select foreign components or attach across installations.
 
 Every case runs the shipped frontends and daemon of a staged installation with a hostile ambient
-environment: `BEAM_HOME` and `PATH` name a foreign installation whose every executable records an
-invocation and fails. The installation `G with spaces` is staged once per module, together with an
+environment: `PATH` names a foreign installation whose every executable records an invocation and
+fails. The installation `G with spaces` is staged once per module, together with an
 independent byte-identical copy `H` nested beneath it; cases that mutate either restore it before
 the next case, and per-case state (projects, sessions, the foreign installation and its marker) is
 owned by the case.
 
-Not owned here: installed launcher identity and provenance (integration),
-MCP protocol and dispatch (Lean `mcp.*` cases), and the staged layout's construction rules.
+Not owned here: installed launcher identity and provenance (integration), MCP protocol, options and
+dispatch (Lean `mcp.*` cases), lookup outcomes (`installation.lookup.*`), and the staged layout's
+construction rules.
 """
 
 import json
@@ -29,7 +30,7 @@ from beam_test.env import apply_overrides, host
 from beam_test.installation import stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
-from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
+from beam_test.mcp import Client, call_tool, expect_error, field, initialize, version
 from beam_test.scratch import link_or_copy, write_stub_command
 from beam_test.sdk import exe
 
@@ -170,7 +171,6 @@ def foreign(tmp_path):
 def runtime_overrides(tmp_path, execution_env, foreign):
     """Ambient state that points at the foreign installation and a case-owned session root."""
     return {
-        "BEAM_HOME": foreign.root,
         "BEAM_SESSION_ROOT": tmp_path / "sessions",
         "PATH": str(foreign.root / "bin") + os.pathsep + execution_env["PATH"],
     }
@@ -297,20 +297,17 @@ def test_unavailable_target_leaves_cli_identity_and_other_targets_intact(
 
 
 def test_unavailable_target_is_denied_per_request_over_mcp_while_a_healthy_runtime_serves(
-    installations, runtime_overrides, tmp_path, project, unavailable_project
+    installations, env, tmp_path, project, unavailable_project
 ):
     g = installations.g
     manifest = (g / "manifest.json").read_bytes()
     unrelated_before = invocations(installations.unrelated_marker)
-    client = launch_mcp_client(
-        [installations.mcp], cwd=tmp_path, timeout=30, label="unavailable target", extra_env=runtime_overrides
-    )
-    with client:
+    with Client([installations.mcp], cwd=tmp_path, env=env, timeout=30, label="unavailable target") as client:
         initialize(client)
         identity = call_tool(client, "beam_version")
-        assert identity.field("beam_home") == str(g), identity
-        assert identity.flag("runtime_active") is False, identity
-        denied = expect_error_code(
+        assert field(identity, "beam_home") == str(g), identity
+        assert field(identity, "runtime_active") == "false", identity
+        denied = expect_error(
             client.request(
                 "tools/call",
                 {
@@ -324,15 +321,18 @@ def test_unavailable_target_is_denied_per_request_over_mcp_while_a_healthy_runti
         assert UNAVAILABLE_REMEDY in denied["message"], denied
         assert "reinstall" not in denied["message"], denied
         synced = call_tool(client, "lean_sync", {"workspace": {"root": str(project)}, "path": "Smoke.lean"})
-        assert synced.version is not None and "save_ready" in synced.fields, synced
+        assert version(synced) is not None and field(synced, "save_ready") is not None, synced
         client.finish()
     assert (g / "manifest.json").read_bytes() == manifest
     assert not (unavailable_project / ".beam").exists()
     assert invocations(installations.unrelated_marker) == unrelated_before, "unavailable target ran a compiler"
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["fresh-state", "existing-state"])
-@pytest.mark.parametrize("explicit", [False, True], ids=["project-session", "explicit-session-dir"])
+# Selection outcomes are owned by `installation.lookup.*`; this is the CLI `serve` wiring: the refusal
+# precedes session state, which is neither created nor changed.
+@pytest.mark.parametrize(
+    ("existing", "explicit"), [(False, False), (True, True)], ids=["fresh-project-session", "existing-explicit-session"]
+)
 def test_serve_for_a_target_outside_the_installation_is_refused_before_session_state(
     installations, admission_env, tmp_path, foreign, explicit, existing
 ):
@@ -361,56 +361,6 @@ def test_serve_for_a_target_outside_the_installation_is_refused_before_session_s
         assert not control.exists(), f"rejected target created session state: {control}"
     if explicit:
         assert not (project / ".beam").exists()
-    assert not Path(admission_env["HOME"]).exists()
-    assert not Path(admission_env["ELAN_HOME"]).exists()
-
-
-@pytest.fixture
-def source_checkout(tmp_path, foreign):
-    """A Lean source checkout selecting its stage1 SDK directly, without a lakefile."""
-    root = tmp_path / "lean4 source"
-    compiler = write_stub_command(
-        root / "build/release/stage1/bin", "lean", record_invocation(foreign.marker, "invoked", 99)
-    )
-    (root / "lean-toolchain").write_text("build/release/stage1\n")
-    return root, compiler
-
-
-@pytest.mark.parametrize("selection", ["working-directory", "root-option"])
-def test_source_checkout_compiler_without_a_beam_runtime_is_diagnosed_not_run(
-    installations, admission_env, tmp_path, source_checkout, selection
-):
-    root, compiler = source_checkout
-    selector = root / "lean-toolchain"
-    selector_bytes = selector.read_bytes()
-    arguments, cwd = ((), root) if selection == "working-directory" else (("--root", str(root)), tmp_path)
-    diagnosis = run(installations.cli, *arguments, "doctor", "--json", env=admission_env, cwd=cwd)
-    assert diagnosis.returncode == 1, diagnosis
-    error = decode_json(diagnosis.stdout.encode())["error"]
-    assert error["code"] == "setupError", error
-    assert str(compiler.resolve()) in error["message"], error
-    assert "has no runtime for" in error["message"], error
-    assert "compiler was found" in error["message"], error
-    assert "docs/CUSTOM_TOOLCHAINS.md" in error["message"], error
-    assert f"project root: {root}" in error["data"]["diagnostics"], error
-    assert "daemon status: absent" in error["data"]["diagnostics"], error
-    assert not diagnosis.stderr, diagnosis.stderr
-    assert not (root / ".beam").exists(), "doctor created session state"
-    assert selector.read_bytes() == selector_bytes, "doctor changed project selection"
-    assert not Path(admission_env["HOME"]).exists()
-    assert not Path(admission_env["ELAN_HOME"]).exists()
-
-
-def test_source_checkout_without_a_compiler_is_unavailable_not_runtimeless(
-    installations, admission_env, source_checkout
-):
-    root, compiler = source_checkout
-    compiler.unlink()
-    diagnosis = run(installations.cli, "doctor", env=admission_env, cwd=root)
-    assert diagnosis.returncode == 1, diagnosis
-    assert "unavailable locally" in diagnosis.stderr, diagnosis.stderr
-    assert "has no runtime for" not in diagnosis.stderr, diagnosis.stderr
-    assert not (root / ".beam").exists()
     assert not Path(admission_env["HOME"]).exists()
     assert not Path(admission_env["ELAN_HOME"]).exists()
 
@@ -502,13 +452,6 @@ def test_doctor_reports_the_installations_own_components(installations, env, pro
     assert doctor.returncode == 0, doctor
     assert installations.target["lean"] in doctor.stdout, doctor.stdout
     assert str(installations.g / installations.target["plugin"]) in doctor.stdout, doctor.stdout
-
-
-@pytest.mark.parametrize("flag", ["--beam-cli", "--lean-cmd", "--lean-plugin"])
-def test_mcp_frontend_rejects_runtime_component_flags(installations, env, project, flag):
-    refused = run(installations.mcp, flag, str(installations.h_cli), env=env, cwd=project)
-    assert refused.returncode == 1, refused
-    assert f"unexpected lean-beam-mcp argument '{flag}'" in refused.stderr, refused.stderr
 
 
 def test_daemon_rejects_a_foreign_lean_command(installations, env, project, foreign):

@@ -285,15 +285,14 @@ def expectWarningDiagnosticPresent
     throw <| IO.userError
       s!"expected {label} diagnostics to include at least one warning, got {(toJson diagnostics).compress}"
 
-def expectOk (resp : Beam.Broker.Response) : IO Json :=
-  requireResponseResult "broker response" resp
-
-def expectErrCode (resp : Beam.Broker.Response) (code : String) : IO Unit :=
-  discard <| requireErrorCode "broker response" code resp
-
+/-- A stale-version rejection. Its message names a disk change exactly when the request saw one;
+`broker.document-state.version-mismatch-message` owns the message text. -/
 def expectVersionMismatch (label : String) (response : Beam.Broker.Response)
-    (requested accepted : Nat) : IO Unit := do
+    (requested accepted : Nat) (observedDiskChange := false) : IO Unit := do
   let error ← requireErrorCode label "contentModified" response
+  BeamTest.Assert.require s!"{label}: disk change named iff observed: {error.message}"
+    (error.message.endsWith "; source changed on disk since its last synchronization" ==
+      observedDiskChange)
   let data ← requireErrorData label error
   BeamTest.Assert.requireJsonString label "reason" "documentVersionMismatch" data
   for (field, version) in [("expectedVersion", requested), ("acceptedVersion", accepted),

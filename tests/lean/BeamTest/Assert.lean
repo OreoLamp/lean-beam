@@ -137,4 +137,7 @@ def requireJsonNull (label field : String) (json : Json) : IO Unit :=
 def expectOk (label : String) (result : Except ε α) [ToString ε] : IO α :=
   IO.ofExcept (Pure.expectOk label result)
 
+def requireJsonEq (label : String) (actual expected : Json) : IO Unit :=
+  IO.ofExcept (Pure.requireJsonEq label actual expected)
+
 end BeamTest.Assert

@@ -643,10 +643,11 @@ private partial def waitForDaemonReadyUntil
 
 private def waitForDaemonReady
     (started : StartedDaemon)
-    (identity : DaemonIdentity) : IO (Except String Transport.Endpoint) := do
+    (identity : DaemonIdentity)
+    (timeoutMs : Nat) : IO (Except String Transport.Endpoint) := do
   let readyTask ← Beam.dedicatedTask <|
     Beam.Daemon.StartupReady.readLine started.child.stdout
-  let deadlineNanos := (← IO.monoNanosNow) + daemonStartupTimeoutMs * 1000000
+  let deadlineNanos := (← IO.monoNanosNow) + timeoutMs * 1000000
   try
     let result ← waitForDaemonReadyUntil started identity readyTask deadlineNanos
     let sinkFailure? ← started.stderrCapture.disableSinkAndAwaitCurrentWrite
@@ -709,7 +710,8 @@ private def registryEntryFor
 
 private def startDaemonEntry
     (desired : DesiredConfig)
-    (controlDir : System.FilePath) : IO (SessionDescriptor × StartedDaemon) := do
+    (controlDir : System.FilePath)
+    (startupTimeoutMs : Nat) : IO (SessionDescriptor × StartedDaemon) := do
   let logPath ← daemonStartupLogPathFor desired.root (some controlDir)
   let configHash := desired.configHash
   let daemonId ← newDaemonGenerationId configHash
@@ -718,7 +720,7 @@ private def startDaemonEntry
   let started ← startDaemon desired logPath identity capability
   let readiness : Except String SessionDescriptor ←
     try
-      match ← waitForDaemonReady started identity with
+      match ← waitForDaemonReady started identity startupTimeoutMs with
       | .ok endpoint =>
           if (← started.child.tryWait).isSome then
             pure <| Except.error "Beam daemon exited immediately after reporting readiness"
@@ -1117,8 +1119,8 @@ private def missingOwnerMessage
     s!"start this foreground owner and keep it running while using wrapper commands:\n{command}"
 
 private def publishOwnedProjectDaemon
-    (control : ProjectControl) (desired : DesiredConfig) : IO OwnedProjectDaemon := do
-  let (entry, started) ← startDaemonEntry desired control.dir
+    (control : ProjectControl) (desired : DesiredConfig) (startupTimeoutMs : Nat) : IO OwnedProjectDaemon := do
+  let (entry, started) ← startDaemonEntry desired control.dir startupTimeoutMs
   try
     writeRegistry control entry
   catch err =>
@@ -1132,7 +1134,8 @@ private def publishOwnedProjectDaemon
 
 private def startOwnedProjectDaemon
     (control : ProjectControl)
-    (desired : DesiredConfig) : CliM OwnedProjectDaemon := do
+    (desired : DesiredConfig)
+    (startupTimeoutMs : Nat) : CliM OwnedProjectDaemon := do
   -- Any existing descriptor fences startup; endpoint responsiveness cannot change that decision.
   match ← selectProjectRegistryAt desired.root control.registry with
   | .absent => pure ()
@@ -1144,7 +1147,7 @@ private def startOwnedProjectDaemon
       throw <| selectorMismatchFailure desired.root control.dir entry
   | .invalid problem =>
       throw <| (RegistryBlocker.invalid problem).cliFailure desired.root control.dir
-  publishOwnedProjectDaemon control desired
+  publishOwnedProjectDaemon control desired startupTimeoutMs
 
 private def waitForOwnedDaemonExit
     {cfg : IO.Process.StdioConfig}
@@ -1292,7 +1295,8 @@ def withProjectDaemonOwner
     (resolve : System.FilePath → CliM DesiredConfig)
     (root : System.FilePath)
     (explicitControlDir? : Option System.FilePath := none)
-    (act : ProjectDaemonOwner → CliM α) : CliM α := do
+    (act : ProjectDaemonOwner → CliM α)
+    (startupTimeoutMs : Nat := daemonStartupTimeoutMs) : CliM α := do
   let controlDir ← controlDirFor root explicitControlDir?
   -- Reject unsafe existing state before runtime selection, without creating session state for
   -- a rejected target. Acquisition below creates or revalidates the private directory.
@@ -1302,7 +1306,7 @@ def withProjectDaemonOwner
   let exitCodeRef ← IO.mkRef (none : Option UInt32)
   let acquire : IO (Except CliFailure OwnedProjectDaemon) :=
     withProjectControl root (explicitControlDir? := some controlDir) fun control =>
-      (startOwnedProjectDaemon control desired).run
+      (startOwnedProjectDaemon control desired startupTimeoutMs).run
   let owned ← ExceptT.mk acquire
   try
     act {

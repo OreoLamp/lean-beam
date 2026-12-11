@@ -56,5 +56,18 @@ def runTests : Except String Unit := do
   let state := (state.fence closer).release closer
   require "ordinary close or refresh fences delayed work" (rejects state delayed .stale)
   require "final delayed scope releases its entry" (state.release delayed).entries.isEmpty
+  let (state, held) ← accepted <| State.empty.admit "Main"
+  let (state, sibling) ← accepted <| state.admit "Other"
+  let state := state.revokeReading "Main"
+  require "worker failure invalidates held reads" (rejects state held .stale)
+  require "worker failure preserves sibling reads" (accepts state sibling)
+  let (state, fresh) ← accepted <| state.admit "Main"
+  require "a fresh request can recover the worker" (accepts state fresh)
+  let state ← accepted <| state.reserve fresh
+  let state := state.revokeReading "Main"
+  require "worker failure retains the closing owner's authority" (accepts state fresh)
+  let state := state.release fresh
+  require "closing cleanup never restores the old read" (rejects state held .stale)
+  require "closing cleanup preserves the sibling" (accepts state sibling)
 
 end BeamTest.Model.AdmissionTest

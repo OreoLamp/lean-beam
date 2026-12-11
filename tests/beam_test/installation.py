@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,10 +26,10 @@ from types import MappingProxyType
 import pytest
 
 from . import REPO_ROOT, processes
-from .env import build_environment
+from .env import build_environment, case_environment
 from .installed_project import W_TEMPLATE, InstalledProject
 from .json_wire import decode_json
-from .mcp_scenarios import launch_mcp_client
+from .mcp import Client
 from .scratch import link_directory, link_or_copy
 from .sdk import (
     FIXTURE_TOOLCHAIN_MARKER,
@@ -133,11 +134,10 @@ class StagedInstallation:
             shutil.copytree(template, project.root, symlinks=True)
         return project
 
-    def mcp(self, *, cwd, timeout, extra_env=None, **options):
-        env = {**(self._owned() or {}), **(extra_env or {})}
-        return launch_mcp_client(
-            [self.root / "bin" / exe("lean-beam-mcp")], cwd=cwd, timeout=timeout, extra_env=env, **options
-        )
+    def mcp(self, *, cwd, timeout, label="mcp"):
+        """The installed MCP server, run from `cwd` in a fresh child environment under it."""
+        env = case_environment(Path(tempfile.mkdtemp(prefix="mcp-env-", dir=cwd)), self._owned())
+        return Client([self.root / "bin" / exe("lean-beam-mcp")], cwd=cwd, env=env, timeout=timeout, label=label)
 
 
 @contextlib.contextmanager

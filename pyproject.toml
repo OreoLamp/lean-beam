@@ -49,4 +49,3 @@ lint.dummy-variable-rgx = "^_$"
 # This legacy script defines per-scenario closures inside its scenario loops and calls them only
 # within the same iteration, so B023 is a false positive. It retires in T8-3; drop the entry with
 # the file.
-lint.per-file-ignores."tests/test-mcp-stdio.py" = ["B023"]

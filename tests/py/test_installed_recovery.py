@@ -13,8 +13,7 @@ import shlex
 from dataclasses import dataclass
 
 from beam_test.json_wire import decode_json
-from beam_test.mcp_scenarios import expect_result, modern_request, require_modern_result_envelope, workspace_arguments
-from beam_test.mcp_text import extract_tool_text, tool_payload
+from beam_test.mcp import expect_result, field, modern_request, on_workspace, section, tool_text, version
 from beam_test.scratch import sha256_file
 
 # `W.B` imports `W.A` in the session's built `W` project (`w_project`).
@@ -69,18 +68,19 @@ def cli_observation(response):
 
 
 def mcp_observation(result, name):
-    require_modern_result_envelope(result, name)
     is_error = result.get("isError")
-    assert type(is_error) is bool, result
-    rendered = tool_payload(result, name, expected_error=is_error)
+    assert type(is_error) is bool, (name, result)
+    text = tool_text(result, error=is_error)
     if not is_error:
-        return Success(rendered.version, rendered.flag("save_ready"))
-    code, message = rendered.field("error"), rendered.field("message")
-    assert code and message, rendered
+        ready = field(text, "save_ready")
+        assert ready in (None, "true", "false"), (name, text)
+        return Success(version(text), None if ready is None else ready == "true")
+    code, message = field(text, "error"), field(text, "message")
+    assert code and message, (name, text)
     if code != "syncBarrierIncomplete":
         return Failure(code, message)
-    deps, plan = rendered.section("save_deps"), rendered.section("recovery_plan")
-    assert deps is not None and plan is not None, rendered
+    deps, plan = section(text, "save_deps"), section(text, "recovery_plan")
+    assert deps is not None and plan is not None, (name, text)
     return StaleDependency(code, message, tuple(deps.split("\n")), tuple(map(mcp_action, plan.split("\n"))))
 
 
@@ -129,7 +129,7 @@ def test_following_the_mcp_plan_recovers_save_readiness(w_project, installed_run
     with installed_runtime.mcp(cwd=tmp_path, timeout=90, label="recovery-plan") as client:
 
         def tool(name, arguments):
-            params = {"name": name, "arguments": workspace_arguments(w_project.root, arguments)}
+            params = {"name": name, "arguments": on_workspace(w_project.root, arguments)}
             return mcp_observation(expect_result(modern_request(client, "tools/call", params)), name)
 
         def call(operation, path):
@@ -139,7 +139,7 @@ def test_following_the_mcp_plan_recovers_save_readiness(w_project, installed_run
 
         follow_the_plan(w_project, call)
         dropped = modern_request(
-            client, "tools/call", {"name": "lean_drop_workspace", "arguments": workspace_arguments(w_project.root)}
+            client, "tools/call", {"name": "lean_drop_workspace", "arguments": on_workspace(w_project.root)}
         )
-        assert extract_tool_text(expect_result(dropped), "workspace drop") == "dropped: true", dropped
+        assert tool_text(expect_result(dropped)) == "dropped: true", dropped
         client.finish(timeout=90)

@@ -689,6 +689,32 @@ private def recoveryCase (name : String)
     BeamTest.Fixture.withScratchProject name fun root => do
       check (← WorkerFixture.runtimeDescription root) root⟩
 
+/-- A backend that never answers `initialize` fails the request once the initialize timeout
+elapses: the broker ends it, adopts no session, and the next request starts a fresh backend. -/
+private def runInitializeTimeout (description : Beam.Runtime.Description) (root : System.FilePath) :
+    IO Unit := do
+  IO.FS.createDirAll root
+  IO.FS.writeFile (root / "lakefile.toml") "name = \"Main\"\n[[lean_lib]]\nname = \"Main\"\n"
+  IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
+  let backend ← Backend.new (initializes := false)
+  let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
+    (shutdownTimeoutMs := 25) (initializeTimeoutMs := 50) (launchBackend := backend.launch)
+  try
+    for attempt in [1, 2] do
+      let started ← IO.monoMsNow
+      let response ← call server (.syncFile { path := "Main.lean" })
+      let some error := response.error?
+        | throw <| IO.userError s!"attempt {attempt}: a backend that never initialized served a request"
+      require s!"attempt {attempt}: the failure names the timeout: {error.message}"
+        (error.message.contains "backend initialize timed out after 50 ms")
+      require s!"attempt {attempt}: the timeout bounds the wait" ((← IO.monoMsNow) - started < 10000)
+      require s!"attempt {attempt}: one launch per request" ((← backend.launches.get) == attempt)
+      let adopted ← server.withState do
+        pure <| ((← get).workspaces.get? workspaceId).any (·.lean.session?.isSome)
+      require s!"attempt {attempt}: no session was adopted" (!adopted)
+  finally
+    server.close
+
 /-- A schedule whose subject is the broker's handling of worker replies, against in-memory backends:
 the first and every restarted backend start through the runtime's launcher. -/
 private def inMemoryCase (name : String)
@@ -715,7 +741,8 @@ def inMemoryCases : Array (Case (IO Unit)) := #[
   inMemoryCase "late-workspace" fun runtime root => runLateError runtime root .workspace,
   inMemoryCase "late-change" fun runtime root => runLateError runtime root .change,
   inMemoryCase "queued-reply" runQueuedReply,
-  inMemoryCase "closing-reply" runClosingReply
+  inMemoryCase "closing-reply" runClosingReply,
+  inMemoryCase "initialize-timeout" runInitializeTimeout
 ]
 
 @[beam_cases inprocess needs "lean-worker"]

@@ -105,9 +105,9 @@ def test_settled_resources_fails_and_kills_what_a_test_leaves_behind(pytester, m
         assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE, name
 
 
-def test_cleanliness_reports_checkout_additions_and_real_location_changes(tmp_path, spawn, monkeypatch):
+def test_cleanliness_reports_checkout_and_real_location_changes(tmp_path, spawn, monkeypatch):
     """*Catches* mangled rename records, an ambient `GIT_DIR` redirect, tool caches counted as writes,
-    and a write to a real Beam location going unseen."""
+    a removed untracked file, and a write to a real Beam location or a new Elan toolchain going unseen."""
     repo, home = tmp_path / "repo", tmp_path / "home"
     repo.mkdir()
     env = case_environment(tmp_path / "env")
@@ -122,7 +122,11 @@ def test_cleanliness_reports_checkout_additions_and_real_location_changes(tmp_pa
     (repo / "old name.txt").write_text("tracked\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-q", "-m", "base")
+    (repo / "untracked.txt").write_text("", encoding="utf-8")
+    (home / ".elan/toolchains/pinned").mkdir(parents=True)
     snapshot = Cleanliness(repo, source={"HOME": str(home), "USERPROFILE": str(home)})
+    (repo / "untracked.txt").unlink()
+    (home / ".elan/toolchains/auto-installed").mkdir()
     git("mv", "old name.txt", "new name.txt")
     for path in [".pytest_cache/v/cache/lastfailed", "pkg/__pycache__/m.pyc", ".beam/session/state", "added.txt"]:
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
@@ -136,5 +140,7 @@ def test_cleanliness_reports_checkout_additions_and_real_location_changes(tmp_pa
         "checkout: .beam/session/state",
         "checkout: added.txt",
         "checkout: new name.txt",
+        "checkout: untracked.txt (no longer in git status)",
+        f"{home / '.elan/toolchains'}: auto-installed",
         f"{home / '.local/bin/lean-beam'}: .",
     ]

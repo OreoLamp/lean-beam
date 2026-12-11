@@ -97,12 +97,28 @@ private def buildDepTraceJob
           input.trace.mtime.nsec == snapshot.mtime.nsec
       }
 
-private def saveTraceStaleMessage (root path : FilePath) : String :=
-  let relPath := Beam.pathRelativeToRootOrSelf root path
+/-! Refusals that suggest an external Lake build. Each ends with `externalLakeBuildProcedure`. -/
+
+def saveTraceStaleMessage (relPath : String) : String :=
   s!"Lake save trace is stale for {relPath}. " ++
   "A dependency or build input would need to rebuild before Beam can save this module safely. " ++
   "Save stale direct dependencies with lean-beam save, then retry. " ++
   externalLakeBuildProcedure
+
+def leanBuildMismatchMessage : String :=
+  "lean-beam save requires matching compiler revisions for Beam's compiled code, " ++
+    "its loaded Lean runtime, and the target compiler; " ++
+    "rebuild or reinstall Beam for the target Lean build. " ++
+    externalLakeBuildProcedure
+
+def unsupportedZeroBuildSaveMessage (relPath reason : String) : String :=
+  s!"lean-beam save cannot reuse the Lean server snapshot for {relPath}: {reason}. " ++
+    "Move shared -D settings from moreLeanArgs to leanOptions so Lake applies them to both " ++
+    "the language server and batch compilation. If the arguments are intentionally batch-only, " ++
+    s!"Beam cannot save this module. {externalLakeBuildProcedure}"
+
+def unsupportedTraceSchemaMessage (schema : String) : String :=
+  s!"unsupported Lake trace schema '{schema}'. {externalLakeBuildProcedure}"
 
 private def ensureSaveTraceReady
     (ws : Workspace)
@@ -115,7 +131,7 @@ private def ensureSaveTraceReady
   unless ← ws.checkNoBuild (buildDepTraceJob mod snapshot) do
     return .error {
       code := .saveTraceStale
-      message := saveTraceStaleMessage root path
+      message := saveTraceStaleMessage (Beam.pathRelativeToRootOrSelf root path)
     }
   pure (.ok ())
 
@@ -154,11 +170,7 @@ def computeSaveSpecification
       | .leanBuildMismatch =>
           return .error {
             code := .saveUnsupportedSetup
-            message :=
-              "lean-beam save requires matching compiler revisions for Beam's compiled code, " ++
-              "its loaded Lean runtime, and the target compiler; " ++
-              "rebuild or reinstall Beam for the target Lean build. " ++
-              externalLakeBuildProcedure
+            message := leanBuildMismatchMessage
           }
     let some mod := ws.findModuleBySrc? path
       | return .error {
@@ -173,11 +185,7 @@ def computeSaveSpecification
     if let some reason := unsupportedZeroBuildSaveReason? mod then
       return .error {
         code := .saveUnsupportedSetup
-        message :=
-          s!"lean-beam save cannot reuse the Lean server snapshot for {relPath}: {reason}. " ++
-          "Move shared -D settings from moreLeanArgs to leanOptions so Lake applies them to both " ++
-          "the language server and batch compilation. If the arguments are intentionally batch-only, " ++
-          s!"Beam cannot save this module. {externalLakeBuildProcedure}"
+        message := unsupportedZeroBuildSaveMessage relPath reason
         data? := some <| Json.mkObj [("reason", toJson reason), ("path", toJson relPath)]
       }
     let depTraceResult ← buildDepTrace ws root path mod snapshot
@@ -244,7 +252,7 @@ def writePrivateSaveTrace (spec : LeanSaveSpec) : IO Unit := do
     (toJson (BuildMetadata.ofStub (Hash.ofNat 0))).getObjValAs? String "schemaVersion"
   unless schema == expectedSchema do
     throw <| IO.userError <|
-      s!"unsupported Lake trace schema '{schema}'. {externalLakeBuildProcedure}"
+      unsupportedTraceSchemaMessage schema
   let outputs ← leanSaveOutputs spec.toLeanSaveOutputs
   -- Preserve the target's dependency metadata; only completed output descriptors change.
   let metadata := spec.traceMetadata.setObjVal! "outputs" (toJson outputs)

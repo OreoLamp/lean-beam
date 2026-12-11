@@ -138,7 +138,7 @@ class PlatformDriverTest(unittest.TestCase):
             "cli.presentation.",
             "cli.daemon-control.",
             "cli.broker-client.",
-            "cli.stderr-capture.",
+            "system.stderr-capture.",
             "broker.output.",
             "installation.prune.",
         ]
@@ -265,22 +265,6 @@ class NativeSourceChecksTest(unittest.TestCase):
         self.assertEqual(checks.call_args.args[0], sdk)
         self.assertIs(checks.call_args.args[1], ordinary_build.kwargs["env"])
         self.assertEqual(checks.call_args.args[1]["LEAN_SYSROOT"], str(sdk))
-
-
-class StdioRepetitionsTest(unittest.TestCase):
-    def test_nonpositive_counts_are_rejected_before_starting_scenarios(self):
-        for option in ["--iterations", "--restart-cycles"]:
-            for value in ["0", "-1"]:
-                with self.subTest(option=option, value=value):
-                    result = subprocess.run(
-                        [sys.executable, str(ROOT / "tests/test-mcp-stdio.py"), option, value],
-                        capture_output=True,
-                        text=True,
-                        timeout=15,
-                    )
-                    self.assertEqual(result.returncode, 2, result)
-                    self.assertIn("must both be positive", result.stderr)
-                    self.assertEqual(result.stdout, "", result)
 
 
 if __name__ == "__main__":

@@ -58,70 +58,25 @@ private def expectRegistered
   | .error failure =>
       throw <| IO.userError s!"{label}: {failure.message}"
 
+/-- Registry identity the dispatch boundary cannot reach: the boundary always releases its own
+admission, so only the registry can show that a stale release spares a replacement, and one runtime
+serves one workspace, so only the registry can show that keys are workspace-scoped. Duplicate IDs,
+handle cancellation and stale handles are owned by `request-handle.*`. -/
 @[beam_case inprocess "broker.pending.active-registry"]
 private def checkActiveRegistry : IO Unit := do
   let registry ← ActiveRequestRegistry.create
-  let noneResult ← ActiveRequestRegistry.register registry none none
-  let anonymous ← expectRegistered "register without clientRequestId" noneResult
-  require "anonymous admission participates in active request count"
-    ((← ActiveRequestRegistry.count registry) == 1)
-  require "anonymous admission can be cancelled by its exact handle"
-    (Option.isSome (← ActiveRequestRegistry.markCancelledActive registry anonymous))
-  match ← ensureRequestNotCancelled (some anonymous.cancelRef) with
-  | .ok _ => throw <| IO.userError "anonymous admission did not observe cancellation"
-  | .error failure =>
-      discard <| requireFailureCode
-        "anonymous admission reports broker cancellation"
-        "requestCancelled"
-        failure
-  ActiveRequestRegistry.unregister registry (some anonymous)
-  require "unregistered anonymous admission leaves no active request"
-    ((← ActiveRequestRegistry.count registry) == 0)
-
-  let firstResult ← ActiveRequestRegistry.register registry none (some "req-1")
-  let first ← expectRegistered "register active request" firstResult
-  match ← ActiveRequestRegistry.register registry none (some "req-1") with
-  | .ok _ =>
-      throw <| IO.userError "duplicate clientRequestId registered successfully"
-  | .error failure =>
-      require "duplicate active request error is typed" (failure.code == .invalidParams)
-      require "duplicate active request error names id" (failure.message.contains "req-1")
-
-  require "mark active request cancelled"
-    (Option.isSome (← ActiveRequestRegistry.markCancelled registry none "req-1"))
-  match ← ensureRequestNotCancelled (some (ActiveRequest.cancelRef first)) with
-  | .ok _ =>
-      throw <| IO.userError "ensureRequestNotCancelled reports broker cancellation: expected error"
-  | .error failure =>
-      discard <| requireFailureCode
-        "ensureRequestNotCancelled reports broker cancellation"
-        "requestCancelled"
-        failure
-
+  let first ← expectRegistered "register active request" <|
+    ← ActiveRequestRegistry.register registry none (some "req-1")
   ActiveRequestRegistry.unregister registry (some first)
-  require "unregistered active request is no longer cancellable"
-    (Option.isNone (← ActiveRequestRegistry.markCancelled registry none "req-1"))
-
-  let replacementResult ← ActiveRequestRegistry.register registry none (some "req-1")
-  let replacement ← expectRegistered "register replacement active request" replacementResult
+  let replacement ← expectRegistered "register replacement active request" <|
+    ← ActiveRequestRegistry.register registry none (some "req-1")
   ActiveRequestRegistry.unregister registry (some first)
-  require "stale active handle cannot cancel replacement"
-    (Option.isNone (← ActiveRequestRegistry.markCancelledActive registry first))
-  match ← ensureRequestNotCancelled (some replacement.cancelRef) with
-  | .ok _ => pure ()
-  | .error failure =>
-      throw <| IO.userError
-        s!"stale active handle cancelled replacement: {(toJson failure.toResponse).compress}"
-  require "stale unregister preserves replacement active request"
+  require "stale release preserves the replacement"
     (Option.isSome (← ActiveRequestRegistry.markCancelled registry none "req-1"))
   match ← ensureRequestNotCancelled (some replacement.cancelRef) with
-  | .ok _ =>
-      throw <| IO.userError "replacement active request did not observe cancellation"
+  | .ok _ => throw <| IO.userError "replacement active request did not observe cancellation"
   | .error failure =>
-      discard <| requireFailureCode
-        "replacement active request reports broker cancellation"
-        "requestCancelled"
-        failure
+      discard <| requireFailureCode "replacement cancellation" "requestCancelled" failure
   ActiveRequestRegistry.unregister registry (some replacement)
 
   let workspaceA ← expectRegistered "register workspace A request" <|
@@ -141,39 +96,6 @@ private def checkActiveRegistry : IO Unit := do
     (Option.isNone (← ActiveRequestRegistry.markCancelled registry none "shared-id"))
   ActiveRequestRegistry.unregister registry (some workspaceA)
   ActiveRequestRegistry.unregister registry (some workspaceB)
-
-@[beam_case inprocess "broker.pending.active-registry-close-drain"]
-private def checkActiveRegistryCloseDrain : IO Unit := do
-  let registry ← ActiveRequestRegistry.create
-  let named ← expectRegistered "register named request before close" <|
-    ← ActiveRequestRegistry.register registry none (some "closing-request")
-  let anonymous ← expectRegistered "register anonymous request before close" <|
-    ← ActiveRequestRegistry.register registry none none
-  ActiveRequestRegistry.closeAdmission registry
-  for active in #[named, anonymous] do
-    match ← ensureRequestNotCancelled (some active.cancelRef) with
-    | .ok _ => throw <| IO.userError "admission close did not cancel an active request"
-    | .error failure =>
-        discard <| requireFailureCode
-          "admission close cancellation"
-          "requestCancelled"
-          failure
-  match ← ActiveRequestRegistry.register registry none (some "after-close") with
-  | .ok _ => throw <| IO.userError "closed admission accepted a new request"
-  | .error failure =>
-      require "closed admission rejection is typed" (failure.code == .requestCancelled)
-  let drainTask ← Beam.dedicatedTask <|
-    ActiveRequestRegistry.awaitDrained registry
-  ActiveRequestRegistry.unregister registry (some named)
-  IO.sleep 10
-  require "drain should wait for every admitted request" (!(← IO.hasFinished drainTask))
-  ActiveRequestRegistry.unregister registry (some anonymous)
-  match ← IO.wait drainTask with
-  | .ok () => pure ()
-  | .error err => throw err
-  ActiveRequestRegistry.closeAdmission registry
-  require "repeated admission close should preserve the drained state"
-    ((← ActiveRequestRegistry.count registry) == 0)
 
 @[beam_case inprocess "broker.pending.pending-cancellation-identity"]
 private def checkPendingCancellationIdentity : IO Unit := do
@@ -278,35 +200,6 @@ private def checkPendingStoreClosedAdmission : IO Unit := do
         require "rejected registration retains its own progress" (actual.fileProgress? == some progress)
   require "rejected registrations leave no pending requests"
     ((← PendingRequestStore.snapshot store).isEmpty)
-
-/-- Either side may win admission, but closure must settle the request in both orders. -/
-@[beam_case inprocess "broker.pending.pending-store-close-race"]
-private def checkPendingStoreCloseRace : IO Unit := do
-  for _ in [:8] do
-    let store ← PendingRequestStore.create
-    let pending ← mkPending
-    let start ← IO.Promise.new
-    let failure := responseFailureFor .workerExited "concurrent reader failure"
-    let registerTask ← Beam.dedicatedTask do
-      discard <| IO.wait start.result?
-      PendingRequestStore.register store 22 pending
-    let closeTask ← Beam.dedicatedTask do
-      discard <| IO.wait start.result?
-      PendingRequestStore.close store failure
-    start.resolve ()
-    try
-      let some (.ok _) ← Beam.waitTaskWithTimeout registerTask 1000
-        | throw <| IO.userError "registration racing closure did not finish"
-      let some (.ok ()) ← Beam.waitTaskWithTimeout closeTask 1000
-        | throw <| IO.userError "closure racing registration did not finish"
-      let some (some (.error actual)) ← Beam.waitTaskWithTimeout pending.promise.result? 1000
-        | throw <| IO.userError "closure racing registration left a pending request unresolved"
-      require "racing closure retains the typed failure" (toJson actual.error == toJson failure.error)
-      require "racing closure drains admitted requests" ((← PendingRequestStore.snapshot store).isEmpty)
-    finally
-      PendingRequestStore.close store failure
-      discard <| IO.wait registerTask
-      discard <| IO.wait closeTask
 
 @[beam_case inprocess "broker.pending.pending-outcome-precedence"]
 private def checkPendingOutcomeCancellationPrecedence : IO Unit := do

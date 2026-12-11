@@ -5,12 +5,13 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Broker.DocumentState
+import BeamTest.Assert
 
 namespace BeamTest.Broker.DocumentFixture
 
 /-- Reach a requested fixture version through acceptance, ending at the supplied snapshot. -/
 def accepted (snapshot : Beam.Broker.DocumentState.FileSnapshot) (version : Nat := 1) :
-    IO Beam.Broker.DocState := do
+    Except String Beam.Broker.DocState := do
   let uri := "file:///fixture.lean"
   let mut docs := {}
   for i in [:version] do
@@ -20,7 +21,7 @@ def accepted (snapshot : Beam.Broker.DocumentState.FileSnapshot) (version : Nat 
       readSeq := i + 1
     }
     docs := (Beam.Broker.DocumentState.syncFileDecision docs uri next).docs
-  Beam.Broker.DocumentState.requireDocState docs uri
+  BeamTest.Assert.Pure.requireSome s!"fixture state at version {version}" (docs.get? uri)
 
 /-- Capture one real regular-file read, then hold only its return; later reads remain independent. -/
 def heldSourceRead (path : System.FilePath) :

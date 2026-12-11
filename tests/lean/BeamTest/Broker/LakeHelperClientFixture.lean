@@ -80,7 +80,4 @@ def main (args : List String) : IO Unit := do
   | ["write-prepared-trace", root] =>
       BeamTest.Broker.SaveTraceFixture.writePrepared (System.FilePath.mk root)
   | ["lake-helper", "server-env", directory] => cleanupFaultHelper directory
-  | ["--process-job-exit"] => do
-      unless (← (← IO.getStdin).getLine).trimAscii == "exit" do
-        throw <| IO.userError "fixture expected exit permission after job assignment"
   | _ => runHelper args

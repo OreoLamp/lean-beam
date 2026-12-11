@@ -13,7 +13,7 @@ open Lean
 open BeamTest.Assert
 open BeamTest.Fixture (withScratchDir)
 
-namespace BeamTest.Broker.McpDropFailureTest
+namespace BeamTest.Mcp.DropFailureTest
 
 private def cachedWorkspaces (state : Beam.Mcp.Server.ServerState) (label : String) :
     IO (Std.HashMap Beam.Broker.WorkspaceId Beam.Mcp.Server.Internal.OwnedWorkspace) := do
@@ -151,4 +151,4 @@ def run : IO Unit := withScratchDir fun base => do
   finally
     state.closeRuntime
 
-end BeamTest.Broker.McpDropFailureTest
+end BeamTest.Mcp.DropFailureTest

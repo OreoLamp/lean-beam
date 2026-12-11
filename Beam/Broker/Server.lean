@@ -127,6 +127,9 @@ private structure PublicationClaim where
   workspaceId : WorkspaceId
   done : IO.Promise Unit
 
+private def backendInitializeTimeoutMs : Nat :=
+  30000
+
 structure State where
   bootstrapConfig : BrokerConfig
   startMonoNanos : Nat := 0
@@ -142,6 +145,7 @@ structure State where
   private nextPublicationToken : Nat := 1
   private publication? : Option PublicationClaim := none
   private shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs
+  private initializeTimeoutMs : Nat := backendInitializeTimeoutMs
   private launchBackend : BackendLauncher := spawnBackend
 
 abbrev M := StateRefT State IO
@@ -359,11 +363,13 @@ private def mkInitialState
     (workspaceId : WorkspaceId)
     (startMonoNanos : Nat)
     (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
+    (initializeTimeoutMs : Nat := backendInitializeTimeoutMs)
     (launchBackend : BackendLauncher := spawnBackend) : State := {
   bootstrapConfig := config
   startMonoNanos
   workspaces := Std.TreeMap.empty.insert workspaceId (mkWorkspaceState config 1)
   shutdownTimeoutMs
+  initializeTimeoutMs
   launchBackend
 }
 
@@ -733,9 +739,6 @@ private def requestHelperControl
     | none => pure none
   return { cancelRef?, output? := publisher? }
 
-private def backendInitializeTimeoutMs : Nat :=
-  30000
-
 /--
 Acquire a fully initialized backend session or attempt termination before failing, reporting any
 unconfirmed exit alongside the original startup failure.
@@ -751,6 +754,7 @@ private def acquireBackendSession
     (cancelRef? : Option (IO.Ref Bool))
     (output? : Option Beam.WorkspaceOutput.Buffer)
     (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
+    (initializeTimeoutMs : Nat := backendInitializeTimeoutMs)
     (launchBackend : BackendLauncher := spawnBackend) : IO (Except BrokerFailure Session) := do
   let root := config.root
   let child ← match ← launchBackend config (← requestHelperControl cancelRef? output?) with
@@ -788,12 +792,12 @@ private def acquireBackendSession
         terminateBackendFailure "during startup" err.toString proc stderrCapture shutdownTimeoutMs
       throw <| IO.userError message
   try
-    match ← Beam.waitTaskWithTimeout initializeTask backendInitializeTimeoutMs with
+    match ← Beam.waitTaskWithTimeout initializeTask initializeTimeoutMs with
     | some (.ok ()) => pure ()
     | some (.error err) => throw err
     | none =>
         throw <| IO.userError <|
-          s!"backend initialize timed out after {backendInitializeTimeoutMs} ms"
+          s!"backend initialize timed out after {initializeTimeoutMs} ms"
     writeLspNotification session.stdin
       ({ method := "initialized", param := Json.mkObj [] : Lean.JsonRpc.Notification Json })
     let _ ← Beam.dedicatedTask do
@@ -824,7 +828,7 @@ private def ensureSession (workspaceId : WorkspaceId)
   | none =>
       let acquired ← try
         acquireBackendSession workspaceId workspace.generation config sessionState.nextEpoch
-          cancelRef? output? state.shutdownTimeoutMs state.launchBackend
+          cancelRef? output? state.shutdownTimeoutMs state.initializeTimeoutMs state.launchBackend
       catch error => pure <| .error { code := .internalError, message := error.toString }
       let session ← match acquired with
         | .error failure => return .error failure.toResponseFailure
@@ -1310,6 +1314,7 @@ def ServerRuntime.create
     (admission? : Option WorkspaceAdmission := none)
     (readSource : System.FilePath → IO ByteArray := IO.FS.readBinFile)
     (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
+    (initializeTimeoutMs : Nat := backendInitializeTimeoutMs)
     (launchBackend : BackendLauncher := spawnBackend) : IO ServerRuntime := do
   unless validWorkspaceId workspaceId do
     throw <| IO.userError "workspace id must be non-empty"
@@ -1317,7 +1322,8 @@ def ServerRuntime.create
   | .ok () => pure ()
   | .error err => throw <| IO.userError err
   let startMonoNanos ← IO.monoNanosNow
-  let state := mkInitialState config workspaceId startMonoNanos shutdownTimeoutMs launchBackend
+  let state := mkInitialState config workspaceId startMonoNanos shutdownTimeoutMs initializeTimeoutMs
+    launchBackend
   pure {
     state := ← Std.Mutex.new state
     mode
@@ -2008,7 +2014,7 @@ private structure StartedSyncedRequest where
   document : DocumentRef
   pending : PendingRequest
 
-private def documentVersionMismatchFailure
+def documentVersionMismatchFailure
     (expectedVersion acceptedVersion : Nat)
     (uri : DocumentUri)
     (observedDiskChange : Bool := false) : ResponseFailure :=

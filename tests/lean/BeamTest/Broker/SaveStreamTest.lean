@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import BeamTest.Case
 import Beam.Broker.Protocol
+import Beam.LSP.Save
 import BeamTest.Broker.ClientUtil
 import BeamTest.Fixture
 import BeamTest.Broker.WorkerFixture
@@ -16,6 +17,7 @@ open Lean
 namespace BeamTest.Broker.SaveStreamTest
 
 open BeamTest.Fixture BeamTest.Broker.ClientUtil
+open BeamTest.Assert (require)
 
 private def expectNoTrackedLeanDoc (payload : Json) (path : String) : IO Unit := do
   let session ← IO.ofExcept <| payload.getObjVal? "session"
@@ -63,10 +65,10 @@ def crlfSyncSaveReplay : IO Unit := WorkerFixture.withWorkerRuntime "crlf-save-r
   IO.FS.writeFile source crlf
   do
     let synced ← WorkerFixture.call server (.syncFile { path := "SaveSmoke/B.lean" })
-    let result ← requireSyncFileResult "CRLF sync" (← expectOk synced)
+    let result ← requireSyncFileResult "CRLF sync" (← requireResponseResult "synced" synced)
     unless result.readiness.saveReady && (← requireFileProgress "CRLF sync" synced).done do
       throw <| IO.userError s!"expected CRLF sync to complete and permit save: {(toJson result).compress}"
-    discard <| expectOk (← WorkerFixture.call server (.saveOlean { path := "SaveSmoke/B.lean" }))
+    discard <| requireResponseResult "saveOlean" (← WorkerFixture.call server (.saveOlean { path := "SaveSmoke/B.lean" }))
     unless (← IO.FS.readBinFile source) == crlf.toUTF8 do
       throw <| IO.userError "CRLF sync/save rewrote source bytes"
     -- The copied fixture may declare an older release; replay must use the broker's compiler.
@@ -88,15 +90,15 @@ private def moduleBArtifacts (root : System.FilePath) : IO (Array (String × Byt
           family := family.push (entry.path.toString, ← IO.FS.readBinFile entry.path)
   pure family
 
-/-- A build offered by a deferred-compilation verdict must come after session cleanup. -/
-private def requireBuildAfterCleanup (label : String) (readiness : Beam.Broker.SyncResultReadiness) : IO Unit := do
+/-- The deferred-compilation refusal blocks, and no blocking message offers a build without the
+cleanup procedure (`broker.save.lake-build-recovery-wording` owns the wording of each refusal). -/
+private def requireDeferredCompilationBlocks (label : String) (readiness : Beam.Broker.SyncResultReadiness) :
+    IO Unit := do
   let messages := readiness.blockingMessages.map (·.message)
-  unless messages.any (·.contains "compiler.postponeCompile") do
-    throw <| IO.userError s!"{label}: no blocking message names compiler.postponeCompile: {messages}"
+  unless messages.contains Beam.LSP.Save.deferredCompilationMessage do
+    throw <| IO.userError s!"{label}: the deferred-compilation refusal does not block: {messages}"
   for message in messages do
-    if (message.contains "Lake" || message.contains "lake build") &&
-        !(message.contains "drop the MCP workspace and confirm cleanup" &&
-          message.contains "rebuild only after cleanup completes") then
+    if message.contains "lake build" && !message.endsWith Beam.externalLakeBuildProcedure then
       throw <| IO.userError s!"{label}: a build is offered before session cleanup: {message}"
 
 /-- Deferred compilation refuses save and close-save without replacing the prior artifacts. -/
@@ -113,22 +115,21 @@ private def deferredSaveRefused (stem : String) (deferral : System.FilePath → 
       IO.FS.writeFile (root / "SaveSmoke/ModuleB.lean")
         ((← deferral root) ++ "@[noinline] public def moduleBVal : Nat := 2\n"))
     fun root server => do
-  let synced ← expectOk (← WorkerFixture.call server (.syncFile { path := "SaveSmoke/ModuleB.lean" }))
+  let synced ← requireResponseResult "syncFile" (← WorkerFixture.call server (.syncFile { path := "SaveSmoke/ModuleB.lean" }))
   let sync ← requireSyncFileResult s!"{stem} sync" synced
   unless !sync.readiness.saveReady && sync.readiness.reason == "deferredCompilation" &&
       sync.diagnostics.counts.error == 0 do
     throw <| IO.userError s!"{stem}: sync did not report deferred compilation: {(toJson sync).compress}"
-  requireBuildAfterCleanup s!"{stem} sync" sync.readiness
+  requireDeferredCompilationBlocks s!"{stem} sync" sync.readiness
   for payload in #[Beam.Broker.RequestPayload.saveOlean { path := "SaveSmoke/ModuleB.lean" },
       .close { path := "SaveSmoke/ModuleB.lean", saveArtifacts? := some true }] do
     let response ← WorkerFixture.call server payload
-    expectErrCode response "saveUnsupportedSetup"
+    discard <| requireErrorCode "response" "saveUnsupportedSetup" response
     let some error := response.error? | throw <| IO.userError s!"{stem}: expected a save refusal"
-    unless error.message.contains "compiler.postponeCompile" &&
-        error.message.contains "rebuild only after cleanup completes" do
-      throw <| IO.userError s!"{stem}: refusal lost its deferred-compilation procedure: {error.message}"
+    unless error.message == Beam.LSP.Save.deferredCompilationMessage do
+      throw <| IO.userError s!"{stem}: the refusal is not the deferred-compilation refusal: {error.message}"
     let verdict ← expectErrorSyncVerdict s!"{stem} refusal" error false
-    requireBuildAfterCleanup s!"{stem} refusal" verdict.readiness
+    requireDeferredCompilationBlocks s!"{stem} refusal" verdict.readiness
     unless (← moduleBArtifacts root) == (← family.get) do
       throw <| IO.userError s!"{stem}: a refused save replaced the prior ModuleB artifacts or trace"
 
@@ -168,7 +169,7 @@ def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "un
     ]
     for payload in requests do
       let (response, _, _) ← WorkerFixture.callWithStream server { payload }
-      expectErrCode response "saveUnsupportedSetup"
+      discard <| requireErrorCode "response" "saveUnsupportedSetup" response
       let some error := response.error?
         | throw <| IO.userError "expected unsupported save error"
       let verdict ← expectErrorSyncVerdict "unsupported save setup" error true
@@ -182,7 +183,7 @@ def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "un
           (← IO.ofExcept <| data.getObjValAs? String "reason") ==
             "Lake module uses batch-only moreLeanArgs" do
         throw <| IO.userError s!"unsupported save lost helper failure data: {data.compress}"
-      let opened ← expectOk (← WorkerFixture.callRequest server {
+      let opened ← requireResponseResult "WorkerFixture" (← WorkerFixture.callRequest server {
         Beam.Broker.Request.openDocs with workspaceId? := some testWorkspaceId
       })
       let session ← IO.ofExcept <| opened.getObjVal? "session"
@@ -193,162 +194,123 @@ def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "un
           | .error _ => false) do
         throw <| IO.userError "unsupported save closed its document"
 
-@[beam_case inprocess "broker.save-verdict.diagnostic-save-verdict" needs "lean-worker"]
-def diagnosticSaveVerdict : IO Unit := WorkerFixture.withWorkerRuntime "save-diagnostic-verdict"
-    (fun root => copySaveProjectFixture root) fun root server => do
-  writeSaveWarningFile root "-- default warning-only save"
-  do
-      let (defaultResp, defaultProgress, defaultDiagnostics) ← WorkerFixture.callWithStream server {
-        payload := .saveOlean { path := "SaveSmoke/B.lean" }
-      }
-      let defaultPayload ← expectOk defaultResp
-      expectNoReplayDiagnosticsField "default save_olean" defaultPayload
-      let defaultVersion ← IO.ofExcept <| defaultPayload.getObjValAs? Nat "version"
-      if defaultVersion != 1 then
-        throw <| IO.userError s!"expected default save_olean version 1, got {defaultVersion}"
-      let defaultSyncVerdict ← expectSyncVerdict "default save_olean" defaultPayload defaultVersion true
-      if defaultSyncVerdict.readiness.blockingErrorCount != 0 then
-        throw <| IO.userError
-          s!"expected default save_olean sync verdict to be clean, got {(toJson defaultSyncVerdict).compress}"
-      let defaultTop := ← requireFileProgress "default save_olean" defaultResp
-      if !defaultTop.done then
-        throw <| IO.userError s!"expected default save_olean top-level fileProgress.done = true, got {(toJson defaultTop).compress}"
-      let some defaultLast := defaultProgress.back?
-        | throw <| IO.userError "expected default save_olean to stream fileProgress events"
-      if !defaultLast.done then
-        throw <| IO.userError s!"expected default save_olean streamed progress to finish, got {(toJson defaultLast).compress}"
-      unless defaultDiagnostics.isEmpty do
-        throw <| IO.userError s!"expected default save_olean to suppress warning diagnostics, got {(toJson defaultDiagnostics).compress}"
+/-- Run one `save_olean` of the warning-only `SaveSmoke/B.lean` in a fresh worker runtime. -/
+private def saveWarningOnly (stem : String) (scope? : Option Beam.Broker.DiagnosticScope)
+    (check : Beam.Broker.ServerRuntime → Beam.Broker.Response → Array Beam.Broker.SyncFileProgress →
+      Array Beam.Broker.StreamDiagnostic → IO Unit) :
+    IO Unit :=
+  WorkerFixture.withWorkerRuntime stem copySaveProjectFixture fun root server => do
+    writeSaveWarningFile root "-- warning-only save"
+    let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
+      payload := .saveOlean { path := "SaveSmoke/B.lean", diagnosticScope? := scope? }
+    }
+    check server response progress diagnostics
 
-      writeSaveWarningFile root "-- full warning-only save"
-      let (fullResp, fullProgress, streamedDiagnostics) ← WorkerFixture.callWithStream server {
-        payload := .saveOlean {
-          path := "SaveSmoke/B.lean"
-          diagnosticScope? := some .all
-        }
-      }
-      let fullPayload ← expectOk fullResp
-      expectNoReplayDiagnosticsField "full save_olean" fullPayload
-      let fullVersion ← IO.ofExcept <| fullPayload.getObjValAs? Nat "version"
-      if fullVersion != 2 then
-        throw <| IO.userError s!"expected full save_olean version 2 after a fresh edit, got {fullVersion}"
-      let fullSyncVerdict ← expectSyncVerdict "full save_olean" fullPayload fullVersion true
-      if fullSyncVerdict.readiness.blockingErrorCount != 0 ||
-          fullSyncVerdict.diagnostics.counts.warning == 0 then
-        throw <| IO.userError
-          s!"expected full save_olean sync verdict to preserve warning-only verdict, got {(toJson fullSyncVerdict).compress}"
-      let fullTop := ← requireFileProgress "full save_olean" fullResp
-      if !fullTop.done then
-        throw <| IO.userError s!"expected full save_olean top-level fileProgress.done = true, got {(toJson fullTop).compress}"
-      let some fullLast := fullProgress.back?
-        | throw <| IO.userError "expected full save_olean to stream fileProgress events"
-      if !fullLast.done then
-        throw <| IO.userError s!"expected full save_olean streamed progress to finish, got {(toJson fullLast).compress}"
-      if streamedDiagnostics.isEmpty then
-        throw <| IO.userError "expected full save_olean to stream diagnostics"
-      expectNonErrorDiagnosticsForPath "full save_olean" "SaveSmoke/B.lean" streamedDiagnostics
-      expectWarningDiagnosticPresent "full save_olean" streamedDiagnostics
+/-- A save returns the sync verdict it established, and its sync streams under the requested
+scope. Which diagnostics each scope streams is the sync contract (`broker.lean.warning-only-sync`);
+this checks that save routes its scope there. -/
+@[beam_case inprocess "broker.save-verdict.warning-only-save" needs "lean-worker"]
+def warningOnlySave : IO Unit := do
+  for (label, scope?) in [("default", none), ("all", some Beam.Broker.DiagnosticScope.all)] do
+    saveWarningOnly s!"save-warning-{label}" scope? fun _ response progress diagnostics => do
+      let payload ← requireResponseResult "response" response
+      expectNoReplayDiagnosticsField s!"{label} save" payload
+      let verdict ← expectSyncVerdict s!"{label} save" payload 1 true
+      require s!"{label} save: the verdict counts the one warning exactly"
+        (verdict.diagnostics.counts == { warning := 1 } && verdict.readiness.blockingErrorCount == 0)
+      require s!"{label} save: file progress completes"
+        ((← requireFileProgress s!"{label} save" response).done && progress.back?.map (·.done) == some true)
+      match scope? with
+      | none => require s!"{label} save: the default scope streams no warning" diagnostics.isEmpty
+      | some _ =>
+          require s!"{label} save: the all scope streams the warning once"
+            (diagnostics.size == 1 && diagnostics.all fun item =>
+              item.path == "SaveSmoke/B.lean" && item.severity? == some .warning)
 
-      let (repeatResp, repeatProgress, repeatDiagnostics) ← WorkerFixture.callWithStream server {
-        payload := .saveOlean {
-          path := "SaveSmoke/B.lean"
-          diagnosticScope? := some .all
-        }
-      }
-      let repeatPayload ← expectOk repeatResp
-      expectNoReplayDiagnosticsField "unchanged full save_olean" repeatPayload
-      let repeatVersion ← IO.ofExcept <| repeatPayload.getObjValAs? Nat "version"
-      if repeatVersion != 2 then
-        throw <| IO.userError s!"expected unchanged full save_olean version 2, got {repeatVersion}"
-      discard <| expectSyncVerdict "unchanged full save_olean" repeatPayload repeatVersion true
-      let repeatTop := ← requireFileProgress "unchanged full save_olean" repeatResp
-      if !repeatTop.done then
-        throw <| IO.userError
-          s!"expected unchanged full save_olean top-level fileProgress.done = true, got {(toJson repeatTop).compress}"
-      if let some repeatLast := repeatProgress.back? then
-        if !repeatLast.done then
-          throw <| IO.userError
-            s!"expected unchanged full save_olean streamed progress to finish, got {(toJson repeatLast).compress}"
-      unless repeatDiagnostics.isEmpty do
-        throw <| IO.userError
-          s!"expected unchanged full save_olean to avoid replaying stale diagnostics, got {(toJson repeatDiagnostics).compress}"
+/-- Saving an unchanged document again returns its verdict without replaying its diagnostics. -/
+@[beam_case inprocess "broker.save-verdict.unchanged-resave" needs "lean-worker"]
+def unchangedResave : IO Unit :=
+  saveWarningOnly "save-unchanged-resave" (some .all) fun server first _ _ => do
+    discard <| requireResponseResult "first" first
+    let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
+      payload := .saveOlean { path := "SaveSmoke/B.lean", diagnosticScope? := some .all }
+    }
+    let payload ← requireResponseResult "response" response
+    expectNoReplayDiagnosticsField "unchanged save" payload
+    discard <| expectSyncVerdict "unchanged save" payload 1 true
+    require "unchanged save: file progress completes"
+      ((← requireFileProgress "unchanged save" response).done && progress.all (·.done))
+    require s!"unchanged save replays no diagnostics, got {(toJson diagnostics).compress}" diagnostics.isEmpty
 
-      IO.FS.writeFile (root / "SaveSmoke" / "B.lean") <| String.intercalate "\n" [
-        "def bVal : Nat := 1",
-        "",
-        "def brokenSave : Nat := \"oops\""
-      ] ++ "\n"
-      let (errorResp, _errorProgress, errorDiagnostics) ← WorkerFixture.callWithStream server {
-        payload := .saveOlean {
-          path := "SaveSmoke/B.lean"
-          diagnosticScope? := some .all
-        }
-      }
-      expectErrCode errorResp "invalidParams"
-      let some error := errorResp.error?
-        | throw <| IO.userError s!"expected save_olean error payload, got {(toJson errorResp).compress}"
-      if !error.message.contains "cannot save artifacts for a document with errors;" then
-        throw <| IO.userError
-          s!"expected save_olean error to explain artifact rejection, got {error.message}"
-      if !error.message.contains "commandMessages:" then
-        throw <| IO.userError
-          s!"expected save_olean error to include command-message details, got {error.message}"
-      let errorSyncVerdict ← expectErrorSyncVerdict "save_olean document error" error false
-      if errorSyncVerdict.readiness.blockingErrorCount == 0 then
-        throw <| IO.userError
-          s!"expected save_olean error sync verdict to describe document errors, got {(toJson errorSyncVerdict).compress}"
-      if errorSyncVerdict.readiness.blockingDiagnostics.isEmpty &&
-          errorSyncVerdict.readiness.blockingMessages.isEmpty then
-        throw <| IO.userError
-          s!"expected save_olean error sync verdict to include save-blocking evidence, got {(toJson errorSyncVerdict).compress}"
-      unless errorSyncVerdict.readiness.blockingDiagnostics.all (·.saveBlocking) &&
-          errorSyncVerdict.readiness.blockingMessages.all (·.saveBlocking) do
-        throw <| IO.userError
-          s!"expected save_olean error sync verdict blocking evidence to be flagged saveBlocking, got {(toJson errorSyncVerdict).compress}"
-      unless errorDiagnostics.any (fun diagnostic =>
-        diagnostic.path == "SaveSmoke/B.lean" && diagnostic.severity? == some .error) do
-        throw <| IO.userError
-          s!"expected save_olean error stream to include an error diagnostic for SaveSmoke/B.lean, got {(toJson errorDiagnostics).compress}"
+/-- A document with errors is refused with its sync verdict and save-blocking evidence. The code is
+the generic `invalidParams` (D4 F5), so the refusal is recognized by its message prefix. -/
+@[beam_case inprocess "broker.save-verdict.document-error-refusal" needs "lean-worker"]
+def documentErrorRefusal : IO Unit :=
+  WorkerFixture.withWorkerRuntime "save-document-error" copySaveProjectFixture fun root server => do
+    IO.FS.writeFile (root / "SaveSmoke" / "B.lean")
+      "def bVal : Nat := 1\n\ndef brokenSave : Nat := \"oops\"\n"
+    let (response, _, diagnostics) ← WorkerFixture.callWithStream server {
+      payload := .saveOlean { path := "SaveSmoke/B.lean", diagnosticScope? := some .all }
+    }
+    discard <| requireErrorCode "response" "invalidParams" response
+    let some error := response.error?
+      | throw <| IO.userError s!"expected a save error payload, got {(toJson response).compress}"
+    require s!"the refusal explains itself and lists command messages, got {error.message}"
+      (error.message.startsWith "cannot save artifacts for a document with errors; " &&
+        error.message.contains "commandMessages:")
+    let verdict ← expectErrorSyncVerdict "document-error save" error false
+    let readiness := verdict.readiness
+    require s!"the verdict carries save-blocking evidence, got {(toJson verdict).compress}"
+      (readiness.blockingErrorCount != 0 &&
+        !(readiness.blockingDiagnostics.isEmpty && readiness.blockingMessages.isEmpty) &&
+        readiness.blockingDiagnostics.all (·.saveBlocking) && readiness.blockingMessages.all (·.saveBlocking))
+    require s!"the stream includes the error, got {(toJson diagnostics).compress}"
+      (diagnostics.any fun item => item.path == "SaveSmoke/B.lean" && item.severity? == some .error)
 
-      writeSaveWarningFile root "-- full close-save"
-      let (closeResp, closeProgress, closeDiagnostics) ← WorkerFixture.callWithStream server {
-        payload := .close {
-          path := "SaveSmoke/B.lean"
-          saveArtifacts? := some true
-          diagnosticScope? := some .all
-        }
+/-- Close-save returns its save's sync verdict and closes the document. Kept as it was until
+close-save is decided (D4 F24). -/
+@[beam_case inprocess "broker.save-verdict.close-save-verdict" needs "lean-worker"]
+def closeSaveVerdict : IO Unit :=
+  WorkerFixture.withWorkerRuntime "save-close-verdict" copySaveProjectFixture fun root server => do
+    writeSaveWarningFile root "-- full close-save"
+    let (closeResp, closeProgress, closeDiagnostics) ← WorkerFixture.callWithStream server {
+      payload := .close {
+        path := "SaveSmoke/B.lean"
+        saveArtifacts? := some true
+        diagnosticScope? := some .all
       }
-      let closePayload ← expectOk closeResp
-      expectNoReplayDiagnosticsField "full close-save" closePayload
-      let closeClosed ← IO.ofExcept <| closePayload.getObjValAs? Bool "closed"
-      if !closeClosed then
-        throw <| IO.userError s!"expected close-save payload to report closed = true, got {closePayload.compress}"
-      let savedPayload ← IO.ofExcept <| closePayload.getObjVal? "saved"
-      let closeVersion ← IO.ofExcept <| savedPayload.getObjValAs? Nat "version"
-      if closeVersion != 4 then
-        throw <| IO.userError s!"expected close-save saved version 4 after a fresh edit, got {closeVersion}"
-      let closeSyncVerdict ← expectSyncVerdict "full close-save" savedPayload closeVersion true
-      if closeSyncVerdict.readiness.blockingErrorCount != 0 ||
-          closeSyncVerdict.diagnostics.counts.warning == 0 then
-        throw <| IO.userError
-          s!"expected full close-save sync verdict to preserve warning-only verdict, got {(toJson closeSyncVerdict).compress}"
-      let closeTop := ← requireFileProgress "full close-save" closeResp
-      if !closeTop.done then
-        throw <| IO.userError s!"expected full close-save top-level fileProgress.done = true, got {(toJson closeTop).compress}"
-      let some closeLast := closeProgress.back?
-        | throw <| IO.userError "expected full close-save to stream fileProgress events"
-      if !closeLast.done then
-        throw <| IO.userError
-          s!"expected full close-save streamed progress to finish, got {(toJson closeLast).compress}"
-      if closeDiagnostics.isEmpty then
-        throw <| IO.userError "expected full close-save to stream diagnostics"
-      expectNonErrorDiagnosticsForPath "full close-save" "SaveSmoke/B.lean" closeDiagnostics
-      expectWarningDiagnosticPresent "full close-save" closeDiagnostics
+    }
+    let closePayload ← requireResponseResult "closeResp" closeResp
+    expectNoReplayDiagnosticsField "full close-save" closePayload
+    let closeClosed ← IO.ofExcept <| closePayload.getObjValAs? Bool "closed"
+    if !closeClosed then
+      throw <| IO.userError s!"expected close-save payload to report closed = true, got {closePayload.compress}"
+    let savedPayload ← IO.ofExcept <| closePayload.getObjVal? "saved"
+    let closeVersion ← IO.ofExcept <| savedPayload.getObjValAs? Nat "version"
+    if closeVersion != 1 then
+      throw <| IO.userError s!"expected close-save saved version 1, got {closeVersion}"
+    let closeSyncVerdict ← expectSyncVerdict "full close-save" savedPayload closeVersion true
+    if closeSyncVerdict.readiness.blockingErrorCount != 0 ||
+        closeSyncVerdict.diagnostics.counts.warning == 0 then
+      throw <| IO.userError
+        s!"expected full close-save sync verdict to preserve warning-only verdict, got {(toJson closeSyncVerdict).compress}"
+    let closeTop := ← requireFileProgress "full close-save" closeResp
+    if !closeTop.done then
+      throw <| IO.userError s!"expected full close-save top-level fileProgress.done = true, got {(toJson closeTop).compress}"
+    let some closeLast := closeProgress.back?
+      | throw <| IO.userError "expected full close-save to stream fileProgress events"
+    if !closeLast.done then
+      throw <| IO.userError
+        s!"expected full close-save streamed progress to finish, got {(toJson closeLast).compress}"
+    if closeDiagnostics.isEmpty then
+      throw <| IO.userError "expected full close-save to stream diagnostics"
+    expectNonErrorDiagnosticsForPath "full close-save" "SaveSmoke/B.lean" closeDiagnostics
+    expectWarningDiagnosticPresent "full close-save" closeDiagnostics
 
-      let openDocsPayload ← expectOk <| ← WorkerFixture.callRequest server {
-        Beam.Broker.Request.openDocs with
-        workspaceId? := some testWorkspaceId
-      }
-      expectNoTrackedLeanDoc openDocsPayload "SaveSmoke/B.lean"
+    let openDocsPayload ← requireResponseResult "openDocs" <| ← WorkerFixture.callRequest server {
+      Beam.Broker.Request.openDocs with
+      workspaceId? := some testWorkspaceId
+    }
+    expectNoTrackedLeanDoc openDocsPayload "SaveSmoke/B.lean"
 
 end BeamTest.Broker.SaveStreamTest

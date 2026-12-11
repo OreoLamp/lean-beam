@@ -16,7 +16,7 @@ open Beam.Mcp.Server
 open BeamTest.Assert
 open BeamTest.Fixture (withScratchDir)
 
-namespace BeamTest.Broker.McpRuntimeLifetimeTest
+namespace BeamTest.Mcp.RuntimeLifetimeTest
 
 @[beam_case inprocess "mcp.lifetime.permanent-closure"]
 private def checkPermanentClosure : IO Unit := do
@@ -731,4 +731,4 @@ def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"mcp.lifetime.recovery-capacity-32", checkRecoveryCapacity 32⟩
 ]
 
-end BeamTest.Broker.McpRuntimeLifetimeTest
+end BeamTest.Mcp.RuntimeLifetimeTest

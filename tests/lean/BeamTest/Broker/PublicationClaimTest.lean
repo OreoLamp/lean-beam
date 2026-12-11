@@ -52,7 +52,7 @@ private def installSession (server : ServerRuntime) (id : WorkspaceId) (root : F
       request.resolveResponse result
   }
   let uri := sessionUri (← IO.FS.realPath (root / "Main.lean"))
-  let doc ← DocumentFixture.accepted (DocumentState.FileSnapshot.ofText source default)
+  let doc ← IO.ofExcept <| DocumentFixture.accepted (DocumentState.FileSnapshot.ofText source default)
   server.withState do
     let state ← get
     let some workspace := state.workspaces.get? id

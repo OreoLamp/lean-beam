@@ -166,7 +166,7 @@ class MacOSCoverageTest(unittest.TestCase):
             "tests/lean/BeamTest/SystemContractTest.lean",
             "tests/py/test_installation_entrypoints.py",
             "tests/test-install-lock.sh",
-            "tests/test-mcp-stdio.py",
+            "tests/py/test_installed_mcp_workflow.py",
             "tests/test-native-provenance.py",
             "tests/lib/installed-mcp-smoke.py",
             "tests/lib/bundled-mcp-lifetime.py",
@@ -179,7 +179,7 @@ class MacOSCoverageTest(unittest.TestCase):
 
     def test_unknown_test_neighbors_stay_full(self):
         for path in [
-            "tests/test-mcp-stdio-extra.py",
+            "tests/py/test_installed_mcp_workflow_extra.py",
             "tests/lean/BeamTest/Unknown.lean",
             "tests/interactive/expected/proofBasis.txt",
             "tests/scenario/nested/extra.scn",
@@ -243,7 +243,7 @@ class MacOSCoverageTest(unittest.TestCase):
         self.assertEqual(self.profile(self.pull_request()), coverage.Profile.FULL)
         self.git("reset", "--hard", self.base)
         (self.root / "tests").mkdir()
-        (self.root / "tests/test-mcp-stdio.py").symlink_to("../Beam/Probe.lean")
+        (self.root / "tests/test-install-lock.sh").symlink_to("../Beam/Probe.lean")
         self.assertEqual(self.profile(self.pull_request()), coverage.Profile.FULL)
         self.git("reset", "--hard", self.base)
         self.git("config", "core.filemode", "true")

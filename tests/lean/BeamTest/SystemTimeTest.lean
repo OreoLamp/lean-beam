@@ -26,21 +26,4 @@ def formatUtc : Except String Unit := do
     unless actual == expected do
       throw s!"{name}: expected {expected}, got {actual}"
 
-/-- Compare the production UTC spelling with an independently sampled wall-clock interval. -/
-@[beam_case inprocess "system-time.wall-clock"]
-def wallClock : IO Unit := do
-  let before ← Timestamp.now
-  let text ← Beam.utcTimestamp
-  let after ← Timestamp.now
-  unless before ≤ after do
-    throw <| IO.userError "wall-clock prerequisite failed: realtime moved backwards while sampling"
-  unless text.length == 20 && text.endsWith "Z" do
-    throw <| IO.userError s!"expected a second-precision UTC timestamp ending in Z, got {text}"
-  let parsed ← IO.ofExcept <| (Formats.iso8601.parse text).mapError fun err =>
-    s!"expected a valid UTC timestamp, got {text}: {err}"
-  let actualSeconds := parsed.timestamp.val.toSeconds
-  unless before.val.toSeconds ≤ actualSeconds && actualSeconds ≤ after.val.toSeconds do
-    throw <| IO.userError
-      s!"UTC timestamp is outside the independently sampled wall-clock interval: {text}"
-
 end BeamTest.SystemTimeTest

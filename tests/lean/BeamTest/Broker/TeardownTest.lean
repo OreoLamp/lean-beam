@@ -477,7 +477,12 @@ private def closeInjected (runtime : ServerRuntime) : IO Unit := do
   | .error error =>
       unless (error.toString.splitOn "\n").all injectedCleanupFailure do throw error
 
-/-- An unconfirmed process result must not skip pending settlement or independent stderr cleanup. -/
+/-- An unconfirmed process result must not skip pending settlement or independent stderr cleanup.
+Each cleanup consumer routes an unconfirmed backend exit through the `BackendProcess` owner and
+shows its caller the same outcome: pending work settled with a typed worker failure, the retained
+cause, and no automatic replacement. The owner classifies each cause
+(`broker.backend-process.termination-outcomes`, `retained-wait-failure`), so the table runs each
+consumer once and each cause at least once, not their cross product. -/
 private def checkUnconfirmedCleanup
     (consumer : CleanupConsumer)
     (scenario : UnconfirmedProcess)
@@ -598,7 +603,7 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
     let path := base / "Open.lean"
     IO.FS.writeFile path text
     let uri := sessionUri (← IO.FS.realPath path)
-    let doc ← BeamTest.Broker.DocumentFixture.accepted (DocumentState.FileSnapshot.ofText text default)
+    let doc ← IO.ofExcept <| BeamTest.Broker.DocumentFixture.accepted (DocumentState.FileSnapshot.ofText text default)
     withShutdownObservedSession failedId base (base / "failed-shutdown") .stall fun initial => do
       withShutdownObservedSession healthyId (base / "healthy") (base / "healthy-shutdown") .stall fun healthy => do
         let exitCode ← IO.mkRef (none : Option UInt32)
@@ -1083,6 +1088,39 @@ private partial def waitForCancellation
     IO.sleep 10
     waitForCancellation cancelRef (tries - 1)
 
+/-- Closing admission cancels every active request, refuses new ones, and drains only once the last
+admitted request is released. -/
+@[beam_case inprocess "broker.teardown.admission-close-drains-active-requests"]
+private def checkAdmissionCloseDrain : IO Unit := do
+  let registry ← ActiveRequestRegistry.create
+  let register := fun (label : String) (clientRequestId? : Option String) => do
+    match ← ActiveRequestRegistry.register registry none clientRequestId? with
+    | .ok active => pure active
+    | .error failure => throw <| IO.userError s!"{label}: {failure.message}"
+  let named ← register "named request before close" (some "closing-request")
+  let anonymous ← register "anonymous request before close" none
+  ActiveRequestRegistry.closeAdmission registry
+  for active in #[named, anonymous] do
+    match ← ensureRequestNotCancelled (some active.cancelRef) with
+    | .ok _ => throw <| IO.userError "admission close did not cancel an active request"
+    | .error failure =>
+        require s!"admission close cancels with requestCancelled, got {failure.error.code}"
+          (failure.error.code == "requestCancelled")
+  match ← ActiveRequestRegistry.register registry none (some "after-close") with
+  | .ok _ => throw <| IO.userError "closed admission accepted a new request"
+  | .error failure => require "closed admission rejection is typed" (failure.code == .requestCancelled)
+  let drainTask ← Beam.dedicatedTask <| ActiveRequestRegistry.awaitDrained registry
+  ActiveRequestRegistry.unregister registry (some named)
+  IO.sleep 10
+  require "drain waits for every admitted request" (!(← IO.hasFinished drainTask))
+  ActiveRequestRegistry.unregister registry (some anonymous)
+  match ← IO.wait drainTask with
+  | .ok () => pure ()
+  | .error err => throw err
+  ActiveRequestRegistry.closeAdmission registry
+  require "repeated admission close preserves the drained state"
+    ((← ActiveRequestRegistry.count registry) == 0)
+
 @[beam_case inprocess "broker.teardown.session-close-admission"]
 private def checkSessionCloseAdmission : IO Unit := withScratchProject "session-close-admission" fun root => do
   let runtime ← Beam.Broker.ServerRuntime.create
@@ -1130,9 +1168,6 @@ def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.teardown.reader-failure-before-close", checkReaderFailureOverlapsClose .readerFirst⟩,
   ⟨"broker.teardown.close-before-reader-failure", checkReaderFailureOverlapsClose .closeFirst⟩,
   ⟨"broker.teardown.runtime-close-reports-signal-and-stderr-failures", checkUnconfirmedCleanup .runtimeClose .signalFailure true⟩,
-  ⟨"broker.teardown.runtime-close-reports-unconfirmed-exit", checkUnconfirmedCleanup .runtimeClose .exitNotObserved⟩,
-  ⟨"broker.teardown.runtime-close-reports-wait-failure", checkUnconfirmedCleanup .runtimeClose .waitFailure⟩,
-  ⟨"broker.teardown.reader-failure-reports-signal-and-stderr-failures", checkUnconfirmedCleanup .readerFailure .signalFailure true⟩,
   ⟨"broker.teardown.reader-failure-reports-wait-failure", checkUnconfirmedCleanup .readerFailure .waitFailure⟩,
   ⟨"broker.teardown.reset-commits-after-signal-failure", checkUnconfirmedCleanup .reset .signalFailure⟩,
   ⟨"broker.teardown.drop-commits-with-unconfirmed-exit", checkUnconfirmedCleanup .drop .exitNotObserved⟩,
@@ -1144,8 +1179,6 @@ def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.teardown.runtime-close-detaches-all-sessions", checkRuntimeCloseDetachesAllSessions false⟩,
   ⟨"broker.teardown.runtime-close-detaches-all-sessions-and-retains-first-failure", checkRuntimeCloseDetachesAllSessions true⟩,
   ⟨"broker.teardown.request-reports-cleanup-failure-on-new-exit", checkExitedSessionCleanupFailure false⟩,
-  ⟨"broker.teardown.request-reports-cleanup-failure-on-retained-exit", checkExitedSessionCleanupFailure true⟩,
-  ⟨"broker.teardown.runtime-close-reports-cleanup-failure-on-new-exit", checkExitedSessionCleanupFailure false .runtimeClose⟩,
   ⟨"broker.teardown.runtime-close-reports-cleanup-failure-on-retained-exit", checkExitedSessionCleanupFailure true .runtimeClose⟩
 ]
 

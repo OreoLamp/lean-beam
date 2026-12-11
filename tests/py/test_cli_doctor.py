@@ -2,8 +2,8 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 """Doctor process boundary: streams and exit status for project (C4) and client (C3) doctor.
 
-Report contents are owned by `beam-fast-test --filter cli.daemon-control.project-doctor-report`
-and `--filter cli.client-doctor`; option parsing by `cli.client-doctor.options`; report-write
+Report contents are owned by `cli.daemon-control.project-doctor-report`
+and `cli.client-doctor.*`; option parsing by `cli.client-doctor.options`; report-write
 failure evidence by `cli.presentation.client-report-output`.
 """
 
@@ -77,20 +77,6 @@ def test_project_doctor_argument_errors_follow_the_selected_format(project_docto
     missing = project_doctor(*selectors, "--root", project_doctor.project / "missing", "doctor")
     assert missing.returncode == 2 and missing.stdout == "", missing
     assert missing.stderr.startswith("beam: ") and "workspace root does not exist" in missing.stderr, missing
-
-
-@pytest.mark.parametrize("stream", ["stdout-fails", "stdout-flush-fails"])
-@pytest.mark.parametrize("mode", ["text", "json"])
-def test_failed_report_output_never_appends_json(products, spawn, execution_env, tmp_path, mode, stream):
-    """A report whose write or flush failed is attempted once and never followed by a JSON error."""
-    command = [products("beam-cli-fixture"), "--doctor-report-output", mode, stream]
-    result = spawn.run(command, cwd=tmp_path, env=execution_env, timeout=15)
-    assert result.returncode == 1, result
-    assert "fixture response write attempts: 1" in result.stderr
-    if mode == "json" and stream == "stdout-flush-fails":
-        assert decode_json(result.stdout.encode())["ok"] is True
-    else:
-        assert '"ok":false' not in result.stdout and '"ok": false' not in result.stdout, result.stdout
 
 
 # Client doctor

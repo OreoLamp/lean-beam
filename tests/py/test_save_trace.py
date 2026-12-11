@@ -1,7 +1,10 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""Private save traces: the target Lake reads what the broker writes, and a failed write publishes nothing."""
+"""Private save traces: the target Lake reads what the broker writes, and a failed write publishes nothing.
+
+Refusals before writing are engine cases (`broker.save-trace.*`).
+"""
 
 import json
 import resource
@@ -14,8 +17,6 @@ from beam_test.save_trace import check_target_lake_reads_trace
 
 
 def test_repository_lake_reads_the_broker_trace(products, repo_sdk, execution_env, tmp_path):
-    # The fixture's own trace-preparation rejections (unknown schema, occupied candidate, missing
-    # parent, missing output) run first and must leave the trace the oracle then reads untouched.
     fixture = products("beam-lake-helper-client-fixture")
     check_target_lake_reads_trace(fixture, tmp_path / "trace", execution_env, [repo_sdk])
 

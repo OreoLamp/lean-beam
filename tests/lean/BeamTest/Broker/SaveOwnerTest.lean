@@ -5,6 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Broker.Server
+import BeamTest.Case
 import BeamTest.Assert
 import BeamTest.Fixture
 import BeamTest.Broker.Backend
@@ -648,8 +649,14 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
     finally
       server.close
 
-/-- Exercise owner replacement while the private artifact producer is paused. `gate` is the directory
-the runtime's children were configured with through `description.childEnv`. -/
+private def replyFaults : Array String := #[
+  "remote-invalid-params", "remote-owner-loss", "remote-cancelled", "malformed-completion",
+  "handler-failure", "cancelled-handler-failure", "cancelled-remote-owner-loss",
+  "remote-worker-crashed", "cancelled-remote-worker-crashed"]
+
+/-- Run one close-save owner case by name for `tests/py/test_save_finalization.py`, ending with
+owner replacement while the private artifact producer is paused. `gate` is the directory the
+runtime's children were configured with through `description.childEnv`. -/
 def run (description : Beam.Runtime.Description) (root : System.FilePath)
     (case : String) (gate : System.FilePath) : IO Unit := do
   if case == "late-private-completion" then
@@ -660,17 +667,12 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
     preparationCleanupFailure description root gate
     IO.println s!"save owner ({case}): passed"
     return
-  if ["cancel-prepared-close", "cancel-prepared-save", "module-cancel-prepared-close",
-      "module-cancel-prepared-save"].contains case then
-    cancelledPreparation description root gate (case.endsWith "close")
+  if ["cancel-prepared-close", "module-cancel-prepared-close"].contains case then
+    cancelledPreparation description root gate (closeAfter := true)
     IO.println s!"save owner ({case}): passed"
     return
-  let closeAfter := !case.startsWith "ordinary-"
-  let case := if closeAfter then case else (case.drop "ordinary-".length).toString
-  if ["remote-invalid-params", "remote-owner-loss", "remote-cancelled", "malformed-completion",
-      "handler-failure", "cancelled-handler-failure", "cancelled-remote-owner-loss",
-      "remote-worker-crashed", "cancelled-remote-worker-crashed"].contains case then
-    completionReply description root case closeAfter
+  if replyFaults.contains case then
+    completionReply description root case (closeAfter := true)
     IO.println s!"save owner ({case}): passed"
     return
   if case == "rejected-close" then
@@ -682,7 +684,7 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
     IO.println "save owner (delayed-admission): passed"
     return
   if ["uncertain-close", "uncertain-save", "uncertain-save-flush"].contains case then
-    uncertainWrite description root gate case closeAfter
+    uncertainWrite description root gate case (closeAfter := true)
     IO.println s!"save owner ({case}): passed"
     return
   let config := BrokerConfig.ofRuntime root description
@@ -772,5 +774,69 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
     first.close
     if let some second := second? then second.close
   IO.println s!"save owner ({case}): passed"
+
+/-! Registered owner cases: the `save_olean` variants. The close-save variants run through `run` from
+`tests/py/test_save_finalization.py` until close-save is decided (D4 F24). -/
+
+private inductive Gate where
+  /-- The helper holds before `prepare-save`, or stands in for it (`fakePrepare`). -/
+  | helper (fakePrepare : Bool := false)
+  /-- The worker's `BeamPrivateSaveGate` plugin holds its private artifacts. -/
+  | worker
+
+/-- An owned project and a real-worker runtime description whose children carry `gate`. The gate
+directory is the case's scratch root, which the scenarios receive as `gate`. -/
+private def withOwnerCase (gate : Gate) (moduleSource : Bool := false)
+    (scenario : Beam.Runtime.Description → System.FilePath → System.FilePath → IO Unit) : IO Unit :=
+  BeamTest.Fixture.withScratchDir fun base => do
+    let project := base / "project"
+    IO.FS.createDirAll project
+    let plugin ← BeamTest.Fixture.pluginPath
+    -- With the gate plugin as the runtime's plugin, the project loads Beam's own through Lake.
+    let serverArgs := match gate with
+      | .worker => s!"moreGlobalServerArgs = {(toJson #[s!"--plugin={plugin}"]).compress}\n"
+      | .helper _ => ""
+    IO.FS.writeFile (project / "lakefile.toml") s!"name = \"Main\"\n{serverArgs}[[lean_lib]]\nname = \"Main\"\n"
+    IO.FS.writeFile (project / "lean-toolchain")
+      (← IO.FS.readFile ((← BeamTest.Fixture.repoRoot) / "lean-toolchain"))
+    IO.FS.writeFile (project / "Main.lean")
+      ((if moduleSource then "module\npublic " else "") ++ "def bVal : Nat := 11\nexample : True := by\n  trivial\n")
+    let gateEnv : Array (String × Option String) := match gate with
+      | .helper fakePrepare =>
+          #[("BEAM_TEST_SAVE_GATE_DIR", some base.toString), ("BEAM_TEST_SAVE_GATE_OP", some "prepare-save")] ++
+            (if fakePrepare then #[("BEAM_TEST_FAKE_PREPARE_SAVE", some "1")] else #[])
+      | .worker =>
+          #[("BEAM_TEST_SAVE_GATE_DIR", some base.toString), ("BEAM_TEST_SAVE_GATE_OP", some "artifacts"),
+            ("BEAM_PRIVATE_EFFECT_GATE", some base.toString),
+            ("BEAM_PRIVATE_EFFECT_PHASE", some "after-serialization")]
+    let description : Beam.Runtime.Description := {
+      command := (← BeamTest.Fixture.Program.sdk "lean").path.toString
+      plugin := ← match gate with
+        | .worker => BeamTest.Fixture.saveGatePluginPath
+        | .helper _ => pure plugin
+      daemonBin := ← BeamTest.Fixture.workerLauncher
+      toolchain := "save owner"
+      identity := ⟨project, "save owner"⟩
+      childEnv := gateEnv
+    }
+    scenario description (← Beam.resolveExistingPath project) base
+
+/-- A save keeps the canonical checkpoint under each completion-reply fault. -/
+@[beam_cases inprocess needs "lean-worker"]
+def replyFaultCases : Array (Case (IO Unit)) := replyFaults.map fun fault =>
+  ⟨s!"broker.save-owner.reply-{fault}", withOwnerCase (.helper (fakePrepare := true)) (scenario := fun description root _ =>
+    completionReply description root fault (closeAfter := false))⟩
+
+/-- A save keeps its committed receipt when its reply write or flush is uncertain. -/
+@[beam_cases inprocess needs "lean-worker"]
+def uncertainWriteCases : Array (Case (IO Unit)) := #["uncertain-save", "uncertain-save-flush"].map fun fault =>
+  ⟨s!"broker.save-owner.{fault}", withOwnerCase (.helper) (scenario := fun description root gate =>
+    uncertainWrite description root gate fault (closeAfter := false))⟩
+
+/-- A cancelled save settles its prepared private artifacts, for a plain and a `module` source. -/
+@[beam_cases inprocess needs "lean-worker"]
+def cancelledSaveCases : Array (Case (IO Unit)) := #[("", false), ("module-", true)].map fun (prefix_, moduleSource) =>
+  ⟨s!"broker.save-owner.{prefix_}cancel-prepared-save", withOwnerCase .worker moduleSource fun description root gate =>
+    cancelledPreparation description root gate (closeAfter := false)⟩
 
 end BeamTest.Broker.SaveOwnerTest

@@ -30,10 +30,10 @@ def main():
     parser.add_argument("--server-trace", action="store_true")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per request")
     args = parser.parse_args()
-    progress = protocol_families(
+    versions = protocol_families(
         [args.server], args.project_root, args.source, server_trace=args.server_trace, timeout=args.timeout
     )
-    print(json.dumps({"ok": True, "progress": progress}, sort_keys=True))
+    print(json.dumps({"ok": True, "versions": versions}, sort_keys=True))
 
 
 if __name__ == "__main__":

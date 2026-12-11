@@ -107,7 +107,8 @@ def testSuccessCleanup : IO Unit := withFixture fun fixture => do
   let some (first, duplicate) ← firstRef.get
     | throw <| IO.userError "first successful callback was not admitted"
   let err ← expectError "same-ID dispatch during successful request" "invalidParams" duplicate
-  require s!"expected an occupied request ID, got {err.message}" (err.message.contains "already active")
+  require s!"expected an occupied request ID, got {err.message}"
+    (err.message == "clientRequestId 'success-cleanup' is already active in this workspace")
   require "first successful handle remained active after cleanup" (!(← first.cancel))
 
   let secondAdmitted ← IO.mkRef false

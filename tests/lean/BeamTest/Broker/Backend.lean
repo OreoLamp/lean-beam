@@ -72,9 +72,11 @@ private def documentUri (params : Json) : Except String String :=
 /--
 A runtime's in-memory backends. Each launch answers with the product's own reply types:
 
-- `initialize` and `shutdown` as a worker does; `exit`, or a kill, ends it;
-- a diagnostics barrier reports, after a finished file-progress notification, the hash of the text
-  the broker last sent for the document;
+- `initialize` and `shutdown` as a worker does, except that with `initializes := false` it never
+  answers `initialize`; `exit`, or a kill, ends it;
+- a diagnostics barrier sends a file-progress notification that line 1 is processing, waits for
+  `barrierHold` when given, then reports, after a finished file-progress notification, the hash of
+  the text the broker last sent for the document and `diagnostics` as its current diagnostics;
 - an import-basis check reports a current basis; the capture is never answered, as the broker never
   awaits it;
 - `runAt` succeeds, minting a handle only when asked to store one;
@@ -87,6 +89,11 @@ inject replies.
 -/
 structure Backend where
   saves : Bool
+  initializes : Bool
+  /-- Every document's current diagnostics at its diagnostics barrier. -/
+  diagnostics : Array Lean.Lsp.Diagnostic
+  /-- When given, every diagnostics barrier waits for it after reporting that it is processing. -/
+  barrierHold : Option (IO.Promise Unit)
   /-- How many backends the runtime has started: one, plus one per restart. -/
   launches : IO.Ref Nat
 
@@ -98,8 +105,10 @@ def Backend.description (root : System.FilePath) : Beam.Runtime.Description := {
   toolchain := "in-memory backend", identity := ⟨root, "in-memory backend"⟩
 }
 
-def Backend.new (saves : Bool := false) : IO Backend := do
-  pure { saves, launches := ← IO.mkRef 0 }
+def Backend.new (saves : Bool := false) (initializes : Bool := true)
+    (diagnostics : Array Lean.Lsp.Diagnostic := #[]) (barrierHold : Option (IO.Promise Unit) := none) :
+    IO Backend := do
+  pure { saves, initializes, diagnostics, barrierHold, launches := ← IO.mkRef 0 }
 
 def Backend.launch (backend : Backend) : BackendLauncher := fun config _control => do
   let root := config.root
@@ -123,7 +132,7 @@ def Backend.launch (backend : Backend) : BackendLauncher := fun config _control 
   let send (message : JsonRpc.Message) : IO Unit := sendJson (toJson message)
   let reply (id : JsonRpc.RequestID) (method : String) (params : Json) : IO Unit := do
     if method == "initialize" then
-      send (.response id (Json.mkObj [("capabilities", Json.mkObj [])]))
+      if backend.initializes then send (.response id (Json.mkObj [("capabilities", Json.mkObj [])]))
     else if method == "shutdown" then
       send (.response id Json.null)
     else if method == runWithMethod then
@@ -135,13 +144,22 @@ def Backend.launch (backend : Backend) : BackendLauncher := fun config _control 
     else if method == diagnosticsBarrierMethod then
       let params ← IO.ofExcept <| fromJson? (α := Lean.Lsp.WaitForDiagnosticsParams) params
       let text := (← texts.get).getD params.uri ""
-      sendJson <| Json.mkObj [("jsonrpc", "2.0"), ("method", "$/lean/fileProgress"), ("params", Json.mkObj [
-        ("textDocument", Json.mkObj [("uri", toJson params.uri), ("version", toJson params.version)]),
-        ("processing", Json.arr #[])])]
-      send (.response id (toJson ({
-        version := params.version, hasFatalSnapshot := false,
-        saveReadiness := { version := params.version, textHash := hash text }
-        : DiagnosticsBarrierResult })))
+      let fileProgress (processing : Array Json) := sendJson <| Json.mkObj [("jsonrpc", "2.0"),
+        ("method", "$/lean/fileProgress"), ("params", Json.mkObj [
+          ("textDocument", Json.mkObj [("uri", toJson params.uri), ("version", toJson params.version)]),
+          ("processing", Json.arr processing)])]
+      fileProgress #[toJson ({ range := ⟨⟨0, 0⟩, ⟨1, 0⟩⟩ } : Lean.Lsp.LeanFileProgressProcessingInfo)]
+      let finish : IO Unit := do
+        fileProgress #[]
+        send (.response id (toJson ({
+          version := params.version, hasFatalSnapshot := false,
+          saveReadiness := {
+            version := params.version, textHash := hash text, currentDiagnostics := backend.diagnostics }
+          : DiagnosticsBarrierResult })))
+      match backend.barrierHold with
+      | none => finish
+      -- Waits off the reader, so the backend still answers shutdown and other requests.
+      | some hold => discard <| IO.mapTask (fun _ => finish) hold.result? (prio := .dedicated)
     else if method == importBasisCheckMethod then
       send (.response id (toJson ({ status := .current } : Beam.LSP.ImportBasis.CheckResult)))
     else if method == runAtMethod then

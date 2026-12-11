@@ -10,6 +10,9 @@ import Beam.Broker.Lean
 import Beam.Broker.Protocol
 import Beam.Broker.Readiness
 import Beam.Broker.StaleDirectDeps
+import Beam.Broker.LakeSave
+import Beam.Broker.SyncSaveSupport
+import Beam.LSP.Save
 import Beam.Cli.LeanOperation
 import Beam.Daemon.Startup
 import Beam.JsonPretty
@@ -219,6 +222,23 @@ def streamMessageCodec : Except String Unit := do
     ("nested request ID", json% {kind: "response", payload: {clientRequestId: "req-response", ok: true, result: {}}, clientRequestId: "req-response"}),
     ("undeclared field", json% {kind: "fileProgress", payload: {updates: 2, done: false}, extra: true})] do
       expectDecodeFailure StreamMessage s!"stream rejects {label}" malformed
+
+/-- Every refusal that suggests an external Lake build ends with the documented procedure: a build
+under a live session leaves Beam's sync and save history describing artifacts that changed under it.
+Cases that reach these refusals check only their codes. -/
+@[beam_case pure "broker.save.lake-build-recovery-wording"]
+def lakeBuildRecoveryWording : Except String Unit := do
+  let procedure :=
+    "If you run lake build instead, first stop the CLI owner or drop the MCP workspace and confirm " ++
+    "cleanup; rebuild only after cleanup completes, then start a fresh session or workspace."
+  for (label, message) in [
+      ("stale save trace", saveTraceStaleMessage "W/B.lean"),
+      ("Lean build mismatch", leanBuildMismatchMessage),
+      ("batch-only arguments", unsupportedZeroBuildSaveMessage "W/B.lean" "fixture reason"),
+      ("trace schema", unsupportedTraceSchemaMessage "fixture-schema"),
+      ("incomplete barrier", syncBarrierIncompleteMessage "file:///W/B.lean" 1),
+      ("deferred compilation", Beam.LSP.Save.deferredCompilationMessage)] do
+    require s!"{label} refusal ends with the Lake build procedure: {message}" (message.endsWith (" " ++ procedure))
 
 @[beam_case pure "broker.save-result-wire"]
 def saveResultCodec : Except String Unit := do
@@ -485,31 +505,6 @@ def recoveryStepCodec : Except String Unit := do
   expectDecodeFailure RecoveryStep "recovery rejects undeclared field" (json% {action: "save", path: "A.lean", extra: true})
   expectDecodeFailure RecoveryStep "recovery rejects unknown action" (json% {action: "build", path: "A.lean"})
   expectDecodeFailure RecoveryStep "recovery requires path" (json% {action: "save"})
-
-@[beam_case pure "broker.stale-direct-dependency-hints"]
-def staleDirectDepHints : Except String Unit := do
-  let imports := #["SaveSmoke.B"]
-  let unsavedHistory : DocumentState.ModuleHistories := Std.TreeMap.empty.insert "SaveSmoke.B" ({
-    path := "SaveSmoke/B.lean", lastSyncEventSeq := 9, lastSaveEventSeq := 2,
-    lastRawSourceHash? := some 11, lastTextChangeEventSeq := 9
-  } : ModuleHistory)
-  let unsaved := collectStaleDirectDepHints imports 7 unsavedHistory
-  let some hint := unsaved[0]? | throw "expected unsaved stale direct dependency hint"
-  require "unsaved stale dependency needs save and retains module/path"
-    (hint.needsSave && hint.module == "SaveSmoke.B" && hint.path == "SaveSmoke/B.lean")
-  let savedHistory : DocumentState.ModuleHistories := Std.TreeMap.empty.insert "SaveSmoke.B" ({
-    path := "SaveSmoke/B.lean", lastSyncEventSeq := 9, lastSaveEventSeq := 10,
-    lastRawSourceHash? := some 11, lastTextChangeEventSeq := 9
-  } : ModuleHistory)
-  let saved := collectStaleDirectDepHints imports 7 savedHistory
-  let some savedHint := saved[0]? | throw "expected saved stale direct dependency hint"
-  require "saved stale dependency does not need save" (!savedHint.needsSave)
-  let noopHistory : DocumentState.ModuleHistories := Std.TreeMap.empty.insert "SaveSmoke.B" ({
-    path := "SaveSmoke/B.lean", lastSyncEventSeq := 10, lastSaveEventSeq := 2,
-    lastRawSourceHash? := some 11, lastTextChangeEventSeq := 4
-  } : ModuleHistory)
-  require "no-op dependency sync after target creates no stale hint"
-    (collectStaleDirectDepHints imports 7 noopHistory).isEmpty
 
 end BeamTest.Broker.PureProtocolTest
 

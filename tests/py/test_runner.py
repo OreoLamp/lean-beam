@@ -87,8 +87,19 @@ def test_summary_fails_host_skips_when_forbidden_and_failed_steps(tmp_path):
     assert runner.summarize(run) == 1
 
 
+def test_k_is_one_pytest_expression_for_lean_cases_and_steps():
+    """Lean case IDs and step names are matched as pytest matches test names: identifiers are
+    case-insensitive substrings, combined with `and`, `or`, `not` and parentheses."""
+    assert runner.selects("CLI.ENTRY", "cli.entry.help")
+    assert runner.selects("cli.entry and not remedy", "cli.entry.help")
+    assert not runner.selects("cli.entry and not help", "cli.entry.help")
+    assert runner.selects("nothing or (cli and help)", "cli.entry.help")
+    with pytest.raises(SystemExit):
+        runner.parse_args(["unit", "-k", "cli and"])
+
+
 def test_k_selects_steps_by_name_and_fails_when_it_selects_nothing(tmp_path, spawn):
-    run = make_run(tmp_path, "-k", "lsp.handle-api")
+    run = make_run(tmp_path, "-k", "lsp.handle-api or no-such-step")
     assert [step.name for step in runner._suite_steps(run, "fast")] == ["lsp.handle-api"]
     # pytest selecting none of its cases under `-k` is accepted; the run as a whole must select something.
     assert run.command("empty", [sys.executable, "-c", "import sys; sys.exit(5)"], accepted=(0, 5))

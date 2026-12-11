@@ -3,12 +3,11 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
-import Lean.Data.Json
 
 /-!
 `beam-test-peer`, the scripted stand-in process Lean cases start when the subject is how Beam
 treats a child, not what the child computes. It runs its arguments as steps, in order; `{pid}` in
-an argument is the peer's own process ID. Start it with `Fixture.Program.peer`.
+an argument is the process ID of the peer that runs the step. Start it with `Fixture.Program.peer`.
 
 ```
 out TEXT | err TEXT            write TEXT (no newline) to stdout or stderr
@@ -26,8 +25,8 @@ spawn STEP...                  start a descendant peer running the remaining ste
 tcp-reset-server MS            print an ephemeral 127.0.0.1 port, accept one connection within MS,
                                and reset it once a line or EOF arrives on stdin
 tcp-send-reset PORT TEXT       connect to 127.0.0.1:PORT, send TEXT, close with a reset
-lsp-replay FILE METHOD         read one LSP request for METHOD with ID 1 from stdin, copy FILE to
-                               stdout, then end at EOF or a `!` byte on stdin
+lsp-replay FILE REQUEST        read one LSP request from stdin and write its body to REQUEST, copy
+                               FILE to stdout, then end at EOF or a `!` byte on stdin
 ```
 
 Without `exit`, the peer exits 0 after its last step. A failing step prints its reason on stderr and
@@ -56,18 +55,15 @@ private def await (path : System.FilePath) (timeoutMs : Nat) : IO Unit := do
     IO.sleep 5
   pure ()
 
-private def readLspRequest (stdin : IO.FS.Stream) (method : String) : IO Unit := do
+/-- One LSP message body; the case that started the peer checks what it says. -/
+private def readLspBody (stdin : IO.FS.Stream) : IO ByteArray := do
   let header ← stdin.getLine
   let some length := (header.dropPrefix? "Content-Length: ").bind (·.toString.trimAscii.toString.toNat?)
     | throw <| IO.userError s!"lsp-replay: expected a Content-Length header, got {header.quote}"
   unless (← stdin.getLine) == "\r\n" do throw <| IO.userError "lsp-replay: missing header separator"
   let body ← stdin.read length.toUSize
   unless body.size == length do throw <| IO.userError "lsp-replay: incomplete request body"
-  let some text := String.fromUTF8? body | throw <| IO.userError "lsp-replay: request is not UTF-8"
-  let request ← IO.ofExcept (Lean.Json.parse text)
-  unless (request.getObjValAs? String "method").toOption == some method &&
-      (request.getObjValAs? Nat "id").toOption == some 1 do
-    throw <| IO.userError s!"lsp-replay: expected {method} with ID 1, got {text}"
+  pure body
 
 private partial def steps (held : Option IO.FS.Handle) : List String → IO UInt32
   | [] => pure 0
@@ -111,9 +107,9 @@ private partial def steps (held : Option IO.FS.Handle) : List String → IO UInt
       steps held rest
   | "tcp-send-reset" :: port :: text :: rest => do
       tcpSendReset (← number "tcp-send-reset" port).toUInt16 text.toUTF8; steps held rest
-  | "lsp-replay" :: file :: method :: rest => do
+  | "lsp-replay" :: file :: request :: rest => do
       let stdin ← IO.getStdin
-      readLspRequest stdin method
+      IO.FS.writeBinFile request (← readLspBody stdin)
       let out ← IO.getStdout
       out.write (← IO.FS.readBinFile file)
       out.flush
@@ -125,8 +121,10 @@ private partial def steps (held : Option IO.FS.Handle) : List String → IO UInt
 
 def main (args : List String) : IO UInt32 := do
   let pid := toString (← IO.Process.getPID)
+  -- Steps after `spawn` belong to the descendant, which substitutes its own PID.
+  let (own, descendant) := args.span (· != "spawn")
   try
-    steps none (args.map (·.replace "{pid}" pid))
+    steps none (own.map (·.replace "{pid}" pid) ++ descendant)
   catch error =>
     IO.eprintln s!"beam-test-peer: {error}"
     pure 1

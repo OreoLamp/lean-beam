@@ -29,7 +29,7 @@ PLATFORM_TEST_LEAVES = {
     "tests/py/test_installation_entrypoints.py",
     "tests/test-install-publication.sh",
     "tests/test-install-lock.sh",
-    "tests/test-mcp-stdio.py",
+    "tests/py/test_installed_mcp_workflow.py",
     "tests/py/test_save_replay.py",
     "tests/test-native-provenance.py",
     "tests/lib/installed-mcp-smoke.py",

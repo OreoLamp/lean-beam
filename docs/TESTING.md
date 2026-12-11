@@ -27,14 +27,15 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 | --- | --- |
 | `unit` | `pure` and `inprocess` cases of both engines that declare no needs, plus the cheap static lint checks. |
 | `fast` | `pure` through `installed` cases with their needs (including the `lsp.` cases on a real Lean server), the Markdown check, and the frozen `tests/fenced` modules and handle executables. |
-| `slow` | `multitoolchain` cases (including the retiring MCP stdio workflows) and the frozen installer publication and lock scripts. |
+| `slow` | `multitoolchain` cases and the frozen installer publication and lock scripts. |
 | `install` | Installer and runtime layout qualification (frozen). |
 | `maintainer` | macOS workflow drivers. |
 | `lint` | Every `uv run lint` check, read-only. |
 | `all` | `unit`, `fast` and `slow`. |
 | `list` | Every case of both engines that runs on this platform, as JSON lines: engine, ID, level, needs and any known bug. |
 
-`-k EXPRESSION` narrows both engines (a pytest `-k` expression; a substring of Lean case IDs),
+`-k EXPRESSION` narrows both engines with one pytest `-k` expression, matched against pytest test
+names, Lean case IDs and step names alike (identifiers are case-insensitive substrings),
 `-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report, and
 `--forbid-host-skips` (CI) fails the run for any host skip, including those the frozen and retiring
 scripts would otherwise only print.
@@ -46,9 +47,12 @@ worker opens import; and each selected step's own targets), and the run-level ne
 command runs in its own process group under a deadline (15 minutes; one hour for builds and the
 installer suite); a hang ends as a labelled failure with its output tail. The summary is built
 from both engines' per-case records: counts by engine and level, then each failure, host skip and
-known bug. Around the whole run the runner snapshots the checkout's Git status and `.beam/` and the
-host's real Beam locations (install root, command wrappers, home `.beam/`, installed client skills),
-and fails the run if any changed. A failed run keeps its scratch and prints the path. An interrupt
+known bug. Around the whole run the runner snapshots the checkout's Git status and `.beam/`, the
+host's real Beam locations (install root, command wrappers, home `.beam/`, installed client skills)
+and the toolchain names in the real Elan store, and fails the run if any changed, including an entry
+that left `git status`. It is a backstop, not a sandbox: it does not see writes inside ignored
+directories (`.lake/`, where `slow` keeps its target cache by design), further edits to a file that
+was already dirty, changes inside an Elan toolchain, or the Lake cache. A failed run keeps its scratch and prints the path. An interrupt
 (Ctrl-C) interrupts every running command's process group (so pytest tears down its fixtures),
 kills what has not exited within 10 seconds, starts nothing further, prints the summary of what
 finished, and exits 130.
@@ -57,7 +61,7 @@ finished, and exits 130.
 | --- | --- | --- |
 | Plugin requests, positions, cancellation, or handles | `python3 scripts/beam-test.py fast -k lsp.` | `python3 scripts/beam-test.py all` |
 | Broker protocol, streams, barriers, or MCP projection | `python3 scripts/beam-test.py fast -k broker.` | `python3 scripts/beam-test.py all` |
-| MCP stdio lifecycle or workspace routing | `python3 scripts/beam-test.py slow -k stdio` | `python3 scripts/beam-test.py all` |
+| MCP framing, dispatch or workspace routing | `python3 scripts/beam-test.py unit fast -k mcp` | `python3 scripts/beam-test.py all` |
 | Save replay | `python3 scripts/beam-test.py slow -k save_replay` | `python3 scripts/beam-test.py all` |
 | Wrapper or installation lookup | `python3 scripts/beam-test.py fast slow` | `python3 scripts/beam-test.py all` |
 | Installer or runtime layout | `python3 scripts/beam-test.py install` | `python3 scripts/beam-test.py all install` |
@@ -118,7 +122,8 @@ computed table with `@[beam_case_source LEVEL …]`; a registration of the wrong
 registering module, and `uv run lint --check` fails while it is stale.
 [Engine.lean](../tests/lean/BeamTest/Engine.lean) builds the single binary `beam-test-engine`:
 it validates IDs, selects by `--level`, `--needs` (cases whose needs are among those given),
-`--filter SUBSTRING` and platform, reports `--unavailable` needs as host skips, prints
+`--cases FILE` (exact IDs; how `beam-test` passes its `-k` selection) or `--filter SUBSTRING`
+(direct use) and platform, reports `--unavailable` needs as host skips, prints
 `start`/outcome lines, and writes JSON records to `--report`. Cases start `lean` and `lake` from
 `--sdk`, which the runner sets to the SDK it admitted and built with; without it (a direct
 invocation), from the SDK Elan selects for the checkout. When the engine stops before finishing
@@ -193,9 +198,6 @@ These run outside the runner's steps, under system `python3` or `bash`:
   [Native Toolchain Qualification](#native-toolchain-qualification).
 - **Stage0 qualification:** [tests/test-stage0-toolchain.sh](../tests/test-stage0-toolchain.sh); see
   [CUSTOM_TOOLCHAINS.md](CUSTOM_TOOLCHAINS.md).
-- **MCP stdio:** [tests/test-mcp-stdio.py](../tests/test-mcp-stdio.py), run against the
-  `toolchains` installation by [test_legacy_stdio.py](../tests/py/test_legacy_stdio.py); see
-  [MCP Stdio Investigation](#mcp-stdio-investigation).
 - **Platform tooling:** [tests/test-macos-platform.sh](../tests/test-macos-platform.sh) (combined
   macOS job).
 - **Maintainer:** see [Maintainer Surface](#maintainer-surface).
@@ -212,20 +214,6 @@ toolchain, the build kept incrementally in `.lake/slow-target-cache/<toolchain>`
 safe to delete). Neither runs the installer or Beam's target construction; real construction and
 qualification of each target belong to the `install` suite.
 
-A focused run of the retiring stdio script outside the runner still consumes a complete
-installation through `BEAM_TEST_INSTALLATION`. For one covering the repository and save-project
-selectors, run the installer with test-owned destinations from the repository root.
-
-```bash
-fixture_root="$(mktemp -d)" &&
-  BEAM_INSTALL_ROOT="$fixture_root/install" BEAM_BIN_HOME="$fixture_root/bin" \
-    bash scripts/install-beam.sh --dont-ask \
-      --toolchain "$(cat lean-toolchain)" \
-      --toolchain "$(cat tests/save_olean_project/lean-toolchain)" &&
-  export BEAM_TEST_INSTALLATION="$fixture_root/install/current" &&
-  python3 tests/test-mcp-stdio.py --iterations 1 --restart-cycles 1 --timeout 60
-```
-
 ## Test Environments
 
 [env.py](../tests/beam_test/env.py) is the only harness module that reads the host environment. A
@@ -236,7 +224,7 @@ settings, where `None` removes a variable. `build_environment` also keeps the ho
 linker and platform SDK selection and `LEAN_NUM_THREADS`. Anything else a developer has set, such
 as `BEAM_SESSION_ROOT`, `LEAN_PATH` or a client home, cannot reach a child unless the case passes
 it. Git fixture processes clear inherited repository selectors, user config, templates and hooks.
-Pass `McpClient` only per-case overrides in `extra_env`, not a copy of the caller's environment.
+An MCP `Client` takes the complete child environment; build it with `case_environment`.
 
 The launcher drops shell, Python and uv startup injection before uv starts, and the harness
 rejects optimized Python, which removes test assertions. [processes.py](../tests/beam_test/processes.py)
@@ -389,32 +377,15 @@ and raises with the partial output; [tests/lib/process_watchdog.py](../tests/lib
 exposes the same run to shell callers and exits 124. A descendant in its own session stays outside
 it.
 
-**MCP client.** [PipeLineReader](../tests/beam_test/pipe_lines.py) keeps one byte buffer per stream.
-The MCP client's paused manual reads and continuous reader share that buffer. Starting the
-background reader transfers consumption without losing read-ahead. Dedicated readers can block
-on all supported platforms. Deadline reads wait for pipe readiness: `select` on POSIX, and
-`PeekNamedPipe` polling on Windows, which has not run there yet.
-
-Use the [`McpClient`](../tests/beam_test/mcp_client.py) as a context manager for disposal and call
-`finish()` to verify a successful exchange. Completion closes stdin, waits for the server, drains
-both output pipes, and checks requests, exit status, and stderr. Scenarios that deliberately
-suppress replies or close stdout declare those expectations at completion. If a pipe worker
-survives the disposal deadline, the client reports unconfirmed cleanup and retains the owned
-environment. Fixtures that spawn detached descendants with redirected pipes own their settlement.
-
-The client bounds frame sizes and retained notifications and reports overflow as a test failure.
-Trace scenarios collect matching phase receipts separately so their waits survive stderr tail
-eviction. Scenario waits wake on new observations, and an unsatisfied wait fails on reader errors,
-stdout EOF, or disposal. Ordinary requests use fresh string or integer IDs. Use the raw frame API
-for malformed traffic and `request_reusing_id()` for deliberate reuse of a consumed ID.
-
-Pass JSON params and tool arguments as the scenario intends to send them. An omitted member and
-an explicit null reach the server differently. Use the builders in
-[mcp_scenarios.py](../tests/beam_test/mcp_scenarios.py) to add workspace or modern metadata when
-the case calls for it. Read rendered headers and bounded sections through
-[mcp_text.py](../tests/beam_test/mcp_text.py). MCP stdio tests copy the
-[declared project inputs](../tests/beam_test/project_inputs.py) from `tests/save_olean_project`; a
-case that needs warm artifacts builds them in its own project.
+**MCP client.** [mcp.py](../tests/beam_test/mcp.py) is a small stdio JSON-RPC client for the
+process and installed cases. Use `Client` as a context manager, which kills whatever still runs, and
+call `finish()` to verify an exchange: it closes stdin, requires a clean exit, every request
+answered and read (except those it is told stay unanswered), and no stderr unless the client allows
+it. `read_response` and `wait_for` end at their deadline or at stdout EOF with the client's context.
+Responses are matched on their exact wire ID, read through
+[PipeLineReader](../tests/beam_test/pipe_lines.py). Assert response text as literals, or read one
+header value, `[section]` or version line with `field`, `section` and `version`; the text
+envelope's grammar is owned by the Lean `mcp.render.*` cases.
 
 **Failure evidence.** A case that keeps failure evidence requests `failure_evidence` from
 [evidence.py](../tests/beam_test/evidence.py) and writes its packet into its own workspace. A failed
@@ -463,7 +434,7 @@ assertions and reporting; see [release qualification](TOOLCHAIN_BUNDLING.md#rele
 for the build integration contract.
 
 The fixture installs and relocates the SDK into distinct paths containing spaces and Unicode,
-then exercises CRLF sources, inferred project roots, save/replay, native consumers, and MCP stdio.
+then exercises CRLF sources, inferred project roots, save/replay, native consumers, and installed MCP.
 The native build also checks `BeamTest.PathBoundaryTest` compile-time assertions for filesystem
 roots, native separators, Unicode module names, and sibling-prefix rejection. The fast CLI tests
 import those same assertions. It also runs the portable `beam-test-engine` groups by `--filter`.
@@ -525,47 +496,7 @@ lean_prefix="$(elan run leanprover/lean4-nightly:nightly-2026-10-19 lean --print
 python3 tests/test-native-toolchain.py "$lean_prefix" --crlf
 ```
 
-## MCP Stdio Investigation
-
-When investigating MCP stdio timeouts, prefer a focused scenario before rerunning the full smoke
-suite. `--scenario progress-sync` runs `lean_sync` with an explicit workspace descriptor and a
-progress token; `no-progress-sync` isolates whether a timeout depends on progress notifications or
-on the underlying `lean_sync` / `waitForDiagnostics` path.
-
-```bash
-lake build Beam.LSP:shared beam-daemon lean-beam-mcp
-PYTHONDONTWRITEBYTECODE=1 python3 tests/test-mcp-stdio.py \
-  --scenario progress-sync \
-  --repro-runs 100 \
-  --timeout 30 \
-  --slow-threshold 5 \
-  --server-trace
-```
-
-On failure, the timeout report includes the client label, recent pending and completed requests,
-an event timeline with recent notifications, the stderr tail, and the fixture child's PID and
-working directory. It reports the launch's effective trace and watchdog settings and the stdio
-runner's CPU and platform context. `--server-trace` adds `lean-beam-mcp` and broker trace lines to
-that stderr tail without changing normal test stderr expectations.
-
-To look for scheduler-sensitive behavior locally, prefer a low-core or CPU-contended run. On a
-large machine, run `stress-ng --cpu 24 --timeout 90s --metrics-brief` in one shell and the
-parallel repro scenario in another while the stressors are active:
-
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 tests/test-mcp-stdio.py \
-  --scenario progress-smoke-parallel \
-  --parallel-workers 8 \
-  --repro-runs 10 \
-  --timeout 30 \
-  --slow-threshold 5
-```
-
-`BEAM_MCP_STDIO_WAIT_DIAGNOSTICS_WATCHDOG_MS=10000` emits a broker trace if a `waitForDiagnostics`
-barrier is still pending after that many milliseconds. Slow runs the stdio harness with
-`BEAM_MCP_STDIO_TIMEOUT` defaulting to 60 seconds and `BEAM_MCP_STDIO_SERVER_TRACE=1` by default;
-set `BEAM_MCP_STDIO_SERVER_TRACE=0` only when intentionally checking the quiet stderr path. Keep
-`--timeout 30` for local repro attempts unless you are specifically checking the CI budget.
+## Installed MCP Smoke
 
 The installed MCP smoke (`tests/lib/installed-mcp-smoke.py` for the installer and native suites,
 `tests/beam_test/installed_mcp_smoke.py` for Fast) bounds each request by its `--timeout` argument
@@ -621,7 +552,7 @@ cases. Full matrix mode remains exhaustive for PRs too.
 | --- | --- | --- |
 | Native processes and filesystems | Native qualification owns portable filesystem/privacy, backend, transport, transaction/publication, prune-lock, manifest, staging, and lookup checks. [test-macos-platform.sh](../tests/test-macos-platform.sh) adds standalone CLI session lifecycle, installed entrypoints, and prune planning and refusal cases | Complete fast suite and native qualification |
 | Lean plugin | The fast suite's `lsp.` cases and frozen handle steps | Complete fast suite |
-| Wrapper and stdio lifecycle | All slow-suite scenarios, with one stdio iteration and one restart cycle | All slow-suite scenarios, with four stdio iterations and three restart cycles |
+| Wrapper and MCP lifecycle | All slow-suite scenarios | All slow-suite scenarios |
 | Installation | The slow suite's pinned/saved-project two-toolchain staging and loading, focused shell publication checks, native staging and prune planning | Complete installer suite, including all validated SDKs, agent/configuration cases, independent cold rebuilds, construction/qualification failures, and one real prune |
 | Native distribution and save | Complete pinned native installation/relocation qualification, including save/replay and installed CLI/MCP; slow save/checkpoint cases also run | Same qualification plus full fast and installer coverage |
 
@@ -639,13 +570,8 @@ warms the ordinary build and verifies native/standalone isolation before install
 the SDK. Standalone Fast and native qualification remain self-contained, so the full profile
 retains their overlapping checks.
 
-Each layout runs shell lint once per operating system, separately from the slow suite. The slow
-suite owns the MCP stdio harness, defaulting to four iterations and three restart cycles; the fast
-suite retains protocol, projection, and installed stdio smoke coverage. The `all` suite also runs
-shell lint once alongside its product suites.
-`BEAM_MCP_STDIO_ITERATIONS` and `BEAM_MCP_STDIO_RESTART_CYCLES` select repetitions; the workflow
-sets both to one only for the verified macOS PR platform profile. Both counts must be positive;
-zero or negative values fail before any scenario starts. Timeouts and scenario assertions are unchanged.
+Each layout runs shell lint once per operating system, separately from the slow suite. The `all`
+suite also runs shell lint once alongside its product suites.
 
 The runner reports elapsed time by step, with captured output for failed commands. The installer
 leaf also prints its own phase timings. Treat these as phase-level observations.

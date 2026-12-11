@@ -19,5 +19,3 @@ def execute (args : List String) : CliM UInt32 := do
 def main (args : List String) : IO UInt32 := run (execute args) (failureOutputForArgs args)
 
 end Beam.Cli
-
-def main := Beam.Cli.main

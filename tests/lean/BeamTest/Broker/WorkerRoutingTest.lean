@@ -36,12 +36,12 @@ def realWorkspaceDropStopsOnlyItsWorker : IO Unit :=
       (BrokerConfig.ofRuntime secondRoot description)
     let .ok _ := initialized
       | throw <| IO.userError "failed to initialize the second worker workspace"
-    discard <| expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
+    discard <| requireResponseResult "syncFile" (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
     let secondSynced ← server.dispatchRequest {
       payload := .syncFile { path := "Main.lean" }
       workspaceId? := some secondId
     }
-    discard <| expectOk secondSynced
+    discard <| requireResponseResult "secondSynced" secondSynced
     let droppedProc ← WorkerFixture.backendProcess server WorkerFixture.workspaceId
     let retainedProc ← WorkerFixture.backendProcess server secondId
     require "both real workers are running before drop"
@@ -51,7 +51,7 @@ def realWorkspaceDropStopsOnlyItsWorker : IO Unit :=
       payload := .dropWorkspace
       workspaceId? := some WorkerFixture.workspaceId
     }
-    let dropPayload ← expectOk dropResponse
+    let dropPayload ← requireResponseResult "dropResponse" dropResponse
     require "workspace drop reports a committed drop"
       ((dropPayload.getObjValAs? Bool "dropped").toOption == some true)
     require "dropped workspace is no longer registered"
@@ -68,7 +68,7 @@ def realWorkspaceDropStopsOnlyItsWorker : IO Unit :=
       }
       workspaceId? := some secondId
     }
-    discard <| expectOk retained
+    discard <| requireResponseResult "retained" retained
 
 private def versionedRequests (version? : Option Nat) : Array (String × RequestPayload) := #[
   ("hover", .hover { path := "Main.lean", version?, line := 1, character := 5 }),
@@ -81,12 +81,12 @@ private def versionedRequests (version? : Option Nat) : Array (String × Request
 @[beam_case inprocess "broker.lean.request-version-routing" needs "lean-worker"]
 def versionedBrokerRequestSurface : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-versions" writeProject fun _ server => do
-    let synced ← expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
+    let synced ← requireResponseResult "syncFile" (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
     let sync : SyncFileResult ← IO.ofExcept <| fromJson? synced
     require "the request matrix starts from its literal first accepted version" (sync.version == 1)
     for (name, payload) in versionedRequests none do
       let response ← WorkerFixture.call server payload
-      discard <| expectOk response
+      discard <| requireResponseResult "response" response
       require s!"{name} broker response is stamped with the accepted version"
         (response.documentVersion? == some 1)
     for (name, payload) in versionedRequests (some 0) do
@@ -98,21 +98,21 @@ def runAtRunWithReleaseRoutesHandle : IO Unit :=
   WorkerFixture.withWorkerRuntime "worker-routing-handle" (fun root => do
     IO.FS.writeFile (root / "Main.lean") "example : True := by\n  trivial\n"
   ) fun _ server => do
-    let syncJson ← expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
+    let syncJson ← requireResponseResult "syncFile" (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
     let sync : SyncFileResult ← IO.ofExcept <| fromJson? syncJson
-    let minted ← expectOk (← WorkerFixture.call server (.runAt {
+    let minted ← requireResponseResult "runAt" (← WorkerFixture.call server (.runAt {
       path := "Main.lean", version? := some sync.version, line := 1, character := 2,
       text := "skip", storeHandle? := some true
     }))
     let handle : Handle ← IO.ofExcept <| minted.getObjValAs? Handle "handle"
-    let continued ← expectOk (← WorkerFixture.call server (.runWith {
+    let continued ← requireResponseResult "runWith" (← WorkerFixture.call server (.runWith {
       path := "Main.lean", handle, text := "trivial"
     }))
     require "broker run_with executes the minted worker handle"
       ((continued.getObjValAs? Bool "success").toOption == some true)
-    discard <| expectOk (← WorkerFixture.call server (.release { path := "Main.lean", handle }))
-    expectErrCode (← WorkerFixture.call server (.runWith {
+    discard <| requireResponseResult "release" (← WorkerFixture.call server (.release { path := "Main.lean", handle }))
+    discard <| requireErrorCode "runWith after release" "invalidParams" (← WorkerFixture.call server (.runWith {
       path := "Main.lean", handle, text := "trivial"
-    })) "invalidParams"
+    }))
 
 end BeamTest.Broker.WorkerRoutingTest

@@ -24,107 +24,6 @@ private def failureOf (result : Except BrokerFailure α) : IO BrokerFailure :=
   | .error failure => pure failure
   | .ok _ => throw <| IO.userError "expected helper failure"
 
-private def checkScopeOutcomes : IO Unit := do
-  for operationFails in [false, true] do
-    for cleanupFails in [false, true] do
-      let actions ← IO.mkRef (0 : Nat)
-      let cleanups ← IO.mkRef (0 : Nat)
-      let result ← Beam.ProcessJob.Internal.runScope
-        (pure { observe := pure .running, finalize := fun retained => do
-          require "cleanup receives retained ownership" retained
-          cleanups.modify (· + 1)
-          if cleanupFails then throw <| IO.userError "job cleanup"
-        }) (pure ()) fun _ => do
-          actions.modify (· + 1)
-          if operationFails then throw <| IO.userError "operation"
-          pure 7
-      require "operation runs once" ((← actions.get) == 1)
-      require "scope finalizes once" ((← cleanups.get) == 1)
-      if operationFails then requireIOError "operation retained" result.operation "operation"
-      else require "operation success retained" (match result.operation with | .ok 7 => true | _ => false)
-      if cleanupFails then requireIOError "cleanup retained" result.cleanup "job cleanup"
-      else discard <| IO.ofExcept result.cleanup
-  let actions ← IO.mkRef (0 : Nat)
-  let collections ← IO.mkRef (0 : Nat)
-  let result ← Beam.ProcessJob.Internal.runScope
-    (throw <| IO.userError "assignment")
-    (do collections.modify (· + 1); throw <| IO.userError "unassigned cleanup")
-    (fun _ => do actions.modify (· + 1); pure ())
-  requireIOError "assignment is not replaced by cleanup" result.operation "assignment"
-  requireIOError "failed-assignment cleanup retained" result.cleanup "unassigned cleanup"
-  require "failed assignment never admits action" ((← actions.get) == 0)
-  require "failed assignment collects once" ((← collections.get) == 1)
-
-private def checkLostOwnership : IO Unit := do
-  let observations ← IO.mkRef (0 : Nat)
-  let retained? ← IO.mkRef (none : Option Bool)
-  let result ← Beam.ProcessJob.Internal.runScope
-    (pure {
-      observe := do observations.modify (· + 1); pure .notChild
-      finalize := fun retained => retained?.set (some retained)
-    }) (throw <| IO.userError "unexpected unassigned cleanup") fun scope => do
-      require "first poll records ownership loss" ((← scope.poll) == .notChild)
-      require "subsequent polls retain ownership loss" ((← scope.poll) == .notChild)
-      pure scope
-  discard <| IO.ofExcept result.cleanup
-  let scope ← IO.ofExcept result.operation
-  require "lost ownership avoids another native observation" ((← observations.get) == 1)
-  require "cleanup cannot claim lost ownership" ((← retained?.get) == some false)
-  requireIOError "lost scope still closes" (← scope.poll.toBaseIO) "process-job scope is closed"
-
-/-- The current policy serializes observation behind final collection. This test deliberately
-holds cleanup; its short observation window is a fixture gate, not a production deadline. -/
-private def checkClosingScope : IO Unit := do
-  let ready ← IO.Promise.new (α := Option Beam.ProcessJob.Scope)
-  let entered ← IO.Promise.new
-  let release ← IO.Promise.new
-  let attempted ← IO.Promise.new
-  let released ← IO.mkRef false
-  let releaseOnce : IO Unit := do
-    unless ← released.get do
-      released.set true
-      release.resolve ()
-  let observations ← IO.mkRef (0 : Nat)
-  let collections ← IO.mkRef (0 : Nat)
-  let observer? ← IO.mkRef (none : Option (Task (Except IO.Error Beam.ProcessJob.State)))
-  let owner ← Beam.dedicatedTask do
-    let result ← Beam.ProcessJob.Internal.runScope
-      (pure {
-        observe := do observations.modify (· + 1); pure .running
-        finalize := fun retained => do
-          require "closing scope still owns collection" retained
-          collections.modify (· + 1)
-          entered.resolve ()
-          discard <| IO.wait release.result?
-          throw <| IO.userError "collection failure"
-      }) (pure ()) fun scope => do
-        ready.resolve (some scope)
-        pure 7
-    pure result
-  try
-    let some (some scope) ← IO.wait ready.result? | throw <| IO.userError "scope was not admitted"
-    discard <| IO.wait entered.result?
-    let observer ← Beam.dedicatedTask do
-      attempted.resolve ()
-      scope.poll
-    observer?.set (some observer)
-    discard <| IO.wait attempted.result?
-    require "poll waits while final collection holds the mutex"
-      (← Beam.waitTaskWithTimeout observer 25).isNone
-    require "closing poll never enters native observation" ((← observations.get) == 0)
-    releaseOnce
-    let result ← IO.ofExcept (← IO.wait owner)
-    requireIOError "collection failure survives scope exit" result.cleanup "collection failure"
-    require "operation survives failed collection" (match result.operation with | .ok 7 => true | _ => false)
-    requireIOError "blocked poll observes closed scope" (← IO.wait observer) "process-job scope is closed"
-    requireIOError "failed cleanup never reopens the scope" (← scope.poll.toBaseIO) "process-job scope is closed"
-    require "final collection executes once" ((← collections.get) == 1)
-    require "no observation after closure" ((← observations.get) == 0)
-  finally
-    releaseOnce
-    discard <| IO.wait owner
-    if let some observer ← observer?.get then discard <| IO.wait observer
-
 private def checkResponseCodec : IO Unit := do
   let result : LeanServerLakeEnv := { env := #[("X", some "value")], moreServerArgs := #["--flag"] }
   let success := LakeHelperResponse.encode (.ok result : Except BrokerFailure LeanServerLakeEnv)
@@ -296,14 +195,12 @@ private def checkEarlyOutputRetirement : IO Unit :=
       publisher.offer .stdout "late output from retired helper"
       require "cancellation/launch failure retires the borrowed publisher" ((← output.activity) == activity)
 
-@[beam_case inprocess "broker.lake-helper.outcomes"]
-def run : IO Unit := do
-  checkScopeOutcomes
-  checkLostOwnership
-  checkClosingScope
-  checkResponseCodec
-  checkHelperOutcomes
-  checkInvalidResponse
-  checkEarlyOutputRetirement
+@[beam_cases inprocess]
+def cases : Array (Case (IO Unit)) := #[
+  ⟨"broker.lake-helper.response-codec", checkResponseCodec⟩,
+  ⟨"broker.lake-helper.completion-projection", checkHelperOutcomes⟩,
+  ⟨"broker.lake-helper.invalid-response", checkInvalidResponse⟩,
+  ⟨"broker.lake-helper.early-output-retirement", checkEarlyOutputRetirement⟩
+]
 
 end BeamTest.Broker.HelperOutcomeTest

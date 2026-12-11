@@ -14,14 +14,16 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from beam_test.cleanup import cleanup_on_exit
+from beam_test.env import case_environment
 from beam_test.legacy import legacy_python_environment
-from beam_test.mcp_scenarios import expect_error_code, initialize, launch_mcp_client, modern_request
-from beam_test.mcp_text import extract_tool_text, parse_tool_text
+from beam_test.mcp import Client, expect_error, field, initialize, modern_request, tool_text
+from beam_test.mcp import version as text_version
 
 
 @contextmanager
 def connect(server, project, env, modern, label):
-    with launch_mcp_client([server], cwd=project, timeout=30, label=label, extra_env=env) as client:
+    environment = case_environment(Path(tempfile.mkdtemp(prefix="environment-", dir=project.parent)), env)
+    with Client([server], cwd=project, env=environment, timeout=30, label=label) as client:
         if modern:
             response = modern_request(client, "server/discover")
             assert "result" in response, response
@@ -39,12 +41,12 @@ def sync(client, modern, project):
     return tool(client, modern, "lean_sync", {"path": "Main.lean", "workspace": {"root": str(project)}})
 
 
-def payload(response):
-    return parse_tool_text(extract_tool_text(response["result"]))
+def flag(response, name):
+    return field(tool_text(response["result"]), name)
 
 
 def version(response):
-    value = payload(response).version
+    value = text_version(tool_text(response["result"]))
     assert value is not None, response
     return value
 
@@ -84,7 +86,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         selector = foreign_selector if scenario == "foreign selector" else "beam-not-installed"
                         (project / "lean-toolchain").write_text(selector + "\n")
                     rejected = sync(client, modern, project)
-                    message = expect_error_code(rejected, -32600)["message"]
+                    message = expect_error(rejected, -32600)["message"]
                     if scenario == "generation":
                         assert "generation changed" in message and "restart" in message, rejected
                     elif scenario == "foreign selector":
@@ -96,13 +98,13 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                         assert "retry" in message and "reinstall" not in message, rejected
                     if scenario == "generation":
                         identity = tool(client, modern, "beam_version", {})
-                        message = expect_error_code(identity, -32603)["message"]
+                        message = expect_error(identity, -32603)["message"]
                         assert "Beam installation generation changed" in message, identity
                         assert "restart" in message, identity
                         dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
-                        assert payload(dropped).flag("dropped") is True, dropped
+                        assert flag(dropped, "dropped") == "true", dropped
                         recreated = sync(client, modern, project)
-                        message = expect_error_code(recreated, -32600)["message"]
+                        message = expect_error(recreated, -32600)["message"]
                         assert "generation changed" in message, recreated
                         provenance.write_bytes(original)
                         version(sync(client, modern, project))
@@ -118,7 +120,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                     tools = request("tools/list")
                     assert "result" in tools
                     dropped = tool(client, modern, "lean_drop_workspace", {"workspace": {"root": str(project)}})
-                    assert payload(dropped).flag("dropped") is True, dropped
+                    assert flag(dropped, "dropped") == "true", dropped
                     client.finish(timeout=30)
             if matching_selectors:
                 project = project_at(base / (era + "-aliases"))
@@ -142,7 +144,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                             "workspace": {"root": str(project)},
                         },
                     )
-                    assert payload(probed).flag("success") is True, probed
+                    assert flag(probed, "success") == "true", probed
                     selector_file.write_text(matching_selectors[1] + "\n")
                     after_alias_change = version(sync(client, modern, project))
                     assert after_alias_change == retained
@@ -159,7 +161,7 @@ def check(server, provenance, foreign_selector, *, env, matching_selectors=None)
                             "workspace": {"root": str(project)},
                         },
                     )
-                    assert payload(continued).flag("success") is True, continued
+                    assert flag(continued, "success") == "true", continued
                     client.finish(timeout=30)
     print("bundled MCP legacy/modern admission, isolation, aliases, generation, and cleanup passed")
 

@@ -29,7 +29,6 @@ import pytest
 from . import REPO_ROOT, processes
 from .cases import facts, under_runner
 from .env import CASE_MARKER, case_environment, host
-from .mcp_scenarios import LIVE_ENVIRONMENT_ROOTS
 
 
 @pytest.fixture(scope="session")
@@ -154,9 +153,6 @@ def settled_resources(request, tmp_path_factory, monkeypatch):
         problems.append(f"threads still running: {sorted(thread.name for thread in threads)}")
     if leftovers := sorted(path.name for path in temp.iterdir()):
         problems.append(f"TMPDIR entries still present: {leftovers}")
-    if roots := sorted(map(str, LIVE_ENVIRONMENT_ROOTS)):
-        LIVE_ENVIRONMENT_ROOTS.clear()
-        problems.append(f"MCP environment roots still present: {roots}")
     if problems:
         pytest.fail("\n".join(problems), pytrace=False)
 
@@ -201,12 +197,36 @@ def _tree(path):
     return entries
 
 
+def _elan_toolchains(source):
+    """The real Elan store's toolchain directory, which every child reaches through `ELAN_HOME`."""
+    if elan := source.get("ELAN_HOME"):
+        return Path(elan) / "toolchains"
+    if user := source.get("USERPROFILE" if os.name == "nt" else "HOME"):
+        return Path(user) / ".elan/toolchains"
+    return None
+
+
+def _names(path):
+    """The names directly under `path`: installed toolchains, without walking their contents."""
+    try:
+        return {entry.name for entry in path.iterdir()}
+    except (FileNotFoundError, NotADirectoryError):
+        return set()
+
+
 class Cleanliness:
-    """A snapshot of the checkout's Git status and `.beam/`, and of the host's real Beam locations."""
+    """A snapshot of the checkout's Git status and `.beam/`, of the host's real Beam locations, and of
+    the toolchain names in the real Elan store.
+
+    Not seen (a stated narrowing, see docs/TESTING.md): writes inside ignored directories such as
+    `.lake/`, further edits to a file that was already dirty, and the Lake cache.
+    """
 
     def __init__(self, repo=REPO_ROOT, source=None):
         self.repo = Path(repo)
-        self.locations = _real_locations(host() if source is None else source)
+        source = host() if source is None else source
+        self.locations = _real_locations(source)
+        self.toolchains = _elan_toolchains(source)
         self.before = self._take()
 
     def _checkout(self):
@@ -237,12 +257,16 @@ class Cleanliness:
         return {entry for entry in entries if _TOOL_STATE.isdisjoint(entry.rstrip("/").split("/"))}
 
     def _take(self):
-        return self._checkout(), {str(location): _tree(location) for location in self.locations}
+        toolchains = _names(self.toolchains) if self.toolchains else set()
+        return self._checkout(), {str(location): _tree(location) for location in self.locations}, toolchains
 
     def changes(self):
-        """What the run added to the checkout or changed in a real Beam location since the snapshot."""
-        checkout, real = self._take()
+        """What the run changed in the checkout's status, a real Beam location or the Elan store's
+        toolchains since the snapshot."""
+        checkout, real, toolchains = self._take()
         found = [f"checkout: {entry}" for entry in sorted(checkout - self.before[0])]
+        found += [f"checkout: {entry} (no longer in git status)" for entry in sorted(self.before[0] - checkout)]
+        found += [f"{self.toolchains}: {name}" for name in sorted(toolchains ^ self.before[2])]
         for location, entries in real.items():
             before = self.before[1][location]
             changed = sorted(name for name in entries.keys() | before.keys() if entries.get(name) != before.get(name))

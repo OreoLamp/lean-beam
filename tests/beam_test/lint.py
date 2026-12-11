@@ -368,9 +368,15 @@ _DAEMON_FORBIDDEN = (
 
 _LOAD_CONFIG = re.compile(r"\bLoadConfig\b")
 
+# The target Lake helper's wait has no fixed response deadline: a cold load or save preparation takes
+# as long as Lake takes, and only the request's cancellation ends it (`docs/internals/BROKER.md`).
+_HELPER_OWNER = Path("Beam/Broker/LakeHelper.lean")
+_HELPER_DEADLINE = re.compile(r"(?i)deadline|timeout|\bmonoMsNow\b")
+
 
 def check_daemon_safety(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
-    """Importable broker code never exits the process, skips builds, or updates toolchains."""
+    """Importable broker code never exits the process, skips builds, or updates toolchains, and the
+    Lake helper's wait has no fixed deadline."""
     broker = repo / "Beam" / "Broker"
     if not broker.is_dir():
         return CheckResult("daemon-safety", False, f"{broker.relative_to(repo).as_posix()}: missing broker sources")
@@ -390,6 +396,13 @@ def check_daemon_safety(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
                 "`brokerLoadConfig`, which never updates the toolchain"
                 for line_no, line in enumerate(text.splitlines(), start=1)
                 if _LOAD_CONFIG.search(line)
+            ]
+        if path == repo / _HELPER_OWNER:
+            failures += [
+                f"{_HELPER_OWNER.as_posix()}:{line_no}: the Lake helper wait has no fixed deadline; "
+                f"only cancellation ends it: {line.strip()}"
+                for line_no, line in enumerate(text.splitlines(), start=1)
+                if _HELPER_DEADLINE.search(line)
             ]
     return CheckResult("daemon-safety", not failures, "\n".join(failures))
 
@@ -729,7 +742,7 @@ _BOUNDARIES = (
         "reporting imports no runtime server",
     ),
     (
-        ("Beam.Cli", "Beam.Broker.ServerMain", "Beam.Mcp.ServerMain", "Beam.LSP"),
+        ("Beam.Cli.Main", "Beam.Broker.ServerMain", "Beam.Mcp.ServerMain", "Beam.LSP"),
         ("Beam.Install",),
         "shipped roots import no source installer",
     ),

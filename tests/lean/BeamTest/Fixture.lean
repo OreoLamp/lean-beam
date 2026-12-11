@@ -167,6 +167,12 @@ def pluginPath : IO System.FilePath := do
   requireReach "the Beam LSP plugin" .process #["lean-worker"]
   IO.FS.realPath <| Beam.LSP.Lib.pluginSharedLibPath (System.FilePath.mk ".lake/build/lib")
 
+/-- The checkout's built `BeamPrivateSaveGate` plugin, which holds a worker's private artifacts at a
+gate named by its child environment (`tests/lean/BeamPrivateSaveGate.lean`). -/
+def saveGatePluginPath : IO System.FilePath := do
+  requireReach "the private-save gate plugin" .process #["lean-worker"]
+  IO.FS.realPath <| System.FilePath.mk ".lake/build/lib" / Lake.nameToSharedLib "beam_BeamPrivateSaveGate"
+
 /-- Run `unblock` after a timeout. Its failure is a note on the timeout, never a replacement. -/
 private def unblockNotes (unblock : IO Unit) : IO (Array String) := do
   match ← unblock.toBaseIO with

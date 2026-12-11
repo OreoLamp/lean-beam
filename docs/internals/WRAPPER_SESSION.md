@@ -53,7 +53,7 @@ symlinks and non-files.
 
 ## Module Map
 
-- [Beam/Cli.lean](../../Beam/Cli.lean): executable entry point and top-level dispatch.
+- [Beam/Cli.lean](../../Beam/Cli.lean): top-level dispatch (`Beam.Cli.main`); [Beam/Cli/Main.lean](../../Beam/Cli/Main.lean) is the executable root.
 - [Beam/Cli/Commands.lean](../../Beam/Cli/Commands.lean),
   [Beam/Cli/Args.lean](../../Beam/Cli/Args.lean),
   [Beam/Cli/Usage.lean](../../Beam/Cli/Usage.lean),

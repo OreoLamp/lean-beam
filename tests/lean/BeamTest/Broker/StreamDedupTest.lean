@@ -84,10 +84,11 @@ private def withPeer
     for message in publications do
       stream.writeSerializedLspMessage message.compress
     stream.writeLspResponse ({ id := 1, result } : JsonRpc.Response Json)
-  -- The peer expects the one request Lean's LSP writer sends, replays the transcript, then ends
+  -- The peer records the one request Lean's LSP writer sends, replays the transcript, then ends
   -- at a release byte or EOF (including a runner abort).
+  let request := root / "worker request.json"
   let child ← BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := brokerStdio)
-    (cwd := some root) #["lsp-replay", transcript.toString, method]
+    (cwd := some root) #["lsp-replay", transcript.toString, request.toString]
   let proc ← BackendProcess.create child.pid child.tryWait child.kill
   let capture ← match ← (startBackendStderrCapture child.stderr).toBaseIO with
     | .ok capture => pure capture
@@ -110,6 +111,10 @@ private def withPeer
   let reader ← Beam.dedicatedTask <| sessionReaderLoop session
   let outcome ← (do
     check session
+    let sent ← IO.ofExcept <| Json.parse (← IO.FS.readFile request)
+    unless (sent.getObjValAs? String "method").toOption == some method &&
+        (sent.getObjValAs? Nat "id").toOption == some 1 do
+      throw <| IO.userError s!"the broker sent {sent.compress}, expected {method} with ID 1"
     releasePeer session).toBaseIO
   let peerIssues ← if outcome.isOk then pure #[] else terminationIssues proc
   let issues := peerIssues ++ (← awaitReaders reader capture)
@@ -158,7 +163,7 @@ def runAtSetup : IO Unit := withScratchDir fun root => do
   IO.FS.writeFile path text
   let uri := sessionUri path
   let snapshot := DocumentState.FileSnapshot.ofText text (← Lake.getFileMTime path) (readSeq := 1)
-  let doc ← DocumentFixture.accepted snapshot
+  let doc ← IO.ofExcept <| DocumentFixture.accepted snapshot
   let setupProgress := diagnostic ⟨0, 0⟩ ⟨1, 0⟩ 3 "✔ [1/2] Built Tracked (1s)\n"
   let ordinaryError := diagnostic ⟨2, 0⟩ ⟨2, 6⟩ 1 "regular file error"
   let publications := #[publishDiagnostics uri #[setupProgress, ordinaryError]]

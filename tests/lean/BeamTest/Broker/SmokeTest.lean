@@ -25,12 +25,13 @@ def errorOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-error-only"
     let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
       payload := .syncFile { path := "Main.lean" }
     }
-    let payload ← expectOk response
+    let payload ← requireResponseResult "response" response
     let verdict ← requireSyncFileResult "error-only sync" payload
     require "real Lean error blocks save" (!verdict.readiness.saveReady)
-    require "real Lean error contributes blocking count" (verdict.readiness.blockingErrorCount > 0)
-    require "real Lean error includes located or command evidence"
-      (!verdict.readiness.blockingDiagnostics.isEmpty || !verdict.readiness.blockingMessages.isEmpty)
+    requireEq "one located error and no command message is one blocker"
+      (verdict.readiness.blockingErrorCount, verdict.readiness.blockingDiagnostics.size,
+        verdict.readiness.blockingMessages.size, verdict.diagnostics.counts)
+      (1, 1, 0, { error := 1 })
     require "error-only sync completes file progress" ((← requireFileProgress "error-only sync" response).done)
     require "error-only sync emits terminal progress" (progress.back?.map (·.done) == some true)
     require "error-only sync streams its diagnostic"
@@ -48,7 +49,7 @@ def guardMsgsCapturesStderr : IO Unit := WorkerFixture.withWorkerRuntime "lean-g
     let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
       payload := .syncFile { path := "Main.lean", diagnosticScope? := some .all }
     }
-    let verdict ← requireSyncFileResult "guard_msgs stderr sync" (← expectOk response)
+    let verdict ← requireSyncFileResult "guard_msgs stderr sync" (← requireResponseResult "response" response)
     require "a guarded stderr message leaves the file save-ready"
       (verdict.readiness.saveReady && verdict.readiness.reason == "ok" &&
         verdict.readiness.blockingErrorCount == 0)
@@ -69,7 +70,7 @@ def warningOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-warning-o
       let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
         payload := .syncFile { path, diagnosticScope? := scope? }
       }
-      let verdict ← requireSyncFileResult s!"warning-only sync of {path}" (← expectOk response)
+      let verdict ← requireSyncFileResult s!"warning-only sync of {path}" (← requireResponseResult "response" response)
       require s!"{path}: the warning is counted exactly" (verdict.diagnostics.counts ==
         { warning := 1 })
       require s!"{path}: a warning leaves the file save-ready"
@@ -91,12 +92,13 @@ def interactiveOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean
   let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
     payload := .syncFile { path := "Main.lean" }
   }
-  let payload ← expectOk response
+  let payload ← requireResponseResult "response" response
   let verdict ← requireSyncFileResult "interactive-only sync" payload
   require "interactive error blocks saving" (!verdict.readiness.saveReady)
-  require "interactive error is counted" (verdict.readiness.blockingErrorCount > 0)
-  require "interactive diagnostic is located, without command-message duplicate"
-    (!verdict.readiness.blockingDiagnostics.isEmpty && verdict.readiness.blockingMessages.isEmpty)
+  requireEq "the interactive error is one located blocker, without a command-message duplicate"
+    (verdict.readiness.blockingErrorCount, verdict.readiness.blockingDiagnostics.size,
+      verdict.readiness.blockingMessages.size, verdict.diagnostics.counts)
+    (1, 1, 0, { error := 1 })
   require "interactive error completes progress" (progress.back?.map (·.done) == some true)
   require "interactive error reaches the broker stream"
     (diagnostics.any (fun item => item.message.contains "interactive-only diagnostic"))
@@ -107,7 +109,7 @@ def reportedOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-re
   let (response, progress, diagnostics) ← WorkerFixture.callWithStream server {
     payload := .syncFile { path := "Main.lean" }
   }
-  let payload ← expectOk response
+  let payload ← requireResponseResult "response" response
   let verdict ← requireSyncFileResult "reported-only sync" payload
   require "already-reported snapshot error does not block saving" verdict.readiness.saveReady
   require "already-reported snapshot error leaves no blocking count"
@@ -120,7 +122,7 @@ def reportedOnlyDiagnostic : IO Unit := WorkerFixture.withWorkerRuntime "lean-re
 @[beam_case inprocess "broker.lean.todo-then-sync-diagnostic-summary" needs "lean-worker"]
 def todoThenSyncDiagnosticSummary : IO Unit := WorkerFixture.withWorkerRuntime "lean-todo-sync-summary"
     (copyScenarioFile "InteractiveOnlyDiagnostic.lean") fun _ server => do
-  let todo ← expectOk (← WorkerFixture.call server (.todo {
+  let todo ← requireResponseResult "todo" (← WorkerFixture.call server (.todo {
     path := "Main.lean", kinds? := some #[.diagnostic]
   }))
   let todo : Beam.LSP.Todo.TodoResult ← IO.ofExcept <| fromJson? todo
@@ -128,21 +130,22 @@ def todoThenSyncDiagnosticSummary : IO Unit := WorkerFixture.withWorkerRuntime "
     (todo.items.any (fun item => item.kind == .diagnostic &&
       item.severity? == some .error &&
       item.message?.map (·.contains "interactive-only diagnostic") == some true))
-  let sync ← expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
+  let sync ← requireResponseResult "syncFile" (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
   let verdict ← requireSyncFileResult "todo-warmed sync" sync
-  require "todo-warmed sync keeps the diagnostic blocking" (!verdict.readiness.saveReady &&
-    verdict.readiness.blockingErrorCount > 0 && verdict.diagnostics.counts.error > 0)
+  require "todo-warmed sync keeps the diagnostic blocking" (!verdict.readiness.saveReady)
+  requireEq "todo-warmed sync counts the one diagnostic once"
+    (verdict.readiness.blockingErrorCount, verdict.diagnostics.counts) (1, { error := 1 })
 
 @[beam_case inprocess "broker.lean.update-and-reject-stale-version" needs "lean-worker"]
 def updateAndRejectStaleVersion : IO Unit := WorkerFixture.withWorkerRuntime "lean-update-version" (fun root => do
   let path := root / "Main.lean"
   IO.FS.writeFile path "def updateValue : Nat := 1\n"
   ) fun root server => do
-    let first ← expectOk (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
+    let first ← requireResponseResult "updateFile" (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
     let first ← requireUpdateFileResult "initial disk update" first
     require "initial update assigns version 1" (first.version == 1 && first.changed)
     IO.FS.writeFile (root / "Main.lean") "def updateValue : Nat := 2\n"
-    let changed ← expectOk (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
+    let changed ← requireResponseResult "updateFile" (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
     let changed ← requireUpdateFileResult "changed disk update" changed
     require "disk update advances accepted version" (changed.version == 2 && changed.changed)
     let stale ← WorkerFixture.call server (.runAt {
@@ -154,17 +157,15 @@ def updateAndRejectStaleVersion : IO Unit := WorkerFixture.withWorkerRuntime "le
     let observed ← WorkerFixture.call server (.hover {
       path := "Main.lean", version? := some 2, line := 0, character := 0
     })
-    expectVersionMismatch "unannounced source edit" observed 2 3
-    require "an unannounced edit explains why the version changed"
-      (observed.error?.any (fun error => error.message.contains "source changed on disk"))
+    expectVersionMismatch "unannounced source edit" observed 2 3 (observedDiskChange := true)
 
 @[beam_case inprocess "broker.lean.todo-resolve-and-reject-stale" needs "lean-worker"]
 def todoResolveAndRejectStale : IO Unit := WorkerFixture.withWorkerRuntime "lean-todo-resolve"
     copySaveProjectFixture fun _ server => do
   let path := "TodoCodeActionSmoke.lean"
-  let versioned ← expectOk (← WorkerFixture.call server (.updateFile { path }))
+  let versioned ← requireResponseResult "updateFile" (← WorkerFixture.call server (.updateFile { path }))
   let update ← requireUpdateFileResult "todo fixture update" versioned
-  let todo ← expectOk (← WorkerFixture.call server (.todo {
+  let todo ← requireResponseResult "todo" (← WorkerFixture.call server (.todo {
     path, version? := some update.version,
     range? := some (.chars {
       start := { line := BeamTest.Fixtures.TodoFixture.codeActionLine,
@@ -178,7 +179,7 @@ def todoResolveAndRejectStale : IO Unit := WorkerFixture.withWorkerRuntime "lean
   let actions := todo.items.filterMap (·.codeAction?)
   require "todo produces exactly one resolvable code action" (actions.size == 1)
   let some action := actions[0]? | throw <| IO.userError "todo code action disappeared"
-  let resolvedJson ← expectOk (← WorkerFixture.call server (.codeActionResolve {
+  let resolvedJson ← requireResponseResult "codeActionResolve" (← WorkerFixture.call server (.codeActionResolve {
     path, version? := some update.version, codeAction := action
   }))
   let resolved : CodeActionResolveResult ← IO.ofExcept <| fromJson? resolvedJson
@@ -188,7 +189,7 @@ def todoResolveAndRejectStale : IO Unit := WorkerFixture.withWorkerRuntime "lean
   let stale ← WorkerFixture.call server (.codeActionResolve {
     path, version? := some 0, codeAction := action
   })
-  expectErrCode stale "contentModified"
+  discard <| requireErrorCode "stale" "contentModified" stale
 
 @[beam_case inprocess "broker.lean.references-after-update" needs "lean-worker"]
 def referencesAfterUpdate : IO Unit :=
@@ -196,10 +197,10 @@ def referencesAfterUpdate : IO Unit :=
     let body := "def referenceTarget : Nat := 0\ndef referenceUse : Nat := referenceTarget + 1\n"
     for (source, version, lines) in #[(body, 1, #[0, 1]), ("-- shifted\n" ++ body, 2, #[1, 2])] do
       IO.FS.writeFile (root / "Main.lean") source
-      let updated ← expectOk (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
+      let updated ← requireResponseResult "updateFile" (← WorkerFixture.call server (.updateFile { path := "Main.lean" }))
       let update ← requireUpdateFileResult "reference fixture update" updated
       require "reference fixture accepted the edit" (update.version == version)
-      let response ← expectOk (← WorkerFixture.call server (.references {
+      let response ← requireResponseResult "references" (← WorkerFixture.call server (.references {
         path := "Main.lean", version? := some version, line := version - 1, character := 5,
         includeDeclaration? := some true
       }))
@@ -216,11 +217,11 @@ def searchStampsVersionAndHonorsLimit : IO Unit := WorkerFixture.withWorkerRunti
     ""
   ]
   ) fun _ server => do
-    discard <| expectOk (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
+    discard <| requireResponseResult "syncFile" (← WorkerFixture.call server (.syncFile { path := "Main.lean" }))
     let searchResponse ← WorkerFixture.call server (.search {
       path := "Main.lean", query := "workerSearchSample", limit? := some 2
     })
-    let search : Beam.LSP.Search.Result ← IO.ofExcept <| fromJson? (← expectOk searchResponse)
+    let search : Beam.LSP.Search.Result ← IO.ofExcept <| fromJson? (← requireResponseResult "searchResponse" searchResponse)
     require "versionless search carries the accepted document version"
       (searchResponse.documentVersion? == some 1)
     let names := search.hits.map (·.name)

@@ -3,6 +3,9 @@
 
 """Private save preparation preserves the canonical checkpoint and exact finalization identity.
 
+Every case here holds a close-save, which stays at this level until close-save is decided (D4 F24);
+the `save_olean` owner cases are registered engine cases (`broker.save-owner.*`).
+
 Socket cases drive a standalone `beam-daemon-fixture` broker over loopback with a real Lean worker.
 Owner cases run `beam-daemon-fixture save-owner-test <case>`, which exercises the in-process owner
 (`tests/lean/BeamTest/Broker/SaveOwnerTest.lean`) and fails through its exit status.
@@ -52,12 +55,10 @@ REPLY_FAULTS = [
     "remote-worker-crashed",
     "cancelled-remote-worker-crashed",
 ]
-# `ordinary-` runs the same fault under `save_olean`; the bare name runs it under close-save.
-REPLY_CASES = REPLY_FAULTS + ["ordinary-" + fault for fault in REPLY_FAULTS]
-WRITE_CASES = [prefix + fault for prefix in ("", "ordinary-") for fault in ("uncertain-save", "uncertain-save-flush")]
-CANCEL_CASES = [
-    prefix + "cancel-prepared-" + operation for prefix in ("", "module-") for operation in ("save", "close")
-]
+# Each runs under close-save; the `save_olean` variants are engine cases.
+REPLY_CASES = REPLY_FAULTS
+WRITE_CASES = ["uncertain-save", "uncertain-save-flush"]
+CANCEL_CASES = ["cancel-prepared-close", "module-cancel-prepared-close"]
 OWNER_LIFECYCLE_CASES = ["workspace-replace", "backend-restart", "distinct-runtime"]
 OWNER_ADMISSION_CASES = ["delayed-admission", "uncertain-close", "late-private-completion", "rejected-close"]
 # These owner cases need the worker gate; the rest are held at the helper's prepare-save gate or ungated.
@@ -484,8 +485,8 @@ def run_owner_case(tools, base, case, *, extra_env=None):
     )
     (base / "owner.log").write_text(f"{result.stdout}\n--- stderr ---\n{result.stderr}")
     assert result.returncode == 0, result
-    # The fixture prints its receipt last; the `ordinary-` variants report the base fault's name.
-    assert f"save owner ({case.removeprefix('ordinary-')}): passed" in result.stdout, result
+    # The fixture prints its receipt last.
+    assert f"save owner ({case}): passed" in result.stdout, result
 
 
 @pytest.mark.parametrize("case", REPLY_CASES)

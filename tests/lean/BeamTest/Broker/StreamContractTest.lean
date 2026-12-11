@@ -131,7 +131,7 @@ private def syncVersion
   let resp ← runClient endpoint {
     payload := .syncFile { path }
   }
-  let result ← requireSyncFileResult s!"sync version for {path}" (← expectOk resp)
+  let result ← requireSyncFileResult s!"sync version for {path}" (← requireResponseResult "resp" resp)
   pure result.version
 
 /-- Wait for the daemon to exit by itself and return its status. This only observes; it never signals. -/
@@ -250,7 +250,7 @@ private def runStandaloneExchangeToEof
     Beam.Broker.Transport.abandonConnection connection
 
 private def backendCounters (endpoint : Beam.Broker.Endpoint) : IO (Nat × Nat × Nat × Nat) := do
-  let stats ← expectOk (← runClient endpoint {
+  let stats ← requireResponseResult "runClient" (← runClient endpoint {
     Beam.Broker.Request.stats with workspaceId? := some testWorkspaceId
   })
   let session ← IO.ofExcept <| stats.getObjVal? "session"
@@ -300,7 +300,7 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
   unless (← IO.FS.readFile marker) == "committed" do
     throw <| IO.userError "output-limit fixture did not commit its effect"
   -- A fresh elaboration after the failed delivery must still use the existing backend.
-  let control ← expectOk (← runClient endpoint {
+  let control ← requireResponseResult "runClient" (← runClient endpoint {
     payload := .runAt {
       path := "FrameLimitControl.lean", version? := some controlVersion, line := 2, character := 0
       text := "#check Nat"
@@ -498,7 +498,7 @@ def checkGeneration : IO Unit :=
 @[beam_case process "broker.daemon.shutdown-acknowledgement" needs "loopback"]
 def checkShutdownAcknowledgement : IO Unit :=
   withStandaloneDaemon "daemon-shutdown-ack" false fun _ _ endpoint broker => do
-    discard <| expectOk (← runClient endpoint Beam.Broker.Request.shutdown)
+    discard <| requireResponseResult "runClient" (← runClient endpoint Beam.Broker.Request.shutdown)
     requireGracefulExit "shutdown after its acknowledgement" broker
 
 @[beam_case process "broker.daemon.shutdown-after-reset" needs "loopback"]
@@ -535,7 +535,7 @@ def checkDaemonStream : IO Unit :=
     expectStreamClientRequestId "sync_file" syncStream.messages syncRequestId
     let syncResp := syncStream.response
     discard <| requireFileProgress "sync_file terminal response" syncResp
-    let syncPayload ← expectOk syncResp
+    let syncPayload ← requireResponseResult "syncResp" syncResp
     expectNoReplayDiagnosticsField "sync_file" syncPayload
     let syncResult ← requireSyncFileResult "sync_file" syncPayload
     if syncResult.version != 1 then
@@ -561,7 +561,7 @@ def checkDaemonStream : IO Unit :=
       }
     }
     let syncReplyResp := syncReplyStream.response
-    let syncReplyPayload ← expectOk syncReplyResp
+    let syncReplyPayload ← requireResponseResult "syncReplyResp" syncReplyResp
     let syncReplyResult ← requireSyncFileResult "sync_file include diagnostics" syncReplyPayload
     let some replyDiagnostics := syncReplyResult.diagnostics.items?
       | throw <| IO.userError "expected sync_file final diagnostic items"
@@ -579,7 +579,7 @@ def checkDaemonStream : IO Unit :=
       }
     }
     let saveResp := saveStream.response
-    let savePayload ← expectOk saveResp
+    let savePayload ← requireResponseResult "saveResp" saveResp
     expectNoReplayDiagnosticsField "save_olean" savePayload
     let saveVersion ← IO.ofExcept <| savePayload.getObjValAs? Nat "version"
     if saveVersion != 2 then
@@ -596,7 +596,7 @@ def checkDaemonStream : IO Unit :=
       }
     }
     let closeResp := closeStream.response
-    let closePayload ← expectOk closeResp
+    let closePayload ← requireResponseResult "closeResp" closeResp
     expectNoReplayDiagnosticsField "close-save" closePayload
     let closed ← IO.ofExcept <| closePayload.getObjValAs? Bool "closed"
     if !closed then

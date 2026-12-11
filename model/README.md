@@ -25,8 +25,10 @@ Check all model definitions and proofs:
 lake build BeamModel
 ```
 
-Concrete scenario runners belong in [the test tree](../tests/lean/BeamTest/Model), where they
-import the model. The close-save runner is built and executed by the Beam fast suite:
+Schedules of a model of its own (publication) are `example`s beside its laws, checked whenever
+the model builds; every `beam-test` suite builds `BeamModel`. Schedules of a component the broker
+uses (admission) are product cases in [the test tree](../tests/lean/BeamTest/Model). The
+close-save runner is there too until close-save is decided (D4 F24):
 
 ```sh
 lake build beam-test-engine

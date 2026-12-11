@@ -151,6 +151,30 @@ def stageOutput : IO Unit := withScratchDir fun directory => do
   require s!"undeclared shared libraries were refused for the wrong reason: {message}"
     (message == "constructed runtime has no declared shared libraries")
 
+/-- Staging keeps the observation error of an output path it cannot inspect, and creates nothing. -/
+@[beam_case inprocess "installation.construction.stage-output-observation-errors" needs "unprivileged"]
+def stageOutputObservationErrors : IO Unit := withScratchDir fun directory => do
+  let refused := fun (label : String) (source : System.FilePath) (expected : IO.Error → Bool) => do
+    let staged := directory / s!"staged-{label}"
+    match ← (Construction.stageOutput source staged).toBaseIO with
+    | .error error => require s!"{label}: staging erased the observation error: {error}" (expected error)
+    | .ok _ => throw <| IO.userError s!"{label}: staging accepted an uninspectable output"
+    require s!"{label}: rejected staging created an output" (!(← staged.pathExists))
+  if System.Platform.isWindows then
+    refused "invalid path" (directory / "invalid<leaf") (· matches .otherError ..)
+  else
+    refused "invalid path" (System.FilePath.mk ((directory / "output").toString ++ "\x00"))
+      (· matches .invalidArgument ..)
+    IO.FS.createDirAll (directory / "blocked/child")
+    BeamTest.Fixture.setModeBits (directory / "blocked") 0o000
+    try
+      match ← (directory / "blocked/child").symlinkMetadata.toBaseIO with
+      | .error (.permissionDenied ..) =>
+          refused "denied path" (directory / "blocked/child") (· matches .permissionDenied ..)
+      | _ => hostSkip "unprivileged" "host privileges bypass the mode-000 ancestor"
+    finally
+      BeamTest.Fixture.setModeBits (directory / "blocked") 0o700
+
 /-- An existing `.construction` entry is refused before any build work and left untouched. -/
 @[beam_case inprocess "installation.construction.existing-construction-refused"]
 def existingConstructionRefused : IO Unit := withScratchDir fun directory => do

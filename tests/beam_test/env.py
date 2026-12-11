@@ -19,6 +19,8 @@ CASE_MARKER = "BEAM_TEST_CASE_MARKER"
 # Developer inputs to `beam-test`, read once at its start and then passed explicitly.
 SCRATCH_ROOT = "BEAM_TEST_TMP_ROOT"
 EVIDENCE_ROOT = "BEAM_TEST_EVIDENCE_ROOT"
+# Set by `beam-test --forbid-host-skips` for retiring callers, which read it through `legacy`.
+FORBID_HOST_SKIPS = "BEAM_TEST_FORBID_HOST_SKIPS"
 
 # Host variables every child keeps: OS essentials and executable discovery.
 _HOST = frozenset(

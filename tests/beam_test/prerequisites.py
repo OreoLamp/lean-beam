@@ -115,7 +115,9 @@ NEEDS: dict[str, Need] = {
     # Observable only inside the case.
     "filesystem-root-discovery": Need("the filesystem root has no `lean-toolchain`", None),
     "shared-library-closure": Need("the ELF runtime library closure can be inspected (linux)", None),
-    "nonstandard-sdk-adapter": Need("the host `lake` uses a nonstandard launcher layout", None),
+    "nonstandard-sdk-adapter": Need(
+        "the host SDK's `lake` is a native executable that can model a relocated SDK", None
+    ),
     "foreign-owned-directory": Need("a directory owned by another user is observable (posix)", None),
 }
 

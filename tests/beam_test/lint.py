@@ -610,8 +610,9 @@ def _process_start(node: ast.AST) -> str | None:
     if isinstance(node, ast.ImportFrom) and node.module in _PROCESS_STARTS:
         names = sorted(alias.name for alias in node.names if alias.name in _PROCESS_STARTS[node.module])
         return f"`from {node.module} import {', '.join(names)}`" if names else None
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        module, name = getattr(node.func.value, "id", None), node.func.attr
+    # Any reference, not only a call: a subclass, a stored callable or a wrapper starts processes too.
+    if isinstance(node, ast.Attribute):
+        module, name = getattr(node.value, "id", None), node.attr
         if name in _PROCESS_STARTS.get(module, ()) or (module == "os" and name.startswith(_OS_PROCESS_PREFIXES)):
             return f"`{module}.{name}`"
     return None
@@ -667,7 +668,8 @@ def python_test_violations(path: Path, repo: Path) -> list[str]:
             failures.append(f"{where}: shell-script stub; write stubs with the cross-platform `write_stub_command`")
         elif is_test and (form := _skip(node)):
             failures.append(f"{where}: {form}; declare `on(...)`, a need fixture or `known_bug(...)` instead")
-        elif path.name != _PROCESS_OWNER and (form := _process_start(node)):
+        # The owner's own tests patch the `subprocess` calls it makes.
+        elif path.name not in (_PROCESS_OWNER, "test_processes.py") and (form := _process_start(node)):
             failures.append(
                 f"{where}: {form} starts a process; use `processes.run`/`Owned` (tests: the `spawn` fixture)"
             )

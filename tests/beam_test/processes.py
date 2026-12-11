@@ -5,8 +5,8 @@
 
 `run` runs a command to completion under a deadline and returns bounded output; `Owned` starts a
 long-lived child the caller talks to. Both own the child's process tree: on POSIX the child leads
-its own process group, and no member may outlive it. Every start is recorded in `started`, which
-the `guards` plugin reads to hold each case to its level. A `Process` names a PID together with
+its own process group, and no member may outlive it. Every start's PID is recorded in `started`,
+which the `guards` plugin reads to hold each case to its level. A `Process` names a PID together with
 its creation time, so a reused PID is never mistaken for, or signalled as, the process observed.
 
 Tests reach this module through the `spawn` fixture, which is what makes a case `process` level.
@@ -110,13 +110,32 @@ class Process:
                     process.resume()
 
 
-# Every process this module started, in order.
-started: list[Process] = []
+# The PID of every process this module started, in order, including ones that already exited.
+started: list[int] = []
+# Trees `run` is waiting on, so an interrupted caller can kill them from another thread.
+_active: set[subprocess.Popen] = set()
 
 
-def _record(pid):
-    with contextlib.suppress(ProcessLookupError):
-        started.append(Process.of(pid))
+def kill_active(grace=10.0):
+    """Interrupt every tree `run` is waiting on, then kill what has not exited after `grace` seconds.
+
+    For an interrupted `beam-test`: its children lead their own sessions, so a terminal interrupt
+    reaches only the runner, whose worker threads would otherwise wait out each step's deadline.
+    On POSIX each group gets SIGINT first, so pytest can tear down its fixtures, which stop the
+    daemons tests started in their own sessions. Each such `run` then returns the exit status.
+    """
+    waiting = list(_active)
+    if os.name == "posix":
+        for proc in waiting:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGINT)
+        deadline = time.monotonic() + grace
+        while any(proc.poll() is None for proc in waiting) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    for proc in waiting:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError, RuntimeError, subprocess.TimeoutExpired):
+                _kill_tree(proc)
 
 
 def descendants(pid):
@@ -328,7 +347,8 @@ def run(
         proc = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=source, stdout=out, stderr=err, **_popen_options(reset_signals)
         )
-        _record(proc.pid)
+        started.append(proc.pid)
+        _active.add(proc)
         try:
             proc.wait(timeout=timeout)
         except BaseException as failure:
@@ -346,6 +366,8 @@ def run(
             failure.output = _tail(out)
             failure.stderr = _tail(err) + note
             raise
+        finally:
+            _active.discard(proc)
         note, survivors, settle_error = "", [], None
         if os.name == "posix":
             try:
@@ -397,7 +419,7 @@ class Owned(subprocess.Popen):
     def __init__(self, command, *, reset_signals=False, **options):
         command = [os.fspath(arg) for arg in command]
         super().__init__(command, **_popen_options(reset_signals), **options)
-        _record(self.pid)
+        started.append(self.pid)
 
     def close(self):
         """Kill the tree unless it already exited, reap the child and close its pipes."""

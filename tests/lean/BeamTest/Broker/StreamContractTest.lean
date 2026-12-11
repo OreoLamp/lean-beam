@@ -220,7 +220,8 @@ private def checkOversizedValidationError (endpoint : Beam.Broker.Endpoint) : IO
       | throw <| IO.userError "validation-error fixture received no recovery response"
     let message : Beam.Broker.StreamMessage ← IO.ofExcept <| fromJson? (← IO.ofExcept <| Json.parse bytes)
     let .response (some "r") response := message
-      | throw <| IO.userError "validation-error recovery lost its short request ID"
+      | throw <| IO.userError
+          s!"validation-error recovery lost its short request ID; received {String.ofList (bytes.toList.take 400)}"
     expectErrorCode "oversized validation error" "internalError" response
     unless response.error?.all (·.data?.isNone) do
       throw <| IO.userError "validation-error recovery claimed an unconfirmed operation"
@@ -495,9 +496,14 @@ private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
 @[beam_case process "broker.daemon.request-rejection" needs "loopback"]
 def checkRequestRejection : IO Unit :=
   withStandaloneDaemon "daemon-request-rejection" false (extraArgs := #["--initial-request-timeout-ms", "600"])
-      fun _ _ endpoint _ => do
-    checkInitialRequestErrors endpoint
-    checkOversizedValidationError endpoint
+      fun _ _ endpoint _ => checkInitialRequestErrors endpoint
+
+/-- Under the daemon's own initial-request deadline: receiving a full-size frame under load can
+outlast the short deadline `request-rejection` sets, which answers without the request's ID. -/
+@[beam_case process "broker.daemon.oversized-validation-error" needs "loopback"]
+def checkOversizedRequestRejection : IO Unit :=
+  withStandaloneDaemon "daemon-oversized-validation-error" false
+      fun _ _ endpoint _ => checkOversizedValidationError endpoint
 
 @[beam_case process "broker.daemon.generation" needs "loopback"]
 def checkGeneration : IO Unit :=

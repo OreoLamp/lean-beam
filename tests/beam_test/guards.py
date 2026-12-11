@@ -10,7 +10,7 @@ tests' baselines, and fails an `inprocess` test that started any process at all.
 `Cleanliness` snapshots the places no test may write: the checkout (its Git status and `.beam/`)
 and the host's real Beam locations (the default install root and command wrappers, a home
 `.beam/`, and installed client skills). `beam-test` compares snapshots around a whole run;
-the plugin does so around a standalone pytest session.
+the plugin does so around a pytest session that `beam-test` did not start.
 """
 
 import contextlib
@@ -27,7 +27,7 @@ import psutil
 import pytest
 
 from . import REPO_ROOT, processes
-from .cases import facts
+from .cases import facts, under_runner
 from .env import CASE_MARKER, case_environment, host
 from .mcp_scenarios import LIVE_ENVIRONMENT_ROOTS
 
@@ -138,8 +138,9 @@ def settled_resources(request, tmp_path_factory, monkeypatch):
     yield
     problems = []
     if inprocess and len(processes.started) > starts_before:
-        started = [process.pid for process in processes.started[starts_before:]]
-        problems.append(f"an inprocess test started processes {started}; request the `spawn` fixture")
+        problems.append(
+            f"an inprocess test started processes {processes.started[starts_before:]}; request the `spawn` fixture"
+        )
     if leaked := _leaked(processes_before, marker):
         # Killing a parent can orphan a child it started meanwhile; collect those as well.
         survivors = _kill(leaked)
@@ -253,7 +254,8 @@ _CLEANLINESS = pytest.StashKey[Cleanliness]()
 
 
 def pytest_sessionstart(session):
-    session.stash[_CLEANLINESS] = Cleanliness()
+    if not under_runner(session.config):
+        session.stash[_CLEANLINESS] = Cleanliness()
 
 
 def pytest_sessionfinish(session):

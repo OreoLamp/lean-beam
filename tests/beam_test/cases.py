@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 
 import pytest
 
@@ -112,14 +111,21 @@ def pytest_collection_modifyitems(config, items):
     if deselected:
         config.hook.pytest_deselected(items=deselected)
         items[:] = kept
-    given = config.getoption("--beam-unavailable")
-    if given is not None:
-        config.stash[_UNAVAILABLE] = dict.fromkeys(_list_option(given) or [], "unavailable on this host (beam-test)")
-    else:
-        # A standalone run checks the needs its selection declares, once.
-        selected_needs = {need for item in items for need in item.stash[_FACTS]["needs"]}
-        scratch = config._tmp_path_factory.getbasetemp()
-        config.stash[_UNAVAILABLE] = unavailable(selected_needs, scratch)
+    if under_runner(config):
+        given = _list_option(config.getoption("--beam-unavailable")) or []
+        config.stash[_UNAVAILABLE] = dict.fromkeys(given, "unavailable on this host (beam-test)")
+        return
+    # A standalone run checks the needs its selection declares, once; a required one fails it.
+    selected_needs = {need for item in items for need in item.stash[_FACTS]["needs"]}
+    found = unavailable(selected_needs, config._tmp_path_factory.getbasetemp())
+    if required := [f"{need}: {reason}" for need, reason in found.items() if NEEDS[need].required]:
+        raise pytest.UsageError("required need(s) unavailable: " + "; ".join(required))
+    config.stash[_UNAVAILABLE] = found
+
+
+def under_runner(config):
+    """Whether `beam-test` started this session; it then owns needs checks and run-level backstops."""
+    return config.getoption("--beam-unavailable") is not None
 
 
 def _need_fixture(need):
@@ -161,8 +167,8 @@ def pytest_runtest_makereport(item, call):
         elif report.passed:
             report.outcome = "failed"
             report.longrepr = f"{bug} no longer reproduces; remove the `known_bug` marker"
-    elif report.when == "call" and report.skipped:
-        # Lint bans every other skip; one that happens anyway is not a pass.
+    elif report.skipped:
+        # Lint bans every other skip; one that happens anyway, in any phase, is not a pass.
         report.outcome = "failed"
         report.longrepr = f"skipped without a declared need: {report.longrepr}"
     return report
@@ -195,14 +201,13 @@ class _Recorder:
         self.records: dict[str, dict] = {}
 
     def pytest_runtest_logreport(self, report):
-        record = self.records.setdefault(report.nodeid, {"outcome": "pass", "detail": "", "start": time.monotonic()})
+        record = self.records.setdefault(report.nodeid, {"outcome": "pass", "detail": "", "seconds": 0.0})
+        record["seconds"] += report.duration
         if outcome := getattr(report, "beam_outcome", None):
             if record["outcome"] in ("pass", "known-bug"):
                 record["outcome"], record["detail"] = outcome
         elif report.failed and record["outcome"] != "fail":
             record["outcome"], record["detail"] = "fail", _summary(report)
-        if report.when == "teardown":
-            record["ms"] = round((time.monotonic() - record.pop("start")) * 1000)
 
     def pytest_sessionfinish(self, session):
         path = session.config.getoption("--beam-report")
@@ -213,4 +218,4 @@ class _Recorder:
             for nodeid, record in self.records.items():
                 if (item := items.get(nodeid)) is not None:
                     line = _describe(item) | {"outcome": record["outcome"], "detail": record["detail"]}
-                    report.write(json.dumps(line | {"ms": record.get("ms", 0)}, sort_keys=True) + "\n")
+                    report.write(json.dumps(line | {"ms": round(record["seconds"] * 1000)}, sort_keys=True) + "\n")

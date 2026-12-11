@@ -9,6 +9,7 @@ import signal
 import stat
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from unittest.mock import Mock, patch
 
@@ -358,3 +359,40 @@ time.sleep(60)
         assert not psutil.pid_exists(int(pid_file.read_text())), "the timeout left a tree member running"
     finally:
         _reap_recorded(pid_file)
+
+
+def test_a_child_that_exits_before_it_is_identified_is_still_recorded(run_child, monkeypatch):
+    """*Catches* recording only children still running, which lets `inprocess` tests pass by timing."""
+    popen = subprocess.Popen
+
+    def exited_and_reaped(*args, **kwargs):
+        proc = popen(*args, **kwargs)
+        proc.wait()
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", exited_and_reaped)
+    before = len(processes.started)
+    assert run_child([sys.executable, "-c", ""], timeout=10).returncode == 0
+    assert len(processes.started) == before + 1
+
+
+def test_kill_active_interrupts_then_kills_a_run_waiting_in_another_thread(run_child, tmp_path):
+    """*Catches* an interrupted runner that waits out its steps' deadlines, or kills a step before
+    it can clean up (pytest tears down fixtures on SIGINT)."""
+    cleaned = tmp_path / "cleaned"
+    code = (
+        "import pathlib, sys, time\n"
+        "try:\n    time.sleep(60)\n"
+        "except KeyboardInterrupt:\n    pathlib.Path(sys.argv[1]).touch()\n    sys.exit(130)\n"
+    )
+    stubborn = "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(60)"
+    with ThreadPoolExecutor(2) as pool:
+        polite = pool.submit(run_child, [sys.executable, "-c", code, cleaned], timeout=60)
+        ignoring = pool.submit(run_child, [sys.executable, "-c", stubborn], timeout=60)
+        wait_until(lambda: len(processes._active) == 2, "both runs to start", timeout=10)
+        processes.kill_active(grace=2)
+        status = polite.result(timeout=15).returncode
+        assert status == 130 if os.name == "posix" else status != 0
+        assert ignoring.result(timeout=15).returncode != 0
+    assert cleaned.exists() == (os.name == "posix")
+    assert not processes._active

@@ -6,7 +6,7 @@ principles and Beam's repository risk checklist, see
 [QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md#writing-tests).
 
 This document maps suites, entry points, fixtures and CI. It does not list cases: each case's
-contract lives in its test's docstring, `beam-test list` names every case of both engines, and
+contract lives in its test's docstring, `beam-test list` names every case of both engines that runs on the host's platform, and
 [tests/lsp-coverage](../tests/lsp-coverage) ties every registered LSP method to its cases.
 
 ## Choosing a Suite
@@ -33,11 +33,12 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 | `maintainer` | macOS workflow drivers. |
 | `lint` | Every `uv run lint` check, read-only. |
 | `all` | `unit`, `fast`, `slow` and `lsp`. |
-| `list` | Every case of both engines as JSON lines: engine, ID, level, needs and any known bug. |
+| `list` | Every case of both engines that runs on this platform, as JSON lines: engine, ID, level, needs and any known bug. |
 
 `-k EXPRESSION` narrows both engines (a pytest `-k` expression; a substring of Lean case IDs),
 `-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report, and
-`--forbid-host-skips` (CI) fails the run for any host skip.
+`--forbid-host-skips` (CI) fails the run for any host skip, including those the frozen and retiring
+scripts would otherwise only print.
 
 A run has fixed phases. The suite's lint checks run alongside phase 1: SDK admission, one
 `lake build` of what the selected levels and needs require (`beam-test-engine`, plus the
@@ -48,7 +49,10 @@ installer suite); a hang ends as a labelled failure with its output tail. The su
 from both engines' per-case records: counts by engine and level, then each failure, host skip and
 known bug. Around the whole run the runner snapshots the checkout's Git status and `.beam/` and the
 host's real Beam locations (install root, command wrappers, home `.beam/`, installed client skills),
-and fails the run if any changed. A failed run keeps its scratch and prints the path.
+and fails the run if any changed. A failed run keeps its scratch and prints the path. An interrupt
+(Ctrl-C) interrupts every running command's process group (so pytest tears down its fixtures),
+kills what has not exited within 10 seconds, starts nothing further, prints the summary of what
+finished, and exits 130.
 
 | Change | While iterating | Qualification command |
 | --- | --- | --- |
@@ -103,7 +107,7 @@ the run fails until the marker is removed. Nothing else may skip: `uv run lint` 
 `skipif`, `xfail` and `importorskip`, and the `cases` plugin fails any skip that happens anyway.
 
 Every case produces one record (engine, ID, level, needs, outcome `pass`/`fail`/`host-skip`/
-`known-bug`, detail, duration). `beam-test list` prints every case's facts without running it.
+`known-bug`, detail, duration). `beam-test list` prints the facts of every case this platform runs, without running any.
 
 ### Lean cases
 
@@ -251,7 +255,8 @@ limits that parallelism. The cleanup
 guards in [tmp-guards.sh](../tests/lib/tmp-guards.sh) accept only that root's owned
 trees registered at allocation. Missing Elan SDKs cause the install and slow fixture seeding
 steps to report the required selector. A host skip names the case and its need; CI passes
-`--forbid-host-skips`, and the frozen Bash suites also refuse host skips under `CI`.
+`--forbid-host-skips`, which the runner hands to every command it starts; run directly, the frozen
+Bash suites refuse host skips under `CI`.
 
 The installer, `toolchains`, and compatibility fixtures seed fake `ELAN_HOME` stores with symlinks to the
 exact toolchains already present in the host Elan store. They require those SDKs by default and

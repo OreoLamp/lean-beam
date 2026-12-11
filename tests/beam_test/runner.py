@@ -17,6 +17,7 @@ decision live in `FROZEN`: entries are only removed, by the change that decides 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import shutil
 import subprocess
@@ -28,7 +29,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import REPO_ROOT, lsp_suite, processes
-from .env import EVIDENCE_ROOT, SCRATCH_ROOT, build_environment, case_environment, require_unoptimized_python, setting
+from .env import (
+    EVIDENCE_ROOT,
+    FORBID_HOST_SKIPS,
+    SCRATCH_ROOT,
+    build_environment,
+    case_environment,
+    require_unoptimized_python,
+    setting,
+)
 from .guards import Cleanliness
 from .lint import CHECKS
 from .prerequisites import NEEDS, require_known, unavailable
@@ -131,11 +140,17 @@ class Run:
         self.steps: list[tuple[str, str, float]] = []
         self.records: list[dict] = []
         self.retain = False
+        # Set on interrupt: lanes still winding down start no further commands.
+        self.interrupted = False
 
     def command(self, name, argv, *, construction=False, timeout=STEP_TIMEOUT, owned=None, quiet=False):
         """Run one bounded command from the checkout; print its output unless it passed quietly."""
+        if self.interrupted:
+            return False
         root = self.scratch / "env" / name
-        env = (build_environment if construction else case_environment)(root, owned)
+        # Retiring callers refuse their own host skips through `legacy.host_skip`.
+        forbid = {FORBID_HOST_SKIPS: "1"} if self.args.forbid_host_skips else {}
+        env = (build_environment if construction else case_environment)(root, {**forbid, **(owned or {})})
         start = time.monotonic()
         try:
             result = processes.run(argv, cwd=REPO_ROOT, env=env, timeout=timeout, scratch=env["TMPDIR"])
@@ -169,6 +184,18 @@ def _show(name, stdout, stderr):
             print(f"--- {name} ---\n{text.rstrip()}", file=stream, flush=True)
 
 
+@contextlib.contextmanager
+def _lanes(run):
+    """A thread pool whose commands are killed, not awaited, when the run is interrupted."""
+    with ThreadPoolExecutor() as pool:
+        try:
+            yield pool
+        except KeyboardInterrupt:
+            run.interrupted = True
+            processes.kill_active()
+            raise
+
+
 def _lint(run, names):
     def check(name):
         start = time.monotonic()
@@ -177,7 +204,7 @@ def _lint(run, names):
             _show(f"lint.{name}", result.output, "")
         return run._finish(f"lint.{name}", start, "" if result.ok else "failed")
 
-    with ThreadPoolExecutor() as pool:
+    with _lanes(run) as pool:
         return all(pool.map(check, names))
 
 
@@ -186,22 +213,23 @@ def _build(run, targets, sdk):
 
 
 def _needs(run, selection):
-    """The unavailable run-level needs; a missing required one fails the run."""
+    """The unavailable run-level needs, or None when a required one is missing (a run failure)."""
     if not selection.with_needs:
         return {}
     missing = unavailable(NEEDS, run.scratch)
-    for need, reason in missing.items():
-        if NEEDS[need].required:
-            run.failures.append(f"need {need}: {reason}")
     print(f"[beam-test] unavailable needs: {', '.join(missing) or 'none'}", flush=True)
-    return missing
+    required = [f"need {need}: {reason}" for need, reason in missing.items() if NEEDS[need].required]
+    run.failures += required
+    return None if required else missing
 
 
-def _lean(run, selection, missing):
+def _lean(run, suite, missing):
+    selection = SELECTIONS[suite]
     levels = [level for level in selection.levels if level in ("pure", "inprocess", "process")]
     if not levels:
         return
-    report = run.scratch / "lean.jsonl"
+    # One report per suite: a run may select several, and each report is read once.
+    report = run.scratch / f"{suite}.lean.jsonl"
     argv = [REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET), "--level", ",".join(levels), "--report", report]
     if not selection.with_needs:
         argv += ["--needs", ""]
@@ -219,9 +247,10 @@ def _pytest_command(run, *options):
     return [_PYTHON, "-m", "pytest", *config, "--basetemp", run.scratch / "pytest", *options, REPO_ROOT / PYTEST_ROOT]
 
 
-def _pytest(run, selection, missing, evidence):
+def _pytest(run, suite, missing, evidence):
+    selection = SELECTIONS[suite]
     levels = [level for level in selection.levels if level in PYTEST_LEVELS]
-    report = run.scratch / "pytest.jsonl"
+    report = run.scratch / f"{suite}.pytest.jsonl"
     argv = _pytest_command(
         run,
         "--beam-levels",
@@ -258,18 +287,17 @@ def _engines(run, suite, sdk, evidence):
     """Lint alongside phase 1, then the engines and the suite's other steps concurrently."""
     selection = SELECTIONS[suite]
     targets = [ENGINE_TARGET] + ([PRODUCTS_TARGET] if selection.with_needs else [])
-    with ThreadPoolExecutor() as pool:
+    with _lanes(run) as pool:
         linted = pool.submit(_lint, run, LINT.get(suite, ()))
-        if _build(run, targets, sdk):
-            missing = _needs(run, selection)
-            if not run.failures:
-                lanes = [
-                    pool.submit(_lean, run, selection, missing),
-                    pool.submit(_pytest, run, selection, missing, evidence),
-                    pool.submit(_steps, run, suite),
-                ]
-                for lane in lanes:
-                    lane.result()
+        # Phase 2 is judged by this suite's own phase 1, not by failures elsewhere in the run.
+        if _build(run, targets, sdk) and (missing := _needs(run, selection)) is not None:
+            lanes = [
+                pool.submit(_lean, run, suite, missing),
+                pool.submit(_pytest, run, suite, missing, evidence),
+                pool.submit(_steps, run, suite),
+            ]
+            for lane in lanes:
+                lane.result()
         linted.result()
 
 
@@ -370,6 +398,7 @@ def main(argv=None):
     except SystemExit as error:
         run.failures.append(str(error))
     except KeyboardInterrupt:
+        run.interrupted = True
         run.failures.append("interrupted; later steps did not run")
     finally:
         if changes := cleanliness.changes():
@@ -380,4 +409,5 @@ def main(argv=None):
             print(f"[beam-test] kept scratch with failure evidence: {scratch}", file=sys.stderr)
         else:
             shutil.rmtree(scratch, ignore_errors=True)
-    return summarize(run)
+    status = summarize(run)
+    return 130 if run.interrupted else status

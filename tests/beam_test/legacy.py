@@ -96,7 +96,7 @@ def scratch_base():
 def host_skip(name, reason):
     """Print a host-skip line; refused when the caller's environment forbids host skips."""
     message = f"{name}: {' '.join(str(reason).split())}"
-    if _env.setting("BEAM_TEST_FORBID_HOST_SKIPS") == "1" or any(
+    if _env.setting(_env.FORBID_HOST_SKIPS) == "1" or any(
         (_env.setting(key) or "").lower() in {"1", "true"} for key in ("CI", "GITHUB_ACTIONS")
     ):
         raise SystemExit(f"host skip forbidden: {message}")

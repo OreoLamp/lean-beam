@@ -154,3 +154,62 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
         "-q",
     ]
     assert not launch.stderr and not before_uv.exists(), launch.stderr
+
+
+def _phase_two(monkeypatch, run, *, unavailable):
+    """Run `fast`'s engines with phase 1 and the lanes stubbed; return the lanes that ran."""
+    ran = []
+    monkeypatch.setattr(runner, "_build", lambda run, targets, sdk: True)
+    monkeypatch.setattr(runner, "unavailable", lambda needs, scratch: unavailable)
+    monkeypatch.setattr(runner, "_lint", lambda run, names: True)
+    for lane in ("_lean", "_pytest", "_steps"):
+        monkeypatch.setattr(runner, lane, lambda *args, lane=lane: ran.append(lane))
+    runner._engines(run, "fast", None, None)
+    return ran
+
+
+def test_phase_two_depends_on_its_own_phase_one_not_on_earlier_failures(tmp_path, monkeypatch):
+    """*Catches* a suite skipped because another suite, or a concurrent lint check, failed first."""
+    run = make_run(tmp_path)
+    run.failures.append("lint.markdown: failed")
+    assert sorted(_phase_two(monkeypatch, run, unavailable={"zip": "absent"})) == ["_lean", "_pytest", "_steps"]
+    run = make_run(tmp_path)
+    assert _phase_two(monkeypatch, run, unavailable={"loopback": "blocked"}) == []
+    assert run.failures == ["need loopback: blocked"]
+
+
+def test_an_interrupt_kills_running_commands_and_starts_no_more(tmp_path, monkeypatch, spawn):
+    """*Catches* an interrupted run that waits for its lanes, or whose lanes keep starting steps."""
+    killed = []
+    monkeypatch.setattr(runner.processes, "kill_active", lambda: killed.append(True))
+    run = make_run(tmp_path)
+    with pytest.raises(KeyboardInterrupt), runner._lanes(run):
+        raise KeyboardInterrupt
+    assert killed == [True]
+    assert not run.command("later", [sys.executable, "-c", "raise SystemExit(5)"])
+    assert run.failures == []
+
+
+def test_forbidding_host_skips_reaches_every_command(tmp_path, spawn, capsys):
+    """*Catches* retiring steps whose own host skips pass silently under `--forbid-host-skips`."""
+    show = [sys.executable, "-c", "import os; print('forbid=' + os.environ.get('BEAM_TEST_FORBID_HOST_SKIPS', ''))"]
+    make_run(tmp_path / "allowed").command("allowed", show)
+    make_run(tmp_path / "forbidden", "--forbid-host-skips").command("forbidden", show)
+    out = capsys.readouterr().out
+    assert "forbid=\n" in out and "forbid=1\n" in out
+
+
+def test_each_suite_in_a_run_contributes_its_records_once(tmp_path, monkeypatch):
+    """*Catches* suites sharing one appended report, which recounts earlier suites' cases."""
+    run = make_run(tmp_path)
+
+    def command(name, argv, **_options):
+        report = Path(argv[argv.index("--beam-report") + 1])
+        with report.open("a", encoding="utf-8") as lines:
+            lines.write('{"engine": "pytest", "outcome": "pass"}\n')
+        return True
+
+    monkeypatch.setattr(run, "command", command)
+    for suite in ("unit", "fast", "slow"):
+        runner._pytest(run, suite, {}, None)
+    assert len(run.records) == 3

@@ -7,6 +7,8 @@ import json
 import os
 
 import pytest
+from beam_test import prerequisites
+from beam_test.prerequisites import Need
 
 pytest_plugins = ["pytester"]
 
@@ -60,6 +62,15 @@ def test_bug_fixed():
 
 def test_stray_skip():
     pytest.skip("not declared")
+
+
+@pytest.fixture
+def skipping():
+    pytest.skip("skipped while setting up")
+
+
+def test_stray_setup_skip(skipping):
+    pass
 """
 
 
@@ -98,18 +109,34 @@ def test_outcomes_are_pass_fail_host_skip_or_known_bug(pytester):
     assert outcomes["test_in_case_need"] == "host-skip"
     assert outcomes["test_reproduces_bug"] == "known-bug"
     assert records["test_reproduces_bug"]["bug"] == "R25"
-    # A known bug that passes, and a skip with no declared need, are failures.
+    # A known bug that passes, and a skip with no declared need in any phase, are failures.
     assert outcomes["test_bug_fixed"] == "fail" and "no longer reproduces" in records["test_bug_fixed"]["detail"]
     assert outcomes["test_stray_skip"] == "fail"
-    result.assert_outcomes(passed=4, failed=2, skipped=3)
+    assert outcomes["test_stray_setup_skip"] == "fail"
+    result.assert_outcomes(passed=4, failed=2, skipped=3, errors=1)
 
 
 def test_selection_by_level_needs_and_platform(pytester):
     _, records = run(pytester, "--beam-levels", "inprocess", "--beam-needs", "", "--beam-unavailable", "")
-    assert set(records) == {"test_inprocess", "test_reproduces_bug", "test_bug_fixed", "test_stray_skip"}
+    assert set(records) == {
+        "test_inprocess",
+        "test_reproduces_bug",
+        "test_bug_fixed",
+        "test_stray_skip",
+        "test_stray_setup_skip",
+    }
 
 
 def test_unknown_selection_values_are_usage_errors(pytester):
     result, _ = run(pytester, "--beam-needs", "teleporter")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "unknown value(s) ['teleporter']" in result.stderr.str()
+
+
+def test_a_standalone_run_fails_when_a_required_need_is_unavailable(pytester, monkeypatch):
+    """*Catches* a standalone session that host-skips what `beam-test` treats as a run failure."""
+    monkeypatch.setitem(prerequisites.NEEDS, "loopback", Need("IPv4 TCP", lambda _scratch: "blocked here", True))
+    pytester.makepyfile("def test_listens(loopback):\n    pass\n")
+    result = pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "required need(s) unavailable: loopback: blocked here" in result.stderr.str()

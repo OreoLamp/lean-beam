@@ -12,7 +12,7 @@ import sys
 
 import pytest
 from beam_test import REPO_ROOT
-from beam_test.env import case_environment, setting
+from beam_test.env import FORBID_HOST_SKIPS, case_environment, setting
 
 # Generous: the restart workflow runs several full MCP lifecycles per toolchain.
 TIMEOUT = 1800
@@ -37,6 +37,8 @@ def test_mcp_stdio_workflow(toolchains, spawn, loopback, tmp_path, arguments):
             "BEAM_TEST_INSTALLATION": toolchains.root,
             "ELAN_HOME": toolchains.elan_home,
             "BEAM_MCP_STDIO_SERVER_TRACE": "1",
+            # The script's own host skips are invisible to the runner unless it refuses them.
+            FORBID_HOST_SKIPS: setting(FORBID_HOST_SKIPS),
         },
     )
     command = [sys.executable, REPO_ROOT / "tests/test-mcp-stdio.py", *arguments, "--timeout", "60"]

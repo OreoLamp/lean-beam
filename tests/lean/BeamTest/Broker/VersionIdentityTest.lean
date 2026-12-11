@@ -47,7 +47,7 @@ def versionIdentity : IO Unit := BeamTest.Fixture.withScratchDir fun base => do
   let backend ← Backend.new
   let start := do
     ServerRuntime.create (BrokerConfig.ofRuntime root (Backend.description root) (maxOpenDocs? := some 1))
-      workspaceId (launchBackend := backend.launch)
+      workspaceId (backend := { launch := backend.launch })
   let server ← start
   BeamTest.Fixture.withFixtureCleanup (cleanup := server.close) do
     requireEq "the first open" (← sync server "Main.lean") 1

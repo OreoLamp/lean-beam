@@ -147,7 +147,7 @@ private def checkStartupFailure
     toolchain := "startup fixture"
     identity := ⟨root, "startup fixture"⟩
   }
-  let runtime ← Beam.Broker.ServerRuntime.create config "startup-fixture" (shutdownTimeoutMs := 50)
+  let runtime ← Beam.Broker.ServerRuntime.create config "startup-fixture" (backend := { shutdownTimeoutMs := 50 })
   try
     let resp ← runtime.dispatchRequest
       { Beam.Broker.Request.ensure with workspaceId? := some "startup-fixture" }
@@ -203,7 +203,7 @@ private def checkChildEnvironment (root : System.FilePath) : IO Unit := do
       command := server.toString, plugin, daemonBin := helper, childEnv
       toolchain := "child environment fixture", identity := ⟨root, "child environment fixture"⟩
     }
-    let runtime ← Beam.Broker.ServerRuntime.create config "child-env" (shutdownTimeoutMs := 50)
+    let runtime ← Beam.Broker.ServerRuntime.create config "child-env" (backend := { shutdownTimeoutMs := 50 })
     try
       let response ← runtime.dispatchRequest
         { Beam.Broker.Request.ensure with workspaceId? := some "child-env" }

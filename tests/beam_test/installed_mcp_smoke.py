@@ -6,8 +6,7 @@
 Each family gets its own server: discovery or initialization, a workspace-bound `lean_sync` that
 reaches a Lean worker, the missing-file and unsupported-source tool errors, and a clean exit after
 stdin EOF. The reply envelopes themselves are owned by `mcp.dispatch.*`. `tests/lib/installed-mcp-smoke.py`
-is the standalone entry point for the installer and native toolchain suites; `test_installed_mcp.py`
-calls `protocol_families` directly.
+is its only caller: the standalone entry point for the installer and native toolchain suites.
 """
 
 import sys

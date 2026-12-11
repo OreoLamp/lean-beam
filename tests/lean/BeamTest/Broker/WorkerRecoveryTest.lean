@@ -89,7 +89,7 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
   IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"
   let backend ← Backend.new
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
+    (backend := { shutdownTimeoutMs := 25, launch := backend.launch })
   try
     let main ← result (← call server (.syncFile { path := "Main.lean" }))
     let version : Nat ← IO.ofExcept <| main.getObjValAs? Nat "version"
@@ -474,8 +474,8 @@ private def runLateError (description : Beam.Runtime.Description) (root : System
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let config := BrokerConfig.ofRuntime root description
   let backend ← Backend.new
-  let server ← ServerRuntime.create config workspaceId (shutdownTimeoutMs := 25)
-    (launchBackend := backend.launch)
+  let server ← ServerRuntime.create config workspaceId
+    (backend := { shutdownTimeoutMs := 25, launch := backend.launch })
   let held ← IO.mkRef (none : Option PendingRequest)
   try
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
@@ -543,7 +543,7 @@ private def runQueuedReply (description : Beam.Runtime.Description) (root : Syst
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let backend ← Backend.new
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
+    (backend := { shutdownTimeoutMs := 25, launch := backend.launch })
   let held ← IO.mkRef (#[] : Array PendingRequest)
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Response)))
   try
@@ -602,7 +602,7 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let backend ← Backend.new
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
+    (backend := { shutdownTimeoutMs := 25, launch := backend.launch })
   let held ← IO.mkRef (#[] : Array PendingRequest)
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Response)))
   try
@@ -698,7 +698,7 @@ private def runInitializeTimeout (description : Beam.Runtime.Description) (root 
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let backend ← Backend.new (initializes := false)
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25) (initializeTimeoutMs := 50) (launchBackend := backend.launch)
+    (backend := { shutdownTimeoutMs := 25, initializeTimeoutMs := 50, launch := backend.launch })
   try
     for attempt in [1, 2] do
       let started ← IO.monoMsNow

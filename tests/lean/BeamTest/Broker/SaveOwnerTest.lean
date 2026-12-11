@@ -204,7 +204,7 @@ private def completionReply (description : Beam.Runtime.Description) (root : Sys
   let workerCrash := case == "remote-worker-crashed" || case == "cancelled-remote-worker-crashed"
   let backend ← Backend.new (saves := true)
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
+    (backend := { shutdownTimeoutMs := 25, launch := backend.launch })
   try
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"

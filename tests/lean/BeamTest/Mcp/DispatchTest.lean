@@ -749,7 +749,7 @@ private def withMemoryServer (name : String) (backend : BeamTest.Broker.Backend)
   let opts : Beam.Mcp.Server.Options := {
     resolveRuntime := fun _ _ => pure (.ok (BeamTest.Broker.Backend.description root))
     admitRuntime := fun _ _ _ => pure (.ok ())
-    launchBackend := backend.launch
+    backend := { launch := backend.launch }
     statusDelayMs
   }
   let sent ← Std.Mutex.new (#[] : Array Json)

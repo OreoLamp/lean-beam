@@ -1,21 +1,16 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""The installed MCP server works and reports its own installation (C14).
+"""The installed MCP server reports its own installation (C14).
 
-These are the MCP smoke checks of an installation. Not owned here: the tool set and discovery
-text (`mcp.description-budget`, `Mcp/DiscoveryTest`); an unused runtime staying inactive at
-startup (component `test_installation_entrypoints.py`); the reply checks themselves (unit
-`test_installed_mcp_smoke.py`); MCP dispatch and the worker's plugin requests (`Mcp/DispatchTest`,
-`broker.lean.*`).
-
-The plugin-backed `sync → todo → search` composition was deleted rather than moved: a corrupt
-installed plugin makes `lean_sync` fail while the worker loads it, so the protocol-family sync
-already shows that the installed server reaches a worker through the installed plugin.
+Not owned here: the tool set and discovery text (`mcp.description-budget`, `Mcp/DiscoveryTest`);
+an unused runtime staying inactive at startup (component `test_installation_entrypoints.py`); the
+installed server reaching a worker through the installed plugin (`test_installed_mcp_workflow.py`);
+the protocol families and dispatch (`mcp.dispatch.*`, `mcp.framing.*`); the worker's plugin
+requests (`broker.lean.*`).
 """
 
 from beam_test import REPO_ROOT
-from beam_test.installed_mcp_smoke import protocol_families
 from beam_test.mcp import call_tool, field, initialize
 from beam_test.project_version import read_project_version
 from beam_test.sdk import exe
@@ -40,16 +35,3 @@ def test_beam_version_reports_the_installations_own_identity(installed_runtime, 
     }
     assert {name: field(identity, name) for name in expected} == expected, identity
     assert field(identity, "source_branch") is None and field(identity, "source_dirty") is None, identity
-
-
-def test_both_protocol_families_sync_through_the_installed_plugin(installed_runtime, tmp_path, repo_selector):
-    project = installed_runtime.project(tmp_path, toolchain=repo_selector)
-    project.write(
-        {
-            "lean-toolchain": repo_selector + "\n",
-            "lakefile.toml": 'name = "smoke"\n',
-            "Smoke.lean": "theorem smoke : 1 + 1 = 2 := rfl\n",
-        }
-    )
-    versions = protocol_families([server(installed_runtime)], project.root, "Smoke.lean")
-    assert versions == {"modern": 1, "legacy": 1}, versions

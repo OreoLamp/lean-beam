@@ -157,8 +157,8 @@ structure Options where
     mcpProtocol? := some Beam.Version.mcpProtocolVersion
   }
   eviction : Beam.Mcp.EvictionPolicy := {}
-  /-- Starts each runtime's Lean server; cases substitute an in-memory backend. -/
-  launchBackend : Beam.Broker.BackendLauncher := Beam.Broker.spawnBackend
+  /-- How each runtime starts and stops its Lean servers; cases substitute an in-memory backend. -/
+  backend : Beam.Broker.BackendSettings := {}
   /-- How long a tool call without a progress token runs before its one "still working" notice. -/
   statusDelayMs : Nat := 2000
 
@@ -501,10 +501,10 @@ private def CallReporter.finish (reporter : CallReporter) : IO Unit := do
 private def createRuntimeWithConfig
     (workspaceId : Beam.Broker.WorkspaceId)
     (config : Beam.Broker.BrokerConfig)
-    (launchBackend : Beam.Broker.BackendLauncher) :
+    (backend : Beam.Broker.BackendSettings) :
     IO (Except RpcError Beam.Broker.ServerRuntime) := do
   try
-    pure <| .ok (← Beam.Broker.ServerRuntime.create config workspaceId (launchBackend := launchBackend))
+    pure <| .ok (← Beam.Broker.ServerRuntime.create config workspaceId (backend := backend))
   catch e =>
     pure <| .error <| runtimeSetupError e.toString
 
@@ -650,7 +650,7 @@ partial def Internal.ensureRuntimeForWorkspace
             | .error error => return .error error
           if ← isCancelled then return .error cancelledBeforeDispatch
           match ← createRuntimeWithConfig workspaceId (.ofRuntime root description maxOpenDocs?)
-              opts.launchBackend with
+              opts.backend with
           | .error error => return .error error
           | .ok broker =>
               let workspace ← freshWorkspace state root description

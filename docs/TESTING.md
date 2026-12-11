@@ -497,8 +497,8 @@ python3 tests/test-native-toolchain.py "$lean_prefix" --crlf
 
 ## Installed MCP Smoke
 
-The installed MCP smoke (`tests/lib/installed-mcp-smoke.py` for the installer and native suites,
-`tests/beam_test/installed_mcp_smoke.py` for Fast) bounds each request by its `--timeout` argument
+The installed MCP smoke (`tests/lib/installed-mcp-smoke.py`, run by the installer and native suites;
+its checks live in `tests/beam_test/installed_mcp_smoke.py`) bounds each request by its `--timeout` argument
 (60 seconds by default) and completion by 30 seconds. The suites run it under
 `tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS` defaulting to 600 seconds;
 this external watchdog covers stalls beyond those individual waits, including blocked I/O.

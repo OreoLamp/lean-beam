@@ -85,6 +85,14 @@ def startBackendStderrCapture (stderr : IO.FS.Handle) : IO BackendStderrCapture 
 def sessionShutdownReplyTimeoutMs : Nat :=
   1000
 
+/-- How a runtime starts and stops its workspaces' backends. Production uses the defaults; test cases
+shorten the bounds and substitute the launcher. -/
+structure BackendSettings where
+  shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs
+  /-- Bound for a started backend to answer `initialize`. -/
+  initializeTimeoutMs : Nat := 30000
+  launch : BackendLauncher := spawnBackend
+
 /-- Bound for a daemon client to send its first request after connecting. -/
 def daemonInitialRequestTimeoutMs : Nat :=
   5000
@@ -127,9 +135,6 @@ private structure PublicationClaim where
   workspaceId : WorkspaceId
   done : IO.Promise Unit
 
-private def backendInitializeTimeoutMs : Nat :=
-  30000
-
 structure State where
   bootstrapConfig : BrokerConfig
   startMonoNanos : Nat := 0
@@ -144,9 +149,7 @@ structure State where
   currentClientRequestId? : Option String := none
   private nextPublicationToken : Nat := 1
   private publication? : Option PublicationClaim := none
-  private shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs
-  private initializeTimeoutMs : Nat := backendInitializeTimeoutMs
-  private launchBackend : BackendLauncher := spawnBackend
+  private backend : BackendSettings
 
 abbrev M := StateRefT State IO
 
@@ -328,7 +331,7 @@ private def backendCleanupFailure?
 
 private def startBackendStderrCaptureOrTerminate
     (proc : BackendProcess) (stderr : IO.FS.Handle)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO BackendStderrCapture := do
+    (shutdownTimeoutMs : Nat) : IO BackendStderrCapture := do
   try
     startBackendStderrCapture stderr
   catch err =>
@@ -342,7 +345,7 @@ private def terminateBackendFailure
     (phase cause : String)
     (proc : BackendProcess)
     (capture : BackendStderrCapture)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO (String × BackendTermination) := do
+    (shutdownTimeoutMs : Nat) : IO (String × BackendTermination) := do
   let termination ← proc.terminate shutdownTimeoutMs
   let captureOutcome ← capture.awaitCompletion shutdownTimeoutMs
   let message ← backendFailureMessage phase cause capture
@@ -362,15 +365,11 @@ private def mkInitialState
     (config : BrokerConfig)
     (workspaceId : WorkspaceId)
     (startMonoNanos : Nat)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
-    (initializeTimeoutMs : Nat := backendInitializeTimeoutMs)
-    (launchBackend : BackendLauncher := spawnBackend) : State := {
+    (backend : BackendSettings) : State := {
   bootstrapConfig := config
   startMonoNanos
   workspaces := Std.TreeMap.empty.insert workspaceId (mkWorkspaceState config 1)
-  shutdownTimeoutMs
-  initializeTimeoutMs
-  launchBackend
+  backend
 }
 
 private def validWorkspaceId (workspaceId : WorkspaceId) : Bool :=
@@ -753,11 +752,10 @@ private def acquireBackendSession
     (epoch : Nat)
     (cancelRef? : Option (IO.Ref Bool))
     (output? : Option Beam.WorkspaceOutput.Buffer)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
-    (initializeTimeoutMs : Nat := backendInitializeTimeoutMs)
-    (launchBackend : BackendLauncher := spawnBackend) : IO (Except BrokerFailure Session) := do
+    (backend : BackendSettings) : IO (Except BrokerFailure Session) := do
   let root := config.root
-  let child ← match ← launchBackend config (← requestHelperControl cancelRef? output?) with
+  let { shutdownTimeoutMs, initializeTimeoutMs, launch } := backend
+  let child ← match ← launch config (← requestHelperControl cancelRef? output?) with
     | .error failure => return .error failure
     | .ok child => pure child
   let proc := child.proc
@@ -828,7 +826,7 @@ private def ensureSession (workspaceId : WorkspaceId)
   | none =>
       let acquired ← try
         acquireBackendSession workspaceId workspace.generation config sessionState.nextEpoch
-          cancelRef? output? state.shutdownTimeoutMs state.initializeTimeoutMs state.launchBackend
+          cancelRef? output? state.backend
       catch error => pure <| .error { code := .internalError, message := error.toString }
       let session ← match acquired with
         | .error failure => return .error failure.toResponseFailure
@@ -1313,17 +1311,14 @@ def ServerRuntime.create
     (mode : ServerMode := .standalone none)
     (admission? : Option WorkspaceAdmission := none)
     (readSource : System.FilePath → IO ByteArray := IO.FS.readBinFile)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
-    (initializeTimeoutMs : Nat := backendInitializeTimeoutMs)
-    (launchBackend : BackendLauncher := spawnBackend) : IO ServerRuntime := do
+    (backend : BackendSettings := {}) : IO ServerRuntime := do
   unless validWorkspaceId workspaceId do
     throw <| IO.userError "workspace id must be non-empty"
   match mode.validate with
   | .ok () => pure ()
   | .error err => throw <| IO.userError err
   let startMonoNanos ← IO.monoNanosNow
-  let state := mkInitialState config workspaceId startMonoNanos shutdownTimeoutMs initializeTimeoutMs
-    launchBackend
+  let state := mkInitialState config workspaceId startMonoNanos backend
   pure {
     state := ← Std.Mutex.new state
     mode

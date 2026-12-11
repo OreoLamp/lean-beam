@@ -3,6 +3,7 @@
 
 """`beam-test`: suite arguments, bounded steps, the summary from records, and the launch script."""
 
+import json
 import os
 import shlex
 import sys
@@ -258,4 +259,38 @@ def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path
     runner._lean(run, "unit", {}, tmp_path / "sdk")
     assert [(r["id"], r["outcome"]) for r in run.records] == [("a.done", "pass"), ("b.hangs", "fail")]
     assert "unfinished" in run.records[1]["detail"] and run.records[1]["level"] == "inprocess"
-    assert run.failures == ["lean: 2 selected case(s) never ran, from c.later"]
+    assert run.failures == ["lean.0: 2 selected case(s) never ran, from c.later"]
+
+
+def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monkeypatch):
+    """*Catches* engine processes that run a case twice or not at all, share a report or
+    scratch, or blame a stopped process's unrun cases on another."""
+    run = make_run(tmp_path, "--jobs", "3")
+    listed = [f"case.{index}" for index in range(7)]
+    shards = {}
+
+    def command(name, argv, **_options):
+        cases = Path(argv[argv.index("--cases") + 1]).read_text(encoding="utf-8").split()
+        shards[name] = (cases, argv[argv.index("--report") + 1], argv[argv.index("--scratch") + 1])
+        # `lean.1` stops in its first case; the others finish theirs.
+        ran = cases[:1] if name == "lean.1" else cases
+        lines = [
+            json.dumps({"engine": "lean", "id": case, "level": "inprocess", "needs": [], "outcome": outcome})
+            for case in ran
+            for outcome in ("started", "pass")
+        ]
+        if name == "lean.1":
+            lines.pop()
+        Path(argv[argv.index("--report") + 1]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return name != "lean.1"
+
+    monkeypatch.setattr(run, "command", command)
+    monkeypatch.setattr(runner, "_listed", lambda run, chosen: listed)
+    runner._lean(run, "unit", {}, tmp_path / "sdk")
+    assert sorted(shards) == ["lean.0", "lean.1", "lean.2"]
+    assert sorted(case for cases, _, _ in shards.values() for case in cases) == listed
+    assert len({report for _, report, _ in shards.values()}) == len({scratch for _, _, scratch in shards.values()}) == 3
+    outcomes = {record["id"]: record["outcome"] for record in run.records}
+    assert len(run.records) == 6 and outcomes.pop("case.1") == "fail"
+    assert set(outcomes.values()) == {"pass"}
+    assert run.failures == ["lean.1: 1 selected case(s) never ran, from case.4"]

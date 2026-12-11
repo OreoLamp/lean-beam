@@ -36,7 +36,8 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 
 `-k EXPRESSION` narrows both engines with one pytest `-k` expression, matched against pytest test
 names, Lean case IDs and step names alike (identifiers are case-insensitive substrings),
-`-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report, and
+`-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report,
+`--jobs N` (default 1) runs the selected Lean cases in N engine processes, and
 `--forbid-host-skips` (CI) fails the run for any host skip, including those the frozen and retiring
 scripts would otherwise only print.
 
@@ -129,9 +130,13 @@ it validates IDs, selects by `--level`, `--needs` (cases whose needs are among t
 (direct use) and platform, reports `--unavailable` needs as host skips, prints
 `start`/outcome lines, and writes JSON records to `--report`. Cases start `lean` and `lake` from
 `--sdk`, which the runner sets to the SDK it admitted and built with; without it (a direct
-invocation), from the SDK Elan selects for the checkout. When the engine stops before finishing
-(a hang past the step deadline, or a panic), the runner reports the case it was running as failed
-and counts the selected cases that never ran.
+invocation), from the SDK Elan selects for the checkout. The engine runs its cases one at a time;
+under `--jobs N` the runner lists the selection once and starts N engines, `lean.0` to `lean.N-1`,
+each over every Nth case with its own scratch and report. They are processes rather than threads
+in one engine: Lean commits a 1 GB stack per thread, and once adjacent stacks outgrow RAM plus
+swap the kernel refuses the engine's `fork`, so cases could no longer start Lean or Lake. When an
+engine stops before finishing (a hang past the step deadline, or a panic), the runner reports the
+case it was running as failed and counts its selected cases that never ran.
 
 Assertions come from [Assert.lean](../tests/lean/BeamTest/Assert.lean): `require label condition`,
 `requireEq`, `requireSome`, `requireErr`, the JSON and broker response forms, and

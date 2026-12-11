@@ -7,7 +7,8 @@ A suite is a selection over levels and needs; nothing here lists cases. A run ha
 
     lint      the suite's lint checks, alongside phase 1
     phase 1   SDK admission -> `lake build` for the selected levels and needs -> needs checks
-    phase 2   beam-test-engine, pytest, and the suite's other steps, concurrently
+    phase 2   beam-test-engine (in `--jobs` processes), pytest, and the suite's other steps,
+              concurrently
     summary   from both engines' records, plus each other step's exit status
 
 Steps that are not cases of either engine live in `STEPS`. Those whose subject awaits a Track 3
@@ -168,6 +169,9 @@ def parse_args(argv):
     parser.add_argument("-x", action="store_true", help="stop pytest at the first failure")
     parser.add_argument("-v", action="count", default=0)
     parser.add_argument("--durations", type=int, default=5, help="pytest's slowest-test report (default 5)")
+    parser.add_argument(
+        "--jobs", type=int, default=1, metavar="N", help="run the Lean cases in N engine processes (default 1)"
+    )
     args = parser.parse_args(argv)
     if len(set(args.suites)) != len(args.suites):
         parser.error("name each suite once")
@@ -175,6 +179,8 @@ def parse_args(argv):
         parser.error("`all` and `list` run alone")
     if args.durations < 0:
         parser.error("--durations must be nonnegative")
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     if args.k:
         try:
             Expression.compile(args.k)
@@ -294,31 +300,40 @@ def _lean(run, suite, missing, sdk):
     levels = [level for level in selection.levels if level in ("pure", "inprocess", "process")]
     if not levels:
         return
-    # One report per suite: a run may select several, and each report is read once.
-    report = run.scratch / f"{suite}.lean.jsonl"
-    # The run's scratch is removed with the run, including what a killed case leaves behind.
-    scratch = run.scratch / f"{suite}.lean"
-    scratch.mkdir()
     chosen = ["--level", ",".join(levels)]
     if not selection.with_needs:
         chosen += ["--needs", ""]
-    if run.args.k:
-        ids = [case for case in _listed(run, chosen) if selects(run.args.k, case)]
-        if not ids:
-            return
-        cases = run.scratch / f"{suite}.lean.cases"
-        cases.write_text("".join(f"{case}\n" for case in ids), encoding="utf-8")
-        chosen += ["--cases", cases]
-    argv = [_ENGINE, *chosen, "--report", report]
+    ids = [case for case in _listed(run, chosen) if not run.args.k or selects(run.args.k, case)]
+    # Processes, not threads in one engine: docs/TESTING.md says why (Lean's thread stacks and `fork`).
+    shards = [ids[index :: run.args.jobs] for index in range(min(run.args.jobs, len(ids)))]
+    with _lanes(run) as pool:
+        lanes = [
+            pool.submit(_lean_shard, run, suite, index, cases, chosen, missing, sdk)
+            for index, cases in enumerate(shards)
+        ]
+        for lane in lanes:
+            lane.result()
+
+
+def _lean_shard(run, suite, index, ids, chosen, missing, sdk):
+    """One engine process over `ids`, which it runs in this order, with its own scratch and report."""
+    name = f"lean.{index}"
+    # One report per suite and shard: a run may select several suites, and each report is read once.
+    report = run.scratch / f"{suite}.{name}.jsonl"
+    cases = run.scratch / f"{suite}.{name}.cases"
+    cases.write_text("".join(f"{case}\n" for case in ids), encoding="utf-8")
+    # The run's scratch is removed with the run, including what a killed case leaves behind.
+    scratch = run.scratch / f"{suite}.{name}"
+    scratch.mkdir()
     # Cases start `lean` and `lake` from the SDK this run admitted and built with.
-    argv += ["--scratch", scratch, "--sdk", sdk]
+    argv = [_ENGINE, *chosen, "--cases", cases, "--report", report, "--scratch", scratch, "--sdk", sdk]
     if missing:
         argv += ["--unavailable", ",".join(missing)]
-    finished = run.command("lean", argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
+    finished = run.command(name, argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
     records = _lean_records(report)
     run.records += records
-    if not finished and (unrun := [case for case in _listed(run, chosen) if case not in {r["id"] for r in records}]):
-        run.failures.append(f"lean: {len(unrun)} selected case(s) never ran, from {unrun[0]}")
+    if not finished and (unrun := [case for case in ids if case not in {r["id"] for r in records}]):
+        run.failures.append(f"{name}: {len(unrun)} selected case(s) never ran, from {unrun[0]}")
 
 
 def _lean_records(report):

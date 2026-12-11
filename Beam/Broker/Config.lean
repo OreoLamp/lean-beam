@@ -14,6 +14,8 @@ structure LeanBackendConfig where
   command : String
   plugin : System.FilePath
   lakeHelper : System.FilePath
+  /-- See `Beam.Runtime.Description.childEnv`. -/
+  childEnv : Array (String × Option String) := #[]
   deriving BEq, Inhabited, Repr
 
 /--
@@ -41,6 +43,7 @@ def ofRuntime
     command := runtime.command
     plugin := runtime.plugin
     lakeHelper := runtime.daemonBin
+    childEnv := runtime.childEnv
   }
   maxOpenDocs?
 }

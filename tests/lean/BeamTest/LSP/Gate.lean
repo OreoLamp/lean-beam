@@ -54,7 +54,49 @@ def document (gate : Gate) (name := "Held") : IO System.FilePath := do
     ""]
   pure path
 
-/-- How many held elaborations have started, counting re-elaborations after edits. -/
+/-- The 0-based lines where `pollDocument`'s command and tactic loops can run (`runAt` at character 2). -/
+def pollCommandLine : Nat := 25
+def pollTacticLine : Nat := 28
+
+/-- Write a document whose `poll_cmd` command and `poll_tac` tactic each record a start in `started`,
+then spin until the worker cancels them: one polls `Core.checkInterrupted`, the other the cancel
+token. Nothing in the document itself runs them; a case runs them with `runAt`. -/
+def pollDocument (gate : Gate) (name := "Poll") : IO System.FilePath := do
+  let path := gate.dir / s!"{name}.lean"
+  IO.FS.writeFile path <| String.intercalate "\n" [
+    "import Lean",
+    "open Lean Elab Command Tactic",
+    "",
+    "private def receipt : IO Unit :=",
+    s!"  IO.FS.withFile (System.FilePath.mk {(gate.dir / "started").toString.quote}) .append (·.putStrLn \"\")",
+    "",
+    "private partial def spinCommand : CoreM Unit := do",
+    "  IO.sleep 5",
+    "  Core.checkInterrupted",
+    "  spinCommand",
+    "",
+    "private partial def spinTactic : TacticM Unit := do",
+    "  IO.sleep 5",
+    "  if let some tk := (← readThe Core.Context).cancelTk? then",
+    "    if ← tk.isSet then throwInterruptException",
+    "  spinTactic",
+    "",
+    "elab \"poll_cmd\" : command => do",
+    "  receipt",
+    "  liftCoreM spinCommand",
+    "",
+    "elab \"poll_tac\" : tactic => do",
+    "  receipt",
+    "  spinTactic",
+    "",
+    "def anchor : Nat := 0",
+    "",
+    "example : True := by",
+    "  trivial",
+    ""]
+  pure path
+
+/-- How many held elaborations or poll loops have started, counting re-elaborations after edits. -/
 def started (gate : Gate) : IO Nat := do
   let path := gate.dir / "started"
   if ← path.pathExists then pure (← IO.FS.readFile path).length else pure 0

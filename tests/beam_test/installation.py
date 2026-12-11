@@ -94,6 +94,12 @@ def stage(
     assert result.returncode == 0, (result.stdout, result.stderr)
 
 
+def frontend_member(root, name):
+    """Frontend `name`'s path relative to an installation root, as the installation's record names it
+    (`Beam.Installation` owns the layout; tests read it from the record)."""
+    return decode_json((Path(root) / "manifest.json").read_bytes())["components"]["frontends"][name]
+
+
 @dataclass(frozen=True)
 class StagedInstallation:
     """A staged installation. Each test owns its projects and child state."""

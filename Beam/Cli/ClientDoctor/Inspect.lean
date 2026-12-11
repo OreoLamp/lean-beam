@@ -386,7 +386,7 @@ private def inspectRuntime (path : System.FilePath) (entry : Entry)
   let some location := installedRuntimeLocation? home
     | return report
   try
-    for path in [location.installRoot / ".lean-beam-install-root", home / "manifest.json"] do
+    for path in [location.installRoot / ".lean-beam-install-root", home / Beam.Installation.manifestFile] do
       match ← readFile path with
       | .text _ => pure ()
       | .missing | .notFile =>

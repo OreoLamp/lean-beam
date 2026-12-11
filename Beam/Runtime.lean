@@ -27,12 +27,17 @@ structure Description where
   daemonBin : System.FilePath
   toolchain : String
   identity : Identity
+  /-- Environment entries set on every child the runtime starts, after the ones Beam computes: the
+  Lake helper and the Lean server, whose workers inherit them. Empty for installed runtimes; test
+  fixtures use it so each runtime, not the hosting process, owns its children's configuration. -/
+  childEnv : Array (String × Option String) := #[]
   deriving BEq, Repr
 
 /-- Execution identity excludes selector labels: aliases of the same runtime remain equivalent. -/
 def Description.sameRuntime (left right : Description) : Bool :=
   left.command == right.command && left.plugin == right.plugin &&
-    left.daemonBin == right.daemonBin && left.identity == right.identity
+    left.daemonBin == right.daemonBin && left.identity == right.identity &&
+    left.childEnv == right.childEnv
 
 /-- Bind a project root to the complete recorded runtime; shared by application adapters. -/
 def Description.configHash (runtime : Description) (root : System.FilePath) : String :=

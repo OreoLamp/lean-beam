@@ -219,6 +219,7 @@ end Internal
 /-- Internal owned-job primitive; production callers use the typed operation wrappers below. -/
 def runRequest [ToJson α] [FromJson β]
     (helper : System.FilePath)
+    (childEnv : Array (String × Option String))
     (operation : LakeHelperOperation)
     (request : α)
     (control : LakeHelperControl := {}) : IO (Except BrokerFailure β) := do
@@ -244,6 +245,7 @@ def runRequest [ToJson α] [FromJson β]
             toStdioConfig := helperStdio
             cmd := helper.toString
             args := #["lake-helper", operation.key, directory.toString]
+            env := childEnv
             setsid := true
           }
           Beam.ProcessJob.withChild child fun scope => do
@@ -271,15 +273,17 @@ end LakeHelperJob
 /-- Ask the target-built helper for the Lean server environment. -/
 def runLakeHelperServerEnv
     (helper : System.FilePath)
+    (childEnv : Array (String × Option String))
     (request : LakeHelperEnvRequest)
     (control : LakeHelperControl := {}) : IO (Except BrokerFailure LeanServerLakeEnv) :=
-  LakeHelperJob.runRequest helper .serverEnv request control
+  LakeHelperJob.runRequest helper childEnv .serverEnv request control
 
 /-- Ask the target-built helper for an exact zero-build save specification. -/
 def runLakeHelperPrepareSave
     (helper : System.FilePath)
+    (childEnv : Array (String × Option String))
     (request : LakeHelperSaveRequest)
     (control : LakeHelperControl := {}) : IO (Except BrokerFailure LeanSaveSpec) :=
-  LakeHelperJob.runRequest helper .prepareSave request control
+  LakeHelperJob.runRequest helper childEnv .prepareSave request control
 
 end Beam.Broker

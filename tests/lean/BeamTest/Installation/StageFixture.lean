@@ -45,12 +45,12 @@ def main (args : List String) : IO Unit :=
           "expected SOURCE STAGING LEAN SELECTOR COMMIT [--extra-lean LEAN] [--target-build SELECTOR LEAN WORKSPACE ...]"
   let source ← Beam.resolveExistingPath source
   let root := System.FilePath.mk destination
-  let cli := "libexec/" ++ Beam.executableName "beam-cli"
-  let mcp := "libexec/" ++ Beam.executableName "lean-beam-mcp"
-  let daemon := "runtimes/0/bin/" ++ Beam.executableName "beam-daemon"
+  let cli := Beam.Installation.frontendCli
+  let mcp := Beam.Installation.frontendMcp
+  let daemon := Beam.Installation.runtimeDaemon 0
   let some pluginName := (Beam.LSP.Lib.pluginSharedLibPath "").fileName
     | throw <| IO.userError "missing platform plugin filename"
-  let plugin := "runtimes/0/" ++ pluginName
+  let plugin := Beam.Installation.runtimePlugin 0 pluginName
   for (input, output) in [
       (source / ".lake/build/bin" / (Beam.executableName "beam-cli"), root / cli),
       (source / ".lake/build/bin" / (Beam.executableName "lean-beam-mcp"), root / mcp),
@@ -69,7 +69,7 @@ def main (args : List String) : IO Unit :=
   }
   let sharedLibPaths ← Beam.Install.Construction.stageFrontendSharedLibraries source root
     (scratch / "frontend-build") fingerprint
-  Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / "runtimes/0") "bin"
+  Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / Beam.Installation.runtimeDirectory 0) "bin"
   let target : Beam.Installation.Target := {
     lean := (← Beam.resolveExistingPath lean).toString, daemon, plugin, toolchain := selector
     compilerRevision := Beam.compiledCompilerRevision
@@ -78,11 +78,11 @@ def main (args : List String) : IO Unit :=
   let mut targets := #[target]
   if let some extraLean := extras.extraLean? then
     let idx := targets.size
-    let extraDaemon := s!"runtimes/{idx}/bin/" ++ Beam.executableName "beam-daemon"
-    let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
+    let extraDaemon := Beam.Installation.runtimeDaemon idx
+    let extraPlugin := Beam.Installation.runtimePlugin idx pluginName
     copy (root / daemon) (root / extraDaemon)
     copy (root / plugin) (root / extraPlugin)
-    Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / s!"runtimes/{idx}") "bin"
+    Beam.Install.Construction.stageSharedLibraries sharedLibPaths (root / Beam.Installation.runtimeDirectory idx) "bin"
     targets := targets.push { target with
       lean := (← Beam.resolveExistingPath extraLean).toString
       toolchain := "unrelated-fixture"
@@ -93,15 +93,15 @@ def main (args : List String) : IO Unit :=
     let targetLean ← Beam.resolveExistingPath extra.lean
     let targetRoot := (targetLean.parent >>= System.FilePath.parent).getD targetLean
     let targetFingerprint ← Beam.Install.fingerprintLeanInstallation targetRoot
-    let extraDaemon := s!"runtimes/{idx}/bin/" ++ Beam.executableName "beam-daemon"
-    let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
+    let extraDaemon := Beam.Installation.runtimeDaemon idx
+    let extraPlugin := Beam.Installation.runtimePlugin idx pluginName
     copy (targetWorkspace / ".lake/build/bin" / (Beam.executableName "beam-daemon")) (root / extraDaemon)
     copy (Beam.LSP.Lib.pluginSharedLibPath (targetWorkspace / ".lake/build/lib")) (root / extraPlugin)
     let targetLibs ← Beam.Install.buildSharedRuntimePaths (scratch / s!"target-build-{idx}")
       targetWorkspace targetFingerprint
     Beam.Install.Construction.stageSharedLibraries
       (targetLibs.map (fun path => targetWorkspace / ".lake/build" / System.FilePath.mk path))
-      (root / s!"runtimes/{idx}") "bin"
+      (root / Beam.Installation.runtimeDirectory idx) "bin"
     targets := targets.push {
       lean := targetLean.toString
       daemon := extraDaemon

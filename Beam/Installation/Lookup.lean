@@ -162,7 +162,7 @@ private def readRecord (root : System.FilePath) (bundled : Bool) : IO (Except Fa
     if bundled then
       let layout : Bundled.Layout := ⟨root⟩
       return (← layout.readProvenance).map .bundled |>.mapError (fun error => .invalid error.message)
-    let path := root / "manifest.json"
+    let path := root / Beam.Installation.manifestFile
     unless ← Beam.regularNonSymlinkFile path do return .error (.invalid "missing regular manifest.json")
     let manifest ← readInstallManifest path
     return .ok (.standalone manifest)
@@ -363,7 +363,7 @@ def Observation.identity (observation : Observation) (base : Beam.Version.Identi
     runtimePayload? := some record.generation
     sourceCommit? := record.sourceCommit?
     manifest? := some (observation.home /
-      (if record.isBundled then "lib/lean-beam/provenance.json" else "manifest.json")).toString
+      (if record.isBundled then "lib/lean-beam/provenance.json" else Beam.Installation.manifestFile)).toString
     bundledLean? := if record.isBundled then record.components.targets.toList.head?.map (·.leanVersion) else none
   }
 

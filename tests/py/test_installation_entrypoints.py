@@ -30,7 +30,7 @@ from beam_test.installation import stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.mcp_scenarios import call_tool, expect_error_code, initialize, launch_mcp_client
-from beam_test.scratch import write_stub_command
+from beam_test.scratch import link_or_copy, write_stub_command
 from beam_test.sdk import exe
 
 # The only search path Beam links into its executables (lakefile.lean beamSharedRuntimeLinkArgs).
@@ -135,7 +135,8 @@ def installations(tmp_path_factory, products, repo_selector, repo_sdk):
     )
     reselected = marker.exists()
     sibling = directory / "H"
-    shutil.copytree(g, sibling)
+    # Hard-linked where the filesystem allows, like `second_installation`; no test modifies H in place.
+    shutil.copytree(g, sibling, copy_function=link_or_copy)
     h = g / "independent-H"
     sibling.rename(h)
     record = decode_json((g / "manifest.json").read_bytes())
@@ -222,7 +223,10 @@ def unavailable_project(tmp_path, unavailable_sdk):
 
 @pytest.fixture
 def restore_after(tmp_path):
-    """Back up files before a case mutates them and put them back, mode included."""
+    """Back up files before a case mutates them and put them back, mode included.
+
+    Each file first gets its own inode: the installations share hard links, so an in-place write to
+    one would otherwise change the other."""
     saved = []
 
     def keep(*paths):
@@ -231,6 +235,8 @@ def restore_after(tmp_path):
             backup.parent.mkdir(exist_ok=True)
             shutil.copy2(path, backup)
             saved.append((path, backup))
+            path.unlink()
+            shutil.copy2(backup, path)
 
     yield keep
     for path, backup in saved:

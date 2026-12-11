@@ -63,6 +63,7 @@ import BeamTest.LSP.Requests.RunAt.ProfileWireTest
 import BeamTest.LSP.Requests.RunAt.SuggestionTest
 import BeamTest.LSP.Requests.Save.BasicTest
 import BeamTest.LSP.Requests.Search.BasicTest
+import BeamTest.LSP.Requests.SurfaceTest
 import BeamTest.LSP.Requests.Todo.BasicTest
 import BeamTest.LSP.Requests.Todo.ScannerTest
 import BeamTest.LSP.Scenario.ApiTest

@@ -30,7 +30,7 @@ private def runHelper (args : List String) : IO Unit := do
           break
         IO.sleep 10
   let result : Except BrokerFailure Json ← try
-    LakeHelperJob.runRequest helper operation request {
+    LakeHelperJob.runRequest helper #[] operation request {
       cancelRef? := some cancelled, output? := some publisher }
   finally
     done.set true

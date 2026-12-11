@@ -105,49 +105,54 @@ def changePending : IO Unit := withGates 1 fun gates => do
   expectErrorContains req (code "contentModified")
   closeDoc held
 
-/-- Cancellation reaches command and tactic execution that polls for it inside `runAt`. -/
+/-- Cancellation reaches command and tactic execution that polls for it inside `runAt`: each loop
+has started (its receipt) before the case cancels, and only cancellation ends it. -/
 @[beam_case inprocess "lsp.pending.cancel-inner-polling" needs "lean-worker"]
-def cancelInnerPolling : IO Unit := BeamTest.LSP.Scenario.run do
-  let slow ← openDoc (doc "SlowPoll")
-  syncDoc slow
-  for (line, text) in [(25, "poll_sleep_cmd"), (28, "poll_sleep_tac")] do
-    let req ← sendRunAt slow { line, character := 2, text }
+def cancelInnerPolling : IO Unit := withGates 1 fun gates => do
+  let gate := gates[0]!
+  let poll ← openDoc (← gate.pollDocument)
+  syncDoc poll
+  for (started, line, text) in [(1, Gate.pollCommandLine, "poll_cmd"), (2, Gate.pollTacticLine, "poll_tac")] do
+    let req ← sendRunAt poll { line, character := 2, text }
+    gate.awaitStarted (count := started)
     cancelReq req
     expectErrorContains req (code "requestCancelled")
-  closeDoc slow
+  closeDoc poll
 
 /-- Many in-flight requests across documents settle independently: completed, stale after an edit
-or a close, or cancelled. -/
+or a close, or cancelled. Each stale or cancelled request is held (`Gate`), so none can finish
+before the edit, close or cancel that decides it. -/
 @[beam_case inprocess "lsp.pending.mixed-concurrency" needs "lean-worker"]
-def mixedConcurrency : IO Unit := withGates 2 fun gates => do
-  let proofA ← openDoc (doc "SimpleProof")
-  let proofB ← openDoc (doc "SimpleProofB")
-  let heldA ← openDoc (← gates[0]!.document)
-  let heldB ← openDoc (← gates[1]!.document)
+def mixedConcurrency : IO Unit := withGates 3 fun gates => do
+  let (cancelGate, closeGate, editGate) := (gates[0]!, gates[1]!, gates[2]!)
+  let proof ← openDoc (doc "SimpleProofB")
+  let cancelled ← openDoc (← cancelGate.document)
+  let closed ← openDoc (← closeGate.document)
+  let edited ← openDoc (← editGate.document)
   let cmdA ← openDoc (doc "CommandA")
   let cmdB ← openDoc (doc "CommandB")
-  let proof := fun d => sendRunAt d { line := 1, character := 2, text := "exact trivial" }
-  let rA1 ← proof proofA
-  let rA2 ← proof proofA
-  let rB1 ← proof proofB
-  let rS1 ← sendHeld heldA
-  let rS2 ← sendHeld heldB
+  let rE1 ← sendHeld edited
+  let rE2 ← sendHeld edited
+  let rP ← sendRunAt proof { line := 1, character := 2, text := "exact trivial" }
+  let rCancel ← sendHeld cancelled
+  let rClose ← sendHeld closed
   let rC1 ← sendCheckNat cmdA
   let rC2 ← sendCheckNat cmdB
-  changeDoc proofA { line := 0, character := 0, insert := " " }
-  syncDoc proofA
   for gate in gates do gate.awaitStarted
-  cancelReq rS1
-  closeDoc heldB
+  changeDoc edited { line := Gate.bodyLine, character := 0, insert := " " }
+  editGate.awaitStarted (count := 2) (timeoutMs := 20000)
+  cancelReq rCancel
+  closeDoc closed
   expectResponseContains rC1 checkNat
   expectResponseContains rC2 checkNat
-  expectErrorContains rA1 (code "contentModified")
-  expectErrorContains rA2 (code "contentModified")
-  expectResponseContains rB1 solved
-  gates[0]!.release
-  expectErrorContains rS1 (code "requestCancelled")
-  expectErrorContains rS2 (code "contentModified")
-  for d in [proofA, proofB, heldA, cmdA, cmdB] do closeDoc d
+  expectResponseContains rP solved
+  editGate.release
+  expectErrorContains rE1 (code "contentModified")
+  expectErrorContains rE2 (code "contentModified")
+  cancelGate.release
+  expectErrorContains rCancel (code "requestCancelled")
+  expectErrorContains rClose (code "contentModified")
+  for d in [proof, cancelled, edited, cmdA, cmdB] do closeDoc d
 
 /-- Blank, whitespace-only and comment lines inside a document still recover a command basis. -/
 @[beam_case inprocess "lsp.positions.in-document-boundaries" needs "lean-worker"]

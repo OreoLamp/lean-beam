@@ -13,9 +13,9 @@ import shutil
 from pathlib import Path
 
 import pytest
+from beam_test.installation import frontend_member
 from beam_test.json_wire import decode_json, decode_matching_json
 from beam_test.scratch import link_or_copy
-from beam_test.sdk import exe
 
 POSIX = pytest.mark.on("posix")
 
@@ -104,7 +104,9 @@ def test_version_reads_its_installation_record(installation, spawn, execution_en
     shutil.copytree(installation, copy, symlinks=True, copy_function=link_or_copy)
 
     def version():
-        return spawn.run([copy / "libexec" / exe("beam-cli"), "--version"], cwd=tmp_path, env=execution_env, timeout=15)
+        return spawn.run(
+            [copy / frontend_member(installation, "cli"), "--version"], cwd=tmp_path, env=execution_env, timeout=15
+        )
 
     result = version()
     assert result.returncode == 0 and result.stdout and result.stderr == "", result

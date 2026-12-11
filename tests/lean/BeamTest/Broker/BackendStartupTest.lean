@@ -67,7 +67,7 @@ private def checkCompilerMismatch (root : System.FilePath) : IO Unit := do
   ]
   let plugin ← writePluginSentinel root
   let helper ← writeFixtureLakeHelper root plugin (some command)
-  let response ← Beam.Broker.runLakeHelperServerEnv helper { root := root.toString }
+  let response ← Beam.Broker.runLakeHelperServerEnv helper #[] { root := root.toString }
   match response with
   | .error failure =>
       unless failure.message.contains "repair or reinstall" do
@@ -179,6 +179,45 @@ private def checkStartupFailure
   finally
     runtime.close
 
+/-- Each runtime's child environment reaches the Lake helper and the Lean server it starts, and only
+theirs: the engine's own environment carries none of it, and a runtime without it starts children
+without it. The helper's receipt is the real fixture helper's gate, released before it starts. -/
+private def checkChildEnvironment (root : System.FilePath) : IO Unit := do
+  let gate := root / "gate"
+  IO.FS.createDirAll gate
+  IO.FS.writeFile (gate / "enabled") ""
+  IO.FS.writeFile (gate / "release") ""
+  let observed := root / "server-observed"
+  let server := root / "fake-lean-child-env.sh"
+  writeExecutable server <| String.intercalate "\n" [
+    "#!/bin/sh", fakeLeanInstallProbe,
+    "printf '%s' \"${BEAM_TEST_SAVE_GATE_OP-unset}\" > " ++ shellQuote observed.toString, "exit 23", ""]
+  let plugin ← writePluginSentinel root
+  let helper ← writeFixtureLakeHelper root plugin
+  if (← IO.getEnv "BEAM_TEST_SAVE_GATE_DIR").isSome then
+    throw <| IO.userError "the engine itself carries the child gate; the case would prove nothing"
+  for childEnv in #[#[("BEAM_TEST_SAVE_GATE_DIR", some gate.toString),
+      ("BEAM_TEST_SAVE_GATE_OP", some "server-env")], #[]] do
+    let configured := !childEnv.isEmpty
+    let config := Beam.Broker.BrokerConfig.ofRuntime root {
+      command := server.toString, plugin, daemonBin := helper, childEnv
+      toolchain := "child environment fixture", identity := ⟨root, "child environment fixture"⟩
+    }
+    let runtime ← Beam.Broker.ServerRuntime.create config "child-env" (shutdownTimeoutMs := 50)
+    try
+      let response ← runtime.dispatchRequest
+        { Beam.Broker.Request.ensure with workspaceId? := some "child-env" }
+      if response.ok then throw <| IO.userError "the fake server unexpectedly started"
+      if (← (gate / "entered").pathExists) != configured then
+        throw <| IO.userError s!"helper gate receipt with child environment {configured}: wrong"
+      let expected := if configured then "server-env" else "unset"
+      let seen ← IO.FS.readFile observed
+      if seen != expected then
+        throw <| IO.userError s!"server saw gate operation '{seen}', expected '{expected}'"
+    finally
+      runtime.close
+    if configured then IO.FS.removeFile (gate / "entered")
+
 @[beam_case inprocess "broker.startup.workspace-fallback-environment"]
 def workspaceFallbackEnvironment : IO Unit := withScratchDir checkWorkspaceFallbackEnv
 
@@ -190,6 +229,9 @@ def compilerMismatch : IO Unit := withScratchDir fun root => do
 def startupResponseFailure : IO Unit := withScratchDir fun root => do
   let responseErrorServer ← writeResponseErrorServer root
   checkStartupFailure root responseErrorServer "initialize failed" (checkPidGone := true)
+
+@[beam_case process "broker.startup.child-environment" on posix]
+def childEnvironment : IO Unit := withScratchDir checkChildEnvironment
 
 @[beam_case process "broker.startup.startup-abrupt-exit" on posix]
 def startupAbruptExit : IO Unit := withScratchDir fun root => do

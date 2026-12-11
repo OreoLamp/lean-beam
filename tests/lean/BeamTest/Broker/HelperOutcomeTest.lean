@@ -283,7 +283,7 @@ private def checkEarlyOutputRetirement : IO Unit :=
       let some publisher ← output.borrow | throw <| IO.userError "fixture could not borrow publisher"
       let cancelRef ← IO.mkRef cancelled
       let result : Except BrokerFailure Json ← LakeHelperJob.runRequest
-        (temporary / "missing-helper") .serverEnv Json.null {
+        (temporary / "missing-helper") #[] .serverEnv Json.null {
           cancelRef? := some cancelRef, output? := some publisher }
       let failure ← failureOf result
       -- Depending on spawn semantics, a missing executable either fails setup or exits

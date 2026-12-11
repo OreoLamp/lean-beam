@@ -39,14 +39,15 @@ def leanCommand (config : BrokerConfig) (control : LakeHelperControl := {}) :
   let some leanConfig := config.lean?
     | throw <| IO.userError "Lean backend is not configured"
   let plugin ← Beam.resolveExistingPath leanConfig.plugin
-  let lakeEnv ← match ← runLakeHelperServerEnv leanConfig.lakeHelper { root := config.root.toString } control with
+  let lakeEnv ← match ← runLakeHelperServerEnv leanConfig.lakeHelper leanConfig.childEnv
+      { root := config.root.toString } control with
     | .error failure => return .error failure
     | .ok env => pure env
   pure <| .ok (
     leanConfig.command,
     #["--server"] ++ lakeEnv.moreServerArgs ++
       #[s!"--plugin={plugin}", "-Dexperimental.module=true"],
-    lakeEnv.env)
+    lakeEnv.env ++ leanConfig.childEnv)
 
 def initializeParams (root : System.FilePath) : Json :=
   let rootUri := System.Uri.pathToUri root

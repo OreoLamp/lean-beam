@@ -18,47 +18,42 @@ open Lean.Server
 
 namespace Beam.LSP
 
-/--
-Root plugin module for Beam's Lean LSP extensions.
+/-- One request Beam's plugin serves: its method name and the registration of its handler. -/
+structure Registration where
+  method : String
+  register : IO Unit
 
-This module keeps request registration thin. Request implementations and wire types live with the
-owning request families under `Beam.LSP.*`.
+/--
+Every request the plugin registers, in one table: `initialize` registers exactly these, and tests take
+the method list from here. Request implementations and wire types live with the owning request
+families under `Beam.LSP.*`.
 -/
+def registrations : Array Registration := #[
+  ⟨RunAt.method, registerLspRequestHandler RunAt.method RunAt.Params RunAt.Result RunAt.handleRunAt⟩,
+  ⟨Goals.afterMethod, registerLspRequestHandler Goals.afterMethod Goals.Params Lib.ProofState
+    (fun p => Goals.handle p true)⟩,
+  ⟨Goals.prevMethod, registerLspRequestHandler Goals.prevMethod Goals.Params Lib.ProofState
+    (fun p => Goals.handle p false)⟩,
+  ⟨Todo.method, registerLspRequestHandler Todo.method Todo.TodoParams Todo.TodoResult Todo.handleTodo⟩,
+  ⟨RunAt.runWithMethod, registerLspRequestHandler RunAt.runWithMethod RunAt.RunWithParams RunAt.Result
+    RunAt.handleRunWith⟩,
+  ⟨RunAt.releaseHandleMethod, registerLspRequestHandler RunAt.releaseHandleMethod RunAt.ReleaseHandleParams
+    Json RunAt.handleReleaseHandle⟩,
+  ⟨Save.saveArtifactsMethod, registerLspRequestHandler Save.saveArtifactsMethod Save.SaveArtifactsParams
+    Save.SaveArtifactsCompletion Save.handleSaveArtifacts⟩,
+  ⟨Save.saveReadinessMethod, registerLspRequestHandler Save.saveReadinessMethod Save.SaveReadinessParams
+    Save.SaveReadinessResult Save.handleSaveReadiness⟩,
+  ⟨DiagnosticsBarrier.method, registerLspRequestHandler DiagnosticsBarrier.method
+    Lean.Lsp.WaitForDiagnosticsParams DiagnosticsBarrier.Result DiagnosticsBarrier.handle⟩,
+  ⟨ImportBasis.captureMethod, registerLspRequestHandler ImportBasis.captureMethod ImportBasis.CaptureParams
+    ImportBasis.CaptureResult ImportBasis.handleCapture⟩,
+  ⟨ImportBasis.checkMethod, registerLspRequestHandler ImportBasis.checkMethod ImportBasis.CheckParams
+    ImportBasis.CheckResult ImportBasis.handleCheck⟩,
+  ⟨Search.method, registerLspRequestHandler Search.method Search.Params Search.Result Search.handle⟩
+]
+
+/-- Root plugin module for Beam's Lean LSP extensions. -/
 initialize
-  registerLspRequestHandler Beam.LSP.RunAt.method Beam.LSP.RunAt.Params Beam.LSP.RunAt.Result
-    Beam.LSP.RunAt.handleRunAt
-  registerLspRequestHandler Goals.afterMethod Goals.Params Lib.ProofState
-    (fun p => Goals.handle p true)
-  registerLspRequestHandler Goals.prevMethod Goals.Params Lib.ProofState
-    (fun p => Goals.handle p false)
-  registerLspRequestHandler Todo.method Todo.TodoParams Todo.TodoResult Todo.handleTodo
-  registerLspRequestHandler Beam.LSP.RunAt.runWithMethod Beam.LSP.RunAt.RunWithParams
-    Beam.LSP.RunAt.Result Beam.LSP.RunAt.handleRunWith
-  registerLspRequestHandler Beam.LSP.RunAt.releaseHandleMethod Beam.LSP.RunAt.ReleaseHandleParams Json
-    Beam.LSP.RunAt.handleReleaseHandle
-  registerLspRequestHandler Save.saveArtifactsMethod
-    Save.SaveArtifactsParams
-    Save.SaveArtifactsCompletion
-    Save.handleSaveArtifacts
-  registerLspRequestHandler Save.saveReadinessMethod
-    Save.SaveReadinessParams
-    Save.SaveReadinessResult
-    Save.handleSaveReadiness
-  registerLspRequestHandler DiagnosticsBarrier.method
-    Lean.Lsp.WaitForDiagnosticsParams
-    DiagnosticsBarrier.Result
-    DiagnosticsBarrier.handle
-  registerLspRequestHandler ImportBasis.captureMethod
-    ImportBasis.CaptureParams
-    ImportBasis.CaptureResult
-    ImportBasis.handleCapture
-  registerLspRequestHandler ImportBasis.checkMethod
-    ImportBasis.CheckParams
-    ImportBasis.CheckResult
-    ImportBasis.handleCheck
-  registerLspRequestHandler Search.method
-    Search.Params
-    Search.Result
-    Search.handle
+  for registration in registrations do registration.register
 
 end Beam.LSP

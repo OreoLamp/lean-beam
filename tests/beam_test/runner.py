@@ -252,7 +252,18 @@ def _lint(run, names):
 
 
 def _build(run, targets, sdk):
-    return run.command("build", [lake(sdk), "build", *targets], construction=True, timeout=BUILD_TIMEOUT, quiet=True)
+    # The checkout's `lakefile.lean` enables Lake's artifact cache, which no environment setting
+    # overrides. An owned `LAKE_CACHE_DIR` would start every run with an empty cache and copy every
+    # artifact into scratch (about 2 GB); Lake's own default is the cache the developer's builds of
+    # this checkout already fill, so an unchanged build copies nothing.
+    return run.command(
+        "build",
+        [lake(sdk), "build", *targets],
+        construction=True,
+        timeout=BUILD_TIMEOUT,
+        quiet=True,
+        owned={"LAKE_CACHE_DIR": None},
+    )
 
 
 def _needs(run, selection):

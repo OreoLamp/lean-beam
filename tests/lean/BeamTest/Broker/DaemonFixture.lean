@@ -17,6 +17,8 @@ private structure Fixture where
   configHash : String := "fixture"
   boundPortFile? : Option System.FilePath := none
   initialRequestTimeoutMs : Nat := Beam.Broker.daemonInitialRequestTimeoutMs
+  /-- `--child-env NAME=VALUE`: the runtime's own child configuration, never inherited. -/
+  childEnv : Array (String × Option String) := #[]
   args : List String := []
 
 private def extract (fixture : Fixture) : List String → Except String Fixture
@@ -29,11 +31,17 @@ private def extract (fixture : Fixture) : List String → Except String Fixture
       let some ms := raw.toNat?
         | throw s!"invalid --initial-request-timeout-ms '{raw}'"
       extract { fixture with initialRequestTimeoutMs := ms } rest
+  | "--child-env" :: entry :: rest =>
+      match entry.splitOn "=" with
+      | name :: value@(_ :: _) =>
+          extract { fixture with childEnv := fixture.childEnv.push (name, some ("=".intercalate value)) } rest
+      | _ => throw s!"invalid --child-env '{entry}', expected NAME=VALUE"
   | "--config-hash" :: value :: rest =>
       extract { fixture with configHash := value, args := fixture.args ++ ["--config-hash", value] } rest
   | arg :: rest => extract { fixture with args := fixture.args ++ [arg] } rest
 
-/-- Gate real helper work after its ownership handshake; this executable is never shipped. -/
+/-- Gate real helper work after its ownership handshake; this executable is never shipped. The
+helper is a runtime's child, so it reads the gate from the child environment that runtime set. -/
 private def gateHelper (args : List String) : IO Unit := do
   let [operation, directory] := args | return
   let some gateDirectory ← IO.getEnv "BEAM_TEST_SAVE_GATE_DIR" | return
@@ -120,10 +128,11 @@ def main (args : List String) : IO Unit := do
   let description : Beam.Runtime.Description := {
     command := fixture.command, plugin, daemonBin := ← IO.appPath
     toolchain := "library fixture", identity := ⟨(← IO.currentDir), "library fixture"⟩
+    childEnv := fixture.childEnv
   }
   match fixture.args with
-  | ["save-owner-test", case, root] =>
-      BeamTest.Broker.SaveOwnerTest.run description (← Beam.resolveExistingPath root) case
+  | ["save-owner-test", case, root, gate] =>
+      BeamTest.Broker.SaveOwnerTest.run description (← Beam.resolveExistingPath root) case gate
   | "lake-helper" :: helperArgs =>
       if (← IO.getEnv "BEAM_TEST_FAKE_PREPARE_SAVE") == some "1" then
         if let ["prepare-save", directory] := helperArgs then

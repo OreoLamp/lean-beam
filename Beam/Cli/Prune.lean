@@ -151,7 +151,7 @@ private def validatedRuntimePayload (versionsRoot : System.FilePath)
           fail s!"refusing to prune unmarked runtime directory: {resolved}"
       | .invalidManifest message =>
           fail <| String.intercalate "\n" [
-            s!"refusing to prune runtime with invalid manifest: {resolved / "manifest.json"}",
+            s!"refusing to prune runtime with invalid manifest: {resolved / Beam.Installation.manifestFile}",
             message,
             s!"review runtime: {resolved}",
             "For a known retired runtime, stop all its users and preserve it outside `versions`; then rerun `lean-beam prune`.",

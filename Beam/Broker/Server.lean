@@ -50,6 +50,29 @@ abbrev brokerStdio : IO.Process.StdioConfig where
   -- task so it cannot starve regular Lean tasks.
   stderr := .piped
 
+/-- A started backend: its process, its LSP streams, and the stderr the broker captures. -/
+structure BackendChild where
+  proc : BackendProcess
+  stdin : IO.FS.Stream
+  stdout : IO.FS.Stream
+  stderr : IO.FS.Handle
+
+/-- How a runtime starts a workspace's backend from its configuration. Every acquisition, the first
+and every restart, goes through it; `spawnBackend` is the only one Beam ships. -/
+abbrev BackendLauncher :=
+  (config : BrokerConfig) → (control : LakeHelperControl) → IO (Except BrokerFailure BackendChild)
+
+/-- Compute the Lean server command through the Lake helper, then start it as a child process. -/
+def spawnBackend : BackendLauncher := fun config control => do
+  let (cmd, args, env) ← match ← leanCommand config control with
+    | .error failure => return .error failure
+    | .ok command => pure command
+  let child ← IO.Process.spawn {
+    toStdioConfig := brokerStdio, cmd, args, env, cwd := config.root.toString }
+  let proc ← BackendProcess.create (Beam.processChildPid child) child.tryWait child.kill
+  pure <| .ok {
+    proc, stdin := .ofHandle child.stdin, stdout := .ofHandle child.stdout, stderr := child.stderr }
+
 private def backendStderrTailLimit : Nat :=
   16 * 1024
 
@@ -119,6 +142,7 @@ structure State where
   private nextPublicationToken : Nat := 1
   private publication? : Option PublicationClaim := none
   private shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs
+  private launchBackend : BackendLauncher := spawnBackend
 
 abbrev M := StateRefT State IO
 
@@ -334,11 +358,13 @@ private def mkInitialState
     (config : BrokerConfig)
     (workspaceId : WorkspaceId)
     (startMonoNanos : Nat)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : State := {
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
+    (launchBackend : BackendLauncher := spawnBackend) : State := {
   bootstrapConfig := config
   startMonoNanos
   workspaces := Std.TreeMap.empty.insert workspaceId (mkWorkspaceState config 1)
   shutdownTimeoutMs
+  launchBackend
 }
 
 private def validWorkspaceId (workspaceId : WorkspaceId) : Bool :=
@@ -724,24 +750,18 @@ private def acquireBackendSession
     (epoch : Nat)
     (cancelRef? : Option (IO.Ref Bool))
     (output? : Option Beam.WorkspaceOutput.Buffer)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO (Except BrokerFailure Session) := do
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
+    (launchBackend : BackendLauncher := spawnBackend) : IO (Except BrokerFailure Session) := do
   let root := config.root
-  let (cmd, args, env) ← match ← leanCommand config (← requestHelperControl cancelRef? output?) with
+  let child ← match ← launchBackend config (← requestHelperControl cancelRef? output?) with
     | .error failure => return .error failure
-    | .ok command => pure command
-  let child ← IO.Process.spawn {
-    toStdioConfig := brokerStdio
-    cmd := cmd
-    args := args
-    env := env
-    cwd := root.toString
-  }
-  let proc ← BackendProcess.create (Beam.processChildPid child) child.tryWait child.kill
+    | .ok child => pure child
+  let proc := child.proc
   let stderrCapture ← startBackendStderrCaptureOrTerminate proc child.stderr shutdownTimeoutMs
   let (session, initializeTask) ←
     try
-      let stdin := IO.FS.Stream.ofHandle child.stdin
-      let stdout := IO.FS.Stream.ofHandle child.stdout
+      let stdin := child.stdin
+      let stdout := child.stdout
       let pending ← PendingRequestStore.create
       let sessionToken ← mkSessionToken
       let session : Session := {
@@ -804,7 +824,7 @@ private def ensureSession (workspaceId : WorkspaceId)
   | none =>
       let acquired ← try
         acquireBackendSession workspaceId workspace.generation config sessionState.nextEpoch
-          cancelRef? output? state.shutdownTimeoutMs
+          cancelRef? output? state.shutdownTimeoutMs state.launchBackend
       catch error => pure <| .error { code := .internalError, message := error.toString }
       let session ← match acquired with
         | .error failure => return .error failure.toResponseFailure
@@ -1289,14 +1309,15 @@ def ServerRuntime.create
     (mode : ServerMode := .standalone none)
     (admission? : Option WorkspaceAdmission := none)
     (readSource : System.FilePath → IO ByteArray := IO.FS.readBinFile)
-    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs) : IO ServerRuntime := do
+    (shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs)
+    (launchBackend : BackendLauncher := spawnBackend) : IO ServerRuntime := do
   unless validWorkspaceId workspaceId do
     throw <| IO.userError "workspace id must be non-empty"
   match mode.validate with
   | .ok () => pure ()
   | .error err => throw <| IO.userError err
   let startMonoNanos ← IO.monoNanosNow
-  let state := mkInitialState config workspaceId startMonoNanos shutdownTimeoutMs
+  let state := mkInitialState config workspaceId startMonoNanos shutdownTimeoutMs launchBackend
   pure {
     state := ← Std.Mutex.new state
     mode
@@ -2450,7 +2471,8 @@ private def saveOleanCore
     }
   let spec ← withFailureProgress barrierProgress? do
     match ← liftHandlerIO <|
-        requestSaveSpecification leanConfig.lakeHelper started.document.session.root path
+        requestSaveSpecification leanConfig.lakeHelper leanConfig.childEnv
+          started.document.session.root path
           { hash := started.lakeTraceHash, mtime := started.textMTime }
           (← requestHelperControl req.cancelRef? req.output?) with
     | .ok spec => pure spec

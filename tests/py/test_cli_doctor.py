@@ -13,9 +13,9 @@ import stat
 from types import SimpleNamespace
 
 import pytest
+from beam_test.installation import frontend_member
 from beam_test.json_wire import decode_json, decode_matching_json
 from beam_test.scratch import sha256_file, write_stub_command
-from beam_test.sdk import exe
 
 # Project doctor
 
@@ -42,7 +42,9 @@ def project_doctor(installation, execution_env, tmp_path, spawn):
     )
 
     def run(*args):
-        return spawn.run([installation / "libexec" / exe("beam-cli"), *args], env=env, cwd=tmp_path, timeout=15)
+        return spawn.run(
+            [installation / frontend_member(installation, "cli"), *args], env=env, cwd=tmp_path, timeout=15
+        )
 
     run.project = project
     yield run

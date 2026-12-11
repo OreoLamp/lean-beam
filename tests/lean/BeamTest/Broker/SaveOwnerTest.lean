@@ -7,11 +7,11 @@ Author: Emilio J. Gallego Arias
 import Beam.Broker.Server
 import BeamTest.Assert
 import BeamTest.Fixture
-import BeamTest.Broker.SyntheticSession
+import BeamTest.Broker.Backend
 import Beam.Task
 
 open Lean Beam.Broker BeamTest.Assert
-open BeamTest.Broker.SyntheticSession (workerArtifactPaths)
+open BeamTest.Broker (workerArtifactPaths)
 open BeamTest.Fixture (waitForPath)
 
 namespace BeamTest.Broker.SaveOwnerTest
@@ -201,10 +201,10 @@ private def rejectedClose (description : Beam.Runtime.Description) (root : Syste
 private def completionReply (description : Beam.Runtime.Description) (root : System.FilePath)
     (case : String) (closeAfter : Bool) : IO Unit := do
   let workerCrash := case == "remote-worker-crashed" || case == "cancelled-remote-worker-crashed"
+  let backend ← Backend.new (saves := true)
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25)
+    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
   try
-    SyntheticSession.install server workspaceId root "synthetic-save-owner" (saves := true)
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
@@ -648,12 +648,10 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
     finally
       server.close
 
-/-- Exercise owner replacement while the private artifact producer is paused. -/
+/-- Exercise owner replacement while the private artifact producer is paused. `gate` is the directory
+the runtime's children were configured with through `description.childEnv`. -/
 def run (description : Beam.Runtime.Description) (root : System.FilePath)
-    (case : String) : IO Unit := do
-  let some gate ← IO.getEnv "BEAM_TEST_SAVE_GATE_DIR"
-    | throw <| IO.userError "missing save gate directory"
-  let gate := System.FilePath.mk gate
+    (case : String) (gate : System.FilePath) : IO Unit := do
   if case == "late-private-completion" then
     latePrivateCompletion description root gate
     IO.println "save owner (late-private-completion): passed"

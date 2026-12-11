@@ -5,6 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.Installation.Manifest
+import Beam.Installation.StandaloneLayout
 import Beam.Install.Checksum
 import Beam.Install.TargetBuild
 import Beam.CompilerRevision
@@ -29,7 +30,7 @@ private partial def files (root directory : System.FilePath) : IO (Array System.
     match ← Beam.observeEntry entry.path with
     | .directory => result := result ++ (← files root entry.path)
     | .file =>
-        unless entry.path == root / "manifest.json" do result := result.push entry.path
+        unless entry.path == root / Beam.Installation.manifestFile do result := result.push entry.path
     | _ => throw <| IO.userError s!"installation contains a symlink or special file: {entry.path}"
   pure result
 
@@ -56,7 +57,7 @@ private def checkTargets (root : System.FilePath) (components : Beam.Installatio
 /-- Finish a staged installation. This operation never modifies an already published generation. -/
 private def finalizeWith (hashes : Checksum.Context) (root : System.FilePath) (sourceCommit : Option String)
     (components : Beam.Installation.Components) : IO InstallManifest := do
-  require (!(← (root / "manifest.json").pathExists)) "refusing to rewrite an existing installation manifest"
+  require (!(← (root / Beam.Installation.manifestFile).pathExists)) "refusing to rewrite an existing installation manifest"
   let artifacts ← inventory hashes root
   IO.ofExcept <| (components.validate artifacts).mapError IO.userError
   checkTargets root components
@@ -64,7 +65,7 @@ private def finalizeWith (hashes : Checksum.Context) (root : System.FilePath) (s
     schemaVersion := installManifestSchemaVersion, payloadHash := "", sourceCommit, components, artifacts
   }
   let manifest := { manifest with payloadHash := ← generationWith hashes manifest }
-  IO.FS.writeFile (root / "manifest.json") ((toJson manifest).pretty ++ "\n")
+  IO.FS.writeFile (root / Beam.Installation.manifestFile) ((toJson manifest).pretty ++ "\n")
   pure manifest
 
 def finalize (root : System.FilePath) (sourceCommit : Option String)
@@ -74,7 +75,7 @@ def finalize (root : System.FilePath) (sourceCommit : Option String)
 /-- Construction/reuse verification, including every file. Normal execution does not call this. -/
 def verify (root : System.FilePath) : IO InstallManifest := do
   let hashes ← Checksum.select
-  let manifest ← readInstallManifest (root / "manifest.json")
+  let manifest ← readInstallManifest (root / Beam.Installation.manifestFile)
   require ((← generationWith hashes manifest) == manifest.payloadHash) "installation record changed after construction"
   let actual ← inventory hashes root
   require (actual == manifest.artifacts) "installation files differ from the published inventory"
@@ -110,7 +111,7 @@ def stageFrontendSharedLibraries (source root buildDir : System.FilePath)
     "frontend build, loaded runtime, and construction compiler revisions differ"
   let libraries ← buildSharedRuntimePaths buildDir source fingerprint
   let outputs := libraries.map (fun path => source / ".lake/build" / System.FilePath.mk path)
-  stageSharedLibraries outputs root "libexec"
+  stageSharedLibraries outputs root Beam.Installation.frontendDirectory
   pure outputs
 
 /-- Temporary build directories live inside staging, so a failed install discards them with it. -/
@@ -128,7 +129,7 @@ Lake's own artifact cache can make a rebuild cheaper. -/
 def construct (source frontendSdk root : System.FilePath) (sourceCommit : Option String)
     (toolchains : List String) : IO InstallManifest := do
   require (!toolchains.isEmpty) "installation construction requires at least one target"
-  require (!(← (root / "manifest.json").pathExists)) "refusing to extend a published installation"
+  require (!(← (root / Beam.Installation.manifestFile).pathExists)) "refusing to extend a published installation"
   let work := root / constructionDirName
   -- Construction owns this directory because it created it: any existing entry, including a link,
   -- is refused and left untouched.
@@ -145,9 +146,10 @@ def construct (source frontendSdk root : System.FilePath) (sourceCommit : Option
     let fingerprint ← toolchainFingerprint toolchain
     let buildDir := work / toString targets.size
     let built ← buildTarget source toolchain fingerprint buildDir
-    let relative := s!"runtimes/{targets.size}"
-    let daemon := relative ++ "/bin/" ++ built.daemon.fileName.getD "beam-daemon"
-    let plugin := relative ++ "/" ++ built.plugin.fileName.getD "beam-plugin"
+    let relative := Beam.Installation.runtimeDirectory targets.size
+    let daemon := Beam.Installation.runtimeDaemon targets.size
+      (built.daemon.fileName.getD (Beam.executableName "beam-daemon"))
+    let plugin := Beam.Installation.runtimePlugin targets.size (built.plugin.fileName.getD "beam-plugin")
     stageOutput built.daemon (root / daemon)
     makeExecutable (root / daemon)
     stageOutput built.plugin (root / plugin)
@@ -171,8 +173,8 @@ def construct (source frontendSdk root : System.FilePath) (sourceCommit : Option
   discardBuildDirectory work
   finalizeWith hashes root sourceCommit {
     frontends := {
-      cli := "libexec/beam-cli"
-      mcp := "libexec/lean-beam-mcp"
+      cli := Beam.Installation.frontendCli
+      mcp := Beam.Installation.frontendMcp
       compilerRevision := Beam.compiledCompilerRevision
     }
     license := "LICENSE"

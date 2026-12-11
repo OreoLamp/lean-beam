@@ -8,7 +8,8 @@ import Beam.LSP.Plugin
 open Lean Lean.Server
 
 /-! Opt-in save finalization plugin. It delays one delivered request before the production handler,
-or after real serialization and before its reply. It is never shipped. -/
+or after real serialization and before its reply. It is never shipped. Its gate is the worker's
+environment, which the fixture runtime sets through `Runtime.Description.childEnv`. -/
 
 private def writeJson (path : System.FilePath) (value : Json) : IO Unit := do
   let temporary := System.FilePath.mk (path.toString ++ ".tmp")

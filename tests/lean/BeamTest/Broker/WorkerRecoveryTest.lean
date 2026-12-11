@@ -7,7 +7,7 @@ import Beam.Broker.Server
 import BeamTest.Case
 import BeamTest.Assert
 import BeamTest.Fixture
-import BeamTest.Broker.SyntheticSession
+import BeamTest.Broker.Backend
 import BeamTest.Broker.WorkerFixture
 import Beam.Task
 
@@ -87,10 +87,10 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
   IO.FS.writeFile (root / "lakefile.toml") "name = \"Main\"\n[[lean_lib]]\nname = \"Main\"\n"
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   IO.FS.writeFile (root / "Other.lean") "example : True := by\n  trivial\n"
+  let backend ← Backend.new
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25)
+    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
   try
-    SyntheticSession.install server workspaceId root "synthetic-worker-recovery"
     let main ← result (← call server (.syncFile { path := "Main.lean" }))
     let version : Nat ← IO.ofExcept <| main.getObjValAs? Nat "version"
     let other ← result (← call server (.syncFile { path := "Other.lean" }))
@@ -473,11 +473,11 @@ private def runLateError (description : Beam.Runtime.Description) (root : System
   IO.FS.createDirAll root
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
   let config := BrokerConfig.ofRuntime root description
+  let backend ← Backend.new
   let server ← ServerRuntime.create config workspaceId (shutdownTimeoutMs := 25)
+    (launchBackend := backend.launch)
   let held ← IO.mkRef (none : Option PendingRequest)
   try
-    if replacement != .workspace then
-      SyntheticSession.install server workspaceId root "synthetic-worker-recovery"
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     let original ← session server
     server.withState do
@@ -508,6 +508,8 @@ private def runLateError (description : Beam.Runtime.Description) (root : System
         | .ok _ => pure ()
         | .error failure => throw <| IO.userError failure.error.message
         discard <| result (← call server (.syncFile { path := "Main.lean" }))
+        require "the reset workspace's backend starts through the runtime's launcher"
+          ((← backend.launches.get) == 2)
       | .reopen =>
         discard <| result (← call server (.refreshFile { path := "Main.lean" }))
       | .change =>
@@ -539,12 +541,12 @@ The controlled router releases the second reply on close, as an older watchdog m
 private def runQueuedReply (description : Beam.Runtime.Description) (root : System.FilePath) : IO Unit := do
   IO.FS.createDirAll root
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
+  let backend ← Backend.new
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25)
+    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
   let held ← IO.mkRef (#[] : Array PendingRequest)
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Response)))
   try
-    SyntheticSession.install server workspaceId root "synthetic-worker-recovery"
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     let original ← session server
     server.withState do
@@ -598,12 +600,12 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
   IO.FS.createDirAll root
   IO.FS.writeFile (root / "lakefile.toml") "name = \"Main\"\n[[lean_lib]]\nname = \"Main\"\n"
   IO.FS.writeFile (root / "Main.lean") "def mainValue : Nat := 42\n"
+  let backend ← Backend.new
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-    (shutdownTimeoutMs := 25)
+    (shutdownTimeoutMs := 25) (launchBackend := backend.launch)
   let held ← IO.mkRef (#[] : Array PendingRequest)
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Response)))
   try
-    SyntheticSession.install server workspaceId root "synthetic-worker-recovery"
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     let (paths, checkpoint, savedVersion) ← seedSyntheticCheckpoint server root
     let original ← session server
@@ -687,29 +689,40 @@ private def recoveryCase (name : String)
     BeamTest.Fixture.withScratchProject name fun root => do
       check (← WorkerFixture.runtimeDescription root) root⟩
 
+/-- A schedule whose subject is the broker's handling of worker replies, against in-memory backends:
+the first and every restarted backend start through the runtime's launcher. -/
+private def inMemoryCase (name : String)
+    (check : Beam.Runtime.Description → System.FilePath → IO Unit) : Case (IO Unit) :=
+  ⟨s!"broker.worker-recovery.{name}",
+    BeamTest.Fixture.withScratchProject name fun root => check (Backend.description root) root⟩
+
+@[beam_cases inprocess]
+def inMemoryCases : Array (Case (IO Unit)) := #[
+  inMemoryCase "exited" fun runtime root => runCase runtime root .workerExited false .sync,
+  inMemoryCase "crashed" fun runtime root => runCase runtime root .workerCrashed false .update,
+  inMemoryCase "cancelled" fun runtime root => runCase runtime root .workerCrashed true .sync,
+  inMemoryCase "refresh-failed" fun runtime root => runCase runtime root .workerCrashed false .refresh,
+  inMemoryCase "ordinary-error" fun runtime root => runCase runtime root .contentModified false .sync,
+  inMemoryCase "missing-source-sync" fun runtime root =>
+    runCase runtime root .workerCrashed false .sync (some .missing),
+  inMemoryCase "missing-source-update" fun runtime root =>
+    runCase runtime root .workerCrashed false .update (some .missing),
+  inMemoryCase "invalid-utf8-sync" fun runtime root =>
+    runCase runtime root .workerCrashed false .sync (some .invalidUtf8),
+  inMemoryCase "invalid-utf8-update" fun runtime root =>
+    runCase runtime root .workerCrashed false .update (some .invalidUtf8),
+  inMemoryCase "late-document" fun runtime root => runLateError runtime root .reopen,
+  inMemoryCase "late-workspace" fun runtime root => runLateError runtime root .workspace,
+  inMemoryCase "late-change" fun runtime root => runLateError runtime root .change,
+  inMemoryCase "queued-reply" runQueuedReply,
+  inMemoryCase "closing-reply" runClosingReply
+]
+
 @[beam_cases inprocess needs "lean-worker"]
 def workerCases : Array (Case (IO Unit)) := #[
-  recoveryCase "exited" fun runtime root => runCase runtime root .workerExited false .sync,
-  recoveryCase "crashed" fun runtime root => runCase runtime root .workerCrashed false .update,
-  recoveryCase "cancelled" fun runtime root => runCase runtime root .workerCrashed true .sync,
-  recoveryCase "refresh-failed" fun runtime root => runCase runtime root .workerCrashed false .refresh,
-  recoveryCase "ordinary-error" fun runtime root => runCase runtime root .contentModified false .sync,
-  recoveryCase "missing-source-sync" fun runtime root =>
-    runCase runtime root .workerCrashed false .sync (some .missing),
-  recoveryCase "missing-source-update" fun runtime root =>
-    runCase runtime root .workerCrashed false .update (some .missing),
-  recoveryCase "invalid-utf8-sync" fun runtime root =>
-    runCase runtime root .workerCrashed false .sync (some .invalidUtf8),
-  recoveryCase "invalid-utf8-update" fun runtime root =>
-    runCase runtime root .workerCrashed false .update (some .invalidUtf8),
   recoveryCase "real-exit" runRealExit,
   recoveryCase "edited-importer" fun runtime root => runImporterRecovery runtime root true,
   recoveryCase "unchanged-importer" fun runtime root => runImporterRecovery runtime root false,
-  recoveryCase "late-document" fun runtime root => runLateError runtime root .reopen,
-  recoveryCase "late-workspace" fun runtime root => runLateError runtime root .workspace,
-  recoveryCase "late-change" fun runtime root => runLateError runtime root .change,
-  recoveryCase "queued-reply" runQueuedReply,
-  recoveryCase "closing-reply" runClosingReply,
   recoveryCase "save-unchanged" fun runtime root => runSaveRecovery runtime root false false,
   recoveryCase "save-edited" fun runtime root => runSaveRecovery runtime root false true,
   recoveryCase "close-save-unchanged" fun runtime root => runSaveRecovery runtime root true false,

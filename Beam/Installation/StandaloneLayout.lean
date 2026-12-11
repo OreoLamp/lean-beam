@@ -52,8 +52,25 @@ inductive RuntimeHomeResolution where
   | installed (runtime : InstalledRuntime)
   | invalidInstalled (runtime : InvalidInstalledRuntime)
 
+/-! The installation layout, relative to an installation root. Every path an installation record,
+its construction or the installer names is spelled here once. -/
+
+/-- The installation record. -/
+def manifestFile : String := "manifest.json"
+
+/-- The frontends and the shared libraries they load. -/
+def frontendDirectory : String := "libexec"
+def frontendCli : String := s!"{frontendDirectory}/{Beam.executableName "beam-cli"}"
+def frontendMcp : String := s!"{frontendDirectory}/{Beam.executableName "lean-beam-mcp"}"
+
+/-- Target `index`'s runtime: its daemon (with its shared libraries) under `bin/`, and its plugin. -/
+def runtimeDirectory (index : Nat) : String := s!"runtimes/{index}"
+def runtimeDaemon (index : Nat) (fileName : String := Beam.executableName "beam-daemon") : String :=
+  s!"{runtimeDirectory index}/bin/{fileName}"
+def runtimePlugin (index : Nat) (fileName : String) : String := s!"{runtimeDirectory index}/{fileName}"
+
 def installRuntimePaths : List String :=
-  ["libexec/beam-cli", "libexec/lean-beam-mcp"]
+  [frontendCli, frontendMcp]
 
 def installWrapperPaths : List String :=
   ["bin/lean-beam", "bin/lean-beam-search", "bin/lean-beam-mcp"]
@@ -145,7 +162,7 @@ def resolveRuntimeHome (home : System.FilePath) : IO RuntimeHomeResolution := do
         error := .invalidInstallRootMarker error
       }
   | .ok () => pure ()
-  let manifestPath := home / "manifest.json"
+  let manifestPath := home / manifestFile
   unless ← manifestPath.pathExists do
     return .invalidInstalled {
       home

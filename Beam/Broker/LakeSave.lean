@@ -206,7 +206,9 @@ def computeSaveSpecification
 
 /-- Broker-side preparation always requests the admitted helper. -/
 def requestSaveSpecification
-    (helper root path : FilePath)
+    (helper : FilePath)
+    (childEnv : Array (String × Option String))
+    (root path : FilePath)
     (snapshot : SourceSnapshot)
     (control : LakeHelperControl := {}) : IO (Except BrokerFailure LeanSaveSpec) := do
   let request : LakeHelperSaveRequest := {
@@ -216,7 +218,7 @@ def requestSaveSpecification
     sourceMTimeSec := snapshot.mtime.sec
     sourceMTimeNsec := snapshot.mtime.nsec.toNat
   }
-  runLakeHelperPrepareSave helper request control
+  runLakeHelperPrepareSave helper childEnv request control
 
 private def hashDescr (path : FilePath) (ext : String) : IO ArtifactDescr :=
   return artifactWithExt (← computeHash path) ext

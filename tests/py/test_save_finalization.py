@@ -9,10 +9,12 @@ Owner cases run `beam-daemon-fixture save-owner-test <case>`, which exercises th
 
 Both hold an admitted save at an explicit gate: the helper gate (`BEAM_TEST_SAVE_GATE_*`, operation
 `prepare-save`) before preparation, or the worker gate (`BeamPrivateSaveGate` plugin, operation
-`artifacts`) while the worker holds its private artifacts. Each case records the gate receipt
-(`entered` or `entered.json`) before it measures anything, and every wait ends at the daemon's exit or
-the held request's completion, not only at its deadline. Gate files, the daemon log and the final
-response stay under the case's `tmp_path` as failure evidence.
+`artifacts`) while the worker holds its private artifacts. Gates reach the helper and the worker as
+the fixture runtime's own child environment (`--child-env`); the daemon's environment carries none.
+Each case records the gate receipt (`entered` or `entered.json`) before it measures anything, and
+every wait ends at the daemon's exit or the held request's completion, not only at its deadline.
+Gate files, the daemon log and the final response stay under the case's `tmp_path` as failure
+evidence.
 """
 
 import json
@@ -103,17 +105,14 @@ def write_project(project, tools, *, worker_gate, source, toolchain):
     (project / "Main.lean").write_text(source)
 
 
-def gate_environment(tools, base, *, operation, worker_gate, phase="after-serialization", **extra):
-    return apply_overrides(
-        dict(tools.env),
-        {
-            "BEAM_TEST_SAVE_GATE_DIR": base,
-            "BEAM_TEST_SAVE_GATE_OP": operation,
-            "BEAM_PRIVATE_EFFECT_GATE": base if worker_gate else "",
-            "BEAM_PRIVATE_EFFECT_PHASE": phase if worker_gate else "",
-            **extra,
-        },
-    )
+def gate_arguments(base, *, operation, worker_gate, phase="after-serialization", fake_prepare=False):
+    """The fixture runtime's child environment: the helper gate, plus the worker gate when loaded."""
+    entries = {"BEAM_TEST_SAVE_GATE_DIR": base, "BEAM_TEST_SAVE_GATE_OP": operation}
+    if worker_gate:
+        entries |= {"BEAM_PRIVATE_EFFECT_GATE": base, "BEAM_PRIVATE_EFFECT_PHASE": phase}
+    if fake_prepare:
+        entries["BEAM_TEST_FAKE_PREPARE_SAVE"] = "1"
+    return [arg for name, value in entries.items() for arg in ("--child-env", f"{name}={value}")]
 
 
 def ok(response):
@@ -214,11 +213,12 @@ def running_broker(tools, base, gate_operation):
                 str(tools.lean),
                 "--lean-plugin",
                 str(tools.gate_plugin if worker_gate else tools.plugin),
+                *gate_arguments(base, operation=gate_operation, worker_gate=worker_gate),
             ],
             cwd=tools.cwd,
             stdout=log,
             stderr=log,
-            env=gate_environment(tools, base, operation=gate_operation, worker_gate=worker_gate),
+            env=tools.env,
         )
         with (
             cleanup_on_exit(lambda: stop_standalone_broker(proc, port, log=log_path)),
@@ -459,14 +459,10 @@ def run_owner_case(tools, base, case, *, extra_env=None):
     write_project(
         project, tools, worker_gate=worker_gate, source=source, toolchain=(tools.cwd / "lean-toolchain").read_text()
     )
-    env = gate_environment(
-        tools,
-        base,
-        operation=operation,
-        worker_gate=worker_gate,
-        phase=phase,
-        **({"BEAM_TEST_FAKE_PREPARE_SAVE": "1"} if case in SYNTHETIC_REPLY else {}),
-        **(extra_env or {}),
+    # `extra_env` is the fixture's own environment (its broker's temporary directory), not its children's.
+    env = apply_overrides(dict(tools.env), extra_env or {})
+    child_env = gate_arguments(
+        base, operation=operation, worker_gate=worker_gate, phase=phase, fake_prepare=case in SYNTHETIC_REPLY
     )
     result = run(
         [
@@ -475,9 +471,11 @@ def run_owner_case(tools, base, case, *, extra_env=None):
             str(tools.lean),
             "--lean-plugin",
             str(tools.gate_plugin if worker_gate else tools.plugin),
+            *child_env,
             "save-owner-test",
             case,
             str(project),
+            str(base),
         ],
         timeout=60,
         cwd=tools.cwd,

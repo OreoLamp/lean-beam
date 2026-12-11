@@ -379,17 +379,25 @@ def test_a_child_that_exits_before_it_is_identified_is_still_recorded(run_child,
 def test_kill_active_interrupts_then_kills_a_run_waiting_in_another_thread(run_child, tmp_path):
     """*Catches* an interrupted runner that waits out its steps' deadlines, or kills a step before
     it can clean up (pytest tears down fixtures on SIGINT)."""
-    cleaned = tmp_path / "cleaned"
+    cleaned, polite_ready, ignoring_ready = tmp_path / "cleaned", tmp_path / "polite", tmp_path / "ignoring"
+    # Each child says when its interrupt handling is in place; an interrupt before that tests nothing.
     code = (
         "import pathlib, sys, time\n"
-        "try:\n    time.sleep(60)\n"
+        "try:\n    pathlib.Path(sys.argv[2]).touch()\n    time.sleep(60)\n"
         "except KeyboardInterrupt:\n    pathlib.Path(sys.argv[1]).touch()\n    sys.exit(130)\n"
     )
-    stubborn = "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(60)"
+    stubborn = (
+        "import pathlib, signal, sys, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\npathlib.Path(sys.argv[1]).touch()\ntime.sleep(60)\n"
+    )
     with ThreadPoolExecutor(2) as pool:
-        polite = pool.submit(run_child, [sys.executable, "-c", code, cleaned], timeout=60)
-        ignoring = pool.submit(run_child, [sys.executable, "-c", stubborn], timeout=60)
-        wait_until(lambda: len(processes._active) == 2, "both runs to start", timeout=10)
+        polite = pool.submit(run_child, [sys.executable, "-c", code, cleaned, polite_ready], timeout=60)
+        ignoring = pool.submit(run_child, [sys.executable, "-c", stubborn, ignoring_ready], timeout=60)
+        wait_until(
+            lambda: len(processes._active) == 2 and polite_ready.exists() and ignoring_ready.exists(),
+            "both runs to start",
+            timeout=10,
+        )
         processes.kill_active(grace=2)
         status = polite.result(timeout=15).returncode
         assert status == 130 if os.name == "posix" else status != 0

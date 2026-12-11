@@ -37,7 +37,8 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 `-k EXPRESSION` narrows both engines with one pytest `-k` expression, matched against pytest test
 names, Lean case IDs and step names alike (identifiers are case-insensitive substrings),
 `-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report,
-`--jobs N` (default 1) runs the selected Lean cases in N engine processes, and
+`--jobs N` (default 1) runs the selected Lean cases in N engine processes and pytest in N
+pytest-xdist workers, and
 `--forbid-host-skips` (CI) fails the run for any host skip, including those the frozen and retiring
 scripts would otherwise only print.
 
@@ -162,7 +163,9 @@ parallel pytest-xdist workers share it), `toolchains` (the two-toolchain install
 store), `installed_runtime` / `w_project` / `second_installation` (projects and copies on the staged
 installation), `execution_env` (an owned child environment), `failure_evidence`, and one fixture per
 need. Installed modules start real owners, daemons and backends and assert process facts only:
-liveness, exit statuses, and descriptor bytes.
+liveness, exit statuses, and descriptor bytes. Under `--jobs N` above 1 the runner starts pytest
+with N xdist workers (`--dist load`). Each worker keeps its own leak and descriptor checks, and
+only the controller writes records, so a test whose worker crashed is still recorded as failed.
 
 [tests/fenced](../tests/fenced) holds modules frozen until their Track 3 decisions. They run only as
 the `fenced.pytest` step of the runner's removal-only `FROZEN` block, with their own configuration,

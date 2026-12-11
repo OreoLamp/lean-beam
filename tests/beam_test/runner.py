@@ -7,7 +7,7 @@ A suite is a selection over levels and needs; nothing here lists cases. A run ha
 
     lint      the suite's lint checks, alongside phase 1
     phase 1   SDK admission -> `lake build` for the selected levels and needs -> needs checks
-    phase 2   beam-test-engine (in `--jobs` processes), pytest, and the suite's other steps,
+    phase 2   beam-test-engine and pytest (each in `--jobs` processes), and the suite's other steps,
               concurrently
     summary   from both engines' records, plus each other step's exit status
 
@@ -170,7 +170,11 @@ def parse_args(argv):
     parser.add_argument("-v", action="count", default=0)
     parser.add_argument("--durations", type=int, default=5, help="pytest's slowest-test report (default 5)")
     parser.add_argument(
-        "--jobs", type=int, default=1, metavar="N", help="run the Lean cases in N engine processes (default 1)"
+        "--jobs",
+        type=int,
+        default=1,
+        metavar="N",
+        help="run the Lean cases in N engine processes and pytest in N workers (default 1)",
     )
     args = parser.parse_args(argv)
     if len(set(args.suites)) != len(args.suites):
@@ -395,6 +399,9 @@ def _pytest(run, suite, missing, evidence):
         argv += ["-k", run.args.k]
     if run.args.x:
         argv.append("-x")
+    if run.args.jobs > 1:
+        # Named, because plugin autoload is off.
+        argv += ["-p", "xdist", "-n", str(run.args.jobs), "--dist", "load"]
     if evidence:
         argv += ["--beam-evidence-root", evidence]
     # Under `-k`, pytest selecting none of its cases is the filter's answer, not a failure (exit 5);

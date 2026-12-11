@@ -119,7 +119,11 @@ registering module, and `uv run lint --check` fails while it is stale.
 [Engine.lean](../tests/lean/BeamTest/Engine.lean) builds the single binary `beam-test-engine`:
 it validates IDs, selects by `--level`, `--needs` (cases whose needs are among those given),
 `--filter SUBSTRING` and platform, reports `--unavailable` needs as host skips, prints
-`start`/outcome lines, and writes JSON records to `--report`.
+`start`/outcome lines, and writes JSON records to `--report`. Cases start `lean` and `lake` from
+`--sdk`, which the runner sets to the SDK it admitted and built with; without it (a direct
+invocation), from the SDK Elan selects for the checkout. When the engine stops before finishing
+(a hang past the step deadline, or a panic), the runner reports the case it was running as failed
+and counts the selected cases that never ran.
 
 Assertions come from [Assert.lean](../tests/lean/BeamTest/Assert.lean): `require label condition`,
 `requireEq`, `requireSome`, `requireErr`, the JSON and broker response forms, and
@@ -433,10 +437,13 @@ a fresh temporary directory; Lake's `--no-cache` option controls remote package 
 this explicit local package cache. Restricted automation that cannot write to the default cache
 inside the elan toolchain can point `LAKE_CACHE_DIR` at a writable directory shared only by builds
 using the same exact compiler. A fixed override also reaches subprocesses that select other
-toolchains, so do not share it across versions. The test runner supplies its own Lake cache
-directories and disables artifact caching by default. The save/checkpoint regression
-suite uses separate fixture packages and disables their artifact caches so a Lake replay cannot
-masquerade as a Beam-written artifact.
+toolchains, so do not share it across versions. `LAKE_ARTIFACT_CACHE=false` does not override
+the lakefile's setting, so builds of Beam's own sources under the test runner (its build phase,
+`slow`'s secondary-toolchain build, installation construction) use Lake's default cache, as the
+developer's builds do; an owned, empty cache would copy every artifact into the run's scratch. Test
+cases instead get an owned, empty `LAKE_CACHE_DIR` with `LAKE_ARTIFACT_CACHE=false`: the
+save/checkpoint regression suite uses separate fixture packages that do not enable the cache, so a
+Lake replay cannot masquerade as a Beam-written artifact.
 
 Lake may hard-link executables to its artifact cache. On macOS, dyld can identify that inode by its
 cache path, so a raw cached frontend may fail to find its sibling `lib/lean` libraries. Construction

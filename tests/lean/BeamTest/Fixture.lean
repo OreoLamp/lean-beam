@@ -23,6 +23,11 @@ def repoRoot : IO System.FilePath := do
 everything a case allocated or a killed case left behind. -/
 initialize scratchRoot : IO.Ref (Option System.FilePath) ← IO.mkRef none
 
+/-- The Lean SDK whose tools cases start, from the engine's `--sdk`: the one `beam-test` admitted
+and built with. Unset outside the engine (a bench, or a test executable a runner step starts under
+that SDK's `lake env`), where Elan's choice for the checkout applies. -/
+initialize sdkRoot : IO.Ref (Option System.FilePath) ← IO.mkRef none
+
 initialize scratchCounter : IO.Ref Nat ← IO.mkRef 0
 
 /-- Return the check's outcome with cleanup issues added, so neither hides the other. -/
@@ -102,14 +107,18 @@ def Program.fixture (name : String) : IO Program := do
   requireReach s!"fixture executable `{name}`" .process
   Program.mk <$> besideEngine name
 
-/-- `lean` or `lake` from the selected SDK, which only `lean-worker` cases may rely on. -/
+/-- `lean` or `lake` from the selected SDK (`sdkRoot`), which only `lean-worker` cases may rely on. -/
 def Program.sdk (name : String) : IO Program := do
   requireReach s!"SDK tool `{name}`" .process #["lean-worker"]
-  -- From the checkout, so Elan selects its `lean-toolchain`.
-  let prefix_ ← IO.Process.output { cmd := "lean", args := #["--print-prefix"], cwd := (← repoRoot).toString }
-  unless prefix_.exitCode == 0 do
-    throw <| IO.userError s!"cannot locate the selected Lean SDK: {prefix_.stderr}"
-  pure ⟨System.FilePath.mk prefix_.stdout.trimAscii.toString / "bin" / Beam.executableName name⟩
+  let root ← match ← sdkRoot.get with
+    | some root => pure root
+    | none =>
+      -- From the checkout, so Elan selects its `lean-toolchain`.
+      let prefix_ ← IO.Process.output { cmd := "lean", args := #["--print-prefix"], cwd := (← repoRoot).toString }
+      unless prefix_.exitCode == 0 do
+        throw <| IO.userError s!"cannot locate the selected Lean SDK: {prefix_.stderr}"
+      pure <| System.FilePath.mk prefix_.stdout.trimAscii.toString
+  pure ⟨root / "bin" / Beam.executableName name⟩
 
 /-- A host tool the running case declares as a need of the same name, such as `bash` or `elan`. -/
 def Program.host (name : String) : IO Program := do

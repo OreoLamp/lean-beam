@@ -55,6 +55,16 @@ def test_writable_locations_are_owned_and_created(tmp_path):
     assert env["LAKE_ARTIFACT_CACHE"] == "false"
 
 
+def test_builds_use_lakes_own_cache_and_cases_an_owned_empty_one(tmp_path):
+    """*Catches* a construction environment that hands Beam's own build an empty Lake cache, which
+    copies every artifact into scratch, and a case environment that shares the host's cache."""
+    build = build_environment(tmp_path / "build", source=HOST)
+    assert "LAKE_CACHE_DIR" not in build and build["LAKE_ARTIFACT_CACHE"] == "false"
+    assert Path(build["HOME"]).is_dir() and not (tmp_path / "build/lake-cache").exists()
+    case = case_environment(tmp_path / "case", source=HOST)
+    assert case["LAKE_CACHE_DIR"] == str(tmp_path / "case/lake-cache")
+
+
 def test_explicit_settings_apply_last_and_none_removes(tmp_path):
     env = case_environment(
         tmp_path, {"BEAM_SESSION_ROOT": tmp_path / "sessions", "LAKE_ARTIFACT_CACHE": None}, source=HOST

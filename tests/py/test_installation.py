@@ -34,5 +34,6 @@ def test_stage_rejects_compiler_prefix_mismatch_before_staging(tmp_path, spawn, 
     assert Path(home).name == "home"
     assert Path(temp).name == "tmp"
     assert Path(home).parent == Path(temp).parent
-    assert Path(cache) == Path(home).parent / "lake-cache"
+    # Construction builds Beam's own lakefile, whose artifact cache stays Lake's default (`env`).
+    assert cache == ""
     assert not destination.exists()

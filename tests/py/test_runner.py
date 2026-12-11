@@ -224,3 +224,27 @@ def test_each_suite_in_a_run_contributes_its_records_once(tmp_path, monkeypatch)
     for suite in ("unit", "fast", "slow"):
         runner._pytest(run, suite, {}, None)
     assert len(run.records) == 3
+
+
+def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path, monkeypatch):
+    """*Catches* an engine that hangs or panics mid-run reported only as a failed step, with the case
+    it was running unnamed and the cases after it silently missing from the counts."""
+    run = make_run(tmp_path)
+    listed = ["a.done", "b.hangs", "c.later", "d.later"]
+
+    def command(name, argv, **_options):
+        report = Path(argv[argv.index("--report") + 1])
+        lines = [
+            '{"engine": "lean", "id": "a.done", "level": "pure", "needs": [], "outcome": "started"}',
+            '{"engine": "lean", "id": "a.done", "level": "pure", "needs": [], "outcome": "pass", "detail": ""}',
+            '{"engine": "lean", "id": "b.hangs", "level": "inprocess", "needs": [], "outcome": "started"}',
+        ]
+        report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return False
+
+    monkeypatch.setattr(run, "command", command)
+    monkeypatch.setattr(runner, "_listed", lambda run, chosen: listed)
+    runner._lean(run, "unit", {}, tmp_path / "sdk")
+    assert [(r["id"], r["outcome"]) for r in run.records] == [("a.done", "pass"), ("b.hangs", "fail")]
+    assert "unfinished" in run.records[1]["detail"] and run.records[1]["level"] == "inprocess"
+    assert run.failures == ["lean: 2 selected case(s) never ran, from c.later"]

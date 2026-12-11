@@ -195,26 +195,45 @@ def owned_paths(root):
     return {key: str(path) for key, path in paths.items()}
 
 
-def case_environment(root, owned=None, *, construction=False, source=None):
-    """A child's environment: allowlisted host variables, then owned paths under `root`, then `owned`.
-
-    `construction` also keeps the host's compiler and platform SDK selection, for builds.
-    """
+def _owned_environment(root, keep, source):
     source = host() if source is None else source
-    keep = _HOST | _CONSTRUCTION if construction else _HOST
     env = {key: value for key, value in source.items() if key.upper() in keep}
     env.update(_GIT)
     env.update(_LOCALE)
-    # Lake's default artifact cache can lie inside the selected SDK.
-    env["LAKE_ARTIFACT_CACHE"] = "false"
     if elan_home := selected_elan_home(source):
         env["ELAN_HOME"] = str(elan_home)
     env.update(owned_paths(root))
-    for key in ("HOME", "TMPDIR", "XDG_RUNTIME_DIR", "LAKE_CACHE_DIR"):
+    # Off for every project that does not enable Lake's artifact cache in its own configuration.
+    env["LAKE_ARTIFACT_CACHE"] = "false"
+    return env
+
+
+def _create(env, keys):
+    for key in keys:
         Path(env[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
+def case_environment(root, owned=None, *, source=None):
+    """A child's environment: allowlisted host variables, then owned paths under `root`, then `owned`.
+
+    Lake's artifact cache is off and its cache directory is owned and empty, so a fixture project
+    builds every artifact itself and a cached copy cannot stand in for one Beam wrote.
+    """
+    env = _owned_environment(root, _HOST, source)
+    _create(env, ("HOME", "TMPDIR", "XDG_RUNTIME_DIR", "LAKE_CACHE_DIR"))
     return apply_overrides(env, owned)
 
 
 def build_environment(root, owned=None, *, source=None):
-    """A construction child's environment (`lake build`, staging): `case_environment` for builds."""
-    return case_environment(root, owned, construction=True, source=source)
+    """A construction child's environment (`lake build`, staging): owned paths as for a case, plus
+    the host's compiler and platform SDK selection, and Lake's own cache directory.
+
+    Beam's `lakefile.lean` enables Lake's artifact cache, which `LAKE_ARTIFACT_CACHE` does not override.
+    With an owned `LAKE_CACHE_DIR` every build would start from an empty cache and copy every
+    artifact into it (about 2 GB). Lake's default cache is scoped to the building toolchain and is
+    the one the developer's own builds of the checkout fill, so an unchanged build copies nothing.
+    """
+    env = _owned_environment(root, _HOST | _CONSTRUCTION, source)
+    del env["LAKE_CACHE_DIR"]
+    _create(env, ("HOME", "TMPDIR", "XDG_RUNTIME_DIR"))
+    return apply_overrides(env, owned)

@@ -78,6 +78,7 @@ LINT = {
 ENGINE_TARGET = "beam-test-engine"
 PEER_TARGET = "beam-test-peer"
 PRODUCTS_TARGET = "beamTestProducts"
+_ENGINE = REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET)
 # Project modules that documents a Lean worker opens import; the worker loads their built `.olean`.
 WORKER_DOCUMENT_TARGETS = (
     "BeamTest.Fixtures.Deps.DepA",
@@ -252,18 +253,7 @@ def _lint(run, names):
 
 
 def _build(run, targets, sdk):
-    # The checkout's `lakefile.lean` enables Lake's artifact cache, which no environment setting
-    # overrides. An owned `LAKE_CACHE_DIR` would start every run with an empty cache and copy every
-    # artifact into scratch (about 2 GB); Lake's own default is the cache the developer's builds of
-    # this checkout already fill, so an unchanged build copies nothing.
-    return run.command(
-        "build",
-        [lake(sdk), "build", *targets],
-        construction=True,
-        timeout=BUILD_TIMEOUT,
-        quiet=True,
-        owned={"LAKE_CACHE_DIR": None},
-    )
+    return run.command("build", [lake(sdk), "build", *targets], construction=True, timeout=BUILD_TIMEOUT, quiet=True)
 
 
 def _needs(run, selection):
@@ -277,7 +267,7 @@ def _needs(run, selection):
     return None if required else missing
 
 
-def _lean(run, suite, missing):
+def _lean(run, suite, missing, sdk):
     selection = SELECTIONS[suite]
     levels = [level for level in selection.levels if level in ("pure", "inprocess", "process")]
     if not levels:
@@ -287,16 +277,52 @@ def _lean(run, suite, missing):
     # The run's scratch is removed with the run, including what a killed case leaves behind.
     scratch = run.scratch / f"{suite}.lean"
     scratch.mkdir()
-    argv = [REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET), "--level", ",".join(levels), "--report", report]
-    argv += ["--scratch", scratch]
+    chosen = ["--level", ",".join(levels)]
     if not selection.with_needs:
-        argv += ["--needs", ""]
+        chosen += ["--needs", ""]
+    if run.args.k:
+        chosen += ["--filter", run.args.k]
+    argv = [_ENGINE, *chosen, "--report", report]
+    # Cases start `lean` and `lake` from the SDK this run admitted and built with.
+    argv += ["--scratch", scratch, "--sdk", sdk]
     if missing:
         argv += ["--unavailable", ",".join(missing)]
-    if run.args.k:
-        argv += ["--filter", run.args.k]
-    run.command("lean", argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
-    run.records_from(report)
+    finished = run.command("lean", argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
+    records = _lean_records(report)
+    run.records += records
+    if not finished and (unrun := [case for case in _listed(run, chosen) if case not in {r["id"] for r in records}]):
+        run.failures.append(f"lean: {len(unrun)} selected case(s) never ran, from {unrun[0]}")
+
+
+def _lean_records(report):
+    """The engine's records. A case it started but did not finish (the engine stopped at a
+    deadline, a crash or a panic) fails, so the summary names it."""
+    final, started = {}, {}
+    if report.exists():
+        for line in report.read_text(encoding="utf-8").splitlines():
+            if line:
+                record = json.loads(line)
+                (started if record["outcome"] == "started" else final)[record["id"]] = record
+    unfinished = [
+        record
+        | {"outcome": "fail", "detail": "unfinished: the engine stopped while running this case (see the lean output)"}
+        for case, record in started.items()
+        if case not in final
+    ]
+    return [*final.values(), *unfinished]
+
+
+def _listed(run, chosen):
+    """The IDs of the cases the engine selects for `chosen`, in the order it runs them."""
+    listing = processes.run(
+        [_ENGINE, "--list", "--json", *chosen],
+        cwd=REPO_ROOT,
+        env=case_environment(run.scratch / "env/lean-list"),
+        timeout=60,
+    )
+    if listing.returncode:
+        raise SystemExit(f"beam-test-engine --list failed: {listing.stderr.strip()}")
+    return [json.loads(line)["id"] for line in listing.stdout.splitlines() if line]
 
 
 def _pytest_command(run, *options):
@@ -362,7 +388,7 @@ def _engines(run, suite, sdk, evidence):
         # Phase 2 is judged by this suite's own phase 1, not by failures elsewhere in the run.
         if _build(run, targets, sdk) and (missing := _needs(run, selection)) is not None:
             lanes = [
-                pool.submit(_lean, run, suite, missing),
+                pool.submit(_lean, run, suite, missing, sdk),
                 pool.submit(_pytest, run, suite, missing, evidence),
                 pool.submit(_steps, run, suite, sdk),
             ]
@@ -376,10 +402,7 @@ def list_cases(run, sdk):
     if not _build(run, [ENGINE_TARGET], sdk):
         return 1
     engine = processes.run(
-        [REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET), "--list", "--json"],
-        cwd=REPO_ROOT,
-        env=case_environment(run.scratch / "env/list"),
-        timeout=60,
+        [_ENGINE, "--list", "--json"], cwd=REPO_ROOT, env=case_environment(run.scratch / "env/list"), timeout=60
     )
     listing = run.scratch / "pytest-list.jsonl"
     collected = run.command(

@@ -12,15 +12,19 @@ level, ID substring and platform, runs them sorted by ID, and reports one record
 ```
 beam-test-engine --list [--json]
 beam-test-engine [--level L,...] [--needs NEED,...] [--filter SUBSTRING] [--unavailable NEED,...]
-                 [--scratch DIR] [--report FILE]
+                 [--scratch DIR] [--sdk DIR] [--report FILE]
 ```
 
 `--needs` selects only cases whose needs are among those given (`--needs ''`: cases without needs).
 `--scratch` names an existing directory that non-pure cases allocate their scratch under; it is
-required when such a case is selected, and whoever passes it removes it.
+required when such a case is selected, and whoever passes it removes it. `--sdk` names the Lean
+SDK whose `lean` and `lake` cases start (`beam-test` passes the SDK it admitted and built with);
+without it, they are the ones Elan selects for the checkout.
 
 A record's outcome is `pass`, `fail`, `host-skip` (a declared need is unavailable) or `known-bug`
-(a case marked `bug` failed as expected; one that passes is a `fail`). The exit status is nonzero
+(a case marked `bug` failed as expected; one that passes is a `fail`). Before a case runs, the report
+gets a `started` record for it, so a reader can name the case an engine that stopped (a deadline,
+a crash or a panic) was running. The exit status is nonzero
 only for failures: whether host skips are acceptable is the caller's decision.
 -/
 
@@ -55,6 +59,7 @@ structure Options where
   filter? : Option String := none
   unavailable : Array String := #[]
   scratch? : Option System.FilePath := none
+  sdk? : Option System.FilePath := none
   report? : Option System.FilePath := none
 
 private def splitList (value : String) : Array String :=
@@ -80,6 +85,8 @@ private def parseOptions : Options → List String → Except String Options
       parseOptions { options with unavailable := splitList value } rest
   | options, "--scratch" :: value :: rest =>
       parseOptions { options with scratch? := some value } rest
+  | options, "--sdk" :: value :: rest =>
+      parseOptions { options with sdk? := some value } rest
   | options, "--report" :: value :: rest =>
       parseOptions { options with report? := some value } rest
   | _, arg :: _ => .error s!"invalid argument {arg.quote}"
@@ -87,7 +94,7 @@ private def parseOptions : Options → List String → Except String Options
 private def usage : String :=
   "usage: beam-test-engine --list [--json]\n" ++
   "       beam-test-engine [--level L,...] [--needs NEED,...] [--filter SUBSTRING]\n" ++
-  "                        [--unavailable NEED,...] [--scratch DIR] [--report FILE]"
+  "                        [--unavailable NEED,...] [--scratch DIR] [--sdk DIR] [--report FILE]"
 
 private def selected (options : Options) (case : Runnable) : Bool :=
   case.facts.runsHere &&
@@ -141,6 +148,11 @@ def run (options : Options) (cases : Array Runnable) : IO UInt32 := do
       IO.eprintln s!"--scratch {scratch} is not an existing directory."
       return 2
     Fixture.scratchRoot.set (some (← IO.FS.realPath scratch))
+  if let some sdk := options.sdk? then
+    unless ← (sdk / "bin").isDir do
+      IO.eprintln s!"--sdk {sdk} is not a Lean SDK directory (no bin/)."
+      return 2
+    Fixture.sdkRoot.set (some (← IO.FS.realPath sdk))
   let report? ← options.report?.mapM fun path => IO.FS.Handle.mk path .write
   let stdout ← IO.getStdout
   let mut failed := #[]
@@ -148,6 +160,9 @@ def run (options : Options) (cases : Array Runnable) : IO UInt32 := do
     -- The label survives in captured output even when a Lean panic aborts the case.
     stdout.putStrLn s!"start {case.id}"
     stdout.flush
+    if let some report := report? then
+      report.putStrLn ((describe case).mergeObj (Json.mkObj [("outcome", toJson "started")])).compress
+      report.flush
     let start ← IO.monoMsNow
     let (result, detail) ← outcome options case
     let ms := (← IO.monoMsNow) - start

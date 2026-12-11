@@ -6,8 +6,9 @@
 The server runs straight from the checkout build product, which has no installation record and so
 cannot admit any runtime: its replies show that discovery and argument rejection need none. Line
 framing itself (endings, rejected frames, recovery, request ID spelling) is owned in process by
-`mcp.framing.*`; these two cases keep what only the process's own stdin shows: a CRLF line ending
-and a final frame that EOF ends without a terminator.
+`mcp.framing.*`, which reads lines through `IO.FS.Stream.ofBuffer`. Only these two cases exercise the
+line reader production uses, the real stdin handle's, on what it alone could get wrong: a CRLF line
+ending and a final frame that EOF ends without a terminator.
 """
 
 import subprocess

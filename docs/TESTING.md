@@ -336,8 +336,7 @@ which matches the installer's parsing and stops on a read failure.
 
 **Python resources.** The autouse `settled_resources` fixture from
 [guards.py](../tests/beam_test/guards.py) fails a case that leaves a running process, an open
-descriptor (Linux), a thread, a temporary file or an MCP client environment root, and kills the
-leaked processes first so they cannot poison later cases. On Linux it adopts orphaned fixture
+descriptor (Linux), a thread or a temporary file, and kills the leaked processes first so they cannot poison later cases. On Linux it adopts orphaned fixture
 descendants so it can detect them after their original parent exits; elsewhere it also finds
 orphans by the per-case `BEAM_TEST_CASE_MARKER` their environments inherit. Leftover processes get
 a bounded settle, and those that already exited are reaped. A standalone pytest session that

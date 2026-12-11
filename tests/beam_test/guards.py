@@ -3,9 +3,9 @@
 
 """Backstops for what a test leaves behind.
 
-As a pytest plugin, `settled_resources` fails a test for processes, descriptors, threads,
-temporary entries or MCP roots it left behind, killing the processes so they cannot hide in later
-tests' baselines, and fails an `inprocess` test that started any process at all.
+As a pytest plugin, `settled_resources` fails a test for processes, descriptors, threads or
+temporary entries it left behind, killing the processes so they cannot hide in later tests'
+baselines, and fails an `inprocess` test that started any process at all.
 
 `Cleanliness` snapshots the places no test may write: the checkout (its Git status and `.beam/`)
 and the host's real Beam locations (the default install root and command wrappers, a home

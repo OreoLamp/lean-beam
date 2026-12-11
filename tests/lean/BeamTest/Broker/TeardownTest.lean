@@ -27,14 +27,6 @@ open BeamTest.Fixture
 
 namespace BeamTest.Broker.TeardownTest
 
-private inductive LifecycleTeardown where
-  | reset
-  | drop
-
-private def LifecycleTeardown.label : LifecycleTeardown → String
-  | .reset => "reset"
-  | .drop => "drop"
-
 private partial def waitForTaskBefore
     (task : Task α)
     (blockedBy : Task β)
@@ -355,80 +347,44 @@ private def exitedSessionWithInheritedStdio
     shutdownTimeoutMs := 25
   }
 
-private def runLifecycleTeardown
-    (kind : LifecycleTeardown)
-    (runtime : ServerRuntime)
-    (workspaceId : WorkspaceId)
-    (replacement : BrokerConfig) : IO (Except ResponseFailure Bool) := do
-  match kind with
-  | .reset =>
-      match ← runtime.initWorkspaceWithConfig workspaceId replacement (some .reset) with
-      | .ok result => pure <| .ok result.invalidatedHandles
-      | .error failure => pure <| .error failure
-  | .drop =>
-      match ← runtime.dropWorkspace workspaceId with
-      | .ok result => pure <| .ok result.invalidatedHandles
-      | .error failure => pure <| .error failure
-
-private def checkLifecycleTeardownReleasesStateMutex
-    (kind : LifecycleTeardown) : IO Unit := withScratchDir fun scratch => do
-  let nonce ← IO.monoNanosNow
+/-- Reset and drop are pure transitions committed by one runner, `runWorkspaceTransition`, which
+drains the detached session outside the state mutex; reset exercises it here. An unrelated
+workspace stays queryable while the old backend stalls in shutdown. -/
+@[beam_case inprocess "broker.teardown.workspace-transition-releases-state-mutex"]
+private def checkWorkspaceTransitionReleasesStateMutex : IO Unit := withScratchDir fun scratch => do
   let targetId := "teardown-target"
   let observerId := "teardown-observer"
-  let targetRoot := scratch / s!"{kind.label}-target-{nonce}"
-  let replacementRoot := scratch / s!"{kind.label}-replacement-{nonce}"
-  let observerRoot := scratch / s!"{kind.label}-observer-{nonce}"
-  let sentinel := scratch / s!"{kind.label}-shutdown-{nonce}"
+  let targetRoot := scratch / "target"
+  let observerRoot := scratch / "observer"
+  let sentinel := scratch / "shutdown"
   let targetConfig : BrokerConfig := { root := targetRoot }
-  let replacementConfig : BrokerConfig := { root := replacementRoot }
   let observerConfig : BrokerConfig := { root := observerRoot }
   let runtime ← ServerRuntime.create targetConfig targetId
-  try
-    withShutdownObservedSession targetId targetRoot sentinel .stall fun session => do
-      runtime.state.atomically do
-        let state ← get
-        let targetWorkspace : WorkspaceState := {
-          generation := 1
-          config := targetConfig
-          lean := { nextEpoch := 2, session? := some session }
-        }
-        let observerWorkspace : WorkspaceState := { generation := 2, config := observerConfig }
-        let workspaces := state.workspaces.insert targetId targetWorkspace
-        let workspaces := workspaces.insert observerId observerWorkspace
-        set { state with workspaces }
-      let teardownTask ← Beam.dedicatedTask <|
-        runLifecycleTeardown kind runtime targetId replacementConfig
-      unless ← waitForPath sentinel do
-        throw <| IO.userError s!"{kind.label}: backend did not enter shutdown"
-      require s!"{kind.label}: teardown fixture should still be waiting for the backend"
-        (!(← IO.hasFinished teardownTask))
-
-      let queryTask ← Beam.dedicatedTask <|
-        runtime.workspaceRoot? observerId
-      let some queryOutcome ← waitForTaskBefore queryTask teardownTask
-        | throw <| IO.userError s!"{kind.label}: unrelated workspace query blocked on teardown"
-      let queryRoot ←
-        match queryOutcome with
-        | .ok queryRoot => pure queryRoot
-        | .error err => throw err
-      require s!"{kind.label}: unrelated workspace query should retain its root"
-        (queryRoot == some observerRoot)
-      require s!"{kind.label}: unrelated workspace query should finish before teardown"
-        (!(← IO.hasFinished teardownTask))
-
-      let teardownOutcome ← IO.wait teardownTask
-      let teardownResult ←
-        match teardownOutcome with
-        | .ok result => pure result
-        | .error err => throw err
-      match teardownResult with
-      | .error failure =>
-          throw <| IO.userError s!"{kind.label}: lifecycle transition failed: {failure.error.message}"
-      | .ok invalidatedHandles =>
-          require s!"{kind.label}: lifecycle transition should invalidate handles" invalidatedHandles
-  finally
-    if ← sentinel.pathExists then
-      IO.FS.removeFile sentinel
+  withShutdownObservedSession targetId targetRoot sentinel .stall fun session => do
+    runtime.state.atomically do
+      let state ← get
+      let targetWorkspace : WorkspaceState := {
+        generation := 1
+        config := targetConfig
+        lean := { nextEpoch := 2, session? := some session }
+      }
+      let observerWorkspace : WorkspaceState := { generation := 2, config := observerConfig }
+      let workspaces := state.workspaces.insert targetId targetWorkspace
+      let workspaces := workspaces.insert observerId observerWorkspace
+      set { state with workspaces }
+    let teardownTask ← Beam.dedicatedTask <|
+      runtime.initWorkspaceWithConfig targetId { root := scratch / "replacement" } (some .reset)
+    unless ← waitForPath sentinel do
+      throw <| IO.userError "backend did not enter shutdown"
+    require "teardown fixture should still be waiting for the backend" (!(← IO.hasFinished teardownTask))
+    let queryTask ← Beam.dedicatedTask <| runtime.workspaceRoot? observerId
+    let some queryOutcome ← waitForTaskBefore queryTask teardownTask
+      | throw <| IO.userError "unrelated workspace query blocked on teardown"
+    require "unrelated workspace query should retain its root" ((← IO.ofExcept queryOutcome) == some observerRoot)
+    require "unrelated workspace query should finish before teardown" (!(← IO.hasFinished teardownTask))
+    match ← IO.ofExcept (← IO.wait teardownTask) with
+    | .error failure => throw <| IO.userError s!"reset failed: {failure.error.message}"
+    | .ok result => require "reset should invalidate handles" result.invalidatedHandles
 
 private def failedStderrCapture
     (path : System.FilePath)
@@ -448,8 +404,7 @@ private inductive UnconfirmedProcess where
 private inductive CleanupConsumer where
   | runtimeClose
   | readerFailure
-  | reset
-  | drop
+  | workspaceTransition
   deriving BEq
 
 private def cleanupPending (cancelRef? : Option (IO.Ref Bool) := none) : IO PendingRequest := do
@@ -480,7 +435,8 @@ private def closeInjected (runtime : ServerRuntime) : IO Unit := do
 /-- An unconfirmed process result must not skip pending settlement or independent stderr cleanup.
 Each cleanup consumer routes an unconfirmed backend exit through the `BackendProcess` owner and
 shows its caller the same outcome: pending work settled with a typed worker failure, the retained
-cause, and no automatic replacement. The owner classifies each cause
+cause, and no automatic replacement. Reset and drop share one consumer, `runWorkspaceTransition`,
+whose committed transition must survive the failure; reset exercises it. The owner classifies each cause
 (`broker.backend-process.termination-outcomes`, `retained-wait-failure`), so the table runs each
 consumer once and each cause at least once, not their cross product. -/
 private def checkUnconfirmedCleanup
@@ -534,8 +490,8 @@ private def checkUnconfirmedCleanup
       let act := match consumer with
         | .runtimeClose => runtime.close
         | .readerFailure => sessionReaderLoop session
-        | .reset => discard <| runtime.initWorkspaceWithConfig workspaceId { root := base / "new" } (some .reset)
-        | .drop => discard <| runtime.dropWorkspace workspaceId
+        | .workspaceTransition =>
+            discard <| runtime.initWorkspaceWithConfig workspaceId { root := base / "new" } (some .reset)
       let outcome : Except IO.Error Unit ← try act *> pure (.ok ()) catch error => pure (.error error)
       let some (some (.error pendingFailure)) ← Beam.waitTaskWithTimeout ordinary.promise.result? 1000
         | throw <| IO.userError "incomplete cleanup skipped ordinary pending settlement"
@@ -582,12 +538,14 @@ private def checkUnconfirmedCleanup
           match repeated with
           | .error (.userError actual) => require "repeated close retains incomplete cleanup" (actual == message)
           | _ => throw <| IO.userError "repeated close lost its cleanup failure"
-      | .reset =>
-          require "failed cleanup retains the committed replacement"
-            ((← runtime.workspaceRoot? workspaceId) == some (base / "new"))
-      | .drop =>
-          require "failed cleanup retains the committed removal"
-            ((← runtime.workspaceRoot? workspaceId).isNone)
+      | .workspaceTransition =>
+          runtime.state.atomically do
+            let some workspace := (← get).workspaces.get? workspaceId
+              | throw <| IO.userError "failed cleanup lost the committed replacement"
+            require "failed cleanup retains the replacement root" (workspace.config.root == base / "new")
+            require "failed cleanup retains the fresh generation" (workspace.generation != 1)
+            require "failed cleanup never restores the detached session"
+              (workspace.lean.session?.isNone && workspace.lean.nextEpoch == 1)
       | .readerFailure => pure ()
 
 /-- Failed readers reject both captured and runtime requests without fencing a healthy backend. -/
@@ -768,53 +726,10 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
         require "terminally rejected requests and retained exit never write to the failed channel"
           ((← failedWrites.get) == 0)
 
-private def checkLifecycleCleanupFailureCommits
-    (kind : LifecycleTeardown)
-    (behavior : ShutdownBehavior := .exit) : IO Unit := withScratchDir fun scratch => do
-  let base := scratch / s!"{kind.label}-cleanup-failure"
-  let workspaceId := "cleanup-failure"
-  let oldRoot := base / "old"
-  let replacement : BrokerConfig := { root := base / "replacement" }
-  IO.FS.createDirAll base
-  let runtime ← ServerRuntime.create { root := oldRoot } workspaceId
-  let exitConfirmed ← IO.mkRef false
-  withFixtureCleanup (cleanup := runtime.close) do
-    let (capture, sourceFailure) ← failedStderrCapture (base / "write-only-source") .write
-    withShutdownObservedSession workspaceId oldRoot (base / "shutdown") behavior (exitConfirmed? := some exitConfirmed) fun session => do
-      runtime.state.atomically do
-        let state ← get
-        let some workspace := state.workspaces.get? workspaceId
-          | throw <| IO.userError "cleanup failure fixture workspace is missing"
-        let session := { session with stderrCapture := capture }
-        let workspace := { workspace with lean := { nextEpoch := 2, session? := some session } }
-        set { state with workspaces := state.workspaces.insert workspaceId workspace }
-      let outcome ←
-        try
-          pure (.ok (← runLifecycleTeardown kind runtime workspaceId replacement) :
-            Except IO.Error (Except ResponseFailure Bool))
-        catch err => pure (.error err)
-      match outcome with
-      | .error (.userError message) =>
-          require s!"{kind.label}: cleanup preserves its typed I/O failure"
-            (message == s!"backend stderr source failed while draining: {sourceFailure}")
-      | _ => throw <| IO.userError s!"{kind.label}: expected the cleanup I/O failure"
-      match behavior with
-      | .exit => pure ()
-      | .stall =>
-          require "forced cleanup kills and reaps a backend that ignores SIGTERM" (← exitConfirmed.get)
-      runtime.state.atomically do
-        let workspace? := (← get).workspaces.get? workspaceId
-        match kind, workspace? with
-        | .reset, some workspace =>
-            require "failed reset cleanup retains the replacement root"
-              (workspace.config.root == replacement.root)
-            require "failed reset cleanup retains the fresh generation" (workspace.generation != 1)
-            require "failed reset cleanup never restores the detached session"
-              (workspace.lean.session?.isNone && workspace.lean.nextEpoch == 1)
-        | .drop, none => pure ()
-        | _, _ => throw <| IO.userError s!"{kind.label}: cleanup failure rolled back workspace state"
-
-private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit := withScratchDir fun scratch => do
+/-- Runtime close shuts every session down once, in workspace order, even after one fails, and keeps
+reporting the first failure; a later failure or a repeated close must not replace it. -/
+@[beam_case inprocess "broker.teardown.runtime-close-detaches-all-sessions-and-retains-first-failure"]
+private def checkRuntimeCloseDetachesAllSessions : IO Unit := withScratchDir fun scratch => do
   let base := scratch / "close-sessions"
   let shutdownLog := base / "shutdown-order"
   IO.FS.createDirAll base
@@ -826,23 +741,15 @@ private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit
       | .error failure => throw <| IO.userError failure.error.message
     withShutdownObservedSession "first" (base / "first") shutdownLog .exit fun firstSession =>
       withShutdownObservedSession "last" (base / "last") shutdownLog .exit fun lastSession => do
-        let mut firstFailure? : Option IO.Error := none
-        for (workspaceId, initialSession) in [("first", firstSession), ("last", lastSession)] do
-          let mut session := initialSession
-          if failShutdown then
-            -- A write-only file and a directory fail differently on read, without platform-specific
-            -- errno assertions. Both captures finish before close so this test has no timing race.
-            let (capture, sourceFailure) ←
-              if workspaceId == "first" then
-                failedStderrCapture (base / "write-only-source") .write
-              else
-                failedStderrCapture base .read
-            let failureMessage := s!"backend stderr source failed while draining: {sourceFailure}"
-            if let some (.userError firstMessage) := firstFailure? then
-              require "shutdown failures must distinguish first from last"
-                (failureMessage != firstMessage)
-            firstFailure? := firstFailure? <|> some (IO.userError failureMessage)
-            session := { session with stderrCapture := capture }
+        -- A write-only file and a directory fail differently on read, without platform-specific
+        -- errno assertions. Both captures finish before close so this test has no timing race.
+        let mut messages : Array String := #[]
+        for (workspaceId, session) in [("first", firstSession), ("last", lastSession)] do
+          let (capture, sourceFailure) ←
+            if workspaceId == "first" then failedStderrCapture (base / "write-only-source") .write
+            else failedStderrCapture base .read
+          messages := messages.push s!"backend stderr source failed while draining: {sourceFailure}"
+          let session := { session with stderrCapture := capture }
           runtime.state.atomically do
             let state ← get
             let some workspace := state.workspaces.get? workspaceId
@@ -850,19 +757,14 @@ private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit
             let session := { session with workspaceGeneration := workspace.generation }
             let workspace := { workspace with lean := { nextEpoch := 2, session? := some session } }
             set { state with workspaces := state.workspaces.insert workspaceId workspace }
+        require "shutdown failures must distinguish first from last" (messages[0]! != messages[1]!)
         -- Both close calls must preserve the first typed failure instead of skipping a later session,
         -- replacing it with the last failure, or turning the repeated close into a success.
         for _ in [:2] do
-          let outcome ←
-            try
-              runtime.close
-              pure (.ok () : Except IO.Error Unit)
-            catch err => pure (.error err)
-          match firstFailure?, outcome with
-          | none, .ok () => pure ()
-          | some (.userError expected), .error (.userError actual) =>
-              require "runtime close retains the first typed shutdown failure" (actual == expected)
-          | _, _ => throw <| IO.userError "runtime close changed its typed shutdown outcome"
+          match ← runtime.close.toBaseIO with
+          | .error (.userError actual) =>
+              require "runtime close retains the first typed shutdown failure" (actual == messages[0]!)
+          | _ => throw <| IO.userError "runtime close lost its typed shutdown failure"
           require "runtime close shuts down sessions once in workspace order, including after a failure"
             ((← IO.FS.readFile shutdownLog) == "first\nlast\n")
         -- Repeated close must neither detach again nor advance an idle workspace's epoch.
@@ -1169,15 +1071,8 @@ def runtimeCases : Array (Case (IO Unit)) := #[
   ⟨"broker.teardown.close-before-reader-failure", checkReaderFailureOverlapsClose .closeFirst⟩,
   ⟨"broker.teardown.runtime-close-reports-signal-and-stderr-failures", checkUnconfirmedCleanup .runtimeClose .signalFailure true⟩,
   ⟨"broker.teardown.reader-failure-reports-wait-failure", checkUnconfirmedCleanup .readerFailure .waitFailure⟩,
-  ⟨"broker.teardown.reset-commits-after-signal-failure", checkUnconfirmedCleanup .reset .signalFailure⟩,
-  ⟨"broker.teardown.drop-commits-with-unconfirmed-exit", checkUnconfirmedCleanup .drop .exitNotObserved⟩,
-  ⟨"broker.teardown.lifecycle-teardown-releases-state-mutex-reset", checkLifecycleTeardownReleasesStateMutex .reset⟩,
-  ⟨"broker.teardown.lifecycle-teardown-releases-state-mutex-drop", checkLifecycleTeardownReleasesStateMutex .drop⟩,
-  ⟨"broker.teardown.lifecycle-cleanup-failure-commits-reset", checkLifecycleCleanupFailureCommits .reset⟩,
-  ⟨"broker.teardown.lifecycle-cleanup-failure-commits-drop", checkLifecycleCleanupFailureCommits .drop⟩,
-  ⟨"broker.teardown.lifecycle-cleanup-failure-commits-drop-stall", checkLifecycleCleanupFailureCommits .drop .stall⟩,
-  ⟨"broker.teardown.runtime-close-detaches-all-sessions", checkRuntimeCloseDetachesAllSessions false⟩,
-  ⟨"broker.teardown.runtime-close-detaches-all-sessions-and-retains-first-failure", checkRuntimeCloseDetachesAllSessions true⟩,
+  ⟨"broker.teardown.workspace-transition-commits-with-unconfirmed-exit",
+    checkUnconfirmedCleanup .workspaceTransition .exitNotObserved⟩,
   ⟨"broker.teardown.request-reports-cleanup-failure-on-new-exit", checkExitedSessionCleanupFailure false⟩,
   ⟨"broker.teardown.runtime-close-reports-cleanup-failure-on-retained-exit", checkExitedSessionCleanupFailure true .runtimeClose⟩
 ]

@@ -23,7 +23,7 @@ open Lean
 open Lean.Lsp
 open Beam.Broker
 open BeamTest.Assert
-open BeamTest.Broker.ClientUtil (requireError requireErrorData requireResponseResult)
+open BeamTest.Broker.ClientUtil (requireError requireErrorCode requireErrorData requireResponseResult)
 open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
 open BeamTest.Broker.FixtureChild (withShutdownObservedSession)
@@ -296,14 +296,28 @@ private def checkPlainClose : IO Unit := withScratchDir fun base => do
     require "plain close sends exactly one didClose"
       (((← writes.get).filter (fun write => write.1 == "textDocument/didClose")).size == 1)
     require "cleanup never reads contents" ((← reads.get) == readCount)
-    -- Close names the requested path, where source admission names it joined to the root.
-    discard <| requireError "an unresolvable cleanup path" "invalidParams"
-      s!"document path 'Absent/../Main.lean' cannot be resolved in workspace '{root}'"
+    -- Its reason and wording are `unresolvable-path-named-alike`'s.
+    discard <| requireErrorCode "an unresolvable cleanup path" "invalidParams"
       (← runtime.dispatchRequest {
         workspaceId? := some "document-admission"
         payload := .close { path := "Absent/../Main.lean" }
       })
     requireReleasedDocumentScopes "plain close" runtime
+
+/-- A path through a missing directory gets one reason, naming the path one way, whichever request
+meets it. Today close says it "cannot be resolved" and names it as requested; source admission says
+it "does not exist" and names it joined to the root. -/
+@[beam_case inprocess "broker.document-admission.unresolvable-path-named-alike" bug "T1-3 N2"]
+private def checkUnresolvablePathNamedAlike : IO Unit := withScratchDir fun base => do
+  let root ← Beam.resolveExistingPath base
+  IO.FS.writeFile (root / "Main.lean") "def fixture : Nat := 1\n"
+  withDocumentAdmissionSession root fun runtime _ => do
+    let path := "Absent/../Main.lean"
+    let updated ← requireErrorCode "update" "invalidParams" (← runtime.dispatchRequest (updateFile path))
+    let closed ← requireErrorCode "close" "invalidParams" (← runtime.dispatchRequest {
+      workspaceId? := some "document-admission", payload := .close { path } })
+    require s!"close and update name the path alike: '{closed.message}' vs '{updated.message}'"
+      (closed.message == updated.message)
 
 /-- A source whose ancestor the process cannot traverse is a genuine I/O failure, not a missing or
 rejected input, and it never reaches the content reader. Root traverses mode-000 directories. -/

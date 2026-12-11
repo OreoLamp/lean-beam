@@ -34,7 +34,8 @@ private def parseExtraArgs : List String → ExtraArgs → Except String ExtraAr
 
 /-- Test setup only: stage already-built artifacts without rebuilding target runtimes. Lake's
 shared-runtime queries get scratch build directories, so the source checkouts stay unwritten. -/
-def main (args : List String) : IO Unit := BeamTest.Fixture.withScratchDir fun scratch => do
+def main (args : List String) : IO Unit :=
+  BeamTest.Fixture.withTemporaryScratchRoot <| BeamTest.Fixture.withScratchDir fun scratch => do
   let (source, destination, lean, selector, commit, extras) ← match args with
     | source :: destination :: lean :: selector :: commit :: rest =>
         let extras ← IO.ofExcept <| (parseExtraArgs rest {}).mapError IO.userError
@@ -44,17 +45,16 @@ def main (args : List String) : IO Unit := BeamTest.Fixture.withScratchDir fun s
           "expected SOURCE STAGING LEAN SELECTOR COMMIT [--extra-lean LEAN] [--target-build SELECTOR LEAN WORKSPACE ...]"
   let source ← Beam.resolveExistingPath source
   let root := System.FilePath.mk destination
-  let suffix := if System.Platform.isWindows then ".exe" else ""
-  let cli := "libexec/beam-cli" ++ suffix
-  let mcp := "libexec/lean-beam-mcp" ++ suffix
-  let daemon := "runtimes/0/bin/beam-daemon" ++ suffix
+  let cli := "libexec/" ++ Beam.executableName "beam-cli"
+  let mcp := "libexec/" ++ Beam.executableName "lean-beam-mcp"
+  let daemon := "runtimes/0/bin/" ++ Beam.executableName "beam-daemon"
   let some pluginName := (Beam.LSP.Lib.pluginSharedLibPath "").fileName
     | throw <| IO.userError "missing platform plugin filename"
   let plugin := "runtimes/0/" ++ pluginName
   for (input, output) in [
-      (source / ".lake/build/bin" / ("beam-cli" ++ suffix), root / cli),
-      (source / ".lake/build/bin" / ("lean-beam-mcp" ++ suffix), root / mcp),
-      (source / ".lake/build/bin" / ("beam-daemon" ++ suffix), root / daemon),
+      (source / ".lake/build/bin" / (Beam.executableName "beam-cli"), root / cli),
+      (source / ".lake/build/bin" / (Beam.executableName "lean-beam-mcp"), root / mcp),
+      (source / ".lake/build/bin" / (Beam.executableName "beam-daemon"), root / daemon),
       (Beam.LSP.Lib.pluginSharedLibPath (source / ".lake/build/lib"), root / plugin),
       (source / "LICENSE", root / "LICENSE")] do
     copy input output
@@ -78,7 +78,7 @@ def main (args : List String) : IO Unit := BeamTest.Fixture.withScratchDir fun s
   let mut targets := #[target]
   if let some extraLean := extras.extraLean? then
     let idx := targets.size
-    let extraDaemon := s!"runtimes/{idx}/bin/beam-daemon" ++ suffix
+    let extraDaemon := s!"runtimes/{idx}/bin/" ++ Beam.executableName "beam-daemon"
     let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
     copy (root / daemon) (root / extraDaemon)
     copy (root / plugin) (root / extraPlugin)
@@ -93,9 +93,9 @@ def main (args : List String) : IO Unit := BeamTest.Fixture.withScratchDir fun s
     let targetLean ← Beam.resolveExistingPath extra.lean
     let targetRoot := (targetLean.parent >>= System.FilePath.parent).getD targetLean
     let targetFingerprint ← Beam.Install.fingerprintLeanInstallation targetRoot
-    let extraDaemon := s!"runtimes/{idx}/bin/beam-daemon" ++ suffix
+    let extraDaemon := s!"runtimes/{idx}/bin/" ++ Beam.executableName "beam-daemon"
     let extraPlugin := s!"runtimes/{idx}/" ++ pluginName
-    copy (targetWorkspace / ".lake/build/bin" / ("beam-daemon" ++ suffix)) (root / extraDaemon)
+    copy (targetWorkspace / ".lake/build/bin" / (Beam.executableName "beam-daemon")) (root / extraDaemon)
     copy (Beam.LSP.Lib.pluginSharedLibPath (targetWorkspace / ".lake/build/lib")) (root / extraPlugin)
     let targetLibs ← Beam.Install.buildSharedRuntimePaths (scratch / s!"target-build-{idx}")
       targetWorkspace targetFingerprint

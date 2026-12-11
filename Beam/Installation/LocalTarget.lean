@@ -35,11 +35,8 @@ def elanHome : IO (Option System.FilePath) := do
   let name := if System.Platform.isWindows then "USERPROFILE" else "HOME"
   return (← IO.getEnv name).map fun home => System.FilePath.mk home / ".elan"
 
-private def executableName : String :=
-  if System.Platform.isWindows then "lean.exe" else "lean"
-
 private def leanIn (toolchainRoot : System.FilePath) : IO System.FilePath := do
-  let command := toolchainRoot / "bin" / executableName
+  let command := toolchainRoot / "bin" / Beam.executableName "lean"
   unless (← command.metadata).type == .file do
     throw <| IO.userError s!"Lean compiler must resolve to a regular file: {command}"
   Beam.resolveExistingPath command

@@ -7,6 +7,7 @@ Author: Emilio J. Gallego Arias
 import Beam.Broker.LakeEnv
 import Beam.Broker.LakeSave
 import Beam.Runtime
+import Beam.Task
 
 open Lean
 
@@ -41,7 +42,7 @@ def main (bind : IO (System.FilePath → IO Beam.Runtime.Description))
     | throw <| IO.userError "invalid target Lake helper operation"
   let stdin ← IO.getStdin
   unless (← stdin.getLine).trimAscii == "go" do Beam.ProcessJob.parentLost
-  let owner ← IO.asTask (prio := Task.Priority.dedicated) do
+  let owner ← Beam.dedicatedTask do
     try discard <| stdin.readToEnd finally Beam.ProcessJob.parentLost
   let directory := System.FilePath.mk directory
   let response : Except BrokerFailure Json ← try

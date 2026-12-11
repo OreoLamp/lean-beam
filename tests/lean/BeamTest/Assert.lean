@@ -4,8 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
-import Beam.Broker.Protocol
-import Lean
+import Lean.Data.Json
 
 open Lean
 
@@ -85,33 +84,6 @@ def requireJsonEq (label : String) (actual expected : Json) : Except String Unit
   let expectedWire := expected.compress
   require s!"{label}: expected {expectedWire}\ngot {actualWire}" (actualWire == expectedWire)
 
-open Beam.Broker (Error Response) in
-def requireErrorCode (label expectedCode : String) (response : Response) : Except String Error := do
-  match response with
-  | .successResult .. =>
-      throw s!"{label}: expected error response, got {(toJson response).compress}"
-  | .errorResult failure =>
-      if failure.error.code != expectedCode then
-        throw s!"{label}: expected code={expectedCode}, got {(toJson response).compress}"
-      pure failure.error
-
-def requireError (label expectedCode expectedMessage : String)
-    (response : Beam.Broker.Response) : Except String Beam.Broker.Error := do
-  let error ← requireErrorCode label expectedCode response
-  if error.message != expectedMessage then
-    throw s!"{label}: expected message={expectedMessage}, got {(toJson response).compress}"
-  pure error
-
-def requireResponseResult (label : String) (resp : Beam.Broker.Response) : Except String Json := do
-  match resp with
-  | .successResult result .. => pure result
-  | .errorResult .. => throw s!"{label}: expected result payload, got {(toJson resp).compress}"
-
-def requireErrorData (label : String) (err : Beam.Broker.Error) : Except String Json := do
-  match err.data? with
-  | some data => pure data
-  | none => throw s!"{label}: expected error data, got {(toJson err).compress}"
-
 end Pure
 
 def require (label : String) (cond : Bool) : IO Unit :=
@@ -164,18 +136,5 @@ def requireJsonNull (label field : String) (json : Json) : IO Unit :=
 
 def expectOk (label : String) (result : Except ε α) [ToString ε] : IO α :=
   IO.ofExcept (Pure.expectOk label result)
-
-def requireErrorCode (label code : String) (response : Beam.Broker.Response) : IO Beam.Broker.Error :=
-  IO.ofExcept (Pure.requireErrorCode label code response)
-
-def requireError (label code message : String) (response : Beam.Broker.Response) :
-    IO Beam.Broker.Error :=
-  IO.ofExcept (Pure.requireError label code message response)
-
-def requireResponseResult (label : String) (response : Beam.Broker.Response) : IO Json :=
-  IO.ofExcept (Pure.requireResponseResult label response)
-
-def requireErrorData (label : String) (error : Beam.Broker.Error) : IO Json :=
-  IO.ofExcept (Pure.requireErrorData label error)
 
 end BeamTest.Assert

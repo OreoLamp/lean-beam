@@ -8,6 +8,7 @@ import BeamTest.Case
 import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
 import BeamTest.Fixture
+import Beam.Task
 
 /-!
 The transcript peer owns one LSP exchange. The fixture owns its process and both pipe readers
@@ -39,41 +40,6 @@ private def publishDiagnostics (uri : String) (diagnostics : Array Json) : Json 
     ("params", Json.mkObj [("uri", toJson uri), ("version", toJson (1 : Nat)),
       ("diagnostics", Json.arr diagnostics)])
   ]
-
-private def oneRequestTranscriptPython : String := r#"
-import json
-import os
-import sys
-
-transcript, method = sys.argv[1:]
-request_input = sys.stdin.buffer
-
-# This peer expects the one Content-Length header emitted by Lean's LSP writer.
-name, sep, length = request_input.readline().partition(b':')
-if name != b'Content-Length' or not sep or request_input.readline() != b'\r\n':
-    sys.exit('fixture peer: missing Content-Length header or separator')
-size = int(length)
-if size <= 0:
-    sys.exit('fixture peer: empty LSP request body')
-body = request_input.read(size)
-if len(body) != size:
-    sys.exit('fixture peer: incomplete LSP request body')
-request = json.loads(body)
-if request.get('method') != method or type(request.get('id')) is not int or request['id'] != 1:
-    sys.exit(f'fixture peer: expected {method} with ID 1, got {request!r}')
-
-try:
-    with open(transcript, 'rb') as messages:
-        sys.stdout.buffer.write(messages.read())
-    sys.stdout.buffer.flush()
-except BrokenPipeError:
-    os._exit(0)
-
-# Both a release byte and EOF (including runner abort) end the peer's lifetime.
-if request_input.read(1) not in (b'!', b''):
-    sys.exit('fixture peer: unexpected release byte')
-os._exit(0)
-"#
 
 private def settlementTimeoutMs : Nat := 3000
 
@@ -118,12 +84,10 @@ private def withPeer
     for message in publications do
       stream.writeSerializedLspMessage message.compress
     stream.writeLspResponse ({ id := 1, result } : JsonRpc.Response Json)
-  let child ← IO.Process.spawn {
-    toStdioConfig := brokerStdio
-    cmd := "python3"
-    args := #["-E", "-S", "-c", oneRequestTranscriptPython, transcript.toString, method]
-    cwd := root.toString
-  }
+  -- The peer expects the one request Lean's LSP writer sends, replays the transcript, then ends
+  -- at a release byte or EOF (including a runner abort).
+  let child ← BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := brokerStdio)
+    (cwd := some root) #["lsp-replay", transcript.toString, method]
   let proc ← BackendProcess.create child.pid child.tryWait child.kill
   let capture ← match ← (startBackendStderrCapture child.stderr).toBaseIO with
     | .ok capture => pure capture
@@ -143,7 +107,7 @@ private def withPeer
     pending := ← PendingRequestStore.create
     docs
   }
-  let reader ← IO.asTask (prio := .dedicated) <| sessionReaderLoop session
+  let reader ← Beam.dedicatedTask <| sessionReaderLoop session
   let outcome ← (do
     check session
     releasePeer session).toBaseIO

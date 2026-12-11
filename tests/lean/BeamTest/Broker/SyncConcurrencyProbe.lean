@@ -6,6 +6,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import BeamTest.Case
 import BeamTest.Assert
 import BeamTest.Broker.WorkerFixture
+import Beam.Task
 
 open Lean Beam.Broker BeamTest.Assert BeamTest.Fixture BeamTest.Broker.ClientUtil BeamTest.Broker.ProcessUtil
 
@@ -56,7 +57,7 @@ private def withHeldRequest (label : String) (started release : System.FilePath)
     IO α := do
   let tasks ← IO.mkRef (#[] : Array (String × RequestTask))
   let start := fun name action => do
-    let task ← IO.asTask (prio := Task.Priority.dedicated) action
+    let task ← Beam.dedicatedTask action
     tasks.modify (·.push (name, task))
     pure task
   withFixtureCleanup (cleanup := do

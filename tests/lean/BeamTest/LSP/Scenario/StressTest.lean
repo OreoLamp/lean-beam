@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Fixture
+import BeamTest.LSP.Gate
 import BeamTest.LSP.Scenario
 
 open Lean
@@ -46,13 +48,13 @@ where
         let (j, gen) := randNat gen i (xs.size - 1)
         go (swap! xs i j) gen (i + 1) fuel
 
-def main : IO Unit := BeamTest.LSP.Scenario.run do
+private def bench (cancelGate closeGate : Gate) : ScenarioM Unit := do
   let proofOk ← openDoc "tests/scenario/docs/SimpleProof.lean"
   let proofStale ← openDoc "tests/scenario/docs/SimpleProofB.lean"
   let cmdOk ← openDoc "tests/scenario/docs/CommandA.lean"
   let cmdErr ← openDoc "tests/scenario/docs/CommandB.lean"
-  let slowCancel ← openDoc "tests/scenario/docs/SlowClose.lean"
-  let slowClose ← openDoc "tests/scenario/docs/SlowCloseB.lean"
+  let slowCancel ← openDoc (← cancelGate.document)
+  let slowClose ← openDoc (← closeGate.document)
 
   let proofOkReqs ← (List.range 35).mapM fun _ =>
     sendRunAt proofOk { line := 1, character := 2, text := "exact trivial" }
@@ -63,17 +65,21 @@ def main : IO Unit := BeamTest.LSP.Scenario.run do
   let staleReqs ← (List.range 5).mapM fun _ =>
     sendRunAt proofStale { line := 1, character := 2, text := "exact trivial" }
   let cancelReqs ← (List.range 3).mapM fun _ =>
-    sendRunAt slowCancel { line := 8, character := 2, text := "exact trivial" }
+    sendRunAt slowCancel { line := Gate.heldLine, character := Gate.heldCharacter, text := "exact trivial" }
   let closeReqs ← (List.range 2).mapM fun _ =>
-    sendRunAt slowClose { line := 8, character := 2, text := "exact trivial" }
+    sendRunAt slowClose { line := Gate.heldLine, character := Gate.heldCharacter, text := "exact trivial" }
 
   changeDoc proofStale { line := 0, character := 0, delete := "", insert := " " }
   syncDoc proofStale
 
+  cancelGate.awaitStarted
+  closeGate.awaitStarted
   for req in cancelReqs do
     cancelReq req
 
   closeDoc slowClose
+  -- Cancellation is cooperative: the cancelled requests answer once their elaboration moves on.
+  cancelGate.release
 
   let expectations : Array (ReqHandle × ExpectedOutcome) :=
     (proofOkReqs.map (·, ExpectedOutcome.success) ++
@@ -100,6 +106,12 @@ def main : IO Unit := BeamTest.LSP.Scenario.run do
   closeDoc cmdErr
   closeDoc slowCancel
 
-end BeamTest.LSP.Scenario.StressTest
+/-- Two held documents (`Gate`) keep the cancelled and closed requests pending until the bench
+releases them, on every path. -/
+def main : IO Unit := do
+  let cancelGate ← Gate.create
+  let closeGate ← Gate.create
+  BeamTest.Fixture.withFixtureCleanup (cleanup := do cancelGate.release; closeGate.release) <|
+    BeamTest.LSP.Scenario.run (bench cancelGate closeGate)
 
-def main := BeamTest.LSP.Scenario.StressTest.main
+end BeamTest.LSP.Scenario.StressTest

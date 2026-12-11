@@ -12,6 +12,7 @@ import Beam.LSP.Save
 import Beam.LSP.Lib.Goal
 import BeamTest.TestHarness
 import BeamTest.Fixture
+import BeamTest.Case
 
 open Lean
 open Lean.Lsp
@@ -304,46 +305,88 @@ private def processLine (line : String) : M Unit := do
   | none =>
       runRunner <| Lean.Server.Test.Runner.processLine line
 
-partial def main (args : List String) : IO Unit := do
-  let args := args.toArray
-  let some (path : String) := args[0]?
-    | throw <| IO.userError "usage: lake exe beam-lsp-test <test-file.lean>"
+/-- Replay the interactive test file `path` (relative to the repository root, which is also how its
+URI appears in the transcript) against one Lean server, and return the transcript the runner
+writes to stderr. -/
+def transcript (path : String) : IO String := do
   let uri := s!"file:///{path}"
-  let pluginArg := s!"--plugin={← BeamTest.Fixture.pluginPath}"
-  Ipc.runWith "lean" #["--server", pluginArg, "-DstderrAsMessages=false", "-Dexperimental.module=true"] do
-    initializeServer
-    let text ← IO.FS.readFile path
-    let initRunner : Lean.Server.Test.Runner.RunnerState := {
-      uri
-      synced := true
-      versionNo := 2
-      rpcSessionId := none
-      lineNo := 0
-      lastActualLineNo := 0
-      pos := ⟨0, 0⟩
-      method := ""
-      params := ""
-      requestNo := 1
-    }
-    let init : State := { runner := initRunner }
-    discard <| (do
-      for text in text.split "-- RESET" do
-        Ipc.writeNotification ⟨"textDocument/didOpen", {
-          textDocument := { uri := uri, languageId := "lean", version := 1, text := text.copy } : DidOpenTextDocumentParams }⟩
-        reset
-        for line in text.split '\n' do
-          processLine line.copy
-        ensureNoPendingRequest
-        let runner := (← get).runner
-        let _ ← Ipc.collectDiagnostics runner.requestNo uri (runner.versionNo - 1)
-        runRunner Lean.Server.Test.Runner.advanceRequestNo
-        Ipc.writeNotification ⟨"textDocument/didClose", {
-          textDocument := { uri } : DidCloseTextDocumentParams }⟩
+  let text ← IO.FS.readFile path
+  let buffer ← IO.mkRef ({} : IO.FS.Stream.Buffer)
+  IO.withStderr (IO.FS.Stream.ofBuffer buffer) do
+    withLeanServer do
+      initializeServer
+      let initRunner : Lean.Server.Test.Runner.RunnerState := {
+        uri
+        synced := true
+        versionNo := 2
+        rpcSessionId := none
+        lineNo := 0
+        lastActualLineNo := 0
+        pos := ⟨0, 0⟩
+        method := ""
+        params := ""
+        requestNo := 1
+      }
+      let init : State := { runner := initRunner }
+      discard <| (do
+        for text in text.split "-- RESET" do
+          Ipc.writeNotification ⟨"textDocument/didOpen", {
+            textDocument := { uri := uri, languageId := "lean", version := 1, text := text.copy } : DidOpenTextDocumentParams }⟩
+          reset
+          for line in text.split '\n' do
+            processLine line.copy
+          ensureNoPendingRequest
+          let runner := (← get).runner
+          let _ ← Ipc.collectDiagnostics runner.requestNo uri (runner.versionNo - 1)
+          runRunner Lean.Server.Test.Runner.advanceRequestNo
+          Ipc.writeNotification ⟨"textDocument/didClose", {
+            textDocument := { uri } : DidCloseTextDocumentParams }⟩
 
-      let runner := (← get).runner
-      shutdownServer runner.requestNo
-      : M Unit).run init
+        let runner := (← get).runner
+        shutdownServer runner.requestNo
+        : M Unit).run init
+  let bytes := (← buffer.get).data
+  let some text := String.fromUTF8? bytes | throw <| IO.userError s!"{path}: transcript is not UTF-8"
+  pure text
+
+/-- The first line where `actual` departs from `expected`, for a readable golden failure. -/
+private def firstDifference (expected actual : String) : String := Id.run do
+  let expectedLines := expected.splitOn "\n"
+  let actualLines := actual.splitOn "\n"
+  for i in [:max expectedLines.length actualLines.length] do
+    let e := expectedLines[i]?.getD "<end>"
+    let a := actualLines[i]?.getD "<end>"
+    if e != a then
+      return s!"line {i + 1}:\n  expected: {e}\n  actual:   {a}"
+  return "(no line differs)"
+
+/-- Each `tests/interactive/<stem>.lean` replays against `expected/<stem>.out`, found at run time so
+a new golden cannot be left out. An expected transcript without its source fails as a case. -/
+@[beam_case_source inprocess needs "lean-worker"]
+def goldens : IO (Array (Case (IO Unit))) := do
+  let dir : System.FilePath := "tests/interactive"
+  let entries ← dir.readDir
+  let stems := entries.filterMap fun entry =>
+    if entry.fileName.endsWith ".lean" then some (entry.fileName.dropEnd 5).toString else none
+  let expected := (← (dir / "expected").readDir).filterMap fun entry =>
+    if entry.fileName.endsWith ".out" then some (entry.fileName.dropEnd 4).toString else none
+  let orphans := expected.filter (!stems.contains ·)
+  let cases := stems.qsort (· < ·) |>.map fun stem => {
+    id := s!"lsp.interactive.{stem}"
+    check := do
+      let source := s!"tests/interactive/{stem}.lean"
+      let golden := dir / "expected" / s!"{stem}.out"
+      unless ← golden.pathExists do
+        throw <| IO.userError s!"{source} has no expected transcript {golden}"
+      let expected ← IO.FS.readFile golden
+      let actual ← transcript source
+      unless actual == expected do
+        throw <| IO.userError s!"{source} departs from {golden} at {firstDifference expected actual}"
+  }
+  pure <| cases.push {
+    id := "lsp.interactive.inventory"
+    check := unless orphans.isEmpty do
+      throw <| IO.userError s!"expected transcripts without a source in {dir}: {orphans.qsort (· < ·)}"
+  }
 
 end BeamTest.LSP.TestRunner
-
-def main := BeamTest.LSP.TestRunner.main

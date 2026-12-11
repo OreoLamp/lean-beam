@@ -10,9 +10,10 @@ import BeamTest.Assert
 
 namespace BeamTest.Broker.ProcessScopeTest
 
-/-- The sibling fixture executable built beside `beam-test-engine`. -/
-private def exitChild : IO System.FilePath :=
-  BeamTest.Fixture.fixtureExe "beam-lake-helper-client-fixture"
+/-- A session-leader child that exits once told to on stdin. -/
+private def exitChild : IO (IO.Process.Child { stdin := .piped, stdout := .null, stderr := .null }) := do
+  BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.fixture "beam-lake-helper-client-fixture")
+    #["--process-job-exit"] (stdio := { stdin := .piped, stdout := .null, stderr := .null }) (setsid := true)
 
 private def awaitExited (scope : Beam.ProcessJob.Scope) : IO Unit := do
   let deadline := (← IO.monoMsNow) + 5000
@@ -31,12 +32,7 @@ leader stays unreaped, so its remaining group may contain only zombies. -/
 @[beam_case process "system.process-scope.lifetimes"]
 def run : IO Unit := do
   for _ in [:16] do
-    let child ← IO.Process.spawn {
-      cmd := (← exitChild).toString
-      args := #["--process-job-exit"]
-      stdin := .piped, stdout := .null, stderr := .null
-      setsid := true
-    }
+    let child ← exitChild
     let completed ← Beam.ProcessJob.withChild child fun scope => do
       child.stdin.putStr "exit\n"
       child.stdin.flush
@@ -51,10 +47,7 @@ def run : IO Unit := do
     BeamTest.Assert.requireFailure "closed process scope still allowed observation"
       "process-job scope is closed" scope.poll
   if !System.Platform.isWindows then
-    let child ← IO.Process.spawn {
-      cmd := (← exitChild).toString, args := #["--process-job-exit"]
-      stdin := .piped, stdout := .null, stderr := .null, setsid := true
-    }
+    let child ← exitChild
     let completed ← Beam.ProcessJob.withChild child fun scope => do
       child.stdin.putStr "exit\n"
       child.stdin.flush
@@ -65,10 +58,7 @@ def run : IO Unit := do
           throw <| IO.userError "lost ownership was not retained by the process scope"
     discard <| IO.ofExcept completed.cleanup
     discard <| IO.ofExcept completed.operation
-  let child ← IO.Process.spawn {
-    cmd := (← exitChild).toString, args := #["--process-job-exit"]
-    stdin := .piped, stdout := .null, stderr := .null, setsid := true
-  }
+  let child ← exitChild
   -- This child waits for permission forever unless exceptional teardown kills and waits for it.
   let completed ← Beam.ProcessJob.withChild child fun _ =>
     (throw <| IO.userError "fixture action failed" : IO Unit)

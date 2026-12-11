@@ -69,8 +69,8 @@ jobs:
         run: bash tests/test-macos-platform.sh
 
       - name: LSP Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        run: python3 scripts/beam-test.py lsp --forbid-host-skips
+        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' }}
+        run: python3 scripts/beam-test.py fast -k lsp. --forbid-host-skips
 
       - name: Beam Slow Test
         if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
@@ -218,21 +218,6 @@ jobs:
 
       - name: Shell Lint
         run: python3 scripts/beam-test.py lint --forbid-host-skips
-
-  lsp:
-    name: lsp (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/lean-ci-setup
-
-      - name: Test
-        run: python3 scripts/beam-test.py lsp --forbid-host-skips
 
   beam-fast:
     name: beam-fast (${{ matrix.os }})

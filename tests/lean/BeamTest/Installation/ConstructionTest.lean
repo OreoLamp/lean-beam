@@ -140,7 +140,7 @@ def stageOutput : IO Unit := withScratchDir fun directory => do
   IO.FS.writeFile staged "changed staged output"
   require "writing the staged copy changed the build output or its cache alias"
     ((← IO.FS.readBinFile output) == payload && (← IO.FS.readBinFile cache) == payload)
-  makeSymlink "plugin" (directory / "build-output/linked-plugin")
+  symlink "plugin" (directory / "build-output/linked-plugin") .file
   for (label, source) in [("missing", directory / "build-output/absent"),
       ("directory", directory / "build-output"), ("linked", directory / "build-output/linked-plugin")] do
     let message ← failureMessage s!"{label} build output" (Construction.stageOutput source staged)
@@ -158,7 +158,7 @@ def existingConstructionRefused : IO Unit := withScratchDir fun directory => do
   writeFixtureFile directory "existing-file/.construction" "not a directory"
   writeFixtureFile directory "link-target/sentinel" "link target"
   IO.FS.createDirAll (directory / "existing-link")
-  makeSymlink (directory / "link-target") (directory / "existing-link/.construction")
+  symlink (directory / "link-target") (directory / "existing-link/.construction") .dir
   for (kind, sentinel) in [("dir", "existing-dir/.construction/sentinel"),
       ("file", "existing-file/.construction"), ("link", "link-target/sentinel")] do
     let root := directory / s!"existing-{kind}"
@@ -176,7 +176,7 @@ def discardKeepsLinkedToolchain : IO Unit := withScratchDir fun directory => do
   writeFixtureFile directory "toolchain/lib/lean/Init/Prelude.olean" "toolchain bytes"
   let buildDir := directory / "discarded-build"
   IO.FS.createDirAll (buildDir / "lake-home/.lake/build/lib/lean")
-  makeSymlink (directory / "toolchain/lib/lean/Init") (buildDir / "lake-home/.lake/build/lib/lean/Init")
+  symlink (directory / "toolchain/lib/lean/Init") (buildDir / "lake-home/.lake/build/lib/lean/Init") .dir
   Construction.discardBuildDirectory buildDir
   require "discarded build directory still exists" (!(← buildDir.pathExists))
   require "discarding a build directory deleted the linked toolchain library"
@@ -248,7 +248,7 @@ def invalidMembership : IO Unit := withScratchDir fun directory => do
   let linked := directory / "linked-inventory"
   stage linked
   IO.FS.createDirAll (directory / "empty-link-target")
-  makeSymlink (directory / "empty-link-target") (linked / "extra")
+  symlink (directory / "empty-link-target") (linked / "extra") .dir
   let message ← failureMessage "linked inventory" (Construction.finalize linked none members)
   require s!"linked inventory was refused for the wrong reason: {message}"
     (message == s!"installation contains a symlink or special file: {linked / "extra"}")

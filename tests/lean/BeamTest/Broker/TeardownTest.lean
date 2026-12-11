@@ -14,6 +14,7 @@ import BeamTest.Broker.FixtureChild
 import BeamTest.Fixture
 import BeamTest.Assert
 import Lean
+import Beam.Task
 
 open Lean
 open Lean.Lsp
@@ -68,11 +69,7 @@ private def checkFixtureChildCleanupOnFailure : IO Unit := do
   try
     let outcome : Except IO.Error Unit ←
       try
-        withFixtureChild (exitConfirmed? := some exitConfirmed) {
-          toStdioConfig := brokerStdio
-          cmd := "python3"
-          args := #["-c", "import time\nwhile True: time.sleep(1)\n"]
-        } fun _ process => do
+        withFixtureChild (exitConfirmed? := some exitConfirmed) #["hang"] fun _ process => do
           childRef.set (some process)
           -- Fail before constructing a Session or adopting the child into broker state.
           throw <| IO.userError "fixture setup failed"
@@ -131,7 +128,7 @@ private def checkLateWriteFailure (kind : LateWriteFailure) : IO Unit := withScr
           | throw <| IO.userError "late-write fixture workspace is missing"
         let workspace := { workspace with lean := { nextEpoch := 2, session? := some session } }
         set { state with workspaces := state.workspaces.insert workspaceId workspace }
-      let task ← IO.asTask (prio := Task.Priority.dedicated) <| runtime.dispatchRequest {
+      let task ← Beam.dedicatedTask <| runtime.dispatchRequest {
         workspaceId? := some workspaceId
         clientRequestId? := some "late-write"
         payload := .workspaceSymbols { query := "late-write" }
@@ -220,7 +217,7 @@ private def checkShutdownReplyCleanup (reply : ShutdownReply) : IO Unit := withS
           | throw <| IO.userError "shutdown-reply fixture workspace is missing"
         let workspace := { workspace with lean := { nextEpoch := 2, session? := some session } }
         set { state with workspaces := state.workspaces.insert workspaceId workspace }
-      let closeTask ← IO.asTask (prio := Task.Priority.dedicated) runtime.close
+      let closeTask ← Beam.dedicatedTask runtime.close
       try
         let some (some (.error failure)) ← Beam.waitTaskWithTimeout ordinary.promise.result? 4000
           | throw <| IO.userError "shutdown cleanup left ordinary pending work behind an exit write"
@@ -280,8 +277,8 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
           | throw <| IO.userError "reader-close fixture workspace is missing"
         let workspace := { workspace with lean := { nextEpoch := 2, session? := some session } }
         set { state with workspaces := state.workspaces.insert workspaceId workspace }
-      let readerTask ← IO.asTask (prio := Task.Priority.dedicated) <| sessionReaderLoop session
-      let closeTask ← IO.asTask (prio := Task.Priority.dedicated) runtime.close
+      let readerTask ← Beam.dedicatedTask <| sessionReaderLoop session
+      let closeTask ← Beam.dedicatedTask runtime.close
       try
         awaitSignal "reader-close reader" readerStarted
         awaitSignal "reader-close shutdown" shutdownStarted
@@ -335,26 +332,10 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
 private def exitedSessionWithInheritedStdio
     (workspaceId : WorkspaceId)
     (root pipesReady release done : System.FilePath) : IO Session := do
-  let childScript :=
-    "import pathlib, sys, time\n" ++
-    "pathlib.Path(sys.argv[1]).write_text('pipes-open')\n" ++
-    "deadline = time.monotonic() + 30\n" ++
-    "while not pathlib.Path(sys.argv[2]).exists() and time.monotonic() < deadline:\n" ++
-    " time.sleep(0.01)\n" ++
-    "pathlib.Path(sys.argv[2]).unlink(missing_ok=True)\n" ++
-    "pathlib.Path(sys.argv[3]).write_text('done')\n"
-  let child ← IO.Process.spawn {
-    toStdioConfig := brokerStdio
-    cmd := "python3"
-    args := #[
-      "-c",
-      "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]])",
-      childScript,
-      pipesReady.toString,
-      release.toString,
-      done.toString
-    ]
-  }
+  -- The leader exits at once; its descendant holds the inherited pipes until released.
+  let child ← BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := brokerStdio) #[
+    "spawn", "write", pipesReady.toString, "pipes-open", "await", release.toString, "30000",
+    "remove", release.toString, "write", done.toString, "done"]
   let pending ← PendingRequestStore.create
   let stderrCapture ← startBackendStderrCapture child.stderr
   let proc ← BackendProcess.create (Beam.processChildPid child) child.tryWait child.kill
@@ -415,14 +396,14 @@ private def checkLifecycleTeardownReleasesStateMutex
         let workspaces := state.workspaces.insert targetId targetWorkspace
         let workspaces := workspaces.insert observerId observerWorkspace
         set { state with workspaces }
-      let teardownTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+      let teardownTask ← Beam.dedicatedTask <|
         runLifecycleTeardown kind runtime targetId replacementConfig
       unless ← waitForPath sentinel do
         throw <| IO.userError s!"{kind.label}: backend did not enter shutdown"
       require s!"{kind.label}: teardown fixture should still be waiting for the backend"
         (!(← IO.hasFinished teardownTask))
 
-      let queryTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+      let queryTask ← Beam.dedicatedTask <|
         runtime.workspaceRoot? observerId
       let some queryOutcome ← waitForTaskBefore queryTask teardownTask
         | throw <| IO.userError s!"{kind.label}: unrelated workspace query blocked on teardown"
@@ -481,6 +462,21 @@ private def cleanupPending (cancelRef? : Option (IO.Ref Bool) := none) : IO Pend
     seenDiagnosticKeysRef := ← IO.mkRef {}
   }
 
+/-- The failure lines this module's cleanup fixtures inject on purpose: an unconfirmed exit, a
+controlled signal or wait failure, and a write-only stderr source. -/
+private def injectedCleanupFailure (line : String) : Bool :=
+  ["backend process exit was not confirmed", "backend process termination signal failed: controlled",
+    "backend process exit observation failed: controlled", "backend stderr source failed while draining:"].any
+    (line.startsWith ·)
+
+/-- Close a runtime holding a session whose cleanup this case left failing on purpose. The runtime
+retains that failure, so the final close may repeat injected lines; any other line is new. -/
+private def closeInjected (runtime : ServerRuntime) : IO Unit := do
+  match ← runtime.close.toBaseIO with
+  | .ok () => pure ()
+  | .error error =>
+      unless (error.toString.splitOn "\n").all injectedCleanupFailure do throw error
+
 /-- An unconfirmed process result must not skip pending settlement or independent stderr cleanup. -/
 private def checkUnconfirmedCleanup
     (consumer : CleanupConsumer)
@@ -490,7 +486,7 @@ private def checkUnconfirmedCleanup
   let workspaceId := "unconfirmed"
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } workspaceId
-  try
+  BeamTest.Fixture.withFixtureCleanup (cleanup := closeInjected runtime) do
     withShutdownObservedSession workspaceId base (base / "shutdown") .stall fun initial => do
       let polls ← IO.mkRef (0 : Nat)
       let signals ← IO.mkRef (0 : Nat)
@@ -588,8 +584,6 @@ private def checkUnconfirmedCleanup
           require "failed cleanup retains the committed removal"
             ((← runtime.workspaceRoot? workspaceId).isNone)
       | .readerFailure => pure ()
-  finally
-    try runtime.close catch _ => pure ()
 
 /-- Failed readers reject both captured and runtime requests without fencing a healthy backend. -/
 @[beam_case inprocess "broker.teardown.failed-reader-admission"]
@@ -599,7 +593,7 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
   let healthyId := "healthy-reader"
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } failedId
-  try
+  BeamTest.Fixture.withFixtureCleanup (cleanup := runtime.close) do
     let text := "def openedBeforeReaderFailure := 1\n"
     let path := base / "Open.lean"
     IO.FS.writeFile path text
@@ -675,7 +669,7 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
             failure.error.message.contains "lean-beam --root <workspace-root> stop" &&
             failure.error.message.contains "lean-beam --root <workspace-root> serve")
         require "failed-reader fixture still has unconfirmed process exit" ((← process.observe).isNone)
-        let lateTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+        let lateTask ← Beam.dedicatedTask <|
           sendRequestJsonTrackedDetailed failed "textDocument/hover" Json.null
         try
           let some (.ok (.error actual)) ← Beam.waitTaskWithTimeout lateTask 1000
@@ -768,8 +762,6 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
             (workspace.lean.session?.isNone && workspace.lean.nextEpoch == 3)
         require "terminally rejected requests and retained exit never write to the failed channel"
           ((← failedWrites.get) == 0)
-  finally
-    try runtime.close catch _ => pure ()
 
 private def checkLifecycleCleanupFailureCommits
     (kind : LifecycleTeardown)
@@ -822,7 +814,7 @@ private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit
   let shutdownLog := base / "shutdown-order"
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base / "first" } "first"
-  try
+  BeamTest.Fixture.withFixtureCleanup (cleanup := closeInjected runtime) do
     for workspaceId in ["idle", "last"] do
       match ← runtime.initWorkspaceWithConfig workspaceId { root := base / workspaceId } with
       | .ok _ => pure ()
@@ -877,11 +869,6 @@ private def checkRuntimeCloseDetachesAllSessions (failShutdown : Bool) : IO Unit
             require s!"runtime close detaches {workspaceId}'s session" workspace.lean.session?.isNone
             require s!"runtime close advances {workspaceId}'s epoch exactly once"
               (workspace.lean.nextEpoch == expectedEpoch)
-  finally
-    try
-      runtime.close
-    catch _ =>
-      pure ()
 
 @[beam_case inprocess "broker.teardown.dead-session-cleanup-releases-state-mutex"]
 private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDir fun scratch => do
@@ -920,11 +907,19 @@ private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDi
     let workspaces := state.workspaces.insert targetId targetWorkspace
     let workspaces := workspaces.insert observerId observerWorkspace
     set { state with workspaces }
-  let closeTask ← IO.asTask (prio := Task.Priority.dedicated) <| runtime.dispatchRequest {
+  let closeTask ← Beam.dedicatedTask <| runtime.dispatchRequest {
     payload := .close { path := "Dead.lean" }
     workspaceId? := some targetId
   }
-  try
+  let cleanup := do
+    if !(← release.pathExists) then
+      IO.FS.writeFile release "release"
+    discard <| waitForPath done
+    runtime.close
+    for path in [pipesReady, done] do
+      if ← path.pathExists then
+        IO.FS.removeFile path
+  BeamTest.Fixture.withFixtureCleanup (cleanup := cleanup) do
     -- Pending settlement precedes stderr draining; no shutdown write is needed for an exited child.
     let some (some (.error failure)) ←
         Beam.waitTaskWithTimeout cleanupPending.promise.result? 5000
@@ -945,7 +940,7 @@ private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDi
     require "dead-session workspace reset should retain its replacement root"
       ((← runtime.workspaceRoot? targetId) == some replacementRoot)
 
-    let queryTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let queryTask ← Beam.dedicatedTask <|
       runtime.workspaceRoot? observerId
     let some queryOutcome ← waitForTaskBefore queryTask closeTask
       | throw <| IO.userError "unrelated workspace query blocked on dead-session cleanup"
@@ -973,29 +968,14 @@ private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDi
       replacement.lean.session?.isNone
     require "an old-generation close should not update replacement metrics"
       (replacement.metrics.requestCount == 0)
-  finally
-    if !(← release.pathExists) then
-      IO.FS.writeFile release "release"
-    discard <| waitForPath done
-    try
-      runtime.close
-    catch _ =>
-      pure ()
-    for path in [pipesReady, done] do
-      if ← path.pathExists then
-        IO.FS.removeFile path
 
-/-- Observe a zombie without consuming the child's wait status; the owner must remain the first
-observer. `ps` reads process state only and never reaps. -/
+/-- Observe the child's exit without consuming its wait status; the owner must remain the first
+observer. -/
 private partial def waitForUnreapedExit
     {cfg : IO.Process.StdioConfig}
     (child : IO.Process.Child cfg)
     (tries : Nat := 200) : IO Unit := do
-  let status ← IO.Process.output {
-    cmd := "ps"
-    args := #["-p", toString (Beam.processChildPid child), "-o", "stat="]
-  }
-  if status.exitCode == 0 && status.stdout.trimAscii.toString.startsWith "Z" then
+  if ← BeamTest.Fixture.exitedUnreaped (Beam.processChildPid child) then
     pure ()
   else if tries == 0 then
     throw <| IO.userError "owned fixture process did not exit before cleanup"
@@ -1015,13 +995,9 @@ private def checkExitedSessionCleanupFailure
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } workspaceId
   let exitConfirmed ← IO.mkRef false
-  try
+  BeamTest.Fixture.withFixtureCleanup (cleanup := closeInjected runtime) do
     let (capture, sourceFailure) ← failedStderrCapture (base / "write-only-source") .write
-    withFixtureChild (exitConfirmed? := some exitConfirmed) {
-      toStdioConfig := brokerStdio
-      cmd := "python3"
-      args := #["-c", "import sys; sys.exit(23)"]
-    } fun child proc => do
+    withFixtureChild (exitConfirmed? := some exitConfirmed) #["exit", "23"] fun child proc => do
       waitForUnreapedExit child
       unless alreadyObserved do
         require "exited fixture stays unobserved until cleanup observes it" !(← exitConfirmed.get)
@@ -1095,10 +1071,6 @@ private def checkExitedSessionCleanupFailure
           | throw <| IO.userError "exited cleanup removed its workspace"
         require "exited-session cleanup detaches exactly once"
           (workspace.lean.session?.isNone && workspace.lean.nextEpoch == 3)
-  finally
-    try
-      runtime.close
-    catch _ => pure ()
 
 private partial def waitForCancellation
     (cancelRef : IO.Ref Bool)
@@ -1121,9 +1093,9 @@ private def checkSessionCloseAdmission : IO Unit := withScratchProject "session-
     match ← ActiveRequestRegistry.register runtime.activeRequests none (some "close-drain") with
     | .ok active => pure active
     | .error failure => throw <| IO.userError failure.message
-  let closeTask ← IO.asTask (prio := Task.Priority.dedicated) runtime.close
+  let closeTask ← Beam.dedicatedTask runtime.close
   waitForCancellation active.cancelRef
-  let concurrentCloseTask ← IO.asTask (prio := Task.Priority.dedicated) runtime.close
+  let concurrentCloseTask ← Beam.dedicatedTask runtime.close
   IO.sleep 10
   require "runtime close should wait for admitted dispatch scopes"
     (!(← IO.hasFinished closeTask))

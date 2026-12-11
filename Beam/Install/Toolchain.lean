@@ -58,7 +58,7 @@ def expectedCanonicalLeanVersionPrefix? (toolchain : String) : Option String := 
 def fingerprintLeanInstallation (root : System.FilePath) : IO ToolchainFingerprint := do
   let leanPrefix ← Beam.resolveExistingPath root
   let readSelected := fun (exe : String) (args : Array String) => do
-    let command := leanPrefix / "bin" / (exe ++ if System.Platform.isWindows then ".exe" else "")
+    let command := leanPrefix / "bin" / Beam.executableName exe
     let out ← IO.Process.output {
       cmd := command.toString, args, env := #[("LEAN_SYSROOT", none)]
     }

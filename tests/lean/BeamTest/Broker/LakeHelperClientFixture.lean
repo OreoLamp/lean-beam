@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.Broker.LakeHelper
 import BeamTest.Broker.SaveTraceFixture
+import Beam.Task
 
 open Lean Beam.Broker
 
@@ -21,7 +22,7 @@ private def runHelper (args : List String) : IO Unit := do
     | throw <| IO.userError "new fixture output buffer was closed"
   let done ← IO.mkRef false
   let watcher? ← options.head?.mapM fun path =>
-    IO.asTask (prio := Task.Priority.dedicated) do
+    Beam.dedicatedTask do
       repeat
         if ← done.get then break
         if ← (System.FilePath.mk path).pathExists then
@@ -54,7 +55,7 @@ private def cleanupFaultHelper (directory : System.FilePath) : IO Unit := do
   let stdin ← IO.getStdin
   unless (← stdin.getLine).trimAscii == "go" do
     throw <| IO.userError "fixture helper expected assignment before project code"
-  let owner ← IO.asTask (prio := Task.Priority.dedicated) do
+  let owner ← Beam.dedicatedTask do
     try discard <| stdin.readToEnd finally Beam.ProcessJob.parentLost
   let request ← LakeHelperJob.readJson (LakeHelperJob.requestPath directory)
   let response ← IO.ofExcept <| LakeHelperResponse.decode (α := Json) (← IO.ofExcept <| request.getObjVal? "response")

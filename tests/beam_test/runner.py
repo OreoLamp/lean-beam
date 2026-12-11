@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import REPO_ROOT, lsp_suite, processes
+from . import REPO_ROOT, processes
 from .env import (
     EVIDENCE_ROOT,
     FORBID_HOST_SKIPS,
@@ -72,10 +72,18 @@ LINT = {
     "unit": ("daemon-safety", "task-priority", "lean-tests"),
     "fast": ("daemon-safety", "task-priority", "lean-tests", "markdown"),
 }
-# What a selection builds: the engine always; real Lean workers and anything above `inprocess`
-# need the products, fixtures and plugins that `beamTestProducts` groups.
+# What a selection builds: the engine and the peer cases start as a stand-in at any level, always;
+# real Lean workers and anything above `inprocess` need the products, fixtures and plugins that
+# `beamTestProducts` groups.
 ENGINE_TARGET = "beam-test-engine"
+PEER_TARGET = "beam-test-peer"
 PRODUCTS_TARGET = "beamTestProducts"
+# Project modules that documents a Lean worker opens import; the worker loads their built `.olean`.
+WORKER_DOCUMENT_TARGETS = (
+    "BeamTest.Fixtures.Deps.DepA",
+    "BeamTest.LSP.Requests.RunAt.CommandLinterSupport",
+    "BeamTest.LSP.Requests.RunAt.SuggestionSupport",
+)
 
 
 @dataclass(frozen=True)
@@ -87,6 +95,10 @@ class Step:
     retired_by: str
     construction: bool = False
     timeout: float = STEP_TIMEOUT
+    # Lake targets the step needs, built with its suite's phase 1.
+    targets: tuple = ()
+    # Run under `lake env`, which supplies the built modules' search path.
+    lake_env: bool = False
 
 
 _PYTHON = sys.executable
@@ -104,8 +116,37 @@ FROZEN = [
     Step("slow", "install.publication", ("bash", "tests/test-install-publication.sh"), "T3-1", construction=True),
     Step("slow", "install.lock", ("bash", "tests/test-install-lock.sh"), "T3-1", construction=True),
     Step("install", "install", ("bash", "tests/test-beam-install.sh"), "T3-1", construction=True, timeout=3600),
+    # The handle API and every test that mints handles: `T3-3` decides them (D5 F1).
+    *(
+        Step("fast", f"lsp.{name}", (f".lake/build/bin/{exe(target)}",), "T3-3", targets=(target,), lake_env=True)
+        for name, target in (
+            ("handle-api", "beam-lsp-handle-api-test"),
+            ("handle-restart", "beam-lsp-handle-restart-test"),
+            ("handle-lifecycle", "beam-lsp-handle-lifecycle-test"),
+            ("nested-handle-failure", "beam-lsp-nested-handle-failure-test"),
+        )
+    ),
+    *(
+        Step(
+            "fast",
+            f"lsp.scenario.{scenario.stem}",
+            (f".lake/build/bin/{exe('beam-lsp-scenario-test')}", scenario.relative_to(REPO_ROOT).as_posix()),
+            "T3-3",
+            targets=("beam-lsp-scenario-test",),
+            lake_env=True,
+        )
+        for scenario in sorted((REPO_ROOT / "tests/scenario").glob("handle*.scn"))
+    ),
+    Step(
+        "fast",
+        "lsp.mcts-proof-search",
+        ("lean", "--run", "tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean"),
+        "T3-3",
+        targets=("BeamTest.LSP.Handle.Support", "BeamTest.LSP.Scenario.MctsProofFixture"),
+        lake_env=True,
+    ),
 ]
-SUITES = ("unit", "fast", "slow", "lsp", "install", "maintainer", "lint", "list", "all")
+SUITES = ("unit", "fast", "slow", "install", "maintainer", "lint", "list", "all")
 
 
 def parse_args(argv):
@@ -138,12 +179,14 @@ class Run:
         self.args = args
         self.failures: list[str] = []
         self.steps: list[tuple[str, str, float]] = []
+        # Suite steps that ran, so `-k` can tell a filter that selected nothing at all.
+        self.selected_steps: list[str] = []
         self.records: list[dict] = []
         self.retain = False
         # Set on interrupt: lanes still winding down start no further commands.
         self.interrupted = False
 
-    def command(self, name, argv, *, construction=False, timeout=STEP_TIMEOUT, owned=None, quiet=False):
+    def command(self, name, argv, *, construction=False, timeout=STEP_TIMEOUT, owned=None, quiet=False, accepted=(0,)):
         """Run one bounded command from the checkout; print its output unless it passed quietly."""
         if self.interrupted:
             return False
@@ -160,9 +203,9 @@ class Run:
         except processes.UnsettledGroup as error:
             _show(name, error.result.stdout, error.result.stderr)
             return self._finish(name, start, str(error))
-        if result.returncode or not quiet:
+        if result.returncode not in accepted or not quiet:
             _show(name, result.stdout, result.stderr)
-        return self._finish(name, start, f"exited {result.returncode}" if result.returncode else "")
+        return self._finish(name, start, "" if result.returncode in accepted else f"exited {result.returncode}")
 
     def _finish(self, name, start, failure):
         elapsed = time.monotonic() - start
@@ -230,7 +273,11 @@ def _lean(run, suite, missing):
         return
     # One report per suite: a run may select several, and each report is read once.
     report = run.scratch / f"{suite}.lean.jsonl"
+    # The run's scratch is removed with the run, including what a killed case leaves behind.
+    scratch = run.scratch / f"{suite}.lean"
+    scratch.mkdir()
     argv = [REPO_ROOT / ".lake/build/bin" / exe(ENGINE_TARGET), "--level", ",".join(levels), "--report", report]
+    argv += ["--scratch", scratch]
     if not selection.with_needs:
         argv += ["--needs", ""]
     if missing:
@@ -272,21 +319,33 @@ def _pytest(run, suite, missing, evidence):
     if evidence:
         argv += ["--beam-evidence-root", evidence]
     settings = {key: setting(key) for key in PYTEST_SETTINGS if setting(key)}
-    if not run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **settings}):
+    # Under `-k`, pytest selecting none of its cases is the filter's answer, not a failure (exit 5);
+    # `summarize` fails a run whose filter selects nothing at all.
+    accepted = (0, 5) if run.args.k else (0,)
+    if not run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **settings}, accepted=accepted):
         run.retain = True
     run.records_from(report)
 
 
-def _steps(run, suite):
-    for step in [*STEPS, *FROZEN]:
-        if step.suite == suite:
-            run.command(step.name, list(step.command), construction=step.construction, timeout=step.timeout)
+def _suite_steps(run, suite):
+    """The suite's steps; `-k` selects them by substring of their name, as the Lean engine's filter does."""
+    return [step for step in [*STEPS, *FROZEN] if step.suite == suite and (not run.args.k or run.args.k in step.name)]
+
+
+def _steps(run, suite, sdk):
+    for step in _suite_steps(run, suite):
+        run.selected_steps.append(step.name)
+        command = [lake(sdk), "env", *step.command] if step.lake_env else list(step.command)
+        run.command(step.name, command, construction=step.construction, timeout=step.timeout)
 
 
 def _engines(run, suite, sdk, evidence):
     """Lint alongside phase 1, then the engines and the suite's other steps concurrently."""
     selection = SELECTIONS[suite]
-    targets = [ENGINE_TARGET] + ([PRODUCTS_TARGET] if selection.with_needs else [])
+    targets = [ENGINE_TARGET, PEER_TARGET]
+    if selection.with_needs:
+        targets += [PRODUCTS_TARGET, *WORKER_DOCUMENT_TARGETS]
+    targets += [target for step in _suite_steps(run, suite) for target in step.targets]
     with _lanes(run) as pool:
         linted = pool.submit(_lint, run, LINT.get(suite, ()))
         # Phase 2 is judged by this suite's own phase 1, not by failures elsewhere in the run.
@@ -294,24 +353,11 @@ def _engines(run, suite, sdk, evidence):
             lanes = [
                 pool.submit(_lean, run, suite, missing),
                 pool.submit(_pytest, run, suite, missing, evidence),
-                pool.submit(_steps, run, suite),
+                pool.submit(_steps, run, suite, sdk),
             ]
             for lane in lanes:
                 lane.result()
         linted.result()
-
-
-def _lsp(run, sdk):
-    context = lsp_suite.Context(run, sdk)
-    if _build(run, lsp_suite.BUILD_TARGETS, sdk):
-        for name, action in lsp_suite.lsp_steps(context):
-            start = time.monotonic()
-            try:
-                action()
-            except Exception as error:
-                run._finish(name, start, f"{type(error).__name__}: {error}")
-            else:
-                run._finish(name, start, "")
 
 
 def list_cases(run, sdk):
@@ -362,6 +408,8 @@ def summarize(run):
         + ", ".join(f"{len(by_outcome.get(name, []))} {name}" for name in ("pass", "fail", "host-skip", "known-bug"))
     )
     failed = list(run.failures)
+    if run.args.k and not run.records and not run.selected_steps:
+        failed.append(f"-k {run.args.k!r} selected no case or step")
     if skips and run.args.forbid_host_skips:
         failed.append(f"{len(skips)} host skip(s) under --forbid-host-skips")
     for failure in failed:
@@ -377,7 +425,7 @@ def main(argv=None):
     except ValueError as error:
         print(f"beam-test: {SCRATCH_ROOT}: {error}", file=sys.stderr)
         return 2
-    suites = ["unit", "fast", "slow", "lsp"] if args.suites == ["all"] else args.suites
+    suites = ["unit", "fast", "slow"] if args.suites == ["all"] else args.suites
     scratch = Path(tempfile.mkdtemp(prefix="beam-test-", dir=root)).resolve()
     run = Run(scratch, args)
     cleanliness = Cleanliness()
@@ -391,10 +439,8 @@ def main(argv=None):
                 _engines(run, suite, sdk, setting(EVIDENCE_ROOT))
             elif suite == "lint":
                 _lint(run, tuple(CHECKS))
-            elif suite == "lsp":
-                _lsp(run, sdk)
             else:
-                _steps(run, suite)
+                _steps(run, suite, sdk)
     except SystemExit as error:
         run.failures.append(str(error))
     except KeyboardInterrupt:

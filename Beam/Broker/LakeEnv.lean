@@ -49,17 +49,26 @@ private def detectConfigFile (root : FilePath) : IO (FilePath × FilePath) := do
   | some config => pure config
   | none => throw <| IO.userError s!"could not find lakefile.lean or lakefile.toml under {root}"
 
+/-- The broker's only Lake load configuration. Loading a workspace must never update its toolchain
+under a running daemon; `brokerLoadConfig_keeps_toolchain` holds the constructor to that. -/
+def brokerLoadConfig (root : FilePath) (lakeEnv : Lake.Env) (relConfigFile configFile : FilePath) :
+    LoadConfig := {
+  lakeEnv := lakeEnv
+  wsDir := root
+  relPkgDir := System.FilePath.mk "."
+  pkgDir := root
+  relConfigFile := relConfigFile
+  configFile := configFile
+  updateToolchain := false
+}
+
+theorem brokerLoadConfig_keeps_toolchain (root : FilePath) (lakeEnv : Lake.Env)
+    (relConfigFile configFile : FilePath) :
+    (brokerLoadConfig root lakeEnv relConfigFile configFile).updateToolchain = false := rfl
+
 private def loadWorkspaceWithConfig (root : FilePath) (lakeEnv : Lake.Env)
     (relConfigFile configFile : FilePath) : IO (Option Workspace × Array String) := do
-  let loadConfig : LoadConfig := {
-    lakeEnv := lakeEnv
-    wsDir := root
-    relPkgDir := System.FilePath.mk "."
-    pkgDir := root
-    relConfigFile := relConfigFile
-    configFile := configFile
-    updateToolchain := false
-  }
+  let loadConfig := brokerLoadConfig root lakeEnv relConfigFile configFile
   let messages ← IO.mkRef (#[] : Array String)
   let stderr ← IO.getStderr
   let ws? ← LoggerIO.run?' (Lake.loadWorkspace loadConfig) fun entry => do

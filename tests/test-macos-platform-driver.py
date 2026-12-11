@@ -26,13 +26,15 @@ ROOT = Path(__file__).resolve().parent.parent
 native_spec = importlib.util.spec_from_file_location("native_qualification", ROOT / "tests/test-native-toolchain.py")
 native = importlib.util.module_from_spec(native_spec)
 native_spec.loader.exec_module(native)
+# The driver's environment helper keeps only allowlisted variables, so each fake tool finds its
+# log and the failure it should inject beside the root that `setUp` bakes into its text.
 RECORDER = """import json, os, sys
 from pathlib import Path
 kind = Path(sys.argv[0]).name
 args = sys.argv[1:]
-if kind == "python3" and args[:2] == ["-E", "-S"] and Path(args[2]).name == "test_env.py":
+if kind == "python3" and args[:2] == ["-E", "-S"] and Path(args[2]).name == "legacy.py":
     os.execv(sys.executable, [sys.executable, *args])
-with open(os.environ["BEAM_PROFILE_LOG"], "a") as log:
+with open(ROOT / "commands.jsonl", "a") as log:
     log.write(json.dumps({"command": kind, "args": args,
                           "session_root": os.environ.get("BEAM_SESSION_ROOT"),
                           "autoload": os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD")}) + "\\n")
@@ -45,7 +47,7 @@ if kind == "lake":
             binary.parent.mkdir(parents=True, exist_ok=True)
             binary.write_text(Path(__file__).read_text())
             binary.chmod(0o755)
-if os.environ.get("BEAM_PROFILE_FAIL") in [kind, *args]:
+if (ROOT / "fail").read_text() in [kind, *args]:
     sys.exit(73)
 """
 
@@ -55,31 +57,26 @@ class PlatformDriverTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="beam-profile-driver-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
-        for relative in [
-            "tests/test-macos-platform.sh",
-            "tests/lib/ci-steps.sh",
-            "tests/lib/test-env.sh",
-            "tests/beam_test/test_env.py",
-        ]:
+        for relative in ["tests/test-macos-platform.sh", "tests/lib/ci-steps.sh", "tests/lib/test-env.sh"]:
             destination = self.root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, destination)
+        # The shell's environment helper runs `beam_test/legacy.py`, which imports its package.
+        shutil.copytree(
+            ROOT / "tests/beam_test", self.root / "tests/beam_test", ignore=shutil.ignore_patterns("__pycache__")
+        )
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name in ["lake", "python3", "uv"]:
             script = self.bin / name
-            script.write_text(f"#!{sys.executable}\n" + RECORDER)
+            script.write_text(f"#!{sys.executable}\nROOT = __import__('pathlib').Path({str(self.root)!r})\n" + RECORDER)
             script.chmod(0o755)
         self.log = self.root / "commands.jsonl"
 
     def run_driver(self, failure=None):
         self.log.write_text("")
-        env = dict(
-            os.environ,
-            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
-            BEAM_PROFILE_LOG=str(self.log),
-            BEAM_PROFILE_FAIL=failure or "",
-        )
+        (self.root / "fail").write_text(failure or "")
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"])
         result = subprocess.run(
             ["bash", "tests/test-macos-platform.sh"], cwd=self.root, env=env, capture_output=True, text=True, timeout=30
         )
@@ -145,23 +142,17 @@ class PlatformDriverTest(unittest.TestCase):
             "broker.output.",
             "installation.prune.",
         ]
+        engine = ["tests/lib/process_watchdog.py", "--timeout", "90", "--", ".lake/build/bin/beam-test-engine"]
         for prefix in platform_filters:
-            self.assertIn(
-                (
-                    "python3",
-                    [
-                        "tests/lib/process_watchdog.py",
-                        "--timeout",
-                        "90",
-                        "--",
-                        ".lake/build/bin/beam-test-engine",
-                        "--filter",
-                        prefix,
-                    ],
+            # Every group runs under the watchdog with the driver's own engine scratch.
+            self.assertTrue(
+                any(
+                    command == "python3" and args[:-2] == [*engine, "--filter", prefix] and args[-2] == "--scratch"
+                    for command, args in commands
                 ),
-                commands,
+                prefix,
             )
-        self.assertEqual(records[-1]["args"][-1], "installation.prune.")
+        self.assertEqual(records[-1]["args"][-3:-2], ["installation.prune."])
         (pytest_record,) = [r for r in records if r["args"][:2] == ["-m", "pytest"]]
         self.assertEqual(pytest_record["autoload"], "1")
 
@@ -175,7 +166,9 @@ class PlatformDriverTest(unittest.TestCase):
         leaves = []
         for record in records[2:]:
             arguments = record["args"]
-            leaves.append(Path(arguments[-1]).name if "--filter" not in arguments else arguments[-1])
+            leaves.append(
+                arguments[arguments.index("--filter") + 1] if "--filter" in arguments else Path(arguments[-1]).name
+            )
         uv_project = ["uv", "--no-config", "run", "--locked", "--no-env-file", "--project", str(ROOT)]
         for call in run.call_args_list:
             arguments = list(map(str, call.args[0]))
@@ -195,6 +188,7 @@ class PlatformDriverTest(unittest.TestCase):
                 self.assertEqual(arguments[1:5], [str(ROOT / "tests/lib/process_watchdog.py"), "--timeout", "30", "--"])
                 self.assertEqual(Path(arguments[5]).name.removesuffix(".exe"), "beam-test-engine")
                 self.assertEqual(arguments[6], "--filter")
+                self.assertEqual(arguments[8], "--scratch")
                 self.assertEqual(call.kwargs["env"], {**env, "LEAN_ABORT_ON_PANIC": "1"})
                 leaves.append(arguments[7])
         self.assertEqual(

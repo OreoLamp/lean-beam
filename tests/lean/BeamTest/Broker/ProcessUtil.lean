@@ -28,10 +28,7 @@ def spawnLeanBrokerWithPlugin
     (stdio : IO.Process.StdioConfig := nullBrokerStdio)
     (env : Array (String × Option String) := #[])
     (extraArgs : Array String := #[]) : IO (IO.Process.Child stdio) := do
-  IO.Process.spawn {
-    toStdioConfig := stdio
-    cmd := (← fixtureExe "beam-daemon-fixture").toString
-    args := #[
+  let args := #[
       "--port", "0",
       "--bound-port-file", portFile.toString,
       "--root", root.toString,
@@ -44,9 +41,7 @@ def spawnLeanBrokerWithPlugin
           "--config-hash", identity.configHash
         ]
       | none => #[]
-    env
-    setsid := true
-  }
+  spawn (← Program.fixture "beam-daemon-fixture") args (stdio := stdio) (env := env) (setsid := true)
 
 def spawnLeanBroker
     (portFile root : System.FilePath)

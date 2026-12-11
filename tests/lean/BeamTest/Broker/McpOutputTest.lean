@@ -6,6 +6,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import BeamTest.Case
 import Beam.Mcp.StdioOutput
 import BeamTest.Assert
+import Beam.Task
 
 open Lean
 open Beam.Mcp.StdioOutput
@@ -145,7 +146,7 @@ private def checkRejectionBackpressure : IO Unit := do
     require "ordinary storage is full" (← writer.tryReserve).isNone
     let rejection ← writer.reserveRejection
     respond rejection (.str "busy")
-    let waiter ← IO.asTask (prio := Task.Priority.dedicated) do
+    let waiter ← Beam.dedicatedTask do
       waiterStarted.resolve ()
       writer.reserveRejection
     await waiterStarted

@@ -13,6 +13,7 @@ import Beam.Broker.Publication
 import BeamTest.PathBoundaryTest
 import BeamTest.Assert
 import BeamTest.Fixture
+import Beam.Task
 
 open BeamTest.Fixture (withScratchDir withFixtureCleanup)
 
@@ -112,19 +113,21 @@ private def concurrentCreation (root : System.FilePath) : IO Unit := do
   for round in [:16] do
     let path := root / s!"concurrent-{round}"
     let tasks ← (List.range 8).mapM fun _ =>
-      IO.asTask (prio := Task.Priority.dedicated) <| Beam.preparePrivateDir path
+      Beam.dedicatedTask <| Beam.preparePrivateDir path
     for task in tasks do
       let observation ← IO.ofExcept (← IO.wait task)
       require s!"concurrent creator observed a non-private leaf: {repr observation}" (observation == .privateDir)
 
-private def runTool (command : String) (args : Array String) : IO String := do
-  let out ← IO.Process.output { cmd := command, args }
-  unless out.exitCode == 0 do
-    throw <| IO.userError s!"fixture command failed: {command} {args}; {out.stderr}"
-  pure out.stdout
+/-- Run one of the tools every Windows host has, requiring success. -/
+private def windowsTool (name : String) (args : Array String) : IO String := do
+  BeamTest.Fixture.run (← BeamTest.Fixture.Program.windows name) args
 
-private def runPython (script : String) (args : Array String) : IO String :=
-  runTool (if System.Platform.isWindows then "python" else "python3") (#["-E", "-S", "-c", script] ++ args)
+/-- The current user's SID, as `whoami /user /fo csv /nh` prints it: `"domain\user","S-1-..."`. -/
+private def currentUserSid : IO String := do
+  let line := (← windowsTool "whoami" #["/user", "/fo", "csv", "/nh"]).trimAscii.toString
+  match line.splitOn "," with
+  | [_, sid] => pure (sid.replace "\"" "")
+  | _ => throw <| IO.userError s!"unexpected `whoami /user` output: {line.quote}"
 
 private def requirePathRefusals (label : String) (path output : System.FilePath)
     (expected : IO.Error → Bool) : IO Unit := do
@@ -138,19 +141,10 @@ private def requirePathRefusals (label : String) (path output : System.FilePath)
   rejectedAs expected (Beam.preparePrivateDirLeaf path) s!"{label}: leaf creation lost its refusal"
 
 private def deniedByHost (path : System.FilePath) : IO Bool := do
-  let script := String.intercalate "\n" [
-    "import os, sys",
-    "try:",
-    "    os.lstat(sys.argv[1])",
-    "except PermissionError:",
-    "    print('denied')",
-    "else:",
-    "    print('allowed')"
-  ]
-  match (← runPython script #[path.toString]).trimAscii.toString with
-  | "denied" => pure true
-  | "allowed" => pure false
-  | other => throw <| IO.userError s!"unexpected permission fixture receipt: {other.quote}"
+  match ← path.symlinkMetadata.toBaseIO with
+  | .error (.permissionDenied ..) => pure true
+  | .ok _ => pure false
+  | .error error => throw error
 
 private def inspect (root : System.FilePath) : IO Unit := do
   let missing := root / "absent"
@@ -262,11 +256,9 @@ private def inspect (root : System.FilePath) : IO Unit := do
 
 private def permissionSnapshot (path : System.FilePath) : IO String := do
   if System.Platform.isWindows then
-    runTool "icacls" #[path.toString]
+    windowsTool "icacls" #[path.toString]
   else
-    runPython
-      "import os,sys; s=os.stat(sys.argv[1],follow_symlinks=False); print(':'.join(map(str,(s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid))))"
-      #[path.toString]
+    pure (repr (← BeamTest.Fixture.lstatIdentity path)).pretty
 
 private def foreignOwner (directory : System.FilePath) : IO Unit := do
   let beforeIdentity ← permissionSnapshot directory
@@ -285,14 +277,13 @@ private def foreignOwner (directory : System.FilePath) : IO Unit := do
   require "foreign-owner inspection changed the host directory identity or permissions"
     ((← permissionSnapshot directory) == beforeIdentity)
 
+/-- A directory link is a junction on Windows (the link kind Beam must refuse there) and a symbolic
+link on POSIX; a file link is a symbolic link everywhere. -/
 private def makeLink (target link : System.FilePath) (directory := false) : IO Unit := do
-  if System.Platform.isWindows then
-    let kind := if directory then "J" else ""
-    discard <| runPython
-      "import subprocess,sys; a=['cmd','/d','/c','mklink']; a += (['/J'] if sys.argv[1]=='J' else []); a += [sys.argv[2],sys.argv[3]]; subprocess.run(a,check=True)"
-      #[kind, link.toString, target.toString]
+  if directory && System.Platform.isWindows then
+    BeamTest.Fixture.junction target link
   else
-    discard <| runTool "ln" #["-s", target.toString, link.toString]
+    BeamTest.Fixture.symlink target link (if directory then .dir else .file)
 
 private def createFixture (root : System.FilePath) : IO Unit := do
   IO.FS.createDir (root / "target")
@@ -307,21 +298,24 @@ private def createFixture (root : System.FilePath) : IO Unit := do
   makeLink (root / "missing-file") (root / "dangling-file")
   IO.FS.createDir (root / "non-private")
   unless System.Platform.isWindows do
-    discard <| runTool "mkfifo" #[(root / "fifo").toString]
-    discard <| runTool "chmod" #["600", (root / "fifo").toString]
+    BeamTest.Fixture.fifo (root / "fifo")
+    BeamTest.Fixture.setModeBits (root / "fifo") 0o600
 
 private def setInspectionPermissions (root : System.FilePath) : IO Unit := do
   if System.Platform.isWindows then
-    discard <| runPython
-      "import csv,subprocess,sys; p=sys.argv[1]; subprocess.run(['icacls',p,'/grant','*S-1-1-0:(OI)(CI)RX'],check=True); u=next(csv.reader([subprocess.check_output(['whoami','/user','/fo','csv','/nh'],text=True).strip()]))[1]; q=sys.argv[2]; __import__('os').mkdir(q); subprocess.run(['icacls',q,'/inheritance:r','/grant:r',f'*{u}:(OI)(CI)F'],check=True); subprocess.run(['icacls',q,'/deny',f'*{u}:(WD)'],check=True)"
-      #[(root / "non-private").toString, (root / "owner-denied").toString]
+    discard <| windowsTool "icacls" #[(root / "non-private").toString, "/grant", "*S-1-1-0:(OI)(CI)RX"]
+    let user ← currentUserSid
+    let denied := root / "owner-denied"
+    IO.FS.createDir denied
+    discard <| windowsTool "icacls" #[denied.toString, "/inheritance:r", "/grant:r", s!"*{user}:(OI)(CI)F"]
+    discard <| windowsTool "icacls" #[denied.toString, "/deny", s!"*{user}:(WD)"]
   else
-    discard <| runTool "chmod" #["600", (root / "file").toString]
-    discard <| runTool "chmod" #["700", (root / "executable").toString]
-    discard <| runTool "chmod" #["755", (root / "non-private").toString]
+    BeamTest.Fixture.setModeBits (root / "file") 0o600
+    BeamTest.Fixture.setModeBits (root / "executable") 0o700
+    BeamTest.Fixture.setModeBits (root / "non-private") 0o755
     IO.FS.createDir (root / "blocked")
     IO.FS.createDir (root / "blocked/child")
-    discard <| runTool "chmod" #["000", (root / "blocked").toString]
+    BeamTest.Fixture.setModeBits (root / "blocked") 0o000
 
 @[beam_case inprocess "system.exact-leaf.inspect" needs "unprivileged"]
 def checkExactLeaf : IO Unit := withScratchDir fun root => do
@@ -351,12 +345,10 @@ def checkExactLeaf : IO Unit := withScratchDir fun root => do
   -- Restore permissions before scratch removal, even when an assertion fails.
   let cleanup := if System.Platform.isWindows then do
     if ← (root / "owner-denied").pathExists then
-      discard <| runPython
-        "import csv,subprocess,sys; u=next(csv.reader([subprocess.check_output(['whoami','/user','/fo','csv','/nh'],text=True).strip()]))[1]; subprocess.run(['icacls',sys.argv[1],'/remove:d',f'*{u}'],check=True)"
-        #[(root / "owner-denied").toString]
+      discard <| windowsTool "icacls" #[(root / "owner-denied").toString, "/remove:d", s!"*{← currentUserSid}"]
   else do
     if ← (root / "blocked").pathExists then
-      discard <| runTool "chmod" #["700", (root / "blocked").toString]
+      BeamTest.Fixture.setModeBits (root / "blocked") 0o700
   withFixtureCleanup check cleanup
 
 @[beam_case inprocess "system.exact-leaf.publication"]
@@ -373,24 +365,21 @@ def checkConcurrentCreation : IO Unit := withScratchDir fun root => do
   concurrentCreation root
 
 def checkForeignOwner : IO Unit := do
-  let script := String.intercalate "\n" [
-    "import os, stat, sys",
-    "candidates = []",
-    "for path in sys.argv[1:]:",
-    "    try:",
-    "        info = os.lstat(path)",
-    "    except FileNotFoundError:",
-    "        continue",
-    "    if stat.S_ISDIR(info.st_mode) and info.st_uid != os.geteuid():",
-    "        candidates.append((stat.S_IMODE(info.st_mode) != 0o700, path))",
-    "if candidates:",
-    "    print(min(candidates, key=lambda candidate: candidate[0])[1])"
-  ]
-  let selected := (← runPython script #["/root", "/var/root", "/"]).trimAscii.toString
-  if selected.isEmpty then
-    hostSkip "foreign-owned-directory" "no existing foreign-owned directory is observable"
-  else
-    foreignOwner (System.FilePath.mk selected)
+  let euid ← BeamTest.Fixture.effectiveUid
+  -- Prefer a foreign directory whose mode is 0700, so ownership alone makes it non-private.
+  let mut candidates : Array (Bool × System.FilePath) := #[]
+  for path in ["/root", "/var/root", "/"] do
+    let path := System.FilePath.mk path
+    let identity ← match ← (BeamTest.Fixture.lstatIdentity path).toBaseIO with
+      | .ok identity => pure identity
+      | .error (.noFileOrDirectory ..) => continue
+      | .error error => throw error
+    -- S_IFDIR is 0o040000 within S_IFMT 0o170000.
+    if identity.mode &&& 0o170000 == 0o040000 && identity.uid != euid then
+      candidates := candidates.push (identity.mode &&& 0o7777 != 0o700, path)
+  match candidates.find? (!·.1) <|> candidates[0]? with
+  | some (_, path) => foreignOwner path
+  | none => hostSkip "foreign-owned-directory" "no existing foreign-owned directory is observable"
 
 @[beam_case inprocess "system.exact-leaf.foreign-owner" needs "foreign-owned-directory" on posix]
 def foreignOwnerCase : IO Unit := checkForeignOwner

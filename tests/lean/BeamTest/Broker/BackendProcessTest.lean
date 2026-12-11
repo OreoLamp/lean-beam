@@ -9,6 +9,7 @@ import Beam.Broker.BackendProcess
 import Beam.System
 import BeamTest.Assert
 import BeamTest.Fixture
+import Beam.Task
 
 open Beam.Broker
 
@@ -65,12 +66,12 @@ private def checkCompetingOperations (first : FirstOperation) : IO Unit := do
       entered.resolve ()
       discard <| IO.wait release.result?
       killing.set false)
-  let firstTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let firstTask ← Beam.dedicatedTask <|
     if first == .observe then observeExit process else process.terminate 0
   let competingTask? ← IO.mkRef (none : Option (Task (Except IO.Error BackendTermination)))
   try
     awaitSignal "process-owner controlled operation" entered
-    let competingTask ← IO.asTask (prio := Task.Priority.dedicated) do
+    let competingTask ← Beam.dedicatedTask do
       competingStarted.resolve ()
       if first == .observe then process.terminate 0 else observeExit process
     competingTask?.set (some competingTask)

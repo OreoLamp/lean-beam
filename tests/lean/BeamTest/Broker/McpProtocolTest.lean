@@ -9,6 +9,7 @@ import Beam.Mcp.Server
 import Beam.Mcp.Options
 import BeamTest.Assert
 import BeamTest.Fixture
+import Beam.Task
 
 open Lean Lean.Json
 open BeamTest.Assert
@@ -456,12 +457,12 @@ def checkRuntimeAdmissionPolicy : IO Unit := withScratchDir fun parent => do
     let entered : IO.Promise Unit ← IO.Promise.new
     let release : IO.Promise Unit ← IO.Promise.new
     gate.atomically <| set (some (entered, release))
-    let stalled ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let stalled ← Beam.dedicatedTask <|
       callLeanSync state opts notifications rootA 8 "SaveSmoke/B.lean"
     let staleResponse ← try
       let ready ← Beam.waitTaskWithTimeout entered.result? 10000
       require "admission did not rendezvous" ready.isSome
-      let dropTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+      let dropTask ← Beam.dedicatedTask <|
         handleRpcRequest state opts "drop during admission" 9 "tools/call" <|
           some <| toolCallParams "lean_drop_workspace" <| withWorkspace rootA (Json.mkObj [])
       let dropped? ← Beam.waitTaskWithTimeout dropTask 5000

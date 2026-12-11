@@ -7,6 +7,7 @@ Author: Emilio J. Gallego Arias
 import BeamTest.Case
 import Beam.Broker.Pending
 import BeamTest.Assert
+import Beam.Task
 
 open Lean
 open Lean.JsonRpc
@@ -161,7 +162,7 @@ private def checkActiveRegistryCloseDrain : IO Unit := do
   | .ok _ => throw <| IO.userError "closed admission accepted a new request"
   | .error failure =>
       require "closed admission rejection is typed" (failure.code == .requestCancelled)
-  let drainTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let drainTask ← Beam.dedicatedTask <|
     ActiveRequestRegistry.awaitDrained registry
   ActiveRequestRegistry.unregister registry (some named)
   IO.sleep 10
@@ -286,10 +287,10 @@ private def checkPendingStoreCloseRace : IO Unit := do
     let pending ← mkPending
     let start ← IO.Promise.new
     let failure := responseFailureFor .workerExited "concurrent reader failure"
-    let registerTask ← IO.asTask (prio := Task.Priority.dedicated) do
+    let registerTask ← Beam.dedicatedTask do
       discard <| IO.wait start.result?
       PendingRequestStore.register store 22 pending
-    let closeTask ← IO.asTask (prio := Task.Priority.dedicated) do
+    let closeTask ← Beam.dedicatedTask do
       discard <| IO.wait start.result?
       PendingRequestStore.close store failure
     start.resolve ()

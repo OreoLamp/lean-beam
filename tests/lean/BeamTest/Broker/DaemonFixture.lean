@@ -9,6 +9,7 @@ import Beam.Broker.LakeHelperMain
 import Beam.WorkspaceOutput
 import BeamTest.Broker.SaveOwnerTest
 import BeamTest.Fixture
+import Beam.Task
 
 private structure Fixture where
   command : String := "lean"
@@ -79,7 +80,7 @@ private def produceOutput (flood : Bool) : IO Unit := do
 private def runFakePrepareSave (directory : System.FilePath) : IO Unit := do
   let stdin ← IO.getStdin
   unless (← stdin.getLine).trimAscii == "go" do Beam.ProcessJob.parentLost
-  let owner ← IO.asTask (prio := Task.Priority.dedicated) do
+  let owner ← Beam.dedicatedTask do
     try discard <| stdin.readToEnd finally Beam.ProcessJob.parentLost
   let response : Except Beam.Broker.BrokerFailure Lean.Json ← try
     Beam.requirePrivateDir "target Lake helper job directory" directory

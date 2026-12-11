@@ -11,7 +11,9 @@ import Beam.Broker.Server
 import BeamTest.Fixture
 import BeamTest.Broker.FixtureChild
 import BeamTest.Assert
+import BeamTest.Broker.ClientUtil
 import BeamTest.Broker.DocumentFixture
+import Beam.Task
 
 /-! Own runtime workspace lifecycle, metrics, and isolation across generations. -/
 namespace BeamTest.Broker.WorkspaceLifecycleTest
@@ -20,6 +22,7 @@ open Lean
 open Lean.Lsp
 open Beam.Broker
 open BeamTest.Assert
+open BeamTest.Broker.ClientUtil (requireError)
 open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 open BeamTest.Broker.DocumentFixture (heldSourceRead)
 open BeamTest.Broker.FixtureChild (withFixtureChild)
@@ -129,7 +132,7 @@ private def checkWorkspaceSnapshotResetIsolation : IO Unit := withScratchDir fun
   let (readSource, readEntered, releaseRead) ← heldSourceRead path
   let runtime ← ServerRuntime.create ({ root := oldRoot } : BrokerConfig) workspaceId
     (readSource := readSource)
-  let requestTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let requestTask ← Beam.dedicatedTask <|
     runtime.dispatchRequest {
       payload := .updateFile { path := "Slow.lean" }
       workspaceId? := some workspaceId
@@ -175,15 +178,7 @@ private def checkWorkspaceSnapshotResetIsolation : IO Unit := withScratchDir fun
 private def withPendingOnlySession
     (workspaceId : WorkspaceId) (root exit : System.FilePath)
     (act : Session → IO Unit) : IO Unit :=
-  withFixtureChild {
-    toStdioConfig := brokerStdio
-    cmd := "python3"
-    args := #[
-      "-c",
-      "import pathlib, sys, time\nwhile not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)",
-      exit.toString
-    ]
-  } fun child proc => do
+  withFixtureChild #["await", exit.toString, "60000"] fun child proc => do
     let pending ← PendingRequestStore.create
     let stderrCapture ← startBackendStderrCapture child.stderr
     act {
@@ -256,7 +251,7 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
           lean := { nextEpoch := 2, session? := some session }
         }
         set { state with workspaces := state.workspaces.insert workspaceId workspace }
-      let documentTask ← IO.asTask (prio := Task.Priority.dedicated) <| runtime.dispatchRequestWithHandle {
+      let documentTask ← Beam.dedicatedTask <| runtime.dispatchRequestWithHandle {
         payload := .runAt {
           path := "Demo.lean"
           version? := some 1
@@ -268,13 +263,13 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
       } fun handle => do
         documentHandle.set (some handle)
         pure true
-      let symbolsTask ← IO.asTask (prio := Task.Priority.dedicated) <| runtime.dispatchRequest {
+      let symbolsTask ← Beam.dedicatedTask <| runtime.dispatchRequest {
         payload := .workspaceSymbols { query := "demo" }
         workspaceId? := some workspaceId
       }
       let requests ← takePendingRequests session.pending 2
       try
-        let resetTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+        let resetTask ← Beam.dedicatedTask <|
           runtime.initWorkspaceWithConfig workspaceId { root := newRoot } (some .reset)
         unless ← waitForWorkspaceRoot runtime workspaceId newRoot do
           throw <| IO.userError "completed-reset workspace reset did not commit"

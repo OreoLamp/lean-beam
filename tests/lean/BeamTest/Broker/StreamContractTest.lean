@@ -123,7 +123,7 @@ private def withBrokerFailureEvidence
       throw <| IO.userError s!"{error}{details}"
 
 private def expectErrorCode (label code : String) (response : Beam.Broker.Response) : IO Unit :=
-  discard <| IO.ofExcept (BeamTest.Assert.Pure.requireErrorCode label code response)
+  discard <| IO.ofExcept (BeamTest.Broker.ClientUtil.Pure.requireErrorCode label code response)
 
 private def syncVersion
     (endpoint : Beam.Broker.Endpoint)
@@ -156,18 +156,9 @@ private def requireGracefulExit (label : String) (broker : Beam.Broker.BackendPr
 
 private def sendShutdownAndResetConnection (port : UInt16) : IO Unit := do
   let payload := (toJson Beam.Broker.Request.shutdown).compress
-  let script := String.intercalate ";" [
-    "import socket,struct,sys",
-    "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])))",
-    "s.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))",
-    "p=sys.argv[2].encode('utf-8')",
-    "s.sendall(str(len(p)).encode('ascii')+b'\\n'+p)",
-    "s.close()"
-  ]
-  let out ← IO.Process.output {
-    cmd := "python3"
-    args := #["-c", script, toString port.toNat, payload]
-  }
+  let frame := s!"{payload.utf8ByteSize}\n{payload}"
+  let out ← BeamTest.Fixture.output (← BeamTest.Fixture.Program.peer)
+    #["tcp-send-reset", toString port.toNat, frame]
   if out.exitCode != 0 then
     throw <| IO.userError s!"failed to reset shutdown connection\n{out.stderr}"
 
@@ -325,22 +316,11 @@ def checkStartupFailureEvidence : IO Unit := withScratchDir fun root => do
     let marker := root / s!"ready-{writeFailure}"
     let logs := root / s!"logs-{writeFailure}"
     if writeFailure then IO.FS.writeFile logs "preserve this non-directory"
-    let script := String.intercalate "\n" [
-      "import os,pathlib,sys,time",
-      "os.write(1,b'child stdout without newline')",
-      "os.write(2,b'child stderr without newline')",
-      "pathlib.Path(sys.argv[1]).write_text('ready')",
-      "time.sleep(60)"
-    ]
     let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
     let spawn := do
-      let child ← IO.Process.spawn {
-        toStdioConfig := capturedBrokerStdio
-        cmd := "python3"
-        args := #["-c", script, marker.toString]
-        setsid := true
-      }
-      pure child
+      BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := capturedBrokerStdio) (setsid := true)
+        #["out", "child stdout without newline", "err", "child stderr without newline",
+          "write", marker.toString, "ready", "sleep", "60000"]
     let error? ← try
       withBrokerFailureEvidence spawn (logs? := some logs) fun owner => do
         ownerRef.set (some owner)
@@ -380,12 +360,9 @@ def checkCaptureStartupFailureEvidence : IO Unit := withScratchDir fun root => d
   let logs := root / "logs"
   let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
   try
-    let spawn := IO.Process.spawn {
-      toStdioConfig := capturedBrokerStdio
-      cmd := "python3"
-      args := #["-c", "import time; time.sleep(60)"]
-      setsid := true
-    }
+    let spawn := do
+      BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) #["sleep", "60000"]
+        (stdio := capturedBrokerStdio) (setsid := true)
     let error? ← try
       withBrokerFailureEvidence spawn (logs? := some logs)
           (adopt := fun child => do
@@ -421,21 +398,11 @@ def checkUnconfirmedCleanupEvidence : IO Unit := withScratchDir fun root => do
   let release := root / "release"
   let logs := root / "logs"
   let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
-  let script := String.intercalate "\n" [
-    "import os,pathlib,sys,time",
-    "os.write(1,b'quiet live child stdout')",
-    "os.write(2,b'quiet live child stderr')",
-    "os.close(1); os.close(2)",
-    "pathlib.Path(sys.argv[1]).write_text('ready')",
-    "while not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.005)"
-  ]
   try
-    let spawn := IO.Process.spawn {
-      toStdioConfig := capturedBrokerStdio
-      cmd := "python3"
-      args := #["-c", script, marker.toString, release.toString]
-      setsid := true
-    }
+    let spawn := do
+      BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := capturedBrokerStdio) (setsid := true)
+        #["out", "quiet live child stdout", "err", "quiet live child stderr", "close-stdio",
+          "write", marker.toString, "ready", "await", release.toString, "60000"]
     let error? ← try
       -- A no-op termination operation keeps this real child alive until release.
       -- The assertion cannot race an OS signal; EOF still does not prove child exit.

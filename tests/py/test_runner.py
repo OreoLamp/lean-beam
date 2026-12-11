@@ -87,6 +87,17 @@ def test_summary_fails_host_skips_when_forbidden_and_failed_steps(tmp_path):
     assert runner.summarize(run) == 1
 
 
+def test_k_selects_steps_by_name_and_fails_when_it_selects_nothing(tmp_path, spawn):
+    run = make_run(tmp_path, "-k", "lsp.handle-api")
+    assert [step.name for step in runner._suite_steps(run, "fast")] == ["lsp.handle-api"]
+    # pytest selecting none of its cases under `-k` is accepted; the run as a whole must select something.
+    assert run.command("empty", [sys.executable, "-c", "import sys; sys.exit(5)"], accepted=(0, 5))
+    assert runner.summarize(run) == 1 and run.failures == []
+    run.records = [record("pass")]
+    assert runner.summarize(run) == 0
+    assert runner.summarize(make_run(tmp_path)) == 0
+
+
 def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
     """The launcher runs before uv resolves anything, so only its own cleanup protects that choice."""
     leaks = [

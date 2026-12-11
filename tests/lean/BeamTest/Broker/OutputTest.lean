@@ -10,6 +10,8 @@ import Beam.Broker.Output
 import Beam.Broker.Errors
 import Beam.ProcessJob
 import BeamTest.Broker.ClientUtil
+import BeamTest.Fixture
+import Beam.Task
 
 open Lean Beam.Broker
 open BeamTest.Broker.ClientUtil (receiveSocketBytes requirePeerEof)
@@ -69,32 +71,28 @@ private def requireEofFailure (label fragment : String) (check : IO Unit) : IO U
   require s!"EOF assertion for {label} should report '{fragment}', got: {message}"
     (message.contains fragment)
 
-/-- A peer that accepts one connection and closes it at once with a reset (`SO_LINGER` zero).
-Its own accept timeout bounds the wait, so no stdin or signal is needed to release it. -/
+/-- A peer that accepts one connection and resets it (`SO_LINGER` zero) once told to on stdin, after
+the client's connect has completed. Its accept timeout and stdin's EOF bound its waits. -/
 private def withResettingPeer (act : Transport.Connection → IO α) : IO α := do
-  let script := String.intercalate ";" [
-    "import socket,struct",
-    "s=socket.socket(); s.settimeout(10); s.bind(('127.0.0.1',0)); s.listen(1)",
-    "print(s.getsockname()[1],flush=True)",
-    "c,_=s.accept(); c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0)); c.close()"
-  ]
-  let child ← IO.Process.spawn {
-    cmd := "python3", args := #["-c", script], stdin := .null, stdout := .piped, setsid := true }
+  let child ← BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) #["tcp-reset-server", "10000"]
+    (stdio := { stdin := .piped, stdout := .piped, stderr := .inherit }) (setsid := true)
   let reaped ← IO.mkRef false
-  try
+  let cleanup := do
+    unless ← reaped.get do
+      Beam.ProcessJob.Internal.requestTermination child
+      discard child.wait
+  BeamTest.Fixture.withFixtureCleanup (cleanup := cleanup) do
     let some port := (← child.stdout.getLine).trimAscii.toString.toNat?
       | throw <| IO.userError "reset peer did not report its port"
     let client ← Transport.connect (.tcp port.toUInt16)
     try
+      child.stdin.putStrLn "reset"
+      child.stdin.flush
       let code ← child.wait
       reaped.set true
       require s!"reset peer exited with {code}" (code == 0)
       act client
     finally Transport.abandonConnection client
-  finally
-    unless ← reaped.get do
-      try Beam.ProcessJob.Internal.requestTermination child catch _ => pure ()
-      try discard child.wait catch _ => pure ()
 
 /-- `requirePeerEof` accepts only a clean close at the consumed frame boundary, and names what the
 peer did instead. -/
@@ -137,7 +135,7 @@ private def checkCompletedTail : IO Unit := do
   queue.progress (some "tail") { updates := 2, done := true }
   queue.diagnostic (some "tail") {
     path := "Example.lean", uri := "file:///Example.lean", range := default, message := "required" }
-  let execution ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let execution ← Beam.dedicatedTask <|
     pure (Response.success (toJson "finished"))
   let frames ← IO.mkRef (#[] : Array StreamMessage)
   discard <| queue.run execution some (some "tail") fun message => do
@@ -166,13 +164,13 @@ private def checkBlockedWriter : IO Unit := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
   let cleaned ← IO.Promise.new
-  let execution ← IO.asTask (prio := Task.Priority.dedicated) do
+  let execution ← Beam.dedicatedTask do
     publisher.offer .stderr "visible before completion"
     discard <| IO.wait entered.result?
     publisher.retire
     cleaned.resolve ()
     pure (Response.success Json.null)
-  let writer ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let writer ← Beam.dedicatedTask <|
     queue.run execution some none fun message => do
       match message with
       | .workspaceOutput .. =>
@@ -202,10 +200,10 @@ private def checkCancelledOutput : IO Unit := do
   queue.cancelOptional
   publisher.offer .stderr "late"
   queue.progress none { updates := 2, done := true }
-  let execution ← IO.asTask (prio := Task.Priority.dedicated) do
+  let execution ← Beam.dedicatedTask do
     discard <| IO.wait release.result?
     pure (Response.errorResult { error := { code := "requestCancelled", message := "cancelled" } })
-  let writer ← IO.asTask (prio := Task.Priority.dedicated) do
+  let writer ← Beam.dedicatedTask do
     started.resolve ()
     queue.run execution some none fun message => do
       frames.modify (·.push message)
@@ -261,7 +259,7 @@ private def checkAcceptedCapacity : IO Unit := do
     queue.diagnostic none {
       path := "Example.lean", uri := "file:///Example.lean", range := default, message := "required" }
   require "exactly 64 required diagnostics exceeded capacity" (!(← queue.failed))
-  let execution ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let execution ← Beam.dedicatedTask <|
     pure (Response.success Json.null)
   let frames ← IO.mkRef (#[] : Array StreamMessage)
   discard <| queue.run execution some none fun message => frames.modify (·.push message)
@@ -284,11 +282,11 @@ private def checkRequiredCapacity : IO Unit := do
     | throw <| IO.userError "required diagnostic exhaustion lost its original error"
   requireCapacityError original
   let settled ← IO.Promise.new
-  let execution ← IO.asTask (prio := Task.Priority.dedicated) do
+  let execution ← Beam.dedicatedTask do
     settled.resolve ()
     pure (Response.success Json.null)
   let frames ← IO.mkRef (#[] : Array StreamMessage)
-  let writer ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let writer ← Beam.dedicatedTask <|
     queue.run execution some none fun message => frames.modify (·.push message)
   match ← IO.wait writer with
   | .error error => requireCapacityError error
@@ -310,7 +308,7 @@ private def checkOverflowAfterDeliveredFrame : IO Unit :=
     let releaseExecution ← IO.Promise.new
     let settled ← IO.Promise.new
     queue.progress none { updates := 1, done := false }
-    let execution ← IO.asTask (prio := Task.Priority.dedicated) do
+    let execution ← Beam.dedicatedTask do
       try
         discard <| IO.wait delivered.result?
         for _ in [:65] do
@@ -321,7 +319,7 @@ private def checkOverflowAfterDeliveredFrame : IO Unit :=
         pure (Response.success Json.null)
       finally settled.resolve ()
     let frames ← IO.mkRef (#[] : Array StreamMessage)
-    let writer ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let writer ← Beam.dedicatedTask <|
       queue.run execution some none fun message => do
         Output.writeMessage phase message (Transport.sendFrame peer)
         frames.modify (·.push message)
@@ -392,7 +390,7 @@ private def checkFrameLimit : IO Unit := do
   withOutputPeer fun peer client => do
     let phase ← IO.mkRef Output.FramePhase.betweenFrames
     let deadline := (← IO.monoNanosNow) + 10000000000
-    let receiver ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let receiver ← Beam.dedicatedTask <|
       Transport.recvMsgUntil client deadline
     try
       Output.writeMessage phase message (sendFrameBefore peer deadline)
@@ -408,7 +406,7 @@ private def checkFrameLimit : IO Unit := do
     require "stopped-reader fixture unexpectedly received bytes"
       (← Transport.recvMsgUntil client deadline).isNone
     let phase ← IO.mkRef Output.FramePhase.betweenFrames
-    let sender ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let sender ← Beam.dedicatedTask <|
       Output.writeMessage phase message (sendFrameBefore peer deadline)
     let observed ← Beam.waitTaskWithTimeout sender 2000
     pure (sender, observed)
@@ -517,7 +515,7 @@ private def checkRecoveryObservesStop : IO Unit := do
   -- Completion can still win the stop race; both outcomes must settle without closing the peer.
   let message := String.join (List.replicate 3840 (String.ofList (List.replicate 4096 'x')))
   let (writer, beforePeerCleanup) ← withOutputPeer fun peer _ => do
-    let writer ← IO.asTask (prio := Task.Priority.dedicated) do
+    let writer ← Beam.dedicatedTask do
       started.resolve ()
       Output.tryReportFailure phase peer none
         (responseFailureFor .internalError message) stopped.get

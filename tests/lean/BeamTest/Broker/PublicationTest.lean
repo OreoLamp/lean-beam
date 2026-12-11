@@ -277,6 +277,7 @@ private def checkRollback (failRestore : Bool) : IO Unit := BeamTest.Fixture.wit
 /-- A symbolic link at a canonical output is replaced by a regular file; the link's read-only
 target keeps its bytes and mode. The trace link is what a Lake-written read-only trace becomes
 after the target was moved aside. -/
+@[beam_case inprocess "broker.publication.symlinked-outputs" on posix]
 private def checkSymlinkedOutputs : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
   let canonical : LeanSaveOutputs := {
     oleanPath := root / "Link.olean", ileanPath := root / "Link.ilean",
@@ -291,7 +292,7 @@ private def checkSymlinkedOutputs : IO Unit := BeamTest.Fixture.withScratchDir f
       let target := elsewhere / (path.fileName.getD "")
       IO.FS.writeFile target ("target:" ++ path.fileName.getD "")
       IO.setAccessRights target { user := { read := true }, group := { read := true }, other := { read := true } }
-      BeamTest.Fixture.makeSymlink target path
+      BeamTest.Fixture.symlink target path .file
       targets := targets.push target
     else
       IO.FS.writeFile path ("old:" ++ path.fileName.getD "")
@@ -307,9 +308,9 @@ private def checkSymlinkedOutputs : IO Unit := BeamTest.Fixture.withScratchDir f
   for target in targets do
     unless (← IO.FS.readFile target) == "target:" ++ target.fileName.getD "" do
       throw <| IO.userError s!"publication wrote through a symbolic link into {target}"
-    let mode ← IO.Process.output { cmd := "stat", args := #["-c", "%a", target.toString] }
-    unless mode.exitCode == 0 && mode.stdout.trimAscii.toString == "444" do
-      throw <| IO.userError s!"publication changed the mode of {target}: {mode.stdout}{mode.stderr}"
+    let mode ← BeamTest.Fixture.modeBits target
+    unless mode == 0o444 do
+      throw <| IO.userError s!"publication changed the mode of {target} to {Beam.permissionModeText mode}"
   plan.dispose true
 
 @[beam_case inprocess "broker.publication.publication-transactions"]
@@ -418,6 +419,5 @@ def publicationTransactions : IO Unit := BeamTest.Fixture.withScratchDir fun roo
   checkBeforeReplacement .preparing
   checkBeforeReplacement .committing
   checkCommittedCleanupFailure
-  unless System.Platform.isWindows do checkSymlinkedOutputs
 
 end BeamTest.Broker.PublicationTest

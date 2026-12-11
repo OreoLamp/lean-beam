@@ -33,6 +33,7 @@ import Beam.Path
 import Beam.StderrCapture
 import Beam.System
 import Std.Sync.Mutex
+import Beam.Task
 
 open Lean
 open Lean.JsonRpc
@@ -484,7 +485,7 @@ private def startWaitDiagnosticsWatchdog
   match ← waitDiagnosticsWatchdogMs? with
   | none => pure ()
   | some timeoutMs =>
-      let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+      let _ ← Beam.dedicatedTask do
         IO.sleep timeoutMs.toUInt32
         unless (← doneRef.get) do
           emitBrokerTrace
@@ -759,7 +760,7 @@ private def acquireBackendSession
       writeLspRequest stdin
         ({ id := 0, method := "initialize", param := initializeParams root
           : Lean.JsonRpc.Request Json })
-      let initializeTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+      let initializeTask ← Beam.dedicatedTask <|
         awaitInitializeResponse stdout
       pure (session, initializeTask)
     catch err =>
@@ -775,7 +776,7 @@ private def acquireBackendSession
           s!"backend initialize timed out after {backendInitializeTimeoutMs} ms"
     writeLspNotification session.stdin
       ({ method := "initialized", param := Json.mkObj [] : Lean.JsonRpc.Notification Json })
-    let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+    let _ ← Beam.dedicatedTask do
       try
         sessionReaderLoop session
       catch e =>
@@ -3398,12 +3399,12 @@ private def handleClient
           disconnected.set true
           text.discard
           if let some handle ← handleRef.get then discard <| handle.cancel
-        let execution ← IO.asTask (prio := Task.Priority.dedicated) do
+        let execution ← Beam.dedicatedTask do
           try
             server.dispatchRequestWithHandle req (fun handle => do
               handleRef.set (some handle)
               if ← disconnected.get then return false
-              let watcher ← IO.asTask (prio := Task.Priority.dedicated) <|
+              let watcher ← Beam.dedicatedTask <|
                 watchClientDisconnectUntil client requestDone.get cancel
               watcherRef.set (some watcher)
               pure true)
@@ -3471,7 +3472,7 @@ private partial def acceptLoop
             handleClient server transport client initialRequestTimeoutMs
           catch e =>
             IO.eprintln s!"broker client task failed: {e.toString}"
-        let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+        let _ ← Beam.dedicatedTask do
           try
             serve
           finally
@@ -3580,14 +3581,14 @@ private def acquireDaemonResources
       throwAfterBestEffortCleanup err runtime.close
   let rootWatcher ←
     try
-      IO.asTask (prio := Task.Priority.dedicated) <| watchRoot runtime transport root
+      Beam.dedicatedTask <| watchRoot runtime transport root
     catch err =>
       throwAfterBestEffortCleanup err <| closeDaemonParts runtime transport none none
   let ownerWatcher? ←
     try
       match mode with
       | .wrapper _ _ =>
-          some <$> IO.asTask (prio := Task.Priority.dedicated)
+          some <$> Beam.dedicatedTask
             (watchSessionOwnerStdin runtime transport)
       | .standalone _ => pure none
     catch err =>

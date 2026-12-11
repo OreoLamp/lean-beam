@@ -80,36 +80,16 @@ private def sharedChainFiles : List (String × String) :=
     ("W/B.lean", "import W.A\ndef b : Nat := a\n"),
     ("W/ProofB.lean", "import W.A\n\ntheorem ta : a = 1 := by\n  rfl\n")]
 
-private def copyTree (src dest : System.FilePath) : IO Unit := do
-  IO.FS.createDirAll dest
-  let out ← IO.Process.output {
-    cmd := "cp"
-    args := #["-a", s!"{src}/.", dest.toString]
-  }
-  unless out.exitCode == 0 do
-    throw <| IO.userError s!"failed to copy template {src} -> {dest}:\n{out.stderr}"
-
 private def ensureSharedChainTemplate : IO System.FilePath :=
   sharedChainTemplate.atomically do
     if let some existing ← get then
       return existing
-    -- Shared by cases, so it outlives any one scratch bracket; `cleanupSharedTemplates` owns it.
+    -- Shared by cases, so it outlives any one scratch bracket; the scratch root's owner removes it.
     let root ← createScratchDir
-    try
-      writeFiles root (("lakefile.toml", lakefile) :: sharedChainFiles)
-      WorkerFixture.lake root #["build"]
-    catch error =>
-      try IO.FS.removeDirAll root catch _ => pure ()
-      throw error
+    writeFiles root (("lakefile.toml", lakefile) :: sharedChainFiles)
+    WorkerFixture.lake root #["build"]
     set (some root)
     pure root
-
-/-- Remove the shared templates; `beam-fast-test` calls this once its selected cases finish. -/
-def cleanupSharedTemplates : IO Unit :=
-  sharedChainTemplate.atomically do
-    if let some existing ← get then
-      set (none : Option System.FilePath)
-      try IO.FS.removeDirAll existing catch _ => pure ()
 
 private def withSharedChain (stem : String) (check : System.FilePath → ServerRuntime → IO Unit) : IO Unit := do
   let template ← ensureSharedChainTemplate

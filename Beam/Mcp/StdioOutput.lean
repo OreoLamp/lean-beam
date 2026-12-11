@@ -7,6 +7,7 @@ import Lean
 import Std.Sync.Mutex
 import Beam.Mcp.Reporting
 import Beam.WorkspaceOutput
+import Beam.Task
 
 namespace Beam.Mcp.StdioOutput
 
@@ -579,7 +580,7 @@ def start (write : Frame → IO Unit) (limits : Limits := {}) : IO Writer := do
     outcome := ← IO.Promise.new, finished := ← IO.Promise.new
   }
   try
-    let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+    let _ ← Beam.dedicatedTask do
       try writer.run write
       catch error => writer.fail error
       let result ← Internal.Writer.settle writer

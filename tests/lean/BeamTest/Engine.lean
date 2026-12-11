@@ -12,10 +12,12 @@ level, ID substring and platform, runs them sorted by ID, and reports one record
 ```
 beam-test-engine --list [--json]
 beam-test-engine [--level L,...] [--needs NEED,...] [--filter SUBSTRING] [--unavailable NEED,...]
-                 [--report FILE]
+                 [--scratch DIR] [--report FILE]
 ```
 
 `--needs` selects only cases whose needs are among those given (`--needs ''`: cases without needs).
+`--scratch` names an existing directory that non-pure cases allocate their scratch under; it is
+required when such a case is selected, and whoever passes it removes it.
 
 A record's outcome is `pass`, `fail`, `host-skip` (a declared need is unavailable) or `known-bug`
 (a case marked `bug` failed as expected; one that passes is a `fail`). The exit status is nonzero
@@ -52,6 +54,7 @@ structure Options where
   needs? : Option (Array String) := none
   filter? : Option String := none
   unavailable : Array String := #[]
+  scratch? : Option System.FilePath := none
   report? : Option System.FilePath := none
 
 private def splitList (value : String) : Array String :=
@@ -75,6 +78,8 @@ private def parseOptions : Options → List String → Except String Options
       else parseOptions { options with filter? := some value } rest
   | options, "--unavailable" :: value :: rest =>
       parseOptions { options with unavailable := splitList value } rest
+  | options, "--scratch" :: value :: rest =>
+      parseOptions { options with scratch? := some value } rest
   | options, "--report" :: value :: rest =>
       parseOptions { options with report? := some value } rest
   | _, arg :: _ => .error s!"invalid argument {arg.quote}"
@@ -82,7 +87,7 @@ private def parseOptions : Options → List String → Except String Options
 private def usage : String :=
   "usage: beam-test-engine --list [--json]\n" ++
   "       beam-test-engine [--level L,...] [--needs NEED,...] [--filter SUBSTRING]\n" ++
-  "                        [--unavailable NEED,...] [--report FILE]"
+  "                        [--unavailable NEED,...] [--scratch DIR] [--report FILE]"
 
 private def selected (options : Options) (case : Runnable) : Bool :=
   case.facts.runsHere &&
@@ -125,29 +130,34 @@ def run (options : Options) (cases : Array Runnable) : IO UInt32 := do
     return 2
   -- Session-opening cases place each session under their own scratch root; a session root
   -- would move it out. Pure cases open none.
-  if cases.any (·.facts.level != .pure) && (← IO.getEnv "BEAM_SESSION_ROOT").isSome then
-    IO.eprintln "Unset BEAM_SESSION_ROOT before running non-pure cases."
-    return 2
+  if cases.any (·.facts.level != .pure) then
+    if (← IO.getEnv "BEAM_SESSION_ROOT").isSome then
+      IO.eprintln "Unset BEAM_SESSION_ROOT before running non-pure cases."
+      return 2
+    let some scratch := options.scratch?
+      | IO.eprintln "Pass --scratch DIR, an existing directory you remove, to run non-pure cases."
+        return 2
+    unless ← scratch.isDir do
+      IO.eprintln s!"--scratch {scratch} is not an existing directory."
+      return 2
+    Fixture.scratchRoot.set (some (← IO.FS.realPath scratch))
   let report? ← options.report?.mapM fun path => IO.FS.Handle.mk path .write
   let stdout ← IO.getStdout
   let mut failed := #[]
-  try
-    for case in cases do
-      -- The label survives in captured output even when a Lean panic aborts the case.
-      stdout.putStrLn s!"start {case.id}"
-      stdout.flush
-      let start ← IO.monoMsNow
-      let (result, detail) ← outcome options case
-      let ms := (← IO.monoMsNow) - start
-      if result == "fail" then failed := failed.push case.id
-      stdout.putStrLn s!"{result} {case.id}{if detail.isEmpty then "" else s!": {detail}"}"
-      if let some report := report? then
-        let record := (describe case).mergeObj <| Json.mkObj
-          [("outcome", toJson result), ("detail", toJson detail), ("ms", toJson ms)]
-        report.putStrLn record.compress
-        report.flush
-  finally
-    Broker.SaveImportTest.cleanupSharedTemplates
+  for case in cases do
+    -- The label survives in captured output even when a Lean panic aborts the case.
+    stdout.putStrLn s!"start {case.id}"
+    stdout.flush
+    let start ← IO.monoMsNow
+    let (result, detail) ← outcome options case
+    let ms := (← IO.monoMsNow) - start
+    if result == "fail" then failed := failed.push case.id
+    stdout.putStrLn s!"{result} {case.id}{if detail.isEmpty then "" else s!": {detail}"}"
+    if let some report := report? then
+      let record := (describe case).mergeObj <| Json.mkObj
+        [("outcome", toJson result), ("detail", toJson detail), ("ms", toJson ms)]
+      report.putStrLn record.compress
+      report.flush
   if failed.isEmpty then
     return 0
   IO.eprintln s!"Failed cases ({failed.size})"

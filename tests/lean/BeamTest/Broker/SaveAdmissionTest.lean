@@ -16,11 +16,8 @@ open BeamTest.Fixture BeamTest.Broker.ClientUtil
 open WorkerFixture (call withWorkerRuntime)
 
 private def buildLakeTarget (root : System.FilePath) (target : String) : IO Unit := do
-  let out ← IO.Process.output {
-    cmd := "env"
-    args := #["LAKE_ARTIFACT_CACHE=false", "lake", "--no-cache", "build", target]
-    cwd := root.toString
-  }
+  let out ← output (← Program.sdk "lake") #["--no-cache", "build", target] (cwd := root)
+    (env := #[("LAKE_ARTIFACT_CACHE", some "false")])
   if out.exitCode != 0 then
     throw <| IO.userError s!"failed to build {target} in {root}\n{out.stderr}"
 

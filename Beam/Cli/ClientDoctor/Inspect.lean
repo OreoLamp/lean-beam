@@ -109,7 +109,7 @@ private def command? (client : Client) (value : Json) : Option String := do
 
 private def isMcpExecutable (path : System.FilePath) : Bool :=
   path.fileName == some "lean-beam-mcp" ||
-    (System.Platform.isWindows && path.fileName.any (·.toLower == "lean-beam-mcp.exe"))
+    (System.Platform.isWindows && path.fileName.any (·.toLower == Beam.executableName "lean-beam-mcp"))
 
 private def isBeam (client : Client) (name : String) (value : Json) : Bool :=
   name == "lean-beam" || ((command? client value).any fun command =>

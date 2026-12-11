@@ -267,7 +267,7 @@ def caseRendering : IO Unit := withFixture fun f => do
 
 /-! Failed inspection is never absence -/
 
-@[beam_case inprocess "cli.client-doctor.failure-is-not-absence"]
+@[beam_case inprocess "cli.client-doctor.failure-is-not-absence" on posix]
 def caseFailureIsNotAbsence : IO Unit := do
   withFixture fun f => do
     let config := f.home / ".codex/config.toml"
@@ -278,7 +278,7 @@ def caseFailureIsNotAbsence : IO Unit := do
     includes (renderText report) "MCP config needs attention"
     omits (renderText report) "MCP not configured"
     IO.FS.removeFile config
-    makeSymlink (f.root / "missing.toml") config
+    symlink (f.root / "missing.toml") config .file
     let report ← f.doctor .codex 2
     mcpIs report .unverified
     hasCode report "file.unreadable" .unknown
@@ -291,7 +291,7 @@ def caseFailureIsNotAbsence : IO Unit := do
     includes (renderText report) "Lean skill needs attention"
     omits (renderText report) "Lean skill not found"
     IO.FS.removeFile path
-    makeSymlink (f.root / "missing-skill") path
+    symlink (f.root / "missing-skill") path .dir
     skillIs (← f.doctor .pi 2) .unverified
   withFixture fun f => do
     f.codexConfig
@@ -304,7 +304,7 @@ def caseFailureIsNotAbsence : IO Unit := do
     let target := f.root / "dotfiles/codex.toml"
     put target s!"[mcp_servers.lean-beam]\ncommand={q f.executable}\n"
     IO.FS.createDirAll (f.home / ".codex")
-    makeSymlink target config
+    symlink target config .file
     hasCode (← f.doctor .codex) "launch.file" .ok
     IO.FS.removeFile target
     hasCode (← f.doctor .codex 2) "file.unreadable" .unknown
@@ -313,8 +313,7 @@ def caseFailureIsNotAbsence : IO Unit := do
     IO.FS.createDirAll config
     hasCode (← f.doctor .codex 1) "file.notRegular" .error
     IO.FS.removeDir config
-    let fifo ← IO.Process.output { cmd := "mkfifo", args := #[config.toString] }
-    require s!"mkfifo: {fifo.stderr}" (fifo.exitCode == 0)
+    BeamTest.Fixture.fifo config
     hasCode (← f.doctor .codex 1) "file.notRegular" .error
     IO.FS.removeFile config
     put config ("#" ++ tooLarge)
@@ -707,7 +706,7 @@ def caseVibe : IO Unit := do
     let old := f.home / ".vibe/config.toml"
     put old "not valid TOML!\n"
     let alias := f.root / "vibe-link"
-    makeSymlink actual alias
+    symlink actual alias .dir
     let unused := f.home / "unused"
     IO.FS.createDirAll unused
     let project := f.home / "project/src"
@@ -758,7 +757,7 @@ def caseCodex : IO Unit := do
     put (f.home / ".agents" / skill) "Lean skill\n"
     let broken := f.home / ".codex" / skill
     IO.FS.createDirAll (broken.parent.getD f.home)
-    makeSymlink (f.root / "missing-skill") broken
+    symlink (f.root / "missing-skill") broken .dir
     let report ← f.doctor .codex 2
     hasCode report "skill.readable" .ok
     skillIs report .unverified
@@ -978,7 +977,7 @@ def caseRuntimeMetadata : IO Unit := withFixture fun f => do
   let current := install / "current"
   let select (index : Nat) : IO Unit := do
     if (← Beam.observeEntry current) != .absent then IO.FS.removeFile current
-    makeSymlink (runtime index) current
+    symlink (runtime index) current .dir
   select 0
   f.codexConfig (current / "bin/lean-beam-mcp")
   hasCode (← f.doctor .codex) "runtime.metadata" .ok

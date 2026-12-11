@@ -53,5 +53,5 @@ Each topic has one owning document; link to it instead of restating it:
 - Separate what exists now from what is intentionally unsupported or planned; never document
   unimplemented commands or flags as if they exist.
 - Update the section that owns a topic instead of appending a new paragraph for each change.
-- Keep per-case test inventories in test docstrings or `tests/lsp-coverage/`, not in prose docs.
+- Keep per-case test inventories in test docstrings, not in prose docs.
 - Record removed behavior in [CHANGELOG.md](../CHANGELOG.md), not as "X was removed" prose.

@@ -7,6 +7,7 @@ import BeamTest.Case
 import Beam.Broker.LakeHelper
 import BeamTest.Assert
 import BeamTest.Fixture
+import Beam.Task
 
 open Lean Beam.Broker BeamTest.Assert
 
@@ -86,7 +87,7 @@ private def checkClosingScope : IO Unit := do
   let observations ← IO.mkRef (0 : Nat)
   let collections ← IO.mkRef (0 : Nat)
   let observer? ← IO.mkRef (none : Option (Task (Except IO.Error Beam.ProcessJob.State)))
-  let owner ← IO.asTask (prio := .dedicated) do
+  let owner ← Beam.dedicatedTask do
     let result ← Beam.ProcessJob.Internal.runScope
       (pure {
         observe := do observations.modify (· + 1); pure .running
@@ -103,7 +104,7 @@ private def checkClosingScope : IO Unit := do
   try
     let some (some scope) ← IO.wait ready.result? | throw <| IO.userError "scope was not admitted"
     discard <| IO.wait entered.result?
-    let observer ← IO.asTask (prio := .dedicated) do
+    let observer ← Beam.dedicatedTask do
       attempted.resolve ()
       scope.poll
     observer?.set (some observer)

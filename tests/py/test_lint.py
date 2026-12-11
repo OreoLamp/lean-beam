@@ -155,20 +155,18 @@ def _write(root: Path, files: dict[str, str]) -> Path:
     return root
 
 
-def test_daemon_safety_rejects_exits_and_unpinned_lake_configs(tmp_path):
-    clean = "def load := do\n  let cfg : LoadConfig := { updateToolchain := false, x := 1 }\n  pure cfg\n"
-    assert lint.check_daemon_safety(repo=_write(tmp_path / "clean", {"Beam/Broker/A.lean": clean})).ok
+def test_daemon_safety_rejects_exits_and_lake_configs_outside_their_owner(tmp_path):
+    # `LakeEnv.lean` owns the one LoadConfig constructor; a theorem there pins its toolchain policy.
+    clean = "def brokerLoadConfig : LoadConfig := { updateToolchain := false }\n"
+    assert lint.check_daemon_safety(repo=_write(tmp_path / "clean", {"Beam/Broker/LakeEnv.lean": clean})).ok
     repo = _write(
         tmp_path / "faulty",
         {
             "Beam/Broker/A.lean": "def stop : IO Unit := IO.Process.exit 1\n",
-            "Beam/Broker/B.lean": "def cfg : LoadConfig := { x := { y := 1 } }\n",
+            "Beam/Broker/B.lean": "def cfg : LoadConfig := { updateToolchain := false }\n",
             "Beam/Broker/C.lean": "def cfg := { updateToolchain := true }\n",
             # A comment or string can neither satisfy nor trip a rule.
-            "Beam/Broker/D.lean": (
-                "def cfg : LoadConfig := { x := 1 } -- updateToolchain := false\n"
-                '/- IO.Process.exit 1 -/ def doc := "updateToolchain := true"\n'
-            ),
+            "Beam/Broker/D.lean": '/- IO.Process.exit 1, LoadConfig -/ def doc := "updateToolchain := true"\n',
         },
     )
     result = lint.check_daemon_safety(repo=repo)
@@ -176,10 +174,10 @@ def test_daemon_safety_rejects_exits_and_unpinned_lake_configs(tmp_path):
     assert result.output.splitlines() == [
         "Beam/Broker/A.lean:1: daemon/importable broker code must not call process-wide exit APIs: "
         "def stop : IO Unit := IO.Process.exit 1",
-        "Beam/Broker/B.lean:1: broker LoadConfig must set updateToolchain := false",
+        "Beam/Broker/B.lean:1: build Lake's LoadConfig only through `brokerLoadConfig`, which never updates the"
+        " toolchain",
         "Beam/Broker/C.lean:1: daemon/importable broker code must not enable Lake toolchain updates: "
         "def cfg := { updateToolchain := true }",
-        "Beam/Broker/D.lean:1: broker LoadConfig must set updateToolchain := false",
     ]
 
 
@@ -188,31 +186,23 @@ def test_daemon_safety_fails_without_broker_sources(tmp_path):
     assert (result.ok, result.output) == (False, "Beam/Broker: missing broker sources")
 
 
-def test_task_priority_requires_dedicated_direct_tasks(tmp_path):
+def test_task_priority_allows_tasks_only_through_the_dedicated_owner(tmp_path):
+    message = "start tasks through `Beam.dedicatedTask`, which never takes a slot in Lean's bounded worker pool"
     repo = _write(
         tmp_path,
         {
+            "Beam/Task.lean": "def dedicatedTask := IO.asTask act (prio := .dedicated)\n",
             "Beam/A.lean": (
                 "def a := IO.asTask (prio := .dedicated) act\n"
                 "def b := ServerTask.BaseIO.asTask act\n"
-                "def c := BaseIO.asTask act\n"
-                "def e := do\n"
-                "  let t ← IO.asTask\n"
-                "    (prio := .dedicated) act\n"
-                "  let u ← IO.asTask act -- prio := .dedicated\n"
-                "  pure ()\n"
-                "def f := (IO.asTask a (prio := .dedicated), IO.asTask b)\n"
+                "def c := Beam.dedicatedTask act -- IO.asTask\n"
             ),
             "tests/lean/BeamTest/T.lean": "def d := EIO.asTask act Task.Priority.dedicated\n",
         },
     )
     result = lint.check_task_priority(repo=repo)
     assert not result.ok
-    assert result.output.splitlines()[:-1] == [
-        "Beam/A.lean:3: def c := BaseIO.asTask act",
-        "Beam/A.lean:7: let u ← IO.asTask act",
-        "Beam/A.lean:9: def f := (IO.asTask a (prio := .dedicated), IO.asTask b)",
-    ]
+    assert result.output.splitlines() == [f"Beam/A.lean:1: {message}", f"tests/lean/BeamTest/T.lean:1: {message}"]
 
 
 def test_markdown_reports_targets_anchors_payload_escapes_and_map_gaps(tmp_path):
@@ -276,6 +266,8 @@ _LEAN_TESTS = {
         'def c := openDoc "tests/lean/BeamTest/Fixtures/Doc.lean"\n'
         "-- Mentioning Stem alone names no module, nor IO.Process.output in a comment.\n"
         'def d := IO.Process.output { cmd := "ln" }\n'
+        "def e := try close catch _ => pure ()\n"
+        "-- A comment may say catch _ => pure ().\n"
     ),
     "tests/lean/BeamTest/Fixtures/Doc.lean": "import BeamTest.Fixtures.Dep\n",
     "tests/lean/BeamTest/Fixtures/Dep.lean": "def dep := 1\n",
@@ -290,17 +282,19 @@ _LEAN_TESTS = {
 
 
 def test_lean_tests_rejects_private_access_raw_scratch_raw_processes_and_unrun_modules(tmp_path, monkeypatch):
-    monkeypatch.setattr(lint, "_PROCESS_PENDING", frozenset({"BeamTest/Pending.lean", "BeamTest/Gone.lean"}))
+    monkeypatch.setattr(lint, "_PROCESS_FROZEN", {"BeamTest/Pending.lean": "T3", "BeamTest/Gone.lean": "T3"})
     repo = _write(tmp_path, _LEAN_TESTS)
     result = lint.check_lean_tests(repo=repo)
     assert not result.ok
     assert result.output.splitlines() == [
-        "_PROCESS_PENDING: BeamTest/Gone.lean no longer starts processes directly; remove it",
-        "tests/lean/BeamTest/Faults.lean:5: raw `IO.Process.output`; start processes through `BeamTest.Fixture`"
-        " or `ProcessUtil`, which check the case's level and needs",
+        "_PROCESS_FROZEN: BeamTest/Gone.lean no longer starts processes directly; remove it",
+        "tests/lean/BeamTest/Faults.lean:5: raw `IO.Process.output`; start processes through"
+        " `BeamTest.Fixture.spawn`, whose `Program` checks the case's level and needs",
         "tests/lean/BeamTest/Faults.lean:1: raw `IO.FS.withTempDir`; allocate scratch through `withScratchDir`",
         "tests/lean/BeamTest/Faults.lean:2: `mkPrivateNameCore` reaches a private declaration;"
         " expose an `Internal` one",
+        "tests/lean/BeamTest/Faults.lean:6: `catch _ => pure ()` discards every error; report cleanup through"
+        " `withFixtureCleanup`, or match the one expected failure",
         "tests/lean/BeamTest/Orphan.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
         "tests/lean/BeamTest/Scratch.lean:1: raw `IO.FS.createTempDir`; allocate scratch through `withScratchDir`",
         "tests/lean/BeamTest.lean: no test executable imports `BeamTest` and no test names it",
@@ -314,7 +308,7 @@ def test_lean_tests_rejects_private_access_raw_scratch_raw_processes_and_unrun_m
 
 
 def test_lean_tests_check_mode_reports_a_stale_aggregator_without_writing(tmp_path, monkeypatch):
-    monkeypatch.setattr(lint, "_PROCESS_PENDING", frozenset())
+    monkeypatch.setattr(lint, "_PROCESS_FROZEN", {})
     repo = _write(tmp_path, {**_LEAN_TESTS, "tests/lean/BeamTest/Cases.lean": "stale\n"})
     result = lint.check_lean_tests(repo=repo, check_only=True)
     assert "tests/lean/BeamTest/Cases.lean: stale; run `uv run lint` to regenerate it" in result.output.splitlines()

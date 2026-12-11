@@ -30,14 +30,15 @@ def cleanupFixtureChild
         "owned fixture child did not exit within its cleanup bound" ++
           (signalError?.map (fun error => s!": {error}")).getD ""
 
-/-- Own one fixture child. `exitConfirmed?` is set when the owner's own wait first returns the
-child's exit, so a check can tell whether cleanup confirmed settlement before it returned without
-observing (and reaping) the child itself. -/
+/-- Own one `beam-test-peer` child running `steps`, with the broker's piped stdio.
+`exitConfirmed?` is set when the owner's own wait first returns the child's exit, so a check can
+tell whether cleanup confirmed settlement before it returned without observing (and reaping) the
+child itself. -/
 def withFixtureChild
-    (args : IO.Process.SpawnArgs)
-    (act : IO.Process.Child args.toStdioConfig → BackendProcess → IO α)
+    (steps : Array String)
+    (act : IO.Process.Child brokerStdio → BackendProcess → IO α)
     (exitConfirmed? : Option (IO.Ref Bool) := none) : IO α := do
-  let child ← IO.Process.spawn args
+  let child ← BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) steps brokerStdio
   let tryWait := do
     let status? ← child.tryWait
     if status?.isSome then
@@ -53,30 +54,17 @@ def withShutdownObservedSession
     (act : Session → IO α)
     (exitConfirmed? : Option (IO.Ref Bool) := none)
     (shutdownTimeoutMs : Nat := 25) : IO α :=
-  withFixtureChild (exitConfirmed? := exitConfirmed?) {
-    toStdioConfig := brokerStdio
-    cmd := "python3"
-    args := #[
-      "-c",
-      "import os, signal, sys, time\n" ++
-      "if sys.argv[3] == 'stall': signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" ++
-      "ready = f'{sys.argv[1]}.{os.getpid()}.ready'\n" ++
-      "open(ready + '.tmp', 'w').close()\n" ++
-      "os.replace(ready + '.tmp', ready)\n" ++
-      "sys.stdin.buffer.readline()\n" ++
-      "with open(sys.argv[1], 'a') as stream:\n" ++
-      " stream.write(sys.argv[2] + '\\n')\n" ++
-      "if sys.argv[3] == 'stall':\n" ++
-      " while True: time.sleep(1)\n",
-      sentinel.toString,
-      workspaceId,
-      (match behavior with | .exit => "exit" | .stall => "stall")
-    ]
-  } fun child proc => do
+  -- A stalled child ignores SIGTERM, so only the owner's escalation ends it.
+  let stall := match behavior with | .exit => #[] | .stall => #["ignore-sigterm"]
+  let readyPath := s!"{sentinel}.\{pid}.ready"
+  let afterShutdown := match behavior with | .exit => #[] | .stall => #["hang"]
+  withFixtureChild (exitConfirmed? := exitConfirmed?)
+      (stall ++ #["write", readyPath, "", "read-line", "append", sentinel.toString, workspaceId ++ "\n"] ++
+        afterShutdown) fun child proc => do
     let readyPath := System.FilePath.mk s!"{sentinel}.{proc.pid}.ready"
     unless ← waitForPath readyPath do
       throw <| IO.userError s!"shutdown-observed fixture child for {workspaceId} did not become ready"
-    try IO.FS.removeFile readyPath catch _ => pure ()
+    IO.FS.removeFile readyPath
     let pending ← PendingRequestStore.create
     let stderrCapture ← startBackendStderrCapture child.stderr
     act {

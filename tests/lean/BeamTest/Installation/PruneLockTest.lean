@@ -8,6 +8,7 @@ import Beam.Cli.Prune
 import BeamTest.Fixture
 import BeamTest.Assert
 import BeamTest.Case
+import Beam.Task
 
 open Lean
 
@@ -182,7 +183,7 @@ private def withInstall (check : Install → IO Unit) : IO Unit := withScratchDi
   writeManifest (install.current / "manifest.json") currentPayload
   writeManifest (install.old / "manifest.json") oldPayload
   writeMarker root ["schema=1", "owner=lean-beam", s!"root={root}"]
-  makeSymlink install.current (root / "current")
+  symlink install.current (root / "current") .dir
   check install
 
 private def prune (home : System.FilePath) (args : List String) (lockTimeoutMs : Nat := 1000) :
@@ -256,11 +257,11 @@ def unownedEntries : IO Unit := do
     ("linked manifest", fun install => do
         writeManifest (install.root.parent.get! / "manifest-target.json") "linked-manifest"
         IO.FS.createDirAll (install.versions / "linked-manifest")
-        makeSymlink (install.root.parent.get! / "manifest-target.json") (install.versions / "linked-manifest/manifest.json"),
+        symlink (install.root.parent.get! / "manifest-target.json") (install.versions / "linked-manifest/manifest.json") .file,
       fun install => s!"refusing to prune runtime with invalid manifest: {install.versions / "linked-manifest/manifest.json"}"),
     ("linked runtime", fun install => do
         writeManifest (install.root.parent.get! / "external-runtime/manifest.json") "external-runtime"
-        makeSymlink (install.root.parent.get! / "external-runtime") (install.versions / "linked-payload"),
+        symlink (install.root.parent.get! / "external-runtime") (install.versions / "linked-payload") .dir,
       fun install => s!"refusing to prune symlinked runtime path: {install.versions / "linked-payload"}"),
     ("file", fun install => IO.FS.writeFile (install.versions / "stray-file") "",
       fun install => s!"refusing to prune unexpected non-directory in versions root: {install.versions / "stray-file"}")]
@@ -284,7 +285,7 @@ def context : IO Unit := withInstall fun install => do
     let .error message := result | throw <| IO.userError s!"prune {args} from {home} succeeded"
     require s!"prune {args} from {home} was refused for the wrong reason: {message}" (message.startsWith expected)
     require s!"refused prune {args} changed the installation" ((← snapshot install.root) == before)
-  makeSymlink install.current (install.versions / "current-alias")
+  symlink install.current (install.versions / "current-alias") .dir
   refused install [] s!"refusing to prune symlinked runtime path: {install.versions / "current-alias"}"
   let (help, result) ← prune install.current ["--help"]
   IO.ofExcept <| result.mapError IO.userError
@@ -308,10 +309,10 @@ def markerRefusals : IO Unit := do
     ("linked", fun install => do
         let target := install.root.parent.get! / "marker-target"
         IO.FS.rename (install.root / ".lean-beam-install-root") target
-        makeSymlink target (install.root / ".lean-beam-install-root"), invalid),
+        symlink target (install.root / ".lean-beam-install-root") .file, invalid),
     ("dangling link", fun install => do
         IO.FS.removeFile (install.root / ".lean-beam-install-root")
-        makeSymlink (install.root.parent.get! / "missing-marker") (install.root / ".lean-beam-install-root"), invalid),
+        symlink (install.root.parent.get! / "missing-marker") (install.root / ".lean-beam-install-root") .file, invalid),
     ("mismatched", fun install => writeMarker install.root
       ["schema=1", "owner=lean-beam", s!"root={install.root.parent.get! / "not-the-install-root"}"],
       "refusing to prune install root with mismatched marker root: "),
@@ -360,11 +361,11 @@ waiting would remove the runtime that became current while it waited. -/
 def revalidatesAfterLock : IO Unit := withInstall fun install => do
   let lock := install.root / ".install-lock"
   IO.FS.createDir lock
-  let waiting ← IO.asTask (prio := .dedicated) (prune install.current ["--apply"])
+  let waiting ← Beam.dedicatedTask (prune install.current ["--apply"])
   -- Correct code passes on any schedule; the pause gives an early validation time to happen.
   IO.sleep 300
   IO.FS.removeFile (install.root / "current")
-  makeSymlink install.old (install.root / "current")
+  symlink install.old (install.root / "current") .dir
   IO.FS.removeDir lock
   let (_, result) ← IO.ofExcept waiting.get
   let .error message := result | throw <| IO.userError "prune acted on a runtime that stopped being current"

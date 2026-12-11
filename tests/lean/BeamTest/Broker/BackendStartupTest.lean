@@ -107,21 +107,11 @@ private def writeResponseErrorServer (root : System.FilePath) : IO System.FilePa
     "frame \"$err\"",
     "exec sleep 5"
   ] ++ "\n"
-  IO.FS.writeFile script body
-  let out ← IO.Process.output {
-    cmd := "chmod"
-    args := #["+x", script.toString]
-  }
-  if out.exitCode != 0 then
-    throw <| IO.userError s!"failed to chmod fake startup server\n{out.stderr}"
+  writeExecutable script body
   pure script
 
 private partial def waitForProcessGone (pid : Nat) (tries : Nat := 80) : IO Unit := do
-  let out ← IO.Process.output {
-    cmd := "/bin/kill"
-    args := #["-0", toString pid]
-  }
-  if out.exitCode != 0 then
+  if !(← BeamTest.Fixture.processExists pid.toUInt32) then
     pure ()
   else if tries == 0 then
     throw <| IO.userError s!"failed provisional backend process {pid} remained alive"
@@ -131,20 +121,15 @@ private partial def waitForProcessGone (pid : Nat) (tries : Nat := 80) : IO Unit
 
 private def writeAbruptExitServer (root : System.FilePath) : IO System.FilePath := do
   let script := root / "fake-lean-startup-abrupt-exit.sh"
+  let stderr := "stderr-prefix-start\n" ++ String.ofList (List.replicate 10000 'é') ++ "\nAstderr-tail-marker\n"
   let body := String.intercalate "\n" [
     "#!/usr/bin/env bash",
     "set -euo pipefail",
     fakeLeanInstallProbe,
-    "python3 -c 'import sys; sys.stderr.buffer.write(b\"stderr-prefix-start\\n\" + bytes([0xc3, 0xa9]) * 10000 + b\"\\nAstderr-tail-marker\\n\")'",
+    shellQuote (← BeamTest.Fixture.Program.peer).path.toString ++ " err " ++ shellQuote stderr,
     "exit 23"
   ] ++ "\n"
-  IO.FS.writeFile script body
-  let out ← IO.Process.output {
-    cmd := "chmod"
-    args := #["+x", script.toString]
-  }
-  if out.exitCode != 0 then
-    throw <| IO.userError s!"failed to chmod abrupt-exit startup server\n{out.stderr}"
+  writeExecutable script body
   pure script
 
 private def checkStartupFailure
@@ -197,16 +182,16 @@ private def checkStartupFailure
 @[beam_case inprocess "broker.startup.workspace-fallback-environment"]
 def workspaceFallbackEnvironment : IO Unit := withScratchDir checkWorkspaceFallbackEnv
 
-@[beam_case process "broker.startup.compiler-mismatch"]
+@[beam_case process "broker.startup.compiler-mismatch" on posix]
 def compilerMismatch : IO Unit := withScratchDir fun root => do
   checkCompilerMismatch root
 
-@[beam_case process "broker.startup.startup-response-failure"]
+@[beam_case process "broker.startup.startup-response-failure" on posix]
 def startupResponseFailure : IO Unit := withScratchDir fun root => do
   let responseErrorServer ← writeResponseErrorServer root
   checkStartupFailure root responseErrorServer "initialize failed" (checkPidGone := true)
 
-@[beam_case process "broker.startup.startup-abrupt-exit"]
+@[beam_case process "broker.startup.startup-abrupt-exit" on posix]
 def startupAbruptExit : IO Unit := withScratchDir fun root => do
   let abruptExitServer ← writeAbruptExitServer root
   checkStartupFailure root abruptExitServer "stderr-tail-marker"

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import Beam.LSP.ImportBasis
 import BeamTest.LSP.Requests.Interference
 import BeamTest.LSP.Requests.Support
@@ -123,5 +124,9 @@ def run : ScenarioM Unit := do
   checkImportBasisLaterCaptureKeepsLoadBoundary
   checkImportBasisFailedCaptureStaysUnknown
   checkImportBasisStaleVersion
+
+/-- One Lean server with the Beam plugin runs this family. -/
+@[beam_case inprocess "lsp.import-basis" needs "lean-worker"]
+def case : IO Unit := BeamTest.LSP.Scenario.run run
 
 end BeamTest.LSP.Requests.ImportBasis.BasicTest

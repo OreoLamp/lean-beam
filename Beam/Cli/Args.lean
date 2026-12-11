@@ -245,8 +245,7 @@ def wrapperSessionCommand (root sessionDir : System.FilePath)
 /-- Both installation layouts expose the public frontend under bin; Windows uses a native executable. -/
 def installationSessionCommand (installationRoot root sessionDir : System.FilePath)
     (command : WrapperSessionCommand) : Beam.CommandInvocation :=
-  let executable := installationRoot / "bin" /
-    (if System.Platform.isWindows then "lean-beam.exe" else "lean-beam")
+  let executable := installationRoot / "bin" / Beam.executableName "lean-beam"
   sessionCommand executable.toString root sessionDir command
 
 def installationCommandFallback : String :=

@@ -258,5 +258,3 @@ def main (args : List String) : IO Unit := do
   IO.println report.pretty
 
 end BeamTest.LSP.Scenario.SearchWorkloadReport
-
-def main := BeamTest.LSP.Scenario.SearchWorkloadReport.main

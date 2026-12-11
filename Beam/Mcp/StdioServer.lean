@@ -10,6 +10,7 @@ import Beam.Mcp.Server
 import Beam.Mcp.Stdio
 import Beam.Mcp.StdioOutput
 import Std.Internal.UV.Timer
+import Beam.Task
 
 open Lean
 
@@ -427,7 +428,7 @@ private def Coordinator.spawnOwnedRequest
     (request : InFlightRequest)
     (work : IO Json) : IO Unit := do
   try
-    let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+    let _ ← Beam.dedicatedTask do
       coordinator.runOwnedRequest req request work
     pure ()
   catch e =>
@@ -455,7 +456,7 @@ def InFlightRequest.cancel (request : InFlightRequest) : IO Unit := do
     match brokerRequest? with
     | none => pure ()
     | some brokerRequest =>
-        let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+        let _ ← Beam.dedicatedTask do
           try
             discard <| brokerRequest.cancel
           catch e =>
@@ -742,7 +743,7 @@ partial def startIdleWorkspaceSweeper
   let intervalMs := Nat.max 200 (Nat.min ((idleTimeoutSec * 1000) / 2) 30_000)
   let timer ← Std.Internal.UV.Timer.mk intervalMs.toUInt64 true
   -- The sweeper blocks between ticks for the server's lifetime, so it needs its own thread.
-  let task ← IO.asTask (prio := Task.Priority.dedicated) do
+  let task ← Beam.dedicatedTask do
     let rec loop : IO Unit := do
       let tick ← timer.next
       let outcome ← IO.waitAny [
@@ -797,7 +798,7 @@ partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Uni
         | .error err => coordinator.handleInvalidMessage json err
     loop
   try
-    let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+    let _ ← Beam.dedicatedTask do
       let result ← try loop; pure (.ok ()) catch error => pure (.error error)
       readerDone.resolve result
     -- Failure reaches the session owner even if stdin and stdout are both blocked.

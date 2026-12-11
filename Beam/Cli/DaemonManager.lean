@@ -17,6 +17,7 @@ import Beam.Daemon.Startup
 import Beam.StderrCapture
 import Beam.ProcessJob
 import Beam.System
+import Beam.Task
 
 open Lean
 
@@ -643,7 +644,7 @@ private partial def waitForDaemonReadyUntil
 private def waitForDaemonReady
     (started : StartedDaemon)
     (identity : DaemonIdentity) : IO (Except String Transport.Endpoint) := do
-  let readyTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let readyTask ← Beam.dedicatedTask <|
     Beam.Daemon.StartupReady.readLine started.child.stdout
   let deadlineNanos := (← IO.monoNanosNow) + daemonStartupTimeoutMs * 1000000
   try

@@ -11,6 +11,7 @@ import Beam.Broker.Output
 import Beam.Broker.Transport
 import Std.Internal.UV.Signal
 import Beam.LSP.Lib.Position
+import Beam.Task
 
 namespace Beam.Cli
 
@@ -143,7 +144,7 @@ private def awaitBrokerResponseWithInterrupts
   let stderr ← IO.getStderr
   let textFormat ← IO.mkRef ({} : WorkspaceOutputFormat)
   let displayError ← IO.mkRef (none : Option IO.Error)
-  let renderer ← IO.asTask (prio := Task.Priority.dedicated) do
+  let renderer ← Beam.dedicatedTask do
     output.run execution Except.toOption req.clientRequestId? fun message => do
       -- Continue draining after a failed optional write. The request still owns its
       -- execution and cleanup; a broken display is not a cancellation signal.

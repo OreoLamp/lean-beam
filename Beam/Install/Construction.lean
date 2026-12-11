@@ -161,8 +161,7 @@ def construct (source frontendSdk root : System.FilePath) (sourceCommit : Option
     let loaded ← IO.ofExcept <| (build.getObjValAs? String "loadedLeanRevision").mapError IO.userError
     require (Beam.compilerRevisionsMatch compiled loaded fingerprint.compilerRevision)
       "constructed daemon, loaded runtime, and selected target compiler revisions differ"
-    let lean := System.FilePath.mk fingerprint.leanPrefix / "bin" /
-      (if System.Platform.isWindows then "lean.exe" else "lean")
+    let lean := System.FilePath.mk fingerprint.leanPrefix / "bin" / Beam.executableName "lean"
     targets := targets.push {
       lean := (← Beam.resolveExistingPath lean).toString, daemon, plugin, toolchain
       compilerRevision := fingerprint.compilerRevision

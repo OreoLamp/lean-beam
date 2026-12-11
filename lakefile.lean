@@ -74,8 +74,9 @@ script beamSharedRuntimeFiles do
   return 0
 
 /-- Compile native helpers with the selected Lean compiler and native SDK headers. -/
-private def buildNativeObject (pkg : Package) (name : String) : FetchM (Job FilePath) := do
-  let srcFile := pkg.dir / "Beam" / "Native" / (name ++ ".c")
+private def buildNativeObject (pkg : Package) (name : String) (dir : FilePath := "Beam" / "Native") :
+    FetchM (Job FilePath) := do
+  let srcFile := pkg.dir / dir / (name ++ ".c")
   let oFile := pkg.buildDir / "native" / (name ++ ".o")
   let srcTarget ← inputTextFile srcFile
   let lean ← getLeanInstall
@@ -131,6 +132,11 @@ private def buildNativeObject (pkg : Package) (name : String) : FetchM (Job File
 
 target beamControlDirObj (pkg) : FilePath := buildNativeObject pkg "control_dir"
 target beamProcessJobObj (pkg) : FilePath := buildNativeObject pkg "process_job"
+/-- Test-only filesystem fixtures (symbolic links, FIFOs, mode bits); see its source. -/
+target beamTestFixtureObj (pkg) : FilePath :=
+  buildNativeObject pkg "fixture" ("tests" / "lean" / "BeamTest" / "Native")
+target beamTestPeerObj (pkg) : FilePath :=
+  buildNativeObject pkg "peer" ("tests" / "lean" / "BeamTest" / "Native")
 
 lean_lib Beam.LSP where
   globs := #[.andSubmodules `Beam.LSP]
@@ -153,6 +159,7 @@ lean_lib Beam where
 
 lean_lib BeamTest where
   srcDir := "tests/lean"
+  moreLinkObjs := #[beamTestFixtureObj]
 
 /-- Non-shipped save-finalization regression plugin. -/
 lean_lib BeamPrivateSaveGate where
@@ -166,6 +173,13 @@ lean_lib BeamModel where
 lean_exe "beam-test-engine" where
   srcDir := "tests/lean"
   root := `BeamTest.Engine
+
+/-- The scripted stand-in process cases start (see `BeamTest.Peer`). -/
+lean_exe "beam-test-peer" where
+  srcDir := "tests/lean"
+  root := `BeamTest.Peer
+  moreLinkObjs := #[beamTestPeerObj]
+  moreLinkArgs := if System.Platform.isWindows then #["-lws2_32"] else #[]
 
 /-- Everything `process`-level and higher tests start or load: shipped executables, test fixture
 executables and plugins. `beam-test` builds it only when it selects such tests. -/
@@ -182,10 +196,7 @@ target beamTestProducts : Unit := do
     jobs := jobs.push ((← (lib.facetCore LeanLib.sharedFacet).fetch).map fun _ => ())
   return Job.mixArray jobs
 
-lean_exe "beam-lsp-test" where
-  srcDir := "tests/lean"
-  root := `BeamTest.LSP.TestRunner
-
+-- Frozen with the handle API (D5 F1): the runner's `FROZEN` steps run these.
 lean_exe "beam-lsp-scenario-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.ScenarioRunner
@@ -206,13 +217,10 @@ lean_exe "beam-lsp-nested-handle-failure-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Handle.NestedHandleFailureTest
 
-lean_exe "beam-lsp-request-surface-test" where
+/-- Workload measurements outside every suite (see `BeamTest.LSP.Bench`). -/
+lean_exe "beam-lsp-bench" where
   srcDir := "tests/lean"
-  root := `BeamTest.LSP.RequestSurfaceTest
-
-lean_exe "beam-lsp-search-workload-report" where
-  srcDir := "tests/lean"
-  root := `BeamTest.LSP.Scenario.SearchWorkloadReport
+  root := `BeamTest.LSP.Bench
 
 lean_exe "beam-daemon" where
   root := `Beam.Broker.ServerMain

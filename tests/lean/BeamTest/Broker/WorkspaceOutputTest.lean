@@ -141,13 +141,9 @@ private def checkResponsiveConsumer : IO Unit := do
 private def checkPromptCapture (cancel : Bool) : IO Unit := do
   let buffer ← Buffer.create
   let publisher ← borrow buffer
-  let fixture ← BeamTest.Fixture.fixtureExe "beam-daemon-fixture"
-  let child ← IO.Process.spawn {
-    cmd := fixture.toString
-    args := #[if cancel then "workspace-output-flood" else "workspace-output-producer"]
-    stdin := .piped, stdout := .piped, stderr := .piped
-    setsid := true
-  }
+  let child ← BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.fixture "beam-daemon-fixture")
+    #[if cancel then "workspace-output-flood" else "workspace-output-producer"]
+    (stdio := { stdin := .piped, stdout := .piped, stderr := .piped }) (setsid := true)
   let captureRef ← IO.mkRef (none : Option Capture)
   let completed ← Beam.ProcessJob.withChild child fun scope => do
     captureRef.set (some (← Capture.start child.stdout child.stderr publisher))

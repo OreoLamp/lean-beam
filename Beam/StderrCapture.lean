@@ -6,6 +6,7 @@ Author: Emilio J. Gallego Arias
 
 import Beam.System
 import Std.Sync.Mutex
+import Beam.Task
 
 namespace Beam
 
@@ -96,7 +97,7 @@ def StderrCapture.start
   if readSize == 0 then throw <| IO.userError "stderr capture read size must be positive"
   let tail ← Std.Mutex.new ByteArray.empty
   let sinkState ← Std.Mutex.new ({ sink? } : StderrSinkState)
-  let drainTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+  let drainTask ← Beam.dedicatedTask <|
     drainStderr source tail tailLimit sinkState readSize
   pure { tail, sinkState, drainTask }
 

@@ -62,11 +62,14 @@ unfilled-placeholder lookup, diagnostics compatibility).
   (1-based lines, 0-based UTF-16 characters).
 - **Daemon runtime safety:** Daemon/importable broker code embeds Lean/Lake as libraries and must
   never call exit-capable Lean/Lake APIs (such as `runBuild` with `noBuild := true` or
-  `Lake.loadWorkspace` with `updateToolchain := true`). Guarded by
-  the `daemon-safety` check in [tests/beam_test/lint.py](../tests/beam_test/lint.py).
+  `Lake.loadWorkspace` with `updateToolchain := true`). Broker code builds Lake's `LoadConfig` only
+  through `brokerLoadConfig` in [LakeEnv.lean](../Beam/Broker/LakeEnv.lean), whose theorem keeps the
+  toolchain fixed. Guarded by the `daemon-safety` check in
+  [tests/beam_test/lint.py](../tests/beam_test/lint.py).
 - **Task priority:** Blocking or long-lived I/O tasks (pipe readers, client handlers, signal watchers,
-  streaming loops) must use `Task.Priority.dedicated`. Guarded by
-  the `task-priority` check in [tests/beam_test/lint.py](../tests/beam_test/lint.py).
+  streaming loops) must not hold Lean's bounded worker pool, so every task starts through
+  `Beam.dedicatedTask` in [Task.lean](../Beam/Task.lean). Guarded by the `task-priority` check in
+  [tests/beam_test/lint.py](../tests/beam_test/lint.py).
 - **Locking and teardown:** Never hold `ServerRuntime.state` across backend shutdown — detach
   sessions under the lock and terminate them afterward. Note that cold Lake configuration loading and
   backend initialization still currently hold the broker state lock, and `savePublicationMutex`

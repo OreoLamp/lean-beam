@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import BeamTest.LSP.Requests.Support
 
 open Lean BeamTest.LSP.Scenario BeamTest.LSP.Requests.Support
@@ -60,5 +61,9 @@ def run : ScenarioM Unit := do
       d.message.contains "unused universe parameter") do
     throw <| IO.userError s!"ordinary asynchronous Lean did not reject its unused binder: {(toJson rejected).compress}"
   closeDoc doc
+
+/-- One Lean server with the Beam plugin runs this family. -/
+@[beam_case inprocess "lsp.run-at.header-universes" needs "lean-worker"]
+def case : IO Unit := BeamTest.LSP.Scenario.run run
 
 end BeamTest.LSP.Requests.RunAt.HeaderUniverseTest

@@ -366,11 +366,15 @@ _DAEMON_FORBIDDEN = (
 )
 
 
+_LOAD_CONFIG = re.compile(r"\bLoadConfig\b")
+
+
 def check_daemon_safety(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     """Importable broker code never exits the process, skips builds, or updates toolchains."""
     broker = repo / "Beam" / "Broker"
     if not broker.is_dir():
         return CheckResult("daemon-safety", False, f"{broker.relative_to(repo).as_posix()}: missing broker sources")
+    load_config_owner = broker / "LakeEnv.lean"
     failures = []
     for path, text in _lean_sources([broker]):
         for line_no, line in enumerate(text.splitlines(), start=1):
@@ -379,83 +383,46 @@ def check_daemon_safety(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
                 for rule, pattern in _DAEMON_FORBIDDEN
                 if pattern.search(line)
             ]
-        for match in re.finditer(r"LoadConfig\s*:=\s*\{", text):
-            depth, index = 1, match.end()
-            while index < len(text) and depth:
-                depth += {"{": 1, "}": -1}.get(text[index], 0)
-                index += 1
-            line_no = text.count("\n", 0, match.start()) + 1
-            if depth:
-                failures.append(f"{path.relative_to(repo).as_posix()}:{line_no}: unterminated LoadConfig literal")
-            elif not re.search(r"\bupdateToolchain\s*:=\s*false\b", text[match.end() : index - 1]):
-                failures.append(
-                    f"{path.relative_to(repo).as_posix()}:{line_no}: "
-                    "broker LoadConfig must set updateToolchain := false"
-                )
+        # `brokerLoadConfig` is the one constructor; a theorem beside it keeps the toolchain fixed.
+        if path != load_config_owner:
+            failures += [
+                f"{path.relative_to(repo).as_posix()}:{line_no}: build Lake's LoadConfig only through "
+                "`brokerLoadConfig`, which never updates the toolchain"
+                for line_no, line in enumerate(text.splitlines(), start=1)
+                if _LOAD_CONFIG.search(line)
+            ]
     return CheckResult("daemon-safety", not failures, "\n".join(failures))
 
 
-_DIRECT_AS_TASK = re.compile(r"\b(?:IO|BaseIO|EIO)\.asTask\b")
-_DEDICATED = re.compile(r"(?:Task\.Priority\.dedicated|prio\s*:=\s*\.dedicated)")
+# `ServerTask.BaseIO.asTask` and friends are Lean's own dedicated wrappers, hence the lookbehind.
+_DIRECT_AS_TASK = re.compile(r"(?<![.\w])(?:IO|BaseIO|EIO)\.asTask\b")
 
 
 def check_task_priority(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
-    """Direct `asTask` calls choose dedicated priority, so blocking tasks never hold Lean's worker pool."""
-    failures = []
-    for path, text in _lean_sources([repo / "Beam", repo / "tests/lean/BeamTest"]):
-        lines = text.splitlines()
-        for line_no, line in enumerate(lines, start=1):
-            for match in _DIRECT_AS_TASK.finditer(line):
-                # `ServerTask.BaseIO.asTask` and friends are already dedicated wrappers.
-                if match.start() > 0 and line[match.start() - 1] == ".":
-                    continue
-                # The call's arguments run on to the following, more deeply indented lines.
-                indent = len(line) - len(line.lstrip())
-                call = [line[match.end() :]]
-                for following in lines[line_no:]:
-                    if following.strip() and len(following) - len(following.lstrip()) <= indent:
-                        break
-                    call.append(following)
-                if not _DEDICATED.search("\n".join(call)):
-                    failures.append(f"{path.relative_to(repo).as_posix()}:{line_no}: {line.strip()}")
-    if failures:
-        failures.append(
-            "direct IO/BaseIO/EIO.asTask calls must choose dedicated priority explicitly; "
-            "blocking or long-lived tasks must not consume Lean's bounded worker pool."
-        )
+    """Tasks start through `Beam.dedicatedTask`, so blocking tasks never hold Lean's worker pool."""
+    owner = repo / "Beam" / "Task.lean"
+    failures = [
+        f"{path.relative_to(repo).as_posix()}:{line_no}: start tasks through `Beam.dedicatedTask`, which never "
+        "takes a slot in Lean's bounded worker pool"
+        for path, text in _lean_sources([repo / "Beam", repo / "tests/lean/BeamTest"])
+        if path != owner
+        for line_no, line in enumerate(text.splitlines(), start=1)
+        if _DIRECT_AS_TASK.search(line)
+    ]
     return CheckResult("task-priority", not failures, "\n".join(failures))
 
 
 _PRIVATE_BYPASS = re.compile(r"\bmkPrivateNameCore\b")
 _RAW_SCRATCH = re.compile(r"\bIO\.FS\.(?:withTempDir|createTempDir)\b")
+# A cleanup that discards every error hides a broken fixture; `withFixtureCleanup` reports it beside
+# the case's own failure.
+_SWALLOWED = re.compile(r"\bcatch\s+_\s*=>\s*pure\s*\(\)")
 _RAW_PROCESS = re.compile(r"\bIO\.Process\.(?:spawn|output|run)\b")
-# Owners of Lean test process starts, which check the running case's level and needs.
-_PROCESS_OWNERS = frozenset({"BeamTest/Fixture.lean", "BeamTest/Broker/ProcessUtil.lean"})
-# Removal-only: modules that still start processes directly. T1-2 replaces their host-tool
-# shell-outs and Python children with native helpers and the `Peer` executable, emptying this set.
-_PROCESS_PENDING = frozenset(
-    {
-        "BeamTest/Broker/BackendStartupTest.lean",
-        "BeamTest/Broker/CliDaemonTest.lean",
-        "BeamTest/Broker/DocumentAdmissionTest.lean",
-        "BeamTest/Broker/FeedbackTest.lean",
-        "BeamTest/Broker/FixtureChild.lean",
-        "BeamTest/Broker/InterruptWatcherTest.lean",
-        "BeamTest/Broker/OutputTest.lean",
-        "BeamTest/Broker/ProcessScopeTest.lean",
-        "BeamTest/Broker/PublicationTest.lean",
-        "BeamTest/Broker/SaveAdmissionTest.lean",
-        "BeamTest/Broker/SaveImportTest.lean",
-        "BeamTest/Broker/StreamContractTest.lean",
-        "BeamTest/Broker/StreamDedupTest.lean",
-        "BeamTest/Broker/TeardownTest.lean",
-        "BeamTest/Broker/WorkerFixture.lean",
-        "BeamTest/Broker/WorkspaceOutputTest.lean",
-        "BeamTest/Cli/ClientDoctorTest.lean",
-        "BeamTest/Installation/LookupTest.lean",
-        "BeamTest/SystemContractTest.lean",
-    }
-)
+# Owners of Lean test process starts: `Fixture` checks the running case's level and needs, and the
+# peer starts its own descendants.
+_PROCESS_OWNERS = frozenset({"BeamTest/Fixture.lean", "BeamTest/Peer.lean"})
+# Removal-only: frozen subjects keep their own process starts until the named Track 3 decision.
+_PROCESS_FROZEN = {"BeamTest/Broker/FeedbackTest.lean": "D6 F5"}
 _LAKE_TARGET = re.compile(r"^lean_(exe|lib)\s+(\S+)\s+where\n((?:[ \t]+\S.*(?:\n|$))*)", re.MULTILINE)
 _IMPORT = re.compile(r"^(?:public\s+|private\s+)?(?:meta\s+)?import\s+(?:all\s+)?(\S+)", re.MULTILINE)
 _REGISTERS_CASES = re.compile(r"@\[beam_case(?:s|_source)?\s")
@@ -491,7 +458,7 @@ def _lean_test_roots(repo: Path) -> tuple[set[str], set[str]]:
 
 def check_lean_tests(*, repo: Path = REPO_ROOT, check_only: bool = False, **_options) -> CheckResult:
     """Lean tests reach no private declarations, allocate scratch only through `withScratchDir`, start
-    processes only through the owners that check levels, and run.
+    processes only through the owners that check levels, swallow no errors, and run.
 
     A module that registers cases runs through the generated `BeamTest.Cases`, which this check
     writes (or, with `check_only`, requires to be current). Any other module
@@ -504,19 +471,19 @@ def check_lean_tests(*, repo: Path = REPO_ROOT, check_only: bool = False, **_opt
     # The one owner of raw scratch allocation.
     scratch_owner = tests / "BeamTest" / "Fixture.lean"
     failures = [
-        f"_PROCESS_PENDING: {name} no longer starts processes directly; remove it"
-        for name in sorted(_PROCESS_PENDING)
+        f"_PROCESS_FROZEN: {name} no longer starts processes directly; remove it"
+        for name in sorted(_PROCESS_FROZEN)
         if not (tests / name).is_file()
         or not _RAW_PROCESS.search(lean_code((tests / name).read_text(encoding="utf-8")))
     ]
     for path, text in texts.items():
         relative = path.relative_to(tests).as_posix()
-        if relative not in _PROCESS_OWNERS | _PROCESS_PENDING:
+        if relative not in _PROCESS_OWNERS and relative not in _PROCESS_FROZEN:
             for match in _RAW_PROCESS.finditer(lean_code(text)):
                 line_no = text.count("\n", 0, match.start()) + 1
                 failures.append(
-                    f"{path.relative_to(repo).as_posix()}:{line_no}: raw `{match.group(0)}`; start processes through "
-                    "`BeamTest.Fixture` or `ProcessUtil`, which check the case's level and needs"
+                    f"{path.relative_to(repo).as_posix()}:{line_no}: raw `{match.group(0)}`; start processes "
+                    "through `BeamTest.Fixture.spawn`, whose `Program` checks the case's level and needs"
                 )
         for line_no, line in enumerate(text.splitlines(), start=1):
             where = f"{path.relative_to(repo).as_posix()}:{line_no}"
@@ -524,6 +491,11 @@ def check_lean_tests(*, repo: Path = REPO_ROOT, check_only: bool = False, **_opt
                 failures.append(f"{where}: `mkPrivateNameCore` reaches a private declaration; expose an `Internal` one")
             if path != scratch_owner and (match := _RAW_SCRATCH.search(line)):
                 failures.append(f"{where}: raw `{match.group(0)}`; allocate scratch through `withScratchDir`")
+            if _SWALLOWED.search(lean_code(line)):
+                failures.append(
+                    f"{where}: `catch _ => pure ()` discards every error; report cleanup through "
+                    "`withFixtureCleanup`, or match the one expected failure"
+                )
     modules = {path.relative_to(tests).with_suffix("").as_posix().replace("/", "."): path for path in paths}
     case_modules = {name for name, path in modules.items() if _REGISTERS_CASES.search(lean_code(texts[path]))}
     aggregator = tests / (CASES_MODULE.replace(".", "/") + ".lean")

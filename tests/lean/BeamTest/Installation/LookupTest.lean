@@ -37,7 +37,7 @@ private def Tree.writeCompiler (tree : Tree) (sdk : String) : IO Unit := do
 
 /-- Link an Elan toolchain name as `elan toolchain link` does: one symbolic link. -/
 private def Tree.link (tree : Tree) (name : String) (target : System.FilePath) : IO Unit :=
-  makeSymlink target (tree.elan / "toolchains" / name)
+  symlink target (tree.elan / "toolchains" / name) .dir
 
 private def Tree.select (tree : Tree) (text : String) : IO Unit :=
   IO.FS.writeFile (tree.project / "lean-toolchain") (text ++ "\n")
@@ -100,17 +100,16 @@ private def requireUnavailable (tree : Tree) (installation : Installation) (cont
   require "lookup guessed or lost its installation context" (target.installContext == context)
 
 /-- Regular selector files are read; links, dangling links, unreadable files, and FIFOs are distinct. -/
-@[beam_case inprocess "installation.lookup.selector-files" needs "unprivileged"]
+@[beam_case inprocess "installation.lookup.selector-files" needs "unprivileged" on posix]
 def selectorFiles : IO Unit := withTree fun tree => do
   let selectors := tree.dir / "selectors"
   for name in ["absent", "valid-link", "dangling-link", "unreadable", "fifo", "fifo-link"] do
     IO.FS.createDirAll (selectors / name)
   writeFixtureFile selectors "selector-content" "fixture-alias\n"
-  makeSymlink (selectors / "selector-content") (selectors / "valid-link/lean-toolchain")
-  makeSymlink (selectors / "missing-content") (selectors / "dangling-link/lean-toolchain")
-  let fifo ← IO.Process.output { cmd := "mkfifo", args := #[(selectors / "fifo/lean-toolchain").toString] }
-  require s!"cannot create the selector FIFO: {fifo.stderr}" (fifo.exitCode == 0)
-  makeSymlink (selectors / "fifo/lean-toolchain") (selectors / "fifo-link/lean-toolchain")
+  symlink (selectors / "selector-content") (selectors / "valid-link/lean-toolchain") .file
+  symlink (selectors / "missing-content") (selectors / "dangling-link/lean-toolchain") .file
+  fifo (selectors / "fifo/lean-toolchain")
+  symlink (selectors / "fifo/lean-toolchain") (selectors / "fifo-link/lean-toolchain") .file
   writeFixtureFile selectors "unreadable/lean-toolchain" "fixture-alias\n"
   let resolve := fun name => LocalTarget.resolve (selectors / name) (some tree.elan)
   let .ok none ← resolve "absent" | throw <| IO.userError "an absent selector was not reported as absent"
@@ -135,7 +134,7 @@ def elanLinks : IO Unit := withTree fun tree => do
   for name in ["ordinary-local", "stable", "beta", "nightly", "lean-toolchain"] do
     -- A matching compiler behind an inner link must not make an ordinary leaf a custom link.
     IO.FS.createDirAll (tree.elan / "toolchains" / name)
-    makeSymlink (tree.dir / "sdk-0/bin") (tree.elan / "toolchains" / name / "bin")
+    symlink (tree.dir / "sdk-0/bin") (tree.elan / "toolchains" / name / "bin") .dir
     require s!"ordinary directory {name} was mistaken for a local Elan link"
       (!(← Beam.pathIsLink (tree.elan / "toolchains" / name)))
   require "an Elan link was not recognized" (← Beam.pathIsLink (tree.elan / "toolchains/fixture-alias"))
@@ -258,7 +257,7 @@ def contextUnconfirmed : IO Unit := withTree fun tree => do
 @[beam_case inprocess "installation.lookup.context.current"]
 def contextCurrent : IO Unit := withTree fun tree => do
   let (installRoot, home, owned) ← ownedInstall tree
-  makeSymlink home (installRoot / "current")
+  symlink home (installRoot / "current") .dir
   requireUnavailable tree owned (.current installRoot)
 
 /-- A superseded generation must not publish a recipe that would drop its successor's target. -/
@@ -268,7 +267,7 @@ def contextSuperseded : IO Unit := withTree fun tree => do
   let staging := tree.dir / "successor staging"
   let successor := installRoot / "versions" / (← tree.stage staging (extraTarget := true)).payloadHash
   IO.FS.rename staging successor
-  makeSymlink successor (installRoot / "current")
+  symlink successor (installRoot / "current") .dir
   let successorBytes ← IO.FS.readFile (successor / "manifest.json")
   requireUnavailable tree owned (.unconfirmed installRoot)
   tree.select "foreign-alias"
@@ -281,7 +280,7 @@ def contextSuperseded : IO Unit := withTree fun tree => do
 @[beam_case inprocess "installation.lookup.context.dangling-current"]
 def contextDanglingCurrent : IO Unit := withTree fun tree => do
   let (installRoot, _, owned) ← ownedInstall tree
-  makeSymlink (installRoot / "missing generation") (installRoot / "current")
+  symlink (installRoot / "missing generation") (installRoot / "current") .dir
   requireUnavailable tree owned (.unconfirmed installRoot)
 
 @[beam_case inprocess "installation.lookup.context.file-current"]
@@ -329,7 +328,7 @@ def externalSubstituted : IO Unit :=
   externalAvailability "substituted"
     (fun tree => do
       IO.FS.rename (tree.dir / "sdk-1") (tree.dir / "sdk-1-parked")
-      makeSymlink (tree.dir / "foreign") (tree.dir / "sdk-1"))
+      symlink (tree.dir / "foreign") (tree.dir / "sdk-1") .dir)
     fun tree installation => do
       let .error (.unavailable target) ← tree.lookup installation
         | throw <| IO.userError "a changed external link admitted an unrecorded compiler"
@@ -423,9 +422,8 @@ def shadowDangling : IO Unit :=
 def realElanLink : IO Unit := withTree fun tree => do
   let home := tree.dir / "real-elan"
   IO.FS.createDirAll home
-  let out ← IO.Process.output {
-    cmd := "elan", args := #["toolchain", "link", "real-alias", (tree.dir / "sdk-1").toString]
-    env := #[("ELAN_HOME", some home.toString)] }
+  let out ← output (← Program.host "elan") #["toolchain", "link", "real-alias", (tree.dir / "sdk-1").toString]
+    (env := #[("ELAN_HOME", some home.toString)])
   require s!"elan toolchain link failed: {out.stderr}" (out.exitCode == 0)
   require "elan did not link a toolchain name" (← Beam.pathIsLink (home / "toolchains/real-alias"))
   tree.select "real-alias"

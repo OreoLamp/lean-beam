@@ -214,6 +214,13 @@ NATIVE_COMPONENT_MODULES = (
 
 def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> None:
     """Portable checks against the providing SDK's ordinary build, before native installation."""
+    with tempfile.TemporaryDirectory(prefix="beam-engine-", dir=build_env.get("TMPDIR")) as engine_scratch:
+        run_engine_groups(build_env, Path(engine_scratch))
+    run_remaining_source_checks(lean_prefix, build_env)
+
+
+def run_engine_groups(build_env: dict[str, str], engine_scratch: Path) -> None:
+    """The portable `beam-test-engine` groups, each under a watchdog, with the engine's scratch."""
     for prefix in [
         "broker.backend-process.",
         "broker.workspace-output.",
@@ -237,9 +244,15 @@ def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> 
                 REPO / ".lake/build/bin" / f"beam-test-engine{EXE}",
                 "--filter",
                 prefix,
+                "--scratch",
+                engine_scratch,
             ],
             env={**build_env, "LEAN_ABORT_ON_PANIC": "1"},
         )
+
+
+def run_remaining_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> None:
+    """The save-trace format and component pytest checks of `run_ordinary_source_checks`."""
     run(
         [sys.executable, "-X", "utf8", REPO / "tests/test-save-trace-format.py", "--lean-prefix", lean_prefix],
         env=build_env,
@@ -335,6 +348,7 @@ def qualify(args, lean_prefix, scratch):
                 "build",
                 "beam-cli",
                 "beam-test-engine",
+                "beam-test-peer",
                 "beam-daemon-fixture",
                 "beam-lake-helper-client-fixture",
                 "beam-installation-construction-fixture",

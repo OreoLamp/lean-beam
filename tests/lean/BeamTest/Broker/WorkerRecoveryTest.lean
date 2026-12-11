@@ -9,6 +9,7 @@ import BeamTest.Assert
 import BeamTest.Fixture
 import BeamTest.Broker.SyntheticSession
 import BeamTest.Broker.WorkerFixture
+import Beam.Task
 
 open Lean Beam.Broker BeamTest.Assert
 
@@ -495,7 +496,7 @@ private def runLateError (description : Beam.Runtime.Description) (root : System
       } }
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
-    let request ← IO.asTask (prio := .dedicated) <| call server (.runAt {
+    let request ← Beam.dedicatedTask <| call server (.runAt {
       path := "Main.lean", version? := some 1, line := 0, character := 0, text := "#check Nat"
     })
     try
@@ -569,10 +570,10 @@ private def runQueuedReply (description : Beam.Runtime.Description) (root : Syst
     let payload : RequestPayload := .runAt {
       path := "Main.lean", version? := some 1, line := 0, character := 0, text := "#check Nat"
     }
-    let first ← IO.asTask (prio := .dedicated) <| call server payload
+    let first ← Beam.dedicatedTask <| call server payload
     tasks.modify (·.push first)
     waitUntil "first queued request" ((fun entries => entries.size == 1) <$> held.get)
-    let second ← IO.asTask (prio := .dedicated) <| call server payload
+    let second ← Beam.dedicatedTask <| call server payload
     tasks.modify (·.push second)
     waitUntil "second queued request" ((fun entries => entries.size == 2) <$> held.get)
     let some pending := (← held.get)[0]? | throw <| IO.userError "missing first queued reply"
@@ -627,12 +628,12 @@ private def runClosingReply (description : Beam.Runtime.Description) (root : Sys
       } }
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
-    let ordinary ← IO.asTask (prio := .dedicated) <| call server (.runAt {
+    let ordinary ← Beam.dedicatedTask <| call server (.runAt {
       path := "Main.lean", version? := some savedVersion, line := 0, character := 0, text := "#check Nat"
     })
     tasks.modify (·.push ordinary)
     waitUntil "ordinary request before close-save" ((fun entries => entries.size == 1) <$> held.get)
-    let closing ← IO.asTask (prio := .dedicated) <| server.dispatchRequest {
+    let closing ← Beam.dedicatedTask <| server.dispatchRequest {
       payload := .close { path := "Main.lean", saveArtifacts? := some true }
       workspaceId? := some workspaceId, clientRequestId? := some "withheld-close-save"
     }

@@ -620,9 +620,9 @@ def ensureAllRequestsAwaited : ScenarioM Unit := do
     if reqState.outcome?.isNone then
       throw <| IO.userError s!"request handle {reqID} was never awaited or asserted"
 
+/-- Run `act` against one Lean server with the Beam plugin (see `withLeanServer`). -/
 def run (act : ScenarioM α) : IO α := do
-  let pluginArg := s!"--plugin={← BeamTest.Fixture.pluginPath}"
-  Ipc.runWith "lean" #["--server", pluginArg, "-DstderrAsMessages=false", "-Dexperimental.module=true"] do
+  withLeanServer do
     initializeServer
     let init : State := {}
     let (result, state) ← (do

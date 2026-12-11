@@ -5,6 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import Beam.LSP.ImportBasis
+import BeamTest.Case
 
 open Lean
 open Beam.LSP.ImportBasis
@@ -21,6 +22,7 @@ private def requireStatus (label : String) (expected : Status) (result : CheckRe
     throw <| IO.userError s!"{label}: expected {(toJson expected).compress}, got {(toJson result).compress}"
 
 /-- A failed capture stays unknown; a later capture of the same environment cannot make it current. -/
+@[beam_case inprocess "lsp.import-basis.failed-capture-stays-unknown"]
 def checkFailedCaptureKeepsEnvironmentUnknown : IO Unit := do
   let env ← mkEmptyEnvironment
   Internal.captureFailing env 5
@@ -35,6 +37,3 @@ def checkFailedCaptureKeepsEnvironmentUnknown : IO Unit := do
   requireStatus "check of the replaced environment" .unknown (← Internal.check env #[])
 
 end BeamTest.LSP.ImportBasisStateTest
-
-def main : IO Unit :=
-  BeamTest.LSP.ImportBasisStateTest.checkFailedCaptureKeepsEnvironmentUnknown

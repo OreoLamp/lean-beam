@@ -107,7 +107,7 @@ def withFailedStdout (stream : String) (action : Beam.Cli.CliM Unit)
   IO.eprintln s!"fixture response write attempts: {← attempts.get}"
   pure code
 
-def main (args : List String) : IO UInt32 :=
+def main (args : List String) : IO UInt32 := BeamTest.Fixture.withTemporaryScratchRoot do
   match args with
   | ["--interrupt-watcher", mode] => InterruptWatcherTest.child mode
   | ["--blocked-output", stream, port] => do

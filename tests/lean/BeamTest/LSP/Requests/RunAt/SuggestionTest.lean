@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import BeamTest.LSP.Requests.Support
 import BeamTest.LSP.Requests.RunAt.SuggestionSupport
 
@@ -88,5 +89,9 @@ def run : ScenarioM Unit := do
     closeDoc doc
     unless (← IO.FS.readFile path) == source do
       throw <| IO.userError "suggestion probe changed the real document source"
+
+/-- One Lean server with the Beam plugin runs this family. -/
+@[beam_case inprocess "lsp.run-at.suggestions" needs "lean-worker"]
+def case : IO Unit := BeamTest.LSP.Scenario.run run
 
 end BeamTest.LSP.Requests.RunAt.SuggestionTest

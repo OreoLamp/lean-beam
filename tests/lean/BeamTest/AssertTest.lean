@@ -36,16 +36,11 @@ def valueHelpers : IO Unit := do
   let found : Except String Nat := .error "cause"
   require "requireErr returns the error" ((← requireErr "failed" found) == "cause")
   let succeeded : Except String Nat := .ok 3
-  let response : Beam.Broker.Response := .errorResult { error := { code := "invalidParams", message := "m" } }
-  require "requireErrorCode returns the error"
-    ((← requireErrorCode "coded" "invalidParams" response).message == "m")
   let rejections : List (String × IO Unit × String) := [
     ("unequal values", requireEq "unequal" [1] [2], "unequal: expected [2], got [1]"),
     ("a missing value", discard <| requireSome "missing" (none : Option Nat),
       "missing: expected a value, got none"),
-    ("a success", discard <| requireErr "succeeded" succeeded, "succeeded: expected an error, got a success"),
-    ("another error code", discard <| requireErrorCode "other" "internalError" response,
-      s!"other: expected code=internalError, got {(toJson response).compress}")]
+    ("a success", discard <| requireErr "succeeded" succeeded, "succeeded: expected an error, got a success")]
   for (input, check, reason) in rejections do
     let message ← failureMessage s!"{input} passed its helper" check
     requireEq s!"{input} was rejected for the stated reason" message reason

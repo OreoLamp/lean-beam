@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Case
 import BeamTest.LSP.Scenario
 import Beam.LSP.Save
 
@@ -145,11 +146,13 @@ private def checkSyncRunAtInterleavings : ScenarioM Unit := do
   expectErrorContains staleReq invalidParamsJson
   closeDoc doc
 
-def main : IO Unit := BeamTest.LSP.Scenario.run do
-  checkConcurrentRequests
-  checkDependentProbeAssembly
-  checkSyncRunAtInterleavings
+@[beam_case inprocess "lsp.scenario.concurrent-requests" needs "lean-worker"]
+def concurrentRequests : IO Unit := BeamTest.LSP.Scenario.run checkConcurrentRequests
+
+@[beam_case inprocess "lsp.scenario.dependent-probe-assembly" needs "lean-worker"]
+def dependentProbeAssembly : IO Unit := BeamTest.LSP.Scenario.run checkDependentProbeAssembly
+
+@[beam_case inprocess "lsp.scenario.sync-run-at-interleavings" needs "lean-worker"]
+def syncRunAtInterleavings : IO Unit := BeamTest.LSP.Scenario.run checkSyncRunAtInterleavings
 
 end BeamTest.LSP.Scenario.ApiTest
-
-def main := BeamTest.LSP.Scenario.ApiTest.main

@@ -21,10 +21,11 @@ import Beam.Path
 import BeamTest.Assert
 import BeamTest.Fixture
 import BeamTest.PathBoundaryTest
+import Beam.Task
 
 open Lean
 open BeamTest.Assert (failureMessage require requireFailure requireJsonNull requireJsonString requireFieldAbsent)
-open BeamTest.Fixture (makeSymlink snapshot withScratchDir)
+open BeamTest.Fixture (symlink snapshot withScratchDir)
 
 namespace BeamTest.Broker.CliDaemonTest
 
@@ -233,7 +234,7 @@ private def withBrokerListener
 private def withClosingBrokerEndpoint
     (act : Beam.Broker.Transport.Endpoint → IO α) : IO α := do
   withBrokerListener (backlog := 1) fun listener endpoint => do
-    let acceptTask ← IO.asTask (prio := Task.Priority.dedicated) <| closeAcceptedConnection listener
+    let acceptTask ← Beam.dedicatedTask <| closeAcceptedConnection listener
     try
       act endpoint
     finally
@@ -250,7 +251,7 @@ private def checkRequestDeliveryEvidence : IO Unit := do
     withBrokerListener fun listener endpoint => do
       let release ← IO.Promise.new
       let submitted ← IO.mkRef false
-      let server ← IO.asTask (prio := Task.Priority.dedicated) do
+      let server ← Beam.dedicatedTask do
         let conn ← Beam.Broker.Transport.accept listener
         try
           unless mode == "greeting" do
@@ -305,7 +306,7 @@ private def checkRequestDeliveryEvidence : IO Unit := do
 private def checkSilentEndpointProbeTimeout : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let release ← IO.Promise.new
-    let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let serverTask ← Beam.dedicatedTask <|
       holdAcceptedConnection listener release
     try
       let identity : Beam.Broker.DaemonIdentity := {
@@ -332,7 +333,7 @@ private def checkSilentEndpointProbeTimeout : IO Unit := withScratchDir fun root
 private def checkSilentShutdownTimeout : IO Unit := do
   withBrokerListener fun listener endpoint => do
     let release ← IO.Promise.new
-    let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let serverTask ← Beam.dedicatedTask <|
       holdAcceptedConnection listener release
     try
       match ← Beam.Cli.requestDaemonShutdown endpoint
@@ -372,9 +373,9 @@ private def serveDisconnectCancelledPlainRequest
 private def checkPlainBrokerTaskCancellation : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
     let requestObserved ← IO.Promise.new
-    let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let serverTask ← Beam.dedicatedTask <|
       serveDisconnectCancelledPlainRequest listener requestObserved
-    let requestTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let requestTask ← Beam.dedicatedTask <|
       (Beam.Cli.requestBroker root
         (projectDaemonClientForTest endpoint root) Beam.Broker.Request.stats).run
     let some _ ← IO.wait requestObserved.result?
@@ -437,9 +438,9 @@ private def checkBrokerSendInterruption : IO Unit := do
       let entered ← IO.Promise.new
       let release ← IO.Promise.new
       let interrupted ← IO.mkRef false
-      let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+      let serverTask ← Beam.dedicatedTask <|
         serveInterruptionGate listener identity submit entered release
-      let clientTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+      let clientTask ← Beam.dedicatedTask <|
         Beam.Broker.sendRequestWithCallbacksInterruptiblyResult endpoint {
           payload := .runAt {
             path := "Secret.lean"
@@ -507,7 +508,7 @@ private def serveWrongDaemonGreeting
 @[beam_case inprocess "cli.broker-client.wrong-greeting" needs "loopback"]
 private def checkWrongGreetingProtectsRequest : IO Unit := withScratchDir fun root => do
   withBrokerListener fun listener endpoint => do
-    let serverTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let serverTask ← Beam.dedicatedTask <|
       serveWrongDaemonGreeting listener
     let msg ← expectCliErrorMessage "wrong daemon greeting" <|
       Beam.Cli.requestBroker root
@@ -579,7 +580,7 @@ private def checkStderrSinkDisableIsSynchronized : IO Unit := withScratchDir fun
               IO.sleep 10
               awaitSinkEntry fuel
       require "stderr sink did not start its write" (← awaitSinkEntry 100)
-      let disableTask ← IO.asTask (prio := Task.Priority.dedicated) <|
+      let disableTask ← Beam.dedicatedTask <|
         capture.disableSinkAndAwaitCurrentWrite
       IO.sleep 50
       require "disabling a stderr sink must await its current write"
@@ -601,24 +602,13 @@ private def checkStderrSinkDisableIsSynchronized : IO Unit := withScratchDir fun
 @[beam_case inprocess "cli.stderr-capture.inherited-pipe"]
 private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := withScratchDir fun scratch => do
   let release := scratch / "release"
-  let proc ← IO.Process.spawn {
-    toStdioConfig := stderrDescendantStdio
-    cmd := "python3"
-    args := #[
-      "-c",
-      "import pathlib, subprocess, sys\n" ++
-      -- The descendant leaves this case's session, so it bounds its own life: it exits on
-      -- release, when the scratch directory goes, or after 30 s if the runner was killed.
-      "child = 'import pathlib, sys, time\\np = pathlib.Path(sys.argv[1])\\n" ++
-      "end = time.monotonic() + 30\\n" ++
-      "while not p.exists() and p.parent.is_dir() and time.monotonic() < end: time.sleep(0.01)\\n'\n" ++
-      "subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])\n",
-      release.toString
-    ]
-    setsid := true
-  }
+  -- The descendant leaves this case's session, so it bounds its own life: it exits on release,
+  -- when the scratch directory goes, or after 30 s if the runner was killed.
+  let proc ← BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := stderrDescendantStdio)
+    (setsid := true) #["spawn", "await", release.toString, "30000"]
   let capture ← Beam.StderrCapture.start proc.stderr 1024
-  try
+  -- Release the descendant on every path, so it never outlives the case.
+  BeamTest.Fixture.withFixtureCleanup (cleanup := IO.FS.writeFile release "") do
     discard <| proc.wait
     let started ← IO.monoNanosNow
     match ← capture.awaitCompletion 50 with
@@ -634,8 +624,6 @@ private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := withScratchD
     | .sourceFailed err => throw err
     | .pipeStillOpen =>
         throw <| IO.userError "stderr capture did not drain after the descendant exited"
-  finally
-    try IO.FS.writeFile release "" catch _ => pure ()
 
 private def sampleBrokerHandle : Beam.Broker.Handle := {
   workspaceId := Beam.Cli.projectDaemonWorkspaceId
@@ -1033,22 +1021,27 @@ private def checkGlobalArgs : Except String Unit := do
     let failure ← refusedWith s!"{args}" detail (Beam.Cli.parseGlobalArgs {} args)
     pureRequire s!"{args} selects its format" (failure.jsonOutputFormat == format)
 
+/-- The message for `path` given as `field`: the product echoes a bounded preview of a long argument
+(`cli.args.argument-errors` owns that bound), so the expectation depends on the scratch path. -/
+private def echoed (field : String) (path : System.FilePath) (message : String → String) : String :=
+  (Beam.Cli.CliFailure.argument field path.toString message).failure.error.message
+
 /-- Explicit roots and session directories resolve to distinct, typed errors. -/
 @[beam_case inprocess "cli.args.root-parsing" needs "unprivileged"]
 private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
   let missing := scratch / "missing-root"
   require "a missing root has concise wording"
     ((← expectCliErrorMessage "missing root" (Beam.Cli.parseCliOptions ["--root", missing.toString, "serve"])) ==
-      s!"workspace root does not exist: {missing}")
+      echoed "--root" missing (s!"workspace root does not exist: {·}"))
   let file := scratch / "root-file"
   IO.FS.writeFile file "not a workspace"
-  expectUsageContains "a file root" s!"workspace root is not a directory: {file}"
+  expectUsageContains "a file root" (echoed "--root" file (s!"workspace root is not a directory: {·}"))
     (Beam.Cli.parseCliOptions ["--root", file.toString, "status"])
   let loop := scratch / "root-loop"
-  BeamTest.Fixture.makeSymlink loop loop
+  BeamTest.Fixture.symlink loop loop .dir
   require "a root loop is not reported as missing"
     ((← expectCliErrorMessage "root loop" (Beam.Cli.parseCliOptions ["--root", loop.toString, "status"])) ==
-      s!"workspace root cannot be resolved: {loop}")
+      echoed "--root" loop (s!"workspace root cannot be resolved: {·}"))
   let ancestor := scratch / "unreadable-root-ancestor"
   let requested := ancestor / "workspace"
   IO.FS.createDirAll requested
@@ -1060,7 +1053,7 @@ private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
       require "an unreadable ancestor is not reported as missing"
         ((← expectCliErrorMessage "unreadable ancestor"
           (Beam.Cli.parseCliOptions ["--pretty", "--root", requested.toString, "status"])) ==
-          s!"permission denied while resolving workspace root: {requested}")
+          echoed "--root" requested (s!"permission denied while resolving workspace root: {·}"))
   finally
     IO.setAccessRights ancestor { user := { read := true, write := true, execution := true } }
   match ← (Beam.Cli.parseCliOptions ["--pretty", "--root", missing.toString, "status"]).run with
@@ -1076,11 +1069,11 @@ private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
   require "global selectors should not leak into command arguments" (opts.args == ["stats"])
   -- The exact session selection is checked at parse time, before any command reads through it.
   let linkedControl := root / "linked-control"
-  makeSymlink control linkedControl
+  symlink control linkedControl .dir
   require "a symbolic-link session directory leaf is refused at parse time"
     ((← expectCliErrorMessage "symbolic-link session directory"
       (Beam.Cli.parseCliOptions ["--root", root.toString, "--session-dir", linkedControl.toString, "stats"])) ==
-      s!"--session-dir does not accept a symbolic-link leaf: '{linkedControl}'")
+      echoed "--session-dir" linkedControl (s!"--session-dir does not accept a symbolic-link leaf: '{·}'"))
   require "a refused session directory link writes nothing through it" (← control.readDir).isEmpty
 
 /-- Number and enum errors name the field, and echo a bounded, escaped preview. -/
@@ -1683,7 +1676,7 @@ private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch =
   IO.FS.removeDir control
   let target := scratch / "symlink-target"
   IO.FS.createDirAll target
-  makeSymlink target control
+  symlink target control .dir
   let message ← failureMessage "a symlinked session path"
     (cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection)
   requireSubstring "a symlinked session path explains the exact-path boundary" "symbolic links are not accepted" message
@@ -1733,7 +1726,7 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
     ("malformed", IO.FS.writeFile registry "{"),
     ("schema-less", IO.FS.writeFile registry "{}"),
     ("directory", do IO.FS.createDirAll registry; IO.FS.writeFile (registry / "keep") "evidence"),
-    ("symbolic link", do IO.FS.writeFile linked "do not follow"; makeSymlink linked registry)]
+    ("symbolic link", do IO.FS.writeFile linked "do not follow"; symlink linked registry .file)]
   for (leaf, write) in unusable do
     let before ← prepare write
     for (command, code, action) in [("attach", "sessionRecoveryRequired", attach),
@@ -1792,7 +1785,7 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
   -- the configured daemon binary does not exist, so any later failure would read differently.
   let logTarget := scratch / "startup-log-target"
   IO.FS.writeFile logTarget "keep these bytes"
-  let before ← prepare (makeSymlink logTarget (control / "beam-daemon-startup.log"))
+  let before ← prepare (symlink logTarget (control / "beam-daemon-startup.log") .file)
   let refused ← failureMessage "serve over a symbolic-link startup log" (cliValue serve)
   requireSubstring "serve names the unsafe startup log"
     s!"unsafe Beam daemon startup log {control / "beam-daemon-startup.log"}: symbolic links are not accepted"
@@ -1953,7 +1946,7 @@ private def checkWrongRootEndpoint : IO Unit := withScratchDir fun scratch => do
     let bytes ← IO.FS.readBinFile registry
     let stats := Json.mkObj [("root", toJson elsewhere.toString), ("daemonIdentity", toJson entry.identity)]
     -- Answer one connection as the recorded generation, serving `elsewhere`, and return its request.
-    let answerOnce : IO (Task (Except IO.Error String)) := IO.asTask (prio := .dedicated) do
+    let answerOnce : IO (Task (Except IO.Error String)) := Beam.dedicatedTask do
       let conn ← Beam.Broker.Transport.accept listener
       try
         Beam.Broker.Transport.sendMsg conn <| (toJson <| Beam.Broker.ServerHello.current entry.identity).compress
@@ -2149,7 +2142,7 @@ private def checkTypedRegistryReads : IO Unit := withScratchDir fun scratch => d
   let targetText := validText
   IO.FS.writeFile symlinkTarget targetText
   IO.FS.removeFile registryPath
-  makeSymlink symlinkTarget registryPath
+  symlink symlinkTarget registryPath .file
   match ← Beam.Daemon.readRegistry root with
   | .invalid (.unsafeLeaf detail) =>
       requireSubstring "symlinked registry detail" "symbolic links are not accepted" detail
@@ -2318,9 +2311,9 @@ private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch =>
   let missingUnderRoot := root / "missing" / "session"
   let missingUnderAlias := alias / "missing" / "session"
   IO.FS.createDirAll root
-  makeSymlink root alias
+  symlink root alias .dir
   IO.FS.createDir (root / "existing")
-  makeSymlink (root / "existing") dotdotAlias
+  symlink (root / "existing") dotdotAlias .dir
   require "canonical path equality should treat symlinked workspace roots as the same path"
     (← Beam.sameFilePath root alias)
   require "missing paths should fall back to exact text equality"

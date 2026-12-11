@@ -61,17 +61,9 @@ def withWorkerRuntime (stem : String) (prepare : System.FilePath → IO Unit)
         "name = \"WorkerTest\"\n[[lean_lib]]\nname = \"WorkerTest\"\n"
     withRuntime root (check root)
 
-/-- The broker compiler's own Lake; a copied fixture may declare an older release. -/
-def brokerLake : IO System.FilePath := do
-  let selected ← IO.Process.output {
-    cmd := "lean", args := #["--print-prefix"], cwd := (← BeamTest.Fixture.repoRoot).toString }
-  unless selected.exitCode == 0 do
-    throw <| IO.userError s!"failed to locate the test compiler: {selected.stderr}"
-  pure <| System.FilePath.mk selected.stdout.trimAscii.toString / "bin" / "lake"
-
-/-- Run the broker compiler's Lake in `root`. -/
+/-- Run the broker compiler's own Lake in `root`; a copied fixture may declare an older release. -/
 def runLake (root : System.FilePath) (args : Array String) : IO IO.Process.Output := do
-  IO.Process.output { cmd := (← brokerLake).toString, args, cwd := root.toString }
+  BeamTest.Fixture.output (← BeamTest.Fixture.Program.sdk "lake") args (cwd := root)
 
 /-- Run the broker compiler's Lake in `root` and require success. -/
 def lake (root : System.FilePath) (args : Array String) : IO Unit := do

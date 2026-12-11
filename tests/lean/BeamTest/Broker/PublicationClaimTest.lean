@@ -7,6 +7,7 @@ import Beam.Broker.Server
 import BeamTest.Broker.DocumentFixture
 import BeamTest.Assert
 import BeamTest.Fixture
+import Beam.Task
 
 open Lean Lean.Lsp System Beam.Broker BeamTest.Assert
 open BeamTest.Fixture (awaitSignal awaitTask withScratchDir)
@@ -16,7 +17,7 @@ namespace BeamTest.Broker.PublicationClaimTest
 private def source := "def publicationValue : Nat := 7\n"
 
 private def bounded (label : String) (action : IO α) (unblock : IO Unit) : IO α := do
-  awaitTask label (← IO.asTask (prio := .dedicated) action) unblock
+  awaitTask label (← Beam.dedicatedTask action) unblock
 
 /-- A controlled backend with immediate typed replies; artifact publication uses real files. -/
 private def installSession (server : ServerRuntime) (id : WorkspaceId) (root : FilePath) : IO Session := do
@@ -157,7 +158,7 @@ private def checkSchedule (kind : Transition) (failPromotion : Bool := false) : 
         discard <| IO.wait release.result?
         if failPromotion then throw <| IO.Error.hardwareFault 5 "controlled promotion failure"
       IO.FS.rename sourcePath targetPath
-    let publisher ← IO.asTask (prio := .dedicated) do
+    let publisher ← Beam.dedicatedTask do
       try
         Internal.withDocumentPublication server owner uri basis (some active.cancelRef)
           (do
@@ -183,7 +184,7 @@ private def checkSchedule (kind : Transition) (failPromotion : Bool := false) : 
         require "ordinary publication acquired a closing reservation" (!workspace.documents.isClosing uri)
         pure <| workspace.lean.session?.any (·.sessionToken == owner.sessionToken)
       require "publication owner changed before the competing transition" unchanged
-      let competing ← IO.asTask (prio := .dedicated) do
+      let competing ← Beam.dedicatedTask do
         competingEntered.resolve ()
         transition kind server owner
         require "same-workspace transition completed before the publication action settled"

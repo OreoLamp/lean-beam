@@ -6,8 +6,8 @@ principles and Beam's repository risk checklist, see
 [QUALITY_AND_REVIEW.md](QUALITY_AND_REVIEW.md#writing-tests).
 
 This document maps suites, entry points, fixtures and CI. It does not list cases: each case's
-contract lives in its test's docstring, `beam-test list` names every case of both engines that runs on the host's platform, and
-[tests/lsp-coverage](../tests/lsp-coverage) ties every registered LSP method to its cases.
+contract lives in its test's docstring, and `beam-test list` names every case of both engines that runs on the
+host's platform.
 
 ## Choosing a Suite
 
@@ -19,20 +19,19 @@ Run `python3 scripts/beam-test.py <suite>`. The stdlib-only launcher selects its
 clears inherited uv project selectors and shell and Python startup hooks before it invokes
 `uv run beam-test`. With ordinary project settings, `uv run beam-test <suite>` from the checkout also
 works. Name several suites to run them in one invocation, such as
-`python3 scripts/beam-test.py unit lsp`.
+`python3 scripts/beam-test.py unit fast`.
 
 A suite is a selection over [case levels and needs](#cases-levels-and-needs), not a list of cases:
 
 | Suite | Coverage |
 | --- | --- |
 | `unit` | `pure` and `inprocess` cases of both engines that declare no needs, plus the cheap static lint checks. |
-| `fast` | `pure` through `installed` cases with their needs, the Markdown check, and the frozen `tests/fenced` modules. |
+| `fast` | `pure` through `installed` cases with their needs (including the `lsp.` cases on a real Lean server), the Markdown check, and the frozen `tests/fenced` modules and handle executables. |
 | `slow` | `multitoolchain` cases (including the retiring MCP stdio workflows) and the frozen installer publication and lock scripts. |
-| `lsp` | Coverage metadata, interactive goldens, DSL scenarios, and programmatic scenarios. |
 | `install` | Installer and runtime layout qualification (frozen). |
 | `maintainer` | macOS workflow drivers. |
 | `lint` | Every `uv run lint` check, read-only. |
-| `all` | `unit`, `fast`, `slow` and `lsp`. |
+| `all` | `unit`, `fast` and `slow`. |
 | `list` | Every case of both engines that runs on this platform, as JSON lines: engine, ID, level, needs and any known bug. |
 
 `-k EXPRESSION` narrows both engines (a pytest `-k` expression; a substring of Lean case IDs),
@@ -41,9 +40,9 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 scripts would otherwise only print.
 
 A run has fixed phases. The suite's lint checks run alongside phase 1: SDK admission, one
-`lake build` of what the selected levels and needs require (`beam-test-engine`, plus the
-`beamTestProducts` group for anything beyond needless `inprocess` cases), and the run-level need
-checks. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
+`lake build` of what the selected levels and needs require (`beam-test-engine` and `beam-test-peer`;
+for a selection with needs, also the `beamTestProducts` group and the modules that documents a Lean
+worker opens import; and each selected step's own targets), and the run-level need checks. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
 command runs in its own process group under a deadline (15 minutes; one hour for builds and the
 installer suite); a hang ends as a labelled failure with its output tail. The summary is built
 from both engines' per-case records: counts by engine and level, then each failure, host skip and
@@ -56,7 +55,7 @@ finished, and exits 130.
 
 | Change | While iterating | Qualification command |
 | --- | --- | --- |
-| Plugin requests, positions, cancellation, or handles | `python3 scripts/beam-test.py lsp` | `python3 scripts/beam-test.py all` |
+| Plugin requests, positions, cancellation, or handles | `python3 scripts/beam-test.py fast -k lsp.` | `python3 scripts/beam-test.py all` |
 | Broker protocol, streams, barriers, or MCP projection | `python3 scripts/beam-test.py fast -k broker.` | `python3 scripts/beam-test.py all` |
 | MCP stdio lifecycle or workspace routing | `python3 scripts/beam-test.py slow -k stdio` | `python3 scripts/beam-test.py all` |
 | Save replay | `python3 scripts/beam-test.py slow -k save_replay` | `python3 scripts/beam-test.py all` |
@@ -152,20 +151,18 @@ liveness, exit statuses, and descriptor bytes.
 the `fenced.pytest` step of the runner's removal-only `FROZEN` block, with their own configuration,
 and import only `beam_test.legacy`.
 
-### LSP suite
+### LSP cases
 
-[tests/lsp-coverage/check.py](../tests/lsp-coverage/check.py) validates the coverage registry before
-the executable LSP tests run. The registry ties every method registered by
-[Beam/LSP/Plugin.lean](../Beam/LSP/Plugin.lean) to concrete test pointers and required coverage
-tags such as isolation, stale-edit, cancellation, handle lifecycle, and mixed concurrency.
-
-The suite builds `beam-lsp-test` and `beam-lsp-scenario-test` once for the interactive goldens in
-[tests/interactive](../tests/interactive) and the DSL scenarios in [tests/scenario](../tests/scenario).
-The programmatic cases under [tests/lean/BeamTest/LSP](../tests/lean/BeamTest/LSP) run directly
-through `lake env lean --run`; method-isolated request tests live under
-[Requests](../tests/lean/BeamTest/LSP/Requests). [lsp_suite.py](../tests/beam_test/lsp_suite.py)
-validates stdout from the suite's seeded search workload. The manual
-[search-report script](../scripts/search-workload-report.sh) builds its executable on demand.
+The `lsp.` cases start one `lean --server` with the Beam plugin each, through
+[TestHarness.lean](../tests/lean/BeamTest/TestHarness.lean)'s `withLeanServer`, which sets the
+server's `LEAN_PATH` to the checkout's build output. Method-isolated request families live under
+[Requests](../tests/lean/BeamTest/LSP/Requests); pending-request scenarios in
+[PendingTest.lean](../tests/lean/BeamTest/LSP/Scenario/PendingTest.lean) hold a document's
+elaboration with a [Gate](../tests/lean/BeamTest/LSP/Gate.lean) (a start receipt and an explicit
+release) instead of sleeping. Every `tests/interactive/<stem>.lean` replays against
+`expected/<stem>.out` as `lsp.interactive.<stem>`, discovered at run time. The handle API and the
+`handle*.scn` scenarios stay frozen until `T3-3` decides them (D5 F1); they run as `FROZEN` steps of
+`fast`. Workload measurements (`beam-lsp-bench`) belong to no suite.
 
 ### Standalone entry points
 
@@ -325,10 +322,10 @@ formatter panic can otherwise coexist with an apparently successful tactic resul
 
 **Lean scratch.** Lean cases allocate scratch with `withScratchDir` or `withScratchProject` from
 [Fixture.lean](../tests/lean/BeamTest/Fixture.lean). Each call creates an exclusive directory under
-`TMPDIR`, which the runner places inside its owned scratch, and removes it after the check,
-including after a failed fixture copy or spawn. Only scratch that outlives one check (a template
-shared by cases, or an LSP scenario directory) uses `createScratchDir` directly; its owner or the
-runner's scratch removes it. A cleanup
+the engine's `--scratch` directory, which the runner owns, and removes it after the check, including
+after a failed fixture copy or spawn. Only scratch that outlives one check (a template shared by
+cases, or a held-elaboration gate) uses `createScratchDir` directly; the runner's scratch removes
+it. A cleanup
 failure is reported together with the check's own failure; `withFixtureCleanup` applies the same
 rule to a runtime close or permission restore that a check opens itself. `withScratchProject`
 passes a not-yet-created child for a fixture copy or a deliberately absent path. Broker fixture
@@ -616,7 +613,7 @@ cases. Full matrix mode remains exhaustive for PRs too.
 | Family | macOS product PR (`platform`) | macOS `full` profile |
 | --- | --- | --- |
 | Native processes and filesystems | Native qualification owns portable filesystem/privacy, backend, transport, transaction/publication, prune-lock, manifest, staging, and lookup checks. [test-macos-platform.sh](../tests/test-macos-platform.sh) adds standalone CLI session lifecycle, installed entrypoints, and prune planning and refusal cases | Complete fast suite and native qualification |
-| Lean plugin | Complete LSP suite | Complete LSP suite |
+| Lean plugin | The fast suite's `lsp.` cases and frozen handle steps | Complete fast suite |
 | Wrapper and stdio lifecycle | All slow-suite scenarios, with one stdio iteration and one restart cycle | All slow-suite scenarios, with four stdio iterations and three restart cycles |
 | Installation | The slow suite's pinned/saved-project two-toolchain staging and loading, focused shell publication checks, native staging and prune planning | Complete installer suite, including all validated SDKs, agent/configuration cases, independent cold rebuilds, construction/qualification failures, and one real prune |
 | Native distribution and save | Complete pinned native installation/relocation qualification, including save/replay and installed CLI/MCP; slow save/checkpoint cases also run | Same qualification plus full fast and installer coverage |
@@ -637,9 +634,8 @@ retains their overlapping checks.
 
 Each layout runs shell lint once per operating system, separately from the slow suite. The slow
 suite owns the MCP stdio harness, defaulting to four iterations and three restart cycles; the fast
-suite retains protocol, projection, and installed stdio smoke coverage. The LSP suite builds its
-own prerequisites, so the workflow does not run a separate build before it. The `all` suite also
-runs shell lint once alongside its product suites.
+suite retains protocol, projection, and installed stdio smoke coverage. The `all` suite also runs
+shell lint once alongside its product suites.
 `BEAM_MCP_STDIO_ITERATIONS` and `BEAM_MCP_STDIO_RESTART_CYCLES` select repetitions; the workflow
 sets both to one only for the verified macOS PR platform profile. Both counts must be positive;
 zero or negative values fail before any scenario starts. Timeouts and scenario assertions are unchanged.
@@ -684,7 +680,6 @@ The current GitHub Actions workflow maps to the testing surfaces like this:
 - `native-toolchain`: [tests/test-native-toolchain.py](../tests/test-native-toolchain.py), including
   the portable `broker.backend-process.`, `broker.workspace-output.`, and `broker.transport.`
   selections from `beam-test-engine` under a 30-second watchdog per group.
-- `lsp`: `python3 scripts/beam-test.py lsp`
 - `beam-fast`: `python3 scripts/beam-test.py fast`
 - `beam-slow`: `python3 scripts/beam-test.py slow`
 - `beam-install`: [tests/test-beam-install.sh](../tests/test-beam-install.sh)

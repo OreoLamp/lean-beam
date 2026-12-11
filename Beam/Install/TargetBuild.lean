@@ -124,15 +124,14 @@ private def lakeInvocationFor (buildDir : System.FilePath)
     (fingerprint : ToolchainFingerprint) :
     IO LakeInvocation := do
   let leanPrefix := System.FilePath.mk fingerprint.leanPrefix
-  let exe := if System.Platform.isWindows then ".exe" else ""
   let cleanEnv : Array (String × Option String) := #[
     ("LEAN_PATH", none), ("LEAN_SRC_PATH", none),
     ("LEAN_CC", none), ("LEAN_AR", none), ("LEAN_ABORT_ON_PANIC", none)
   ]
   let default : LakeInvocation := {
-    cmd := (leanPrefix / "bin" / ("lake" ++ exe)).toString
+    cmd := (leanPrefix / "bin" / Beam.executableName "lake").toString
     args := #[]
-    env := #[("LEAN", some (leanPrefix / "bin" / ("lean" ++ exe)).toString),
+    env := #[("LEAN", some (leanPrefix / "bin" / Beam.executableName "lean").toString),
       ("LEAN_SYSROOT", some leanPrefix.toString), ("LAKE_HOME", none)] ++ cleanEnv
   }
   let libDir := System.FilePath.mk fingerprint.leanLibDir
@@ -142,11 +141,11 @@ private def lakeInvocationFor (buildDir : System.FilePath)
   else
     let lakeHome ← prepareNonstandardLakeHome buildDir leanPrefix libDir
     pure {
-      cmd := (lakeHome / ".lake" / "build" / "bin" / "lake").toString
+      cmd := (lakeHome / ".lake" / "build" / "bin" / Beam.executableName "lake").toString
       args := #[]
       env := #[
         ("LAKE_HOME", some lakeHome.toString),
-        ("LEAN", some (leanPrefix / "bin" / "lean").toString),
+        ("LEAN", some (leanPrefix / "bin" / Beam.executableName "lean").toString),
         ("LEAN_SYSROOT", none)
       ] ++ cleanEnv
     }
@@ -211,7 +210,7 @@ def buildTarget (source : System.FilePath) (toolchain : String) (fingerprint : T
   let outputs := workspace / ".lake" / "build"
   pure {
     toolchain, workspace, buildDir, lake
-    daemon := outputs / "bin" / (if System.Platform.isWindows then "beam-daemon.exe" else "beam-daemon")
+    daemon := outputs / "bin" / Beam.executableName "beam-daemon"
     plugin := Beam.LSP.Lib.pluginSharedLibPath (outputs / "lib")
     sharedLibraries := libraries.map (fun path => outputs / System.FilePath.mk path)
   }

@@ -8,6 +8,7 @@ import Beam.Broker.Server
 import BeamTest.Assert
 import BeamTest.Fixture
 import BeamTest.Broker.SyntheticSession
+import Beam.Task
 
 open Lean Beam.Broker BeamTest.Assert
 open BeamTest.Broker.SyntheticSession (workerArtifactPaths)
@@ -121,7 +122,7 @@ private def delayedAdmission (description : Beam.Runtime.Description) (root gate
   try
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     armed.atomically (set true)
-    let pending ← IO.asTask (prio := .dedicated) <|
+    let pending ← Beam.dedicatedTask <|
       call server (.updateFile { path := "Main.lean" })
     try
       waitForGate gate
@@ -307,7 +308,7 @@ private def preparationCleanupFailure (description : Beam.Runtime.Description)
     let uri := sessionUri (root / "Main.lean")
     let before ← doc server uri
     IO.FS.writeFile (gate / "enabled") ""
-    let pending ← IO.asTask (prio := .dedicated) <|
+    let pending ← Beam.dedicatedTask <|
       call server (.close { path := "Main.lean", saveArtifacts? := some true })
     try
       waitForGate gate
@@ -394,7 +395,7 @@ private def cancelledPreparation (description : Beam.Runtime.Description)
     let handleRef ← IO.mkRef (none : Option RequestHandle)
     let payload : RequestPayload := if closeAfter then .close { path := "Main.lean", saveArtifacts? := some true }
       else .saveOlean { path := "Main.lean" }
-    let pending ← IO.asTask (prio := .dedicated) <|
+    let pending ← Beam.dedicatedTask <|
       server.dispatchRequestWithHandle {
         payload, workspaceId? := some workspaceId, clientRequestId? := some "cancel-prepared"
       }
@@ -459,7 +460,7 @@ private def uncertainWrite (description : Beam.Runtime.Description) (root gate :
     let prior ← snapshotCheckpoint saved
     let original ← session server
     IO.FS.writeFile (gate / "enabled") ""
-    let pending ← IO.asTask (prio := .dedicated) <|
+    let pending ← Beam.dedicatedTask <|
       call server (if closeAfter then .close { path := "Main.lean", saveArtifacts? := some true }
         else .saveOlean { path := "Main.lean" })
     try
@@ -564,7 +565,7 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
       }
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
-    let oldTask ← IO.asTask (prio := .dedicated) <|
+    let oldTask ← Beam.dedicatedTask <|
       call server (.close { path := "Main.lean", saveArtifacts? := some true })
     oldTask?.set (some oldTask)
     let some (.ok failed) ← Beam.waitTaskWithTimeout oldTask 30000
@@ -635,10 +636,9 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
       if ← gateEntered.get then discard <| waitForPath (gate / "terminal.json")
       if let some oldTask ← oldTask?.get then discard <| Beam.waitTaskWithTimeout oldTask 5000
       if let some original ← original?.get then
-        try
-          original.stdin.writeLspNotification
-            ({ method := "exit", param := Json.null : JsonRpc.Notification Json })
-        catch _ => pure ()
+        -- A backend that already exited refuses this write; what must hold is the confirmed exit below.
+        discard <| (original.stdin.writeLspNotification
+          ({ method := "exit", param := Json.null : JsonRpc.Notification Json })).toBaseIO
         match ← original.proc.waitForExit 2000 with
         | some (.exited _) => pure ()
         | _ =>
@@ -708,7 +708,7 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
          original.epoch == other.epoch &&
          DocumentState.basis (← doc first uri) == DocumentState.basis (← doc second uri))
     IO.FS.writeFile (gate / "enabled") ""
-    let pending ← IO.asTask (prio := .dedicated) <|
+    let pending ← Beam.dedicatedTask <|
       call first (.close { path := "Main.lean", saveArtifacts? := some true })
     try
       waitForGate gate

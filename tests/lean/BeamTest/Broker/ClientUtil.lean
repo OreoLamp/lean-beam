@@ -10,10 +10,74 @@ import Beam.Broker.Protocol
 import Beam.Broker.Transport
 import Beam.System
 import BeamTest.Assert
+import BeamTest.Case
 
 open Lean
 
 namespace BeamTest.Broker.ClientUtil
+
+/-! Assertions on broker responses. -/
+
+namespace Pure
+
+open Beam.Broker (Error Response) in
+def requireErrorCode (label expectedCode : String) (response : Response) : Except String Error := do
+  match response with
+  | .successResult .. =>
+      throw s!"{label}: expected error response, got {(toJson response).compress}"
+  | .errorResult failure =>
+      if failure.error.code != expectedCode then
+        throw s!"{label}: expected code={expectedCode}, got {(toJson response).compress}"
+      pure failure.error
+
+def requireError (label expectedCode expectedMessage : String)
+    (response : Beam.Broker.Response) : Except String Beam.Broker.Error := do
+  let error ← requireErrorCode label expectedCode response
+  if error.message != expectedMessage then
+    throw s!"{label}: expected message={expectedMessage}, got {(toJson response).compress}"
+  pure error
+
+def requireResponseResult (label : String) (resp : Beam.Broker.Response) : Except String Json := do
+  match resp with
+  | .successResult result .. => pure result
+  | .errorResult .. => throw s!"{label}: expected result payload, got {(toJson resp).compress}"
+
+def requireErrorData (label : String) (err : Beam.Broker.Error) : Except String Json := do
+  match err.data? with
+  | some data => pure data
+  | none => throw s!"{label}: expected error data, got {(toJson err).compress}"
+
+end Pure
+
+def requireErrorCode (label code : String) (response : Beam.Broker.Response) : IO Beam.Broker.Error :=
+  IO.ofExcept (Pure.requireErrorCode label code response)
+
+def requireError (label code message : String) (response : Beam.Broker.Response) :
+    IO Beam.Broker.Error :=
+  IO.ofExcept (Pure.requireError label code message response)
+
+def requireResponseResult (label : String) (response : Beam.Broker.Response) : IO Json :=
+  IO.ofExcept (Pure.requireResponseResult label response)
+
+def requireErrorData (label : String) (error : Beam.Broker.Error) : IO Json :=
+  IO.ofExcept (Pure.requireErrorData label error)
+
+/-- `requireErrorCode` returns the error with exactly the expected code, and names the response
+it rejects. -/
+@[beam_case pure "broker.assert.error-code"]
+def exactErrorAssertions : Except String Unit := do
+  let wrong : Beam.Broker.Response := .errorResult {
+    error := { code := "-32602", message := "fixture" }
+  }
+  for code in #["contentModified", "requestCancelled", "workerExited", "invalidParams"] do
+    let response : Beam.Broker.Response := .errorResult { error := { code, message := "fixture" } }
+    let error ← Pure.requireErrorCode s!"error assertion accepts {code}" code response
+    BeamTest.Assert.Pure.require s!"error assertion for {code} returned the error" (error.message == "fixture")
+    match Pure.requireErrorCode "other" code wrong with
+    | .ok _ => throw s!"error assertion accepted -32602 when expecting {code}"
+    | .error message =>
+        BeamTest.Assert.Pure.require s!"rejection for {code} named the response: {message}"
+          (message == s!"other: expected code={code}, got {(toJson wrong).compress}")
 
 def testWorkspaceId : Beam.Broker.WorkspaceId :=
   "beam-test-project"
@@ -221,20 +285,16 @@ def expectWarningDiagnosticPresent
     throw <| IO.userError
       s!"expected {label} diagnostics to include at least one warning, got {(toJson diagnostics).compress}"
 
-def expectOk (resp : Beam.Broker.Response) : IO Json := do
-  match resp with
-  | .successResult result .. => pure result
-  | .errorResult .. =>
-      throw <| IO.userError s!"unexpected Beam daemon error: {(toJson resp).compress}"
+def expectOk (resp : Beam.Broker.Response) : IO Json :=
+  requireResponseResult "broker response" resp
 
-def expectErrCode (resp : Beam.Broker.Response) (code : String) : IO Unit := do
-  discard <| IO.ofExcept (BeamTest.Assert.Pure.requireErrorCode "broker response" code resp)
+def expectErrCode (resp : Beam.Broker.Response) (code : String) : IO Unit :=
+  discard <| requireErrorCode "broker response" code resp
 
 def expectVersionMismatch (label : String) (response : Beam.Broker.Response)
     (requested accepted : Nat) : IO Unit := do
-  let error ← IO.ofExcept <|
-    BeamTest.Assert.Pure.requireErrorCode label "contentModified" response
-  let data ← BeamTest.Assert.requireErrorData label error
+  let error ← requireErrorCode label "contentModified" response
+  let data ← requireErrorData label error
   BeamTest.Assert.requireJsonString label "reason" "documentVersionMismatch" data
   for (field, version) in [("expectedVersion", requested), ("acceptedVersion", accepted),
       ("currentVersion", accepted)] do

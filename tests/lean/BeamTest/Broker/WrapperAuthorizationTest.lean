@@ -8,12 +8,14 @@ import BeamTest.Case
 import Beam.Broker.Server
 import BeamTest.Fixture
 import BeamTest.Assert
+import BeamTest.Broker.ClientUtil
 
 /-! Own the wrapper daemon capability check and its workspace-operation restrictions. -/
 namespace BeamTest.Broker.WrapperAuthorizationTest
 
 open Beam.Broker
 open BeamTest.Assert
+open BeamTest.Broker.ClientUtil (requireError)
 open BeamTest.Fixture (withFixtureCleanup withScratchDir)
 
 @[beam_case inprocess "broker.wrapper-authorization"]

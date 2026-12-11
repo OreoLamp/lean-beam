@@ -8,6 +8,7 @@ import Beam.Mcp.Server
 import Beam.Mcp.StdioServer
 import BeamTest.Fixture
 import BeamTest.Assert
+import Beam.Task
 
 open Lean
 open Beam.Mcp
@@ -60,8 +61,8 @@ private def checkSharedCleanupFailure : IO Unit := do
   let state ← ServerState.create
   let completion ← IO.Promise.new
   Internal.ServerState.install state (.closed completion)
-  let first ← IO.asTask state.closeRuntime Task.Priority.dedicated
-  let second ← IO.asTask state.closeRuntime Task.Priority.dedicated
+  let first ← Beam.dedicatedTask state.closeRuntime
+  let second ← Beam.dedicatedTask state.closeRuntime
   completion.resolve (.error <| IO.userError "shared MCP cleanup failure")
   for task in [first, second] do
     match ← IO.wait task with
@@ -496,7 +497,7 @@ private def checkEvictionCleanupDuringEof : IO Unit :=
       -- Deterministic EOF after removal, before cleanup completion. Runtime close joins the same
       -- cleanup rather than inventing notFound or suppressing the protected operation's receipt.
       discard <| StdioServer.Internal.Coordinator.beginClosing coordinator
-      let closing ← IO.asTask (prio := Task.Priority.dedicated)
+      let closing ← Beam.dedicatedTask
         (StdioServer.Internal.Coordinator.closeTransport coordinator)
       let some (some _) ← Beam.waitTaskWithTimeout otherTeardown.result? 5000
         | throw <| IO.userError "EOF teardown of the other workspace waited for drop cleanup"

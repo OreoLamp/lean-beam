@@ -41,7 +41,7 @@ structure Layout where
 def Layout.home (sdk : Layout) : System.FilePath := sdk.root / "lib" / "lean-beam"
 
 def Layout.executable (sdk : Layout) (name : String) : System.FilePath :=
-  sdk.root / "bin" / (name ++ if System.Platform.isWindows then ".exe" else "")
+  sdk.root / "bin" / Beam.executableName name
 
 def Layout.plugin (sdk : Layout) : System.FilePath :=
   Beam.LSP.Lib.pluginSharedLibPath sdk.home

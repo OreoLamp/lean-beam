@@ -184,7 +184,7 @@ private def recordedTargetCommand (root : System.FilePath) (bundled : Bool)
   let path := System.FilePath.mk target.lean
   if bundled then
     unless !path.isAbsolute && target.lean ==
-        (if System.Platform.isWindows then "bin/lean.exe" else "bin/lean") do
+        "bin/" ++ Beam.executableName "lean" do
       throw <| IO.userError "bundled target must name the containing Lean executable"
     return ← memberPath root target.lean
   unless path.isAbsolute do throw <| IO.userError "standalone target Lean path is not absolute"

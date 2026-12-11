@@ -14,11 +14,13 @@ import Beam.Cli.LeanOperation
 import Beam.Daemon.Startup
 import Beam.JsonPretty
 import BeamTest.Assert
+import BeamTest.Broker.ClientUtil
 
 open Lean
 open Lean.Lsp
 open Beam.Broker
 open BeamTest.Assert.Pure
+open BeamTest.Broker.ClientUtil.Pure (requireError requireErrorCode requireErrorData requireResponseResult)
 
 /-! Broker response codecs, daemon handshakes, and readiness policy without a running daemon. -/
 
@@ -73,18 +75,6 @@ private def syncFileResultJson (version : Nat) (readiness : Json) : Json := Json
   ("path", toJson "Demo.lean"), ("version", toJson version),
   ("diagnostics", Json.mkObj [("counts", syncDiagnosticCountsJson)]),
   ("readiness", readiness)]
-
-@[beam_case pure "assert.error-code"]
-def exactErrorAssertions : Except String Unit := do
-  let wrong : Response := .errorResult {
-    error := { code := "-32602", message := "fixture" }
-  }
-  for code in #["contentModified", "requestCancelled", "workerExited", "invalidParams"] do
-    let response : Response := .errorResult { error := { code, message := "fixture" } }
-    discard <| requireErrorCode s!"error assertion accepts {code}" code response
-    match requireErrorCode "error assertion" code wrong with
-    | .ok _ => throw s!"error assertion accepted -32602 when expecting {code}"
-    | .error _ => pure ()
 
 @[beam_case pure "broker.daemon-readiness-wire"]
 def daemonReadiness : Except String Unit := do

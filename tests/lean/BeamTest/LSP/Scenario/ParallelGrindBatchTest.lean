@@ -131,5 +131,3 @@ def main : IO Unit := BeamTest.LSP.Scenario.run do
   closeDoc doc
 
 end BeamTest.LSP.Scenario.ParallelGrindBatchTest
-
-def main := BeamTest.LSP.Scenario.ParallelGrindBatchTest.main

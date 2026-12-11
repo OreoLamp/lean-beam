@@ -151,6 +151,7 @@ lean-beam save "Proofs.lean"
 If you are working inside the `lean-beam` repo itself, see:
 
 - `tests/lean/BeamTest/LSP/Scenario/SearchWorkloadReport.lean`: seeded branch/linear playouts
+  (`lake env .lake/build/bin/beam-lsp-bench search-workload`)
 - `tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean`: branch release, linear-failure
   and edit invalidation checks
 - `tests/scenario/handleSearchCancelDsl.scn`: cancelled branch and linear steps

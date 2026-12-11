@@ -7,6 +7,7 @@ Author: Emilio J. Gallego Arias
 import BeamTest.Case
 import Beam.Broker.Transport
 import BeamTest.Assert
+import Beam.Task
 
 open Beam.Broker
 
@@ -203,7 +204,7 @@ def checkBufferedFraming : IO Unit := do
 private def withTcpPair
     (act : Transport.Connection → Transport.Connection → IO Unit) : IO Unit := do
   withBrokerListener fun listener endpoint => do
-    let accepted ← IO.asTask (prio := Task.Priority.dedicated) <|
+    let accepted ← Beam.dedicatedTask <|
       Transport.accept listener
     try
       let deadline := (← IO.monoNanosNow) + 5000 * 1000000

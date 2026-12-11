@@ -8,6 +8,11 @@ import Beam.System
 
 namespace Beam
 
+/-- The platform's file name for the executable `name` (`name.exe` on Windows). The one owner of
+that spelling. -/
+def executableName (name : String) : String :=
+  if System.Platform.isWindows then name ++ ".exe" else name
+
 /-- Recognize an ordinary file without following the final link or accepting a reparse point.
 Missing paths and observation failures return false; use `observeEntry` to retain those distinctions. -/
 def regularNonSymlinkFile (path : System.FilePath) : IO Bool := do

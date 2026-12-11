@@ -74,7 +74,7 @@ def test_stray_setup_skip(skipping):
 """
 
 
-def run(pytester, *options):
+def run(pytester, *options, subprocess=False):
     # Stand-ins: level derivation reads fixture names, and these tests start nothing.
     pytester.makeconftest(
         "import pytest\n\n@pytest.fixture\ndef spawn():\n    return None\n\n"
@@ -82,9 +82,8 @@ def run(pytester, *options):
     )
     pytester.makepyfile(test_subject=TESTS)
     report = pytester.path / "report.jsonl"
-    result = pytester.runpytest_inprocess(
-        "-p", "beam_test.cases", "-p", "no:cacheprovider", "--beam-report", str(report), *options
-    )
+    runpytest = pytester.runpytest_subprocess if subprocess else pytester.runpytest_inprocess
+    result = runpytest("-p", "beam_test.cases", "-p", "no:cacheprovider", "--beam-report", str(report), *options)
     records = [json.loads(line) for line in report.read_text().splitlines()] if report.exists() else []
     return result, {record["id"].split("::")[1]: record for record in records}
 
@@ -114,6 +113,25 @@ def test_outcomes_are_pass_fail_host_skip_or_known_bug(pytester):
     assert outcomes["test_stray_skip"] == "fail"
     assert outcomes["test_stray_setup_skip"] == "fail"
     result.assert_outcomes(passed=4, failed=2, skipped=3, errors=1)
+
+
+def test_under_xdist_the_controller_records_every_test_once_despite_a_worker_crash(pytester, spawn):
+    """*Catches* workers writing their own records: one that dies takes its records with it, and
+    workers appending to one report together can split lines."""
+    pytester.makepyfile(test_crash="import os\n\n\ndef test_dies():\n    os._exit(3)\n")
+    result, records = run(pytester, "--beam-unavailable", "zip", "-p", "xdist", "-n", "2", subprocess=True)
+    lines = (pytester.path / "report.jsonl").read_text().splitlines()
+    assert len(lines) == len(records)
+    expected = {"test_inprocess", "test_process_by_fixture", "test_process_transitively", "test_installed"}
+    expected |= {"test_needs_zip", "test_in_case_need", "test_reproduces_bug", "test_bug_fixed"}
+    expected |= {"test_stray_skip", "test_stray_setup_skip", "test_dies"} | (
+        {"test_windows_only"} if os.name == "nt" else set()
+    )
+    assert set(records) == expected
+    assert (records["test_dies"]["outcome"], records["test_dies"]["level"]) == ("fail", "inprocess")
+    assert records["test_process_transitively"]["level"] == "process"
+    assert records["test_reproduces_bug"]["outcome"] == "known-bug"
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
 
 
 def test_selection_by_level_needs_and_platform(pytester):

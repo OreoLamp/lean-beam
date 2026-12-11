@@ -1177,6 +1177,8 @@ structure ServerRuntime where
   /-- Source-byte observation, after admission and ordering; never called under the state mutex. -/
   private readSource : System.FilePath → IO ByteArray
   activeRequests : ActiveRequestRegistry
+  /-- Serializes this runtime's saves across its workspaces, from sync through publication. -/
+  private saveMutex : Std.Mutex Unit
   private closeMutex : Std.Mutex Bool
   private closeDone : IO.Promise (Except IO.Error Unit)
 
@@ -1325,6 +1327,7 @@ def ServerRuntime.create
     admission?
     readSource
     activeRequests := ← ActiveRequestRegistry.create
+    saveMutex := ← Std.Mutex.new ()
     closeMutex := ← Std.Mutex.new false
     closeDone := ← IO.Promise.new
   }
@@ -2365,8 +2368,6 @@ private def syncBarrierOutcome
     incomplete := decision.incomplete || staleDepsBlock
   }
 
-private initialize savePublicationMutex : Std.Mutex Unit ← Std.Mutex.new ()
-
 private def importsChangedFailure
     (relPath : String)
     (syncResult : SyncFileResult)
@@ -2606,7 +2607,7 @@ private def saveOlean
     (emitDiagnostic? : Option (StreamDiagnostic → IO Unit) := none)
     (closeAfter : Bool := false) :
     HandlerM SaveOleanCompleted :=
-  savePublicationMutex.atomically do
+  server.saveMutex.atomically do
     -- A cancelled save waiting behind another transaction must not start new sync or trace work.
     liftFailureIO <| ensureRequestNotCancelled req.cancelRef?
     saveOleanCore server req path diagnosticScope emitProgress? emitDiagnostic? closeAfter

@@ -23,12 +23,12 @@ from pathlib import Path
 if __package__:
     from . import env as _env
     from . import sdk as _sdk
-    from .scratch import default_scratch_root, validate_scratch_root
+    from .scratch import scratch_root, validate_scratch_root
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from beam_test import env as _env
     from beam_test import sdk as _sdk
-    from beam_test.scratch import default_scratch_root, validate_scratch_root
+    from beam_test.scratch import scratch_root, validate_scratch_root
 
 startup_environment = _env.startup_environment
 selected_elan_home = _env.selected_elan_home
@@ -89,8 +89,7 @@ def legacy_python_environment(phase, *, overrides=None):
         _replace_environment(original)
 
 
-def scratch_base():
-    return validate_scratch_root(_env.setting(_env.SCRATCH_ROOT) or default_scratch_root())
+scratch_base = scratch_root
 
 
 def host_skip(name, reason):

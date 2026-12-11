@@ -7,6 +7,7 @@ The scratch root is explicit: `beam-test` validates the developer's `BEAM_TEST_T
 platform default) once and passes it on. Fixtures write stub commands, links and digests here.
 """
 
+import contextlib
 import errno
 import hashlib
 import os
@@ -15,6 +16,8 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+from .env import SCRATCH_ROOT, setting
 
 _LINK_UNAVAILABLE = {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK}
 
@@ -85,6 +88,37 @@ def link_directory(target, link):
         Path(link).symlink_to(target, target_is_directory=True)
 
 
+@contextlib.contextmanager
+def exclusive(path):
+    """Hold an exclusive lock on the file `path` across processes, waiting as long as it is held."""
+    with open(path, "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as error:
+                    # `LK_LOCK` gives up after about 10 s of contention; any other error is real.
+                    if error.errno != errno.EDEADLOCK:
+                        raise
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _inside_checkout(path):
     def has_git_layout(candidate):
         return (candidate / "HEAD").is_file() and (candidate / "objects").is_dir()
@@ -111,3 +145,8 @@ def validate_scratch_root(requested):
 def default_scratch_root():
     """`/tmp` (short enough for socket paths), or Windows' temporary directory."""
     return Path(tempfile.gettempdir() if os.name == "nt" else "/tmp")
+
+
+def scratch_root():
+    """The validated scratch root: `BEAM_TEST_TMP_ROOT`, or the platform default. `ValueError` if invalid."""
+    return validate_scratch_root(setting(SCRATCH_ROOT) or default_scratch_root())

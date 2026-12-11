@@ -72,8 +72,8 @@ unfilled-placeholder lookup, diagnostics compatibility).
   [tests/beam_test/lint.py](../tests/beam_test/lint.py).
 - **Locking and teardown:** Never hold `ServerRuntime.state` across backend shutdown — detach
   sessions under the lock and terminate them afterward. Note that cold Lake configuration loading and
-  backend initialization still currently hold the broker state lock, and `savePublicationMutex`
-  serializes saves across workspaces.
+  backend initialization still currently hold the broker state lock, and `ServerRuntime.saveMutex`
+  serializes a runtime's saves across its workspaces.
 - **Transactional I/O:** Use `Beam.Transaction.run` for prepared rollback and commit-cleanup actions;
   see [CLOSE_SAVE_MODEL.md](CLOSE_SAVE_MODEL.md#publication-implementation).
 - **Executable linking:** `beam-cli`, `beam-daemon`, and `lean-beam-mcp` link via Lake's

@@ -41,16 +41,19 @@ def decodePublishDiagnostics (params : Json) : IO PublishDiagnosticsParams := do
   | .ok diagnosticParam => pure <| Ipc.normalizePublishDiagnosticsParams diagnosticParam
   | .error inner => throw <| IO.userError s!"Cannot decode publishDiagnostics parameters\n{inner}"
 
-/-- Run `act` against one `lean --server` with the Beam plugin, started from the repository root.
-The server's module search path is the checkout's build output, stated here instead of inherited
-from `lake env`, so documents may import the test library's built modules. -/
+/-- Run `act` against one `lean --server` with the Beam plugin. The server's module search path is
+the checkout's build output, stated here instead of inherited from `lake env`, so documents may
+import the test library's built modules. The server also runs from that directory, which is outside
+any Lake workspace: each file worker's `lake setup-file` then finds no lakefile and exits at once,
+and never builds into the checkout. These cases test the plugin; the broker's worker cases own the
+Lake path. -/
 def withLeanServer (act : Ipc.IpcM α) : IO α := do
   let plugin ← BeamTest.Fixture.pluginPath
   let lean ← BeamTest.Fixture.Program.sdk "lean"
   let searchPath := (← BeamTest.Fixture.repoRoot) / ".lake" / "build" / "lib" / "lean"
   let child ← BeamTest.Fixture.spawn lean
     #["--server", s!"--plugin={plugin}", "-DstderrAsMessages=false", "-Dexperimental.module=true"]
-    (stdio := Ipc.ipcStdioConfig) (env := #[("LEAN_PATH", some searchPath.toString)])
+    (stdio := Ipc.ipcStdioConfig) (cwd := searchPath) (env := #[("LEAN_PATH", some searchPath.toString)])
   ReaderT.run act child
 
 def initializeServer : Ipc.IpcM Unit := do

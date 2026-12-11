@@ -43,7 +43,10 @@ scripts would otherwise only print.
 A run has fixed phases. The suite's lint checks run alongside phase 1: SDK admission, one
 `lake build` of what the selected levels and needs require (`beam-test-engine` and `beam-test-peer`;
 for a selection with needs, also the `beamTestProducts` group and the modules that documents a Lean
-worker opens import; and each selected step's own targets), and the run-level need checks. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
+worker opens import; and each selected step's own targets), and the run-level need checks. Runs on
+one checkout take that build one at a time, behind `.lake/beam-test.lock`, since Lake locks only
+its configuration; a build you start outside `beam-test` while a run is in phase 2 can still replace
+`.olean` files under its workers. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
 command runs in its own process group under a deadline (15 minutes; one hour for builds and the
 installer suite); a hang ends as a labelled failure with its output tail. The summary is built
 from both engines' per-case records: counts by engine and level, then each failure, host skip and
@@ -51,7 +54,7 @@ known bug. Around the whole run the runner snapshots the checkout's Git status a
 host's real Beam locations (install root, command wrappers, home `.beam/`, installed client skills)
 and the toolchain names in the real Elan store, and fails the run if any changed, including an entry
 that left `git status`. It is a backstop, not a sandbox: it does not see writes inside ignored
-directories (`.lake/`, where `slow` keeps its target cache by design), further edits to a file that
+directories such as `.lake/`, further edits to a file that
 was already dirty, changes inside an Elan toolchain, or the Lake cache. A failed run keeps its scratch and prints the path. An interrupt
 (Ctrl-C) interrupts every running command's process group (so pytest tears down its fixtures),
 kills what has not exited within 10 seconds, starts nothing further, prints the summary of what
@@ -150,7 +153,7 @@ and dependencies.
 [tests/py](../tests/py) holds the pytest engine; each module's docstring states the contract it
 owns. Fixtures come from the harness plugins: `spawn` (the process launcher), `products`
 (checkout build products), `installation` (the checkout build staged once per run, behind a lock so
-parallel workers share it), `toolchains` (the two-toolchain installation and its private SDK
+parallel pytest-xdist workers share it), `toolchains` (the two-toolchain installation and its private SDK
 store), `installed_runtime` / `w_project` / `second_installation` (projects and copies on the staged
 installation), `execution_env` (an owned child environment), `failure_evidence`, and one fixture per
 need. Installed modules start real owners, daemons and backends and assert process facts only:
@@ -164,14 +167,16 @@ and import only `beam_test.legacy`.
 
 The `lsp.` cases start one `lean --server` with the Beam plugin each, through
 [TestHarness.lean](../tests/lean/BeamTest/TestHarness.lean)'s `withLeanServer`, which sets the
-server's `LEAN_PATH` to the checkout's build output. Method-isolated request families live under
+server's `LEAN_PATH` to the checkout's build output and starts it from that directory, outside any
+Lake workspace: these cases test the plugin, so file workers resolve imports from `LEAN_PATH` and
+never run a Lake build (the broker's worker cases own the Lake path). Method-isolated request families live under
 [Requests](../tests/lean/BeamTest/LSP/Requests); pending-request scenarios in
 [PendingTest.lean](../tests/lean/BeamTest/LSP/Scenario/PendingTest.lean) hold a document's
 elaboration with a [Gate](../tests/lean/BeamTest/LSP/Gate.lean) (a start receipt and an explicit
 release) instead of sleeping. Every `tests/interactive/<stem>.lean` replays against
 `expected/<stem>.out` as `lsp.interactive.<stem>`, discovered at run time. The handle API and the
 `handle*.scn` scenarios stay frozen until `T3-3` decides them (D5 F1); they run as `FROZEN` steps of
-`fast`. Workload measurements (`beam-lsp-bench`) belong to no suite.
+`fast`, with the admitted SDK first on `PATH` and the same `LEAN_PATH`. Workload measurements (`beam-lsp-bench`) belong to no suite.
 
 ### Standalone entry points
 
@@ -210,8 +215,9 @@ retiring Python scripts reach the harness only through
 
 The pytest engine stages its own installations: `installation` once per run, and `toolchains` (for
 `slow`) with the checkout's build for the repository toolchain and, for the save-project
-toolchain, the build kept incrementally in `.lake/slow-target-cache/<toolchain>` (about 360 MB,
-safe to delete). Neither runs the installer or Beam's target construction; real construction and
+toolchain, the build kept incrementally in `<scratch root>/beam-test-toolchain-cache/<toolchain>`
+(about 360 MB, safe to delete; a cold build takes about 50 s). Runs share that cache under its own
+lock, and a reboot that clears a tmpfs scratch root evicts it. Neither runs the installer or Beam's target construction; real construction and
 qualification of each target belong to the `install` suite.
 
 ## Test Environments

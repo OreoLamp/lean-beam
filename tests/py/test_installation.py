@@ -9,6 +9,26 @@ import pytest
 from beam_test.installation import stage
 from beam_test.scratch import write_stub_command
 
+pytest_plugins = ["pytester"]
+
+# A session fixture shaped like `installation`, whose build only logs which process ran it.
+SHARED_STAGING = """
+import os
+
+import pytest
+from beam_test.installation import _once, _shared_root
+
+
+@pytest.fixture(scope="session")
+def staged(tmp_path_factory, pytestconfig):
+    def build(root):
+        root.mkdir()
+        with open(root.parent / "builds", "a") as log:
+            log.write(f"{os.getpid()}\\n")
+
+    return _once(_shared_root(tmp_path_factory, pytestconfig) / "staged", build)
+"""
+
 
 @pytest.mark.on("posix")
 @pytest.mark.parametrize("reported_prefix", ["/different/sdk", "relative/sdk", ""])
@@ -37,3 +57,14 @@ def test_stage_rejects_compiler_prefix_mismatch_before_staging(tmp_path, spawn, 
     # Construction builds Beam's own lakefile, whose artifact cache stays Lake's default (`env`).
     assert cache == ""
     assert not destination.exists()
+
+
+def test_xdist_workers_share_one_staging(pytester, spawn):
+    """*Catches* worker detection that misses xdist (as a harness `worker_id` fixture shadowing
+    xdist's once did): every worker then stages its own installation."""
+    pytester.makeconftest(SHARED_STAGING)
+    pytester.makepyfile(**{f"test_user_{n}": "def test_uses(staged):\n    assert staged.is_dir()\n" for n in range(4)})
+    base = pytester.path / "base"
+    result = pytester.runpytest_subprocess("-p", "xdist", "-n", "2", "-p", "no:cacheprovider", "--basetemp", base)
+    result.assert_outcomes(passed=4)
+    assert len((base / "builds").read_text().splitlines()) == 1

@@ -167,7 +167,7 @@ closure or failure cleanup: they return `documentClosing` while the reservation 
 `documentAdmissionExpired` afterward, under the same `contentModified` code. Start a new request
 after coordinating with the owner. A fresh request may intentionally reopen a closed file.
 Already-dispatched semantic work may finish under its existing document and backend guards.
-Other documents remain admissible during preparation. Within one process, saves serialize their
+Other documents remain admissible during preparation. Within one broker, saves serialize their
 sync/readiness work, private artifact and trace preparation, canonical publication, and private-file
 cleanup across workspaces. Final close follows outside that serialization. Cancellation can wait
 for the active private phase to finish or for an earlier save to release the serialization.

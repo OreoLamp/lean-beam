@@ -30,7 +30,7 @@ from .env import build_environment, case_environment
 from .installed_project import W_TEMPLATE, InstalledProject
 from .json_wire import decode_json
 from .mcp import Client
-from .scratch import link_directory, link_or_copy
+from .scratch import exclusive, link_directory, link_or_copy, scratch_root
 from .sdk import (
     FIXTURE_TOOLCHAIN_MARKER,
     REPO_TOOLCHAIN_MARKER,
@@ -140,58 +140,23 @@ class StagedInstallation:
         return Client([self.root / "bin" / exe("lean-beam-mcp")], cwd=cwd, env=env, timeout=timeout, label=label)
 
 
-@contextlib.contextmanager
-def _exclusive(path):
-    """Hold an exclusive lock on `path` across processes."""
-    with open(path, "a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-
-            handle.seek(0)
-            while True:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-                    break
-                except OSError:
-                    continue
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
-
-
-def _shared_root(tmp_path_factory, worker_id):
-    """Scratch shared by this run's pytest workers."""
+def _shared_root(tmp_path_factory, config):
+    """Scratch shared by this run's pytest workers: an xdist worker's base is one level below it."""
     base = tmp_path_factory.getbasetemp()
-    return base.parent if worker_id != "master" else base
+    return base.parent if hasattr(config, "workerinput") else base
 
 
 def _once(root, build):
     """Run `build(root)` unless a worker already completed it; failures are not cached."""
     root.parent.mkdir(parents=True, exist_ok=True)
     done = root.parent / (root.name + ".done")
-    with _exclusive(root.parent / (root.name + ".lock")):
+    with exclusive(root.parent / (root.name + ".lock")):
         if not done.exists():
             if root.exists():
                 shutil.rmtree(root)
             build(root)
             done.write_bytes(b"")
     return root
-
-
-@pytest.fixture(scope="session")
-def worker_id():
-    """`master` unless pytest-xdist overrides this fixture with the worker's name."""
-    return "master"
 
 
 @pytest.fixture(scope="session")
@@ -216,9 +181,9 @@ def products():
 
 
 @pytest.fixture(scope="session")
-def installation(tmp_path_factory, worker_id, repo_selector, repo_sdk):
+def installation(tmp_path_factory, pytestconfig, repo_selector, repo_sdk):
     """The checkout's current build, staged once per run. Requesting it makes a test `installed`."""
-    shared = _shared_root(tmp_path_factory, worker_id) / "staged"
+    shared = _shared_root(tmp_path_factory, pytestconfig) / "staged"
     admitted = (repo_selector, repo_sdk)
     return _once(shared / "installation", lambda root: stage(root, admitted=admitted, work=shared / "work"))
 
@@ -241,11 +206,13 @@ def second_installation(installed_runtime, tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
-def w_template(installed_runtime, tmp_path_factory, repo_selector):
-    """One `lake build` of `W_TEMPLATE`, shared by installed tests; only copies of it change."""
-    template = installed_runtime.project(tmp_path_factory.mktemp("w-template"), toolchain=repo_selector)
-    template.project(W_TEMPLATE)
-    return template.root
+def w_template(installed_runtime, tmp_path_factory, pytestconfig, repo_selector):
+    """One `lake build` of `W_TEMPLATE` per run, shared by installed tests; only copies of it change."""
+    base = _once(
+        _shared_root(tmp_path_factory, pytestconfig) / "w-template",
+        lambda base: installed_runtime.project(base, toolchain=repo_selector).project(W_TEMPLATE),
+    )
+    return installed_runtime.project(base, toolchain=repo_selector).root
 
 
 @pytest.fixture
@@ -281,6 +248,12 @@ def _sync_sources(workspace):
                 existing.rmdir()
 
 
+def _toolchain_workspace(selector):
+    """A secondary toolchain's incremental Beam build, shared by runs: under the scratch root, outside
+    the checkout, so a reboot that clears a tmpfs root evicts it. Its `.lock` sibling serializes runs."""
+    return scratch_root() / "beam-test-toolchain-cache" / elan_toolchain_directory(selector)
+
+
 def _stage_toolchains(root, work, admitted):
     """Stage both toolchains into `root`, with a private SDK store that borrows exactly them."""
     elan = root.parent / "elan"
@@ -290,25 +263,29 @@ def _stage_toolchains(root, work, admitted):
         link_directory(sdk, elan / "toolchains" / elan_toolchain_directory(selector))
     (repo_selector, repo_sdk), *others = admitted
     extra = []
-    for selector, sdk in others:
-        # Secondary toolchains build in a persistent workspace (H6 decides whether that stays).
-        workspace = REPO_ROOT / ".lake/slow-target-cache" / elan_toolchain_directory(selector)
-        _sync_sources(workspace)
-        sdk = Path(sdk).resolve()
-        built = processes.run(
-            [lake(sdk), "-d", workspace, "build", "Beam.LSP:shared", "beam-daemon"],
-            cwd=REPO_ROOT,
-            env=build_environment(work, {"LEAN": lean(sdk), "LEAN_SYSROOT": sdk}),
-            timeout=3600,
-        )
-        assert built.returncode == 0, (built.stdout, built.stderr)
-        extra.append((selector, lean(sdk), workspace))
-    stage(root, admitted=(repo_selector, repo_sdk), work=work, extra_target_builds=extra, elan_home=elan)
+    with contextlib.ExitStack() as held:
+        for selector, sdk in others:
+            # A cold build of this target costs about 50 s; an unchanged one, a Lake no-op.
+            workspace = _toolchain_workspace(selector)
+            workspace.parent.mkdir(parents=True, exist_ok=True)
+            # Held through staging, which copies this workspace's build products.
+            held.enter_context(exclusive(workspace.parent / (workspace.name + ".lock")))
+            _sync_sources(workspace)
+            sdk = Path(sdk).resolve()
+            built = processes.run(
+                [lake(sdk), "-d", workspace, "build", "Beam.LSP:shared", "beam-daemon"],
+                cwd=REPO_ROOT,
+                env=build_environment(work, {"LEAN": lean(sdk), "LEAN_SYSROOT": sdk}),
+                timeout=3600,
+            )
+            assert built.returncode == 0, (built.stdout, built.stderr)
+            extra.append((selector, lean(sdk), workspace))
+        stage(root, admitted=(repo_selector, repo_sdk), work=work, extra_target_builds=extra, elan_home=elan)
     return elan
 
 
 @pytest.fixture(scope="session")
-def toolchains(tmp_path_factory, worker_id, repo_selector, repo_sdk):
+def toolchains(tmp_path_factory, pytestconfig, repo_selector, repo_sdk):
     """A two-toolchain installation. Requesting it makes a test `multitoolchain` level."""
     try:
         fixture = admit(REPO_ROOT, FIXTURE_TOOLCHAIN_MARKER)
@@ -316,7 +293,7 @@ def toolchains(tmp_path_factory, worker_id, repo_selector, repo_sdk):
         pytest.fail(str(error), pytrace=False)
     if fixture[0] == repo_selector:
         pytest.fail("multi-toolchain tests require distinct repository and save-project selectors", pytrace=False)
-    shared = _shared_root(tmp_path_factory, worker_id) / "toolchains"
+    shared = _shared_root(tmp_path_factory, pytestconfig) / "toolchains"
     root = _once(
         shared / "installation",
         lambda root: _stage_toolchains(root, shared / "work", [(repo_selector, repo_sdk), fixture]),

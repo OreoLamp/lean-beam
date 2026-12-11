@@ -154,6 +154,9 @@ for _need in _NEED_FIXTURES.values():
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = yield
+    if _FACTS in item.stash:
+        # Carried with the report, so a pytest-xdist controller can record a test it never collected.
+        report.beam_case = _describe(item)
     bug = item.stash[_FACTS]["bug"] if _FACTS in item.stash else None
     if call.excinfo is not None and call.excinfo.errisinstance(HostSkip):
         report.outcome = "skipped"
@@ -195,13 +198,18 @@ def pytest_collection_finish(session):
 
 
 class _Recorder:
-    """One record per test of this session, by node ID; written to `--beam-report` at the end."""
+    """One record per test of this session, by node ID; written to `--beam-report` at the end.
+
+    Under pytest-xdist only the controller writes: it sees every worker's reports, including the one
+    xdist makes for a test whose worker crashed. That report carries no facts, so its record says so.
+    """
 
     def __init__(self):
         self.records: dict[str, dict] = {}
 
     def pytest_runtest_logreport(self, report):
-        record = self.records.setdefault(report.nodeid, {"outcome": "pass", "detail": "", "seconds": 0.0})
+        record = self.records.setdefault(report.nodeid, {"case": None, "outcome": "pass", "detail": "", "seconds": 0.0})
+        record["case"] = getattr(report, "beam_case", None) or record["case"]
         record["seconds"] += report.duration
         if outcome := getattr(report, "beam_outcome", None):
             if record["outcome"] in ("pass", "known-bug"):
@@ -211,11 +219,10 @@ class _Recorder:
 
     def pytest_sessionfinish(self, session):
         path = session.config.getoption("--beam-report")
-        if not path:
+        if not path or hasattr(session.config, "workerinput"):
             return
-        items = {item.nodeid: item for item in session.items}
         with open(path, "a", encoding="utf-8") as report:
             for nodeid, record in self.records.items():
-                if (item := items.get(nodeid)) is not None:
-                    line = _describe(item) | {"outcome": record["outcome"], "detail": record["detail"]}
-                    report.write(json.dumps(line | {"ms": round(record["seconds"] * 1000)}, sort_keys=True) + "\n")
+                case = record["case"] or {"engine": "pytest", "id": nodeid, "level": "unknown", "needs": []}
+                line = case | {"outcome": record["outcome"], "detail": record["detail"]}
+                report.write(json.dumps(line | {"ms": round(record["seconds"] * 1000)}, sort_keys=True) + "\n")

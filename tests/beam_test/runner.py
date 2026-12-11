@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -37,14 +38,15 @@ from .env import (
     SCRATCH_ROOT,
     build_environment,
     case_environment,
+    host,
     require_unoptimized_python,
     setting,
 )
 from .guards import Cleanliness
 from .lint import CHECKS
 from .prerequisites import NEEDS, require_known, unavailable
-from .scratch import default_scratch_root, validate_scratch_root
-from .sdk import REPO_TOOLCHAIN_MARKER, admit, exe, lake
+from .scratch import exclusive, scratch_root
+from .sdk import REPO_TOOLCHAIN_MARKER, admit, exe, lake, lean
 
 # Every step is bounded, so a hang ends as a labelled failure with its output tail.
 STEP_TIMEOUT = 900
@@ -100,8 +102,8 @@ class Step:
     timeout: float = STEP_TIMEOUT
     # Lake targets the step needs, built with its suite's phase 1.
     targets: tuple = ()
-    # Run under `lake env`, which supplies the built modules' search path.
-    lake_env: bool = False
+    # Run with the admitted SDK first on `PATH` and the checkout's built modules as `LEAN_PATH`.
+    sdk_env: bool = False
 
 
 _PYTHON = sys.executable
@@ -121,7 +123,7 @@ FROZEN = [
     Step("install", "install", ("bash", "tests/test-beam-install.sh"), "T3-1", construction=True, timeout=3600),
     # The handle API and every test that mints handles: `T3-3` decides them (D5 F1).
     *(
-        Step("fast", f"lsp.{name}", (f".lake/build/bin/{exe(target)}",), "T3-3", targets=(target,), lake_env=True)
+        Step("fast", f"lsp.{name}", (f".lake/build/bin/{exe(target)}",), "T3-3", targets=(target,), sdk_env=True)
         for name, target in (
             ("handle-api", "beam-lsp-handle-api-test"),
             ("handle-restart", "beam-lsp-handle-restart-test"),
@@ -136,7 +138,7 @@ FROZEN = [
             (f".lake/build/bin/{exe('beam-lsp-scenario-test')}", scenario.relative_to(REPO_ROOT).as_posix()),
             "T3-3",
             targets=("beam-lsp-scenario-test",),
-            lake_env=True,
+            sdk_env=True,
         )
         for scenario in sorted((REPO_ROOT / "tests/scenario").glob("handle*.scn"))
     ),
@@ -146,7 +148,7 @@ FROZEN = [
         ("lean", "--run", "tests/lean/BeamTest/LSP/Scenario/MctsProofSearchTest.lean"),
         "T3-3",
         targets=("BeamTest.LSP.Handle.Support", "BeamTest.LSP.Scenario.MctsProofFixture"),
-        lake_env=True,
+        sdk_env=True,
     ),
 ]
 SUITES = ("unit", "fast", "slow", "install", "maintainer", "lint", "list", "all")
@@ -267,7 +269,13 @@ def _lint(run, names):
 
 
 def _build(run, targets, sdk):
-    return run.command("build", [lake(sdk), "build", *targets], construction=True, timeout=BUILD_TIMEOUT, quiet=True)
+    """Phase 1's `lake build`, exclusive across runs on this checkout: Lake locks only its
+    configuration, so concurrent builds of one `.lake` would race on its outputs."""
+    (REPO_ROOT / ".lake").mkdir(exist_ok=True)
+    with exclusive(REPO_ROOT / ".lake/beam-test.lock"):
+        return run.command(
+            "build", [lake(sdk), "build", *targets], construction=True, timeout=BUILD_TIMEOUT, quiet=True
+        )
 
 
 def _needs(run, selection):
@@ -389,11 +397,20 @@ def _suite_steps(run, suite):
     ]
 
 
+def _sdk_env(sdk):
+    """What an `sdk_env` step needs from the build, stated once instead of loading the Lake
+    workspace per step: the admitted SDK's tools and the checkout's built modules."""
+    return {
+        "PATH": str(lean(sdk).parent) + os.pathsep + host()["PATH"],
+        "LEAN_PATH": str(REPO_ROOT / ".lake/build/lib/lean"),
+    }
+
+
 def _steps(run, suite, sdk):
     for step in _suite_steps(run, suite):
         run.selected_steps.append(step.name)
-        command = [lake(sdk), "env", *step.command] if step.lake_env else list(step.command)
-        run.command(step.name, command, construction=step.construction, timeout=step.timeout)
+        owned = _sdk_env(sdk) if step.sdk_env else None
+        run.command(step.name, list(step.command), construction=step.construction, timeout=step.timeout, owned=owned)
 
 
 def _engines(run, suite, sdk, evidence):
@@ -475,7 +492,7 @@ def main(argv=None):
     require_unoptimized_python()
     args = parse_args(argv)
     try:
-        root = validate_scratch_root(setting(SCRATCH_ROOT) or default_scratch_root())
+        root = scratch_root()
     except ValueError as error:
         print(f"beam-test: {SCRATCH_ROOT}: {error}", file=sys.stderr)
         return 2

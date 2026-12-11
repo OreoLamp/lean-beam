@@ -44,6 +44,17 @@ private def checkPermanentClosure : IO Unit := do
   | .error error =>
       require "closed eviction reports session closure" (error.code == -32600)
 
+/-- Process exit runs no pool task, so a sweeper still waiting on its stop continuation would block
+the runtime's final join of dedicated threads. Stopping right after start covers a sweeper thread
+that has not yet begun its first wait. -/
+@[beam_case inprocess "mcp.lifetime.idle-sweeper-stop-joins"]
+private def checkIdleSweeperStopJoins : IO Unit := do
+  let state ← ServerState.create
+  for _ in [0:20] do
+    let sweeper ← StdioServer.Internal.startIdleWorkspaceSweeper state 300
+    sweeper.stop
+    require "stopping the idle sweeper joins its thread" (← IO.hasFinished sweeper.task)
+
 @[beam_case inprocess "mcp.lifetime.shared-cleanup-failure"]
 private def checkSharedCleanupFailure : IO Unit := do
   let state ← ServerState.create

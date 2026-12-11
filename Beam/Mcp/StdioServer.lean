@@ -726,21 +726,27 @@ def Coordinator.handleIncoming
   | .notification notification =>
       coordinator.handleNotification notification
 
-private partial def startIdleWorkspaceSweeper
+/-- The idle workspace sweeper's dedicated thread. -/
+structure IdleSweeper where
+  private stopRequested : IO.Promise Unit
+  private timer? : Option Std.Internal.UV.Timer
+  task : Task (Except IO.Error Unit)
+
+partial def startIdleWorkspaceSweeper
     (state : ServerState)
-    (idleTimeoutSec : Nat) : IO (IO Unit) := do
+    (idleTimeoutSec : Nat) : IO IdleSweeper := do
+  let stopRequested ← IO.Promise.new
   if idleTimeoutSec == 0 then
-    return pure ()
+    return { stopRequested, timer? := none, task := .pure (.ok ()) }
   let idleTimeoutNanos := idleTimeoutSec * 1_000_000_000
   let intervalMs := Nat.max 200 (Nat.min ((idleTimeoutSec * 1000) / 2) 30_000)
-  let stopPromise : IO.Promise Unit ← IO.Promise.new
   let timer ← Std.Internal.UV.Timer.mk intervalMs.toUInt64 true
   -- The sweeper blocks between ticks for the server's lifetime, so it needs its own thread.
-  let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+  let task ← IO.asTask (prio := Task.Priority.dedicated) do
     let rec loop : IO Unit := do
       let tick ← timer.next
       let outcome ← IO.waitAny [
-        stopPromise.result?.map (fun _ => false),
+        stopRequested.result?.map (fun _ => false),
         tick.result?.map (fun _ => true)
       ]
       if outcome == some true then
@@ -752,9 +758,19 @@ private partial def startIdleWorkspaceSweeper
           try IO.eprintln s!"lean-beam-mcp: idle workspace sweep failed: {error}" catch _ => pure ()
         loop
     loop
-  pure do
-    stopPromise.resolve ()
-    Std.Internal.UV.Timer.stop timer
+  pure { stopRequested, timer? := some timer, task }
+
+/--
+Stop the sweeper and join its thread. The Lean runtime joins every dedicated thread at process exit,
+but runs no pool task once exit has begun, so a sweeper first scheduled after `main` returned would
+wait forever for the continuation that observes the stop. Joining here keeps that wake-up inside the
+server's lifetime. A sweep already in progress finishes first.
+-/
+def IdleSweeper.stop (sweeper : IdleSweeper) : IO Unit := do
+  sweeper.stopRequested.resolve ()
+  if let some timer := sweeper.timer? then Std.Internal.UV.Timer.stop timer
+  if let .error error ← IO.wait sweeper.task then
+    try IO.eprintln s!"lean-beam-mcp: idle workspace sweeper failed: {error}" catch _ => pure ()
 
 end Internal
 
@@ -766,7 +782,7 @@ open Beam.Mcp.StdioServer.Internal in
 partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Unit := do
   let stdin ← IO.getStdin
   let coordinator ← Coordinator.create limits
-  let stopSweeper ← startIdleWorkspaceSweeper coordinator.state opts.eviction.workspaceIdleTimeoutSec
+  let sweeper ← startIdleWorkspaceSweeper coordinator.state opts.eviction.workspaceIdleTimeoutSec
   let readerDone : IO.Promise (Except IO.Error Unit) ← IO.Promise.new
   let rec loop : IO Unit := do
     let input ← stdin.getLine
@@ -796,7 +812,7 @@ partial def runStdio (opts : Options) (limits : Admission.Limits := {}) : IO Uni
         if !Beam.Mcp.Stdio.isClosedOutputError error then throw error
     | none => throw <| IO.userError "MCP transport completion promise was dropped"
   finally
-    try stopSweeper
+    try sweeper.stop
     finally coordinator.closeTransport
   -- Orderly EOF may drain accepted responses after backend cleanup. Logical failure remains
   -- independently observable if a physical write is stuck; never join that writer on failure.

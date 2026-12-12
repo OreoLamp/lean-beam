@@ -43,7 +43,7 @@ private def sendCheckNat (cmd : DocHandle) : ScenarioM ReqHandle :=
 
 /-- Cancelling a pending request answers `requestCancelled`, not its result; a request on another
 document is unaffected. Cancellation is cooperative: the held request answers once its elaboration
-moves on, so the case releases the gate after cancelling. -/
+moves on, so the case releases the gate once the worker has handled the cancel. -/
 @[beam_case inprocess "lsp.pending.cancel" needs "lean-worker"]
 def cancelPending : IO Unit := withGates 1 fun gates => do
   let gate := gates[0]!
@@ -53,6 +53,7 @@ def cancelPending : IO Unit := withGates 1 fun gates => do
   let fastReq ← sendCheckNat fast
   gate.awaitStarted
   cancelReq slowReq
+  awaitHandled held
   expectResponseContains fastReq checkNat
   gate.release
   expectErrorContains slowReq (code "requestCancelled")
@@ -142,6 +143,7 @@ def mixedConcurrency : IO Unit := withGates 3 fun gates => do
   changeDoc edited { line := Gate.bodyLine, character := 0, insert := " " }
   editGate.awaitStarted (count := 2) (timeoutMs := 20000)
   cancelReq rCancel
+  awaitHandled cancelled
   closeDoc closed
   expectResponseContains rC1 checkNat
   expectResponseContains rC2 checkNat

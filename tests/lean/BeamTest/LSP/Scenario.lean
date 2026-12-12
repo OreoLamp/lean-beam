@@ -598,6 +598,15 @@ def awaitResponseAs [FromJson α] (req : ReqHandle) : ScenarioM α := do
   | .error err =>
       throw <| IO.userError s!"failed to decode response for request {req.id}: {err}\njson: {actual.compress}"
 
+/-- Wait until `doc`'s worker has handled every message sent to it so far. The worker answers
+`$/lean/rpc/connect` from its message loop, after everything before it, so a case that cancels a
+held request and then releases it gets `requestCancelled` rather than the request's result: Lean
+answers `requestCancelled` only if the cancel was handled before the request finished. -/
+def awaitHandled (doc : DocHandle) : ScenarioM Unit := do
+  let docState ← getDocState doc
+  let req ← sendRawRequest "$/lean/rpc/connect" (toJson ({ uri := docState.uri } : Lsp.RpcConnectParams))
+  discard <| awaitResponseAs (α := Lsp.RpcConnected) req
+
 def expectResponseContains (req : ReqHandle) (expected : Json) : ScenarioM Unit := do
   let outcome ← awaitReq req
   let some actual := outcome.result?

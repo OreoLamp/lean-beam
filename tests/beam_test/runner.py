@@ -7,7 +7,7 @@ A suite is a selection over levels and needs; nothing here lists cases. A run ha
 
     lint      the suite's lint checks, alongside phase 1
     phase 1   SDK admission -> `lake build` for the selected levels and needs -> needs checks
-    phase 2   beam-test-engine and pytest (each in `--jobs` processes), and the suite's other steps,
+    phase 2   beam-test-engine and pytest (sharing `--jobs` processes), and the suite's other steps,
               concurrently
     summary   from both engines' records, plus each other step's exit status
 
@@ -174,7 +174,7 @@ def parse_args(argv):
         type=int,
         default=1,
         metavar="N",
-        help="run the Lean cases in N engine processes and pytest in N workers (default 1)",
+        help="run the Lean cases and pytest in N processes split between them (default 1)",
     )
     args = parser.parse_args(argv)
     if len(set(args.suites)) != len(args.suites):
@@ -191,6 +191,15 @@ def parse_args(argv):
         except SyntaxError as error:
             parser.error(f"-k: {error}")
     return args
+
+
+def shares(jobs):
+    """`--jobs` split evenly into Lean engine processes and pytest workers, at least one each.
+
+    Even, because measured `fast` runs were slowest when either side got less than half (S5).
+    """
+    engines = (jobs + 1) // 2
+    return engines, max(1, jobs - engines)
 
 
 def selects(expression, name):
@@ -309,7 +318,8 @@ def _lean(run, suite, missing, sdk):
         chosen += ["--needs", ""]
     ids = [case for case in _listed(run, chosen) if not run.args.k or selects(run.args.k, case)]
     # Processes, not threads in one engine: docs/TESTING.md says why (Lean's thread stacks and `fork`).
-    shards = [ids[index :: run.args.jobs] for index in range(min(run.args.jobs, len(ids)))]
+    engines, _ = shares(run.args.jobs)
+    shards = [ids[index::engines] for index in range(min(engines, len(ids)))]
     with _lanes(run) as pool:
         lanes = [
             pool.submit(_lean_shard, run, suite, index, cases, chosen, missing, sdk)
@@ -320,7 +330,7 @@ def _lean(run, suite, missing, sdk):
 
 
 def _lean_shard(run, suite, index, ids, chosen, missing, sdk):
-    """One engine process over `ids`, which it runs in this order, with its own scratch and report."""
+    """One engine process over `ids` (it runs them in ID order), with its own scratch and report."""
     name = f"lean.{index}"
     # One report per suite and shard: a run may select several suites, and each report is read once.
     report = run.scratch / f"{suite}.{name}.jsonl"
@@ -399,9 +409,9 @@ def _pytest(run, suite, missing, evidence):
         argv += ["-k", run.args.k]
     if run.args.x:
         argv.append("-x")
-    if run.args.jobs > 1:
+    if (workers := shares(run.args.jobs)[1]) > 1:
         # Named, because plugin autoload is off.
-        argv += ["-p", "xdist", "-n", str(run.args.jobs), "--dist", "load"]
+        argv += ["-p", "xdist", "-n", str(workers), "--dist", "load"]
     if evidence:
         argv += ["--beam-evidence-root", evidence]
     # Under `-k`, pytest selecting none of its cases is the filter's answer, not a failure (exit 5);
@@ -525,6 +535,8 @@ def main(argv=None):
     try:
         selector, sdk = admit(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
         print(f"[beam-test] SDK {selector}: {sdk}", flush=True)
+        engines, workers = shares(args.jobs)
+        print(f"[beam-test] --jobs {args.jobs}: {engines} Lean engine(s), {workers} pytest worker(s)", flush=True)
         if suites == ["list"]:
             return list_cases(run, sdk)
         for suite in suites:

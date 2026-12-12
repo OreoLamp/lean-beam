@@ -241,7 +241,7 @@ def test_each_suite_in_a_run_contributes_its_records_once(tmp_path, monkeypatch)
 def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path, monkeypatch):
     """*Catches* an engine that hangs or panics mid-run reported only as a failed step, with the case
     it was running unnamed and the cases after it silently missing from the counts."""
-    run = make_run(tmp_path)
+    run = make_run(tmp_path, "--jobs", "1")
     listed = ["a.done", "b.hangs", "c.later", "d.later"]
 
     def command(name, argv, **_options):
@@ -262,10 +262,15 @@ def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path
     assert run.failures == ["lean.0: 2 selected case(s) never ran, from c.later"]
 
 
+def test_jobs_split_evenly_between_the_engines():
+    """*Catches* a split that leaves either engine without a process."""
+    assert [runner.shares(jobs) for jobs in (1, 2, 5, 12)] == [(1, 1), (1, 1), (3, 2), (6, 6)]
+
+
 def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monkeypatch):
     """*Catches* engine processes that run a case twice or not at all, share a report or
     scratch, or blame a stopped process's unrun cases on another."""
-    run = make_run(tmp_path, "--jobs", "3")
+    run = make_run(tmp_path, "--jobs", "6")
     listed = [f"case.{index}" for index in range(7)]
     shards = {}
 

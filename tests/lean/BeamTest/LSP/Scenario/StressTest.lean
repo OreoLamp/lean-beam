@@ -76,9 +76,11 @@ private def bench (cancelGate closeGate : Gate) : ScenarioM Unit := do
   closeGate.awaitStarted
   for req in cancelReqs do
     cancelReq req
+  awaitHandled slowCancel
 
   closeDoc slowClose
-  -- Cancellation is cooperative: the cancelled requests answer once their elaboration moves on.
+  -- Cancellation is cooperative: the cancelled requests answer once their elaboration moves on,
+  -- and `requestCancelled` once their worker has handled the cancels (`awaitHandled`).
   cancelGate.release
 
   let expectations : Array (ReqHandle × ExpectedOutcome) :=

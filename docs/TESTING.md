@@ -37,8 +37,8 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 `-k EXPRESSION` narrows both engines with one pytest `-k` expression, matched against pytest test
 names, Lean case IDs and step names alike (identifiers are case-insensitive substrings),
 `-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report,
-`--jobs N` (default 1) runs the selected Lean cases in N engine processes and pytest in N
-pytest-xdist workers, and
+`--jobs N` (default 1) splits N processes evenly between Lean engines and pytest-xdist workers,
+at least one each (the run prints its split), and
 `--forbid-host-skips` (CI) fails the run for any host skip, including those the frozen and retiring
 scripts would otherwise only print.
 
@@ -132,8 +132,8 @@ it validates IDs, selects by `--level`, `--needs` (cases whose needs are among t
 `start`/outcome lines, and writes JSON records to `--report`. Cases start `lean` and `lake` from
 `--sdk`, which the runner sets to the SDK it admitted and built with; without it (a direct
 invocation), from the SDK Elan selects for the checkout. The engine runs its cases one at a time;
-under `--jobs N` the runner lists the selection once and starts N engines, `lean.0` to `lean.N-1`,
-each over every Nth case with its own scratch and report. They are processes rather than threads
+the runner lists the selection once and deals it round-robin to its share of `--jobs` engines,
+`lean.0` onward, each with its own scratch and report. They are processes rather than threads
 in one engine: Lean commits a 1 GB stack per thread, and once adjacent stacks outgrow RAM plus
 swap the kernel refuses the engine's `fork`, so cases could no longer start Lean or Lake. When an
 engine stops before finishing (a hang past the step deadline, or a panic), the runner reports the
@@ -163,8 +163,8 @@ parallel pytest-xdist workers share it), `toolchains` (the two-toolchain install
 store), `installed_runtime` / `w_project` / `second_installation` (projects and copies on the staged
 installation), `execution_env` (an owned child environment), `failure_evidence`, and one fixture per
 need. Installed modules start real owners, daemons and backends and assert process facts only:
-liveness, exit statuses, and descriptor bytes. Under `--jobs N` above 1 the runner starts pytest
-with N xdist workers (`--dist load`). Each worker keeps its own leak and descriptor checks, and
+liveness, exit statuses, and descriptor bytes. When its share of `--jobs` is above 1, the runner
+starts pytest with that many xdist workers (`--dist load`). Each worker keeps its own leak and descriptor checks, and
 only the controller writes records, so a test whose worker crashed is still recorded as failed.
 
 [tests/fenced](../tests/fenced) holds modules frozen until their Track 3 decisions. They run only as
@@ -293,6 +293,8 @@ For Beam concurrency tests (following
 - prefer request IDs, cancellation acknowledgements, wrapper progress text, registry files,
   non-empty response files, and Lean-side sentinel files over wall-clock sleeps (fixed sleeps are
   appropriate only when testing explicit elapsed-time behavior such as idle liveness);
+- a test that fails only under `--jobs` or host load either waits on time where an event exists,
+  so wait on the event, or has found a race to report; nothing retries;
 - keep `document_progress` and readiness distinct: completed progress is part of the barrier
   contract for `sync`, `save`, and `close-save`, but on other wrapper requests it is a
   synchronization marker only.

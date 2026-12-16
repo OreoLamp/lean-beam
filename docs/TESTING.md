@@ -37,18 +37,22 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 `-k EXPRESSION` narrows both engines with one pytest `-k` expression, matched against pytest test
 names, Lean case IDs and step names alike (identifiers are case-insensitive substrings),
 `-x` stops pytest at its first failure, `-v` and `--durations N` adjust pytest's report,
-`--jobs N` (default 1) splits N processes evenly between Lean engines and pytest-xdist workers,
-at least one each (the run prints its split), and
+`--jobs N` splits N processes between Lean engines and pytest-xdist workers, half each but no
+more engines than selected Lean cases, and at least one pytest process (each suite prints its
+split), and
 `--forbid-host-skips` (CI) fails the run for any host skip, including those the frozen and retiring
-scripts would otherwise only print.
+scripts would otherwise only print. Without `--jobs`, a suite without needs (`unit`) runs one
+process per CPU, at most one per GiB of available memory; a suite with needs runs one, because a
+known product race (a cancelled request that still gets its result) fails some parallel runs.
 
 A run has fixed phases. The suite's lint checks run alongside phase 1: SDK admission, one
 `lake build` of what the selected levels and needs require (`beam-test-engine` and `beam-test-peer`;
 for a selection with needs, also the `beamTestProducts` group and the modules that documents a Lean
 worker opens import; and each selected step's own targets), and the run-level need checks. Runs on
 one checkout take that build one at a time, behind `.lake/beam-test.lock`, since Lake locks only
-its configuration; a build you start outside `beam-test` while a run is in phase 2 can still replace
-`.olean` files under its workers. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
+its configuration; a run that has to wait for it says so. The lock covers builds, not phase 2: after
+a source edit, another run's phase 1, like a build you start outside `beam-test`, can replace
+`.olean` files and the plugin under a run still in phase 2. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
 command runs in its own process group under a deadline (15 minutes; one hour for builds and the
 installer suite); a hang ends as a labelled failure with its output tail. The summary is built
 from both engines' per-case records: counts by engine and level, then each failure, host skip and
@@ -57,7 +61,8 @@ host's real Beam locations (install root, command wrappers, home `.beam/`, insta
 and the toolchain names in the real Elan store, and fails the run if any changed, including an entry
 that left `git status`. It is a backstop, not a sandbox: it does not see writes inside ignored
 directories such as `.lake/`, further edits to a file that
-was already dirty, changes inside an Elan toolchain, or the Lake cache. A failed run keeps its scratch and prints the path. An interrupt
+was already dirty, changes inside an Elan toolchain, or the Lake cache. A failed run keeps its scratch, without the shared installations a rerun makes again (each
+test's own scratch and any failed build stay), and prints its path and size. An interrupt
 (Ctrl-C) interrupts every running command's process group (so pytest tears down its fixtures),
 kills what has not exited within 10 seconds, starts nothing further, prints the summary of what
 finished, and exits 130.
@@ -127,7 +132,7 @@ computed table with `@[beam_case_source LEVEL …]`; a registration of the wrong
 registering module, and `uv run lint --check` fails while it is stale.
 [Engine.lean](../tests/lean/BeamTest/Engine.lean) builds the single binary `beam-test-engine`:
 it validates IDs, selects by `--level`, `--needs` (cases whose needs are among those given),
-`--cases FILE` (exact IDs; how `beam-test` passes its `-k` selection) or `--filter SUBSTRING`
+`--cases FILE` (exact IDs; how `beam-test` passes each engine its share) or `--filter SUBSTRING`
 (direct use) and platform, reports `--unavailable` needs as host skips, prints
 `start`/outcome lines, and writes JSON records to `--report`. Cases start `lean` and `lake` from
 `--sdk`, which the runner sets to the SDK it admitted and built with; without it (a direct

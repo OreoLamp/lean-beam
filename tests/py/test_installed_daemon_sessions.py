@@ -18,6 +18,7 @@ pure, runtime and loopback cases, and `test_cli_process.py`); descriptor decodin
 (`test_installed_session_remedies.py`).
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -265,20 +266,29 @@ def test_a_paused_daemon_is_not_treated_as_dead(case):
         assert case.ok("stats")
 
 
-@pytest.mark.parametrize("daemon_fate", ["killed", "paused"])
+@pytest.mark.parametrize("daemon_fate", ["killed", pytest.param("paused", marks=pytest.mark.known_bug("T1-4 F4"))])
 def test_owner_cleanup_after_drain_began_reaps_the_daemon_and_backends(case, held, daemon_fate):
     """Killed: the daemon's abnormal exit leaves the exact `draining` fence for explicit recovery.
 
-    Paused: the owner's forced termination reaps the daemon and its backends, and only then
-    removes the descriptor.
+    Paused: the owner's forced termination reaps the daemon and its backends, Lean's file workers
+    included, and only then removes the descriptor.
     """
     with case.owner() as owner:
         daemon = daemon_of(owner)
         request = held()
-        processes = [daemon, *backends_of(daemon)]
+        backends = backends_of(daemon)
+        processes = [daemon, *backends]
         # A paused daemon cannot finish the drain the interrupted owner starts. Leaving the block
-        # resumes a daemon that a failed assertion left running, so teardown need not wait it out.
-        with daemon.paused():
+        # resumes what a failed assertion left running, so teardown need not wait it out.
+        with contextlib.ExitStack() as paused:
+            paused.enter_context(daemon.paused())
+            if daemon_fate == "paused":
+                # Lean starts each file worker in its own session; it exits once it notices its
+                # stdin closed. Paused, it stays until cleanup waits for it, whatever the host load.
+                workers = [process for process in backends if process.parent() != daemon.pid]
+                assert workers, ("no Lean file worker below the daemon's server", backends)
+                for worker in workers:
+                    paused.enter_context(worker.paused())
             owner.process.send_signal(signal.SIGINT)
             draining = await_lifecycle(owner.descriptor, "draining")
             if daemon_fate == "killed":

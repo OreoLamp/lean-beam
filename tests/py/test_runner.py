@@ -8,6 +8,7 @@ import os
 import shlex
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from beam_test import REPO_ROOT, runner
@@ -185,6 +186,7 @@ def _phase_two(monkeypatch, run, *, unavailable):
     monkeypatch.setattr(runner, "_build", lambda run, targets, sdk: True)
     monkeypatch.setattr(runner, "unavailable", lambda needs, scratch: unavailable)
     monkeypatch.setattr(runner, "_lint", lambda run, names: True)
+    monkeypatch.setattr(runner, "_listed", lambda run, chosen: [])
     for lane in ("_lean", "_pytest", "_steps"):
         monkeypatch.setattr(runner, lane, lambda *args, lane=lane: ran.append(lane))
     runner._engines(run, "fast", None, None)
@@ -234,14 +236,14 @@ def test_each_suite_in_a_run_contributes_its_records_once(tmp_path, monkeypatch)
 
     monkeypatch.setattr(run, "command", command)
     for suite in ("unit", "fast", "slow"):
-        runner._pytest(run, suite, {}, None)
+        runner._pytest(run, suite, {}, None, 1)
     assert len(run.records) == 3
 
 
 def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path, monkeypatch):
     """*Catches* an engine that hangs or panics mid-run reported only as a failed step, with the case
     it was running unnamed and the cases after it silently missing from the counts."""
-    run = make_run(tmp_path, "--jobs", "1")
+    run = make_run(tmp_path)
     listed = ["a.done", "b.hangs", "c.later", "d.later"]
 
     def command(name, argv, **_options):
@@ -256,15 +258,26 @@ def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path
 
     monkeypatch.setattr(run, "command", command)
     monkeypatch.setattr(runner, "_listed", lambda run, chosen: listed)
-    runner._lean(run, "unit", {}, tmp_path / "sdk")
+    chosen, ids = runner._lean_selection(run, "unit")
+    runner._lean(run, "unit", chosen, ids, 1, {}, tmp_path / "sdk")
     assert [(r["id"], r["outcome"]) for r in run.records] == [("a.done", "pass"), ("b.hangs", "fail")]
     assert "unfinished" in run.records[1]["detail"] and run.records[1]["level"] == "inprocess"
     assert run.failures == ["lean.0: 2 selected case(s) never ran, from c.later"]
 
 
-def test_jobs_split_evenly_between_the_engines():
-    """*Catches* a split that leaves either engine without a process."""
-    assert [runner.shares(jobs) for jobs in (1, 2, 5, 12)] == [(1, 1), (1, 1), (3, 2), (6, 6)]
+def test_jobs_split_evenly_but_never_to_engines_without_cases():
+    """*Catches* a split that leaves pytest without a process, or holds processes for engines that
+    have no Lean case to run while pytest could use them."""
+    split = [runner.shares(jobs, cases) for jobs, cases in ((1, 9), (2, 9), (5, 9), (12, 9), (12, 2), (12, 0))]
+    assert split == [(1, 1), (1, 1), (3, 2), (6, 6), (2, 10), (0, 12)]
+
+
+def test_jobs_default_to_parallel_only_without_needs(monkeypatch):
+    """*Catches* a parallel default for suites whose cases include a known race under parallel runs,
+    or a default that ignores memory."""
+    monkeypatch.setattr(runner.os, "process_cpu_count", lambda: 12)
+    monkeypatch.setattr(runner.psutil, "virtual_memory", lambda: SimpleNamespace(available=5 << 30))
+    assert [runner.default_jobs(runner.SELECTIONS[suite]) for suite in ("unit", "fast", "slow")] == [5, 1, 1]
 
 
 def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monkeypatch):
@@ -291,7 +304,8 @@ def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monk
 
     monkeypatch.setattr(run, "command", command)
     monkeypatch.setattr(runner, "_listed", lambda run, chosen: listed)
-    runner._lean(run, "unit", {}, tmp_path / "sdk")
+    chosen, ids = runner._lean_selection(run, "unit")
+    runner._lean(run, "unit", chosen, ids, runner.shares(6, len(ids))[0], {}, tmp_path / "sdk")
     assert sorted(shards) == ["lean.0", "lean.1", "lean.2"]
     assert sorted(case for cases, _, _ in shards.values() for case in cases) == listed
     assert len({report for _, report, _ in shards.values()}) == len({scratch for _, _, scratch in shards.values()}) == 3

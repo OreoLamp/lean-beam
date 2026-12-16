@@ -89,34 +89,51 @@ def link_directory(target, link):
 
 
 @contextlib.contextmanager
-def exclusive(path):
-    """Hold an exclusive lock on the file `path` across processes, waiting as long as it is held."""
+def exclusive(path, waiting=None):
+    """Hold an exclusive lock on the file `path` across processes, waiting as long as it is held.
+    When another holder makes it wait, `waiting()` runs once first."""
     with open(path, "a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
+        if not _lock(handle, blocking=False):
+            if waiting is not None:
+                waiting()
+            _lock(handle, blocking=True)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
 
-            handle.seek(0)
-            while True:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-                    break
-                except OSError as error:
-                    # `LK_LOCK` gives up after about 10 s of contention; any other error is real.
-                    if error.errno != errno.EDEADLOCK:
-                        raise
-            try:
-                yield
-            finally:
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
+            else:
+                import fcntl
 
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
                 fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _lock(handle, *, blocking):
+    """Lock `handle`'s file; without `blocking`, False when another holder has it."""
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError as error:
+                if not blocking and error.errno == errno.EACCES:
+                    return False
+                # `LK_LOCK` gives up after about 10 s of contention; any other error is real.
+                if not (blocking and error.errno == errno.EDEADLOCK):
+                    raise
+    import fcntl
+
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def _inside_checkout(path):

@@ -146,6 +146,15 @@ def _shared_root(tmp_path_factory, config):
     return base.parent if hasattr(config, "workerinput") else base
 
 
+def discard_shared_builds(root):
+    """Delete the builds under the run's pytest scratch `root` that `_once` completed: a rerun makes
+    them again, so a failed run's kept scratch holds its tests' own evidence (and any build that
+    failed), not copies of the installation."""
+    for done in [*root.glob("*.done"), *root.glob("*/*.done")]:
+        shutil.rmtree(done.with_suffix(""), ignore_errors=True)
+        done.unlink()
+
+
 def _once(root, build):
     """Run `build(root)` unless a worker already completed it; failures are not cached."""
     root.parent.mkdir(parents=True, exist_ok=True)

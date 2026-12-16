@@ -6,7 +6,7 @@
 from pathlib import Path
 
 import pytest
-from beam_test.installation import stage
+from beam_test.installation import _once, discard_shared_builds, stage
 from beam_test.scratch import write_stub_command
 
 pytest_plugins = ["pytester"]
@@ -68,3 +68,16 @@ def test_xdist_workers_share_one_staging(pytester, spawn):
     result = pytester.runpytest_subprocess("-p", "xdist", "-n", "2", "-p", "no:cacheprovider", "--basetemp", base)
     result.assert_outcomes(passed=4)
     assert len((base / "builds").read_text().splitlines()) == 1
+
+
+def test_a_kept_scratch_drops_completed_shared_builds_but_keeps_failed_ones_and_test_evidence(tmp_path):
+    """*Catches* a failed run that keeps gigabytes of rebuildable installation, or that deletes the
+    evidence of a build that failed or of a test."""
+    _once(tmp_path / "staged" / "installation", lambda root: (root / "bin").mkdir(parents=True))
+    _once(tmp_path / "w-template", lambda root: root.mkdir())
+    with pytest.raises(ZeroDivisionError):
+        _once(tmp_path / "toolchains" / "installation", lambda root: (root.mkdir(parents=True), 1 / 0))
+    (tmp_path / "test_case0").mkdir()
+    discard_shared_builds(tmp_path)
+    left = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.suffix != ".lock")
+    assert left == ["staged", "test_case0", "toolchains", "toolchains/installation"]

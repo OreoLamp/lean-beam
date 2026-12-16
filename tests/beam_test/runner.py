@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import psutil
 from _pytest.mark.expression import Expression
 
 from . import REPO_ROOT, processes
@@ -44,6 +45,7 @@ from .env import (
     setting,
 )
 from .guards import Cleanliness
+from .installation import discard_shared_builds
 from .lint import CHECKS
 from .prerequisites import NEEDS, require_known, unavailable
 from .scratch import exclusive, scratch_root
@@ -172,9 +174,9 @@ def parse_args(argv):
     parser.add_argument(
         "--jobs",
         type=int,
-        default=1,
         metavar="N",
-        help="run the Lean cases and pytest in N processes split between them (default 1)",
+        help="processes for the Lean cases and pytest, split between them, at least one each "
+        "(default: one per CPU, at most one per GiB of available memory, for suites without needs; 1 otherwise)",
     )
     args = parser.parse_args(argv)
     if len(set(args.suites)) != len(args.suites):
@@ -183,7 +185,7 @@ def parse_args(argv):
         parser.error("`all` and `list` run alone")
     if args.durations < 0:
         parser.error("--durations must be nonnegative")
-    if args.jobs < 1:
+    if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.k:
         try:
@@ -193,12 +195,22 @@ def parse_args(argv):
     return args
 
 
-def shares(jobs):
-    """`--jobs` split evenly into Lean engine processes and pytest workers, at least one each.
+def default_jobs(selection):
+    """`--jobs` when not given. With needs, 1: a known product race (a cancelled request that still
+    gets its result) fails some parallel runs. Without, one process per CPU, each with a GiB of
+    available memory, since measured runs need about 0.3 GB per process besides what they share."""
+    if selection.with_needs:
+        return 1
+    return max(1, min(os.process_cpu_count() or 1, psutil.virtual_memory().available // (1 << 30)))
 
-    Even, because measured `fast` runs were slowest when either side got less than half (S5).
+
+def shares(jobs, cases):
+    """`jobs` split into Lean engine processes for `cases` selected Lean cases and pytest workers.
+
+    Half each, because measured `fast` runs were slowest when either side got less than half; the
+    engines never get more processes than cases, and pytest always gets at least one.
     """
-    engines = (jobs + 1) // 2
+    engines = min((jobs + 1) // 2, cases)
     return engines, max(1, jobs - engines)
 
 
@@ -289,9 +301,15 @@ def _lint(run, names):
 
 def _build(run, targets, sdk):
     """Phase 1's `lake build`, exclusive across runs on this checkout: Lake locks only its
-    configuration, so concurrent builds of one `.lake` would race on its outputs."""
-    (REPO_ROOT / ".lake").mkdir(exist_ok=True)
-    with exclusive(REPO_ROOT / ".lake/beam-test.lock"):
+    configuration, so concurrent builds of one `.lake` would race on its outputs. A run that has to
+    wait says so, since another run's build can take minutes."""
+    lock = REPO_ROOT / ".lake/beam-test.lock"
+    lock.parent.mkdir(exist_ok=True)
+
+    def waiting():
+        print(f"[beam-test] waiting for another beam-test run's build on this checkout ({lock})", flush=True)
+
+    with exclusive(lock, waiting):
         return run.command(
             "build", [lake(sdk), "build", *targets], construction=True, timeout=BUILD_TIMEOUT, quiet=True
         )
@@ -308,18 +326,21 @@ def _needs(run, selection):
     return None if required else missing
 
 
-def _lean(run, suite, missing, sdk):
+def _lean_selection(run, suite):
+    """The engine's selection arguments for `suite` and the IDs of the Lean cases it selects."""
     selection = SELECTIONS[suite]
     levels = [level for level in selection.levels if level in ("pure", "inprocess", "process")]
     if not levels:
-        return
+        return [], []
     chosen = ["--level", ",".join(levels)]
     if not selection.with_needs:
         chosen += ["--needs", ""]
-    ids = [case for case in _listed(run, chosen) if not run.args.k or selects(run.args.k, case)]
+    return chosen, [case for case in _listed(run, chosen) if not run.args.k or selects(run.args.k, case)]
+
+
+def _lean(run, suite, chosen, ids, engines, missing, sdk):
     # Processes, not threads in one engine: docs/TESTING.md says why (Lean's thread stacks and `fork`).
-    engines, _ = shares(run.args.jobs)
-    shards = [ids[index::engines] for index in range(min(engines, len(ids)))]
+    shards = [ids[index::engines] for index in range(engines)]
     with _lanes(run) as pool:
         lanes = [
             pool.submit(_lean_shard, run, suite, index, cases, chosen, missing, sdk)
@@ -387,7 +408,7 @@ def _pytest_command(run, *options):
     return [_PYTHON, "-m", "pytest", *config, "--basetemp", run.scratch / "pytest", *options, REPO_ROOT / PYTEST_ROOT]
 
 
-def _pytest(run, suite, missing, evidence):
+def _pytest(run, suite, missing, evidence, workers):
     selection = SELECTIONS[suite]
     levels = [level for level in selection.levels if level in PYTEST_LEVELS]
     report = run.scratch / f"{suite}.pytest.jsonl"
@@ -409,7 +430,7 @@ def _pytest(run, suite, missing, evidence):
         argv += ["-k", run.args.k]
     if run.args.x:
         argv.append("-x")
-    if (workers := shares(run.args.jobs)[1]) > 1:
+    if workers > 1:
         # Named, because plugin autoload is off.
         argv += ["-p", "xdist", "-n", str(workers), "--dist", "load"]
     if evidence:
@@ -456,9 +477,15 @@ def _engines(run, suite, sdk, evidence):
         linted = pool.submit(_lint, run, LINT.get(suite, ()))
         # Phase 2 is judged by this suite's own phase 1, not by failures elsewhere in the run.
         if _build(run, targets, sdk) and (missing := _needs(run, selection)) is not None:
+            chosen, ids = _lean_selection(run, suite)
+            jobs = run.args.jobs or default_jobs(selection)
+            engines, workers = shares(jobs, len(ids))
+            print(
+                f"[beam-test] {suite}: --jobs {jobs}: {engines} Lean engine(s), {workers} pytest worker(s)", flush=True
+            )
             lanes = [
-                pool.submit(_lean, run, suite, missing, sdk),
-                pool.submit(_pytest, run, suite, missing, evidence),
+                pool.submit(_lean, run, suite, chosen, ids, engines, missing, sdk),
+                pool.submit(_pytest, run, suite, missing, evidence, workers),
                 pool.submit(_steps, run, suite, sdk),
             ]
             for lane in lanes:
@@ -485,6 +512,16 @@ def list_cases(run, sdk):
     for record in records:
         print(json.dumps(record, sort_keys=True))
     return 0
+
+
+def _size(root):
+    """Bytes in the files under `root`, not following links; unreadable entries count as empty."""
+    total = 0
+    for directory, _, files in os.walk(root):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(directory, name)).st_size
+    return total
 
 
 def summarize(run):
@@ -535,8 +572,6 @@ def main(argv=None):
     try:
         selector, sdk = admit(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
         print(f"[beam-test] SDK {selector}: {sdk}", flush=True)
-        engines, workers = shares(args.jobs)
-        print(f"[beam-test] --jobs {args.jobs}: {engines} Lean engine(s), {workers} pytest worker(s)", flush=True)
         if suites == ["list"]:
             return list_cases(run, sdk)
         for suite in suites:
@@ -557,7 +592,12 @@ def main(argv=None):
                 "cleanliness: the run changed places tests must not write:\n    " + "\n    ".join(changes)
             )
         if run.retain or run.failures:
-            print(f"[beam-test] kept scratch with failure evidence: {scratch}", file=sys.stderr)
+            # A rerun rebuilds the shared installations; the evidence is each test's own scratch.
+            discard_shared_builds(scratch / "pytest")
+            print(
+                f"[beam-test] kept scratch with failure evidence ({_size(scratch) >> 20} MiB): {scratch}",
+                file=sys.stderr,
+            )
         else:
             shutil.rmtree(scratch, ignore_errors=True)
     status = summarize(run)

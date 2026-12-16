@@ -59,11 +59,12 @@ def fingerprintLeanInstallation (root : System.FilePath) : IO ToolchainFingerpri
   let leanPrefix ← Beam.resolveExistingPath root
   let readSelected := fun (exe : String) (args : Array String) => do
     let command := leanPrefix / "bin" / Beam.executableName exe
-    let out ← IO.Process.output {
-      cmd := command.toString, args, env := #[("LEAN_SYSROOT", none)]
-    }
+    let failed := s!"selected compiler command failed: {command}"
+    -- Lean 4.37 throws when the command cannot start; earlier runtimes report it from the child.
+    let out ← try IO.Process.output { cmd := command.toString, args, env := #[("LEAN_SYSROOT", none)] }
+      catch error => throw <| IO.userError s!"{failed}\n{error}"
     unless out.exitCode == 0 && !out.stdout.trimAscii.isEmpty do
-      throw <| IO.userError s!"selected compiler command failed: {command}\n{out.stderr}"
+      throw <| IO.userError s!"{failed}\n{out.stderr}"
     pure <| Beam.trimLine out.stdout
   let leanVersion ← readSelected "lean" #["--version"]
   let leanLibDir ← readSelected "lean" #["--print-libdir"]

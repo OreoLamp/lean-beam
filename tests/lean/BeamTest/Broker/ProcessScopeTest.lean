@@ -28,15 +28,16 @@ private def awaitExited (scope : Beam.ProcessJob.Scope) : IO Unit := do
   repeat
     match ← scope.poll with
     | .exited => return
-    | .notChild => throw <| IO.userError "fixture lost its unreaped child"
+    | .notChild => throw <| IO.userError "fixture lost its retained child"
     | .running =>
         if (← IO.monoMsNow) >= deadline then
           throw <| IO.userError "fixture child did not exit"
         IO.sleep 10
 
 /-- Retained exit, lost ownership, and closed observation of a session-leader process scope.
-Each child is a peer that exits once told to; an exited leader stays unreaped, so its remaining group
-may contain only zombies. -/
+Each child is a peer that exits once told to. Before Lean's libuv runtime an exited leader stays
+unreaped, so its remaining group may contain only zombies, and an outside reaper loses the scope its
+child; that runtime reaps every child itself, so ownership cannot be lost to a reaper. -/
 @[beam_case process "system.process-scope.lifetimes"]
 def run : IO Unit := do
   for _ in [:16] do
@@ -54,7 +55,7 @@ def run : IO Unit := do
     -- An escaped observation cannot touch the old PID after scope teardown.
     BeamTest.Assert.requireFailure "closed process scope still allowed observation"
       "process-job scope is closed" scope.poll
-  if !System.Platform.isWindows then
+  if !System.Platform.isWindows && !Beam.ProcessJob.runtimeReapsChildren then
     let child ← exitChild
     let completed ← Beam.ProcessJob.withChild child fun scope => do
       child.stdin.putStr "exit\n"

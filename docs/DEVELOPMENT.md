@@ -103,9 +103,12 @@ and release-line admission lives in [compatible-lean-release-lines](../compatibl
 Lean v4.34 is the minimum supported release. Delete workarounds once all supported SDKs provide native
 support:
 
-- **Native owned launcher** (`Beam/Native/process_job.c`, `Beam/OwnedProcess.lean`): temporary native
+- **Native owned launcher** (`Beam/Native/process_job.c`, `Beam/ProcessJob.lean`): temporary native
   dependency for POSIX session/process-group teardown and Windows kill-on-close Job Objects until
   upstream Lean exposes equivalent primitives.
+- **Process runtime selection** (`Beam/ProcessJob.lean`): `runtimeReapsChildren%` selects Lean's
+  `tryWait`/`kill` on 4.37's libuv runtime, which reaps children itself, and the native non-reaping
+  POSIX path on 4.34–4.36.
 - **`lake setup-file` progress matching** (`Beam/Broker/SyncSaveSupport.lean`): matches Lean's
   synthetic info-diagnostic text (such as `✔ [1/2] Built ...`) until Lean exposes typed setup
   progress.
@@ -115,5 +118,5 @@ support:
   their loaded import artifacts.
 - **Lake output descriptor compat** (`Beam/Broker/LakeSave.lean`): `mkModuleOutputDescrsCompat`
   bridges `c` (4.34–4.35) vs `c?` (4.36+).
-- **UV signal teardown** (`Beam/Cli/Interrupt.lean`): stops watchers with `Std.Internal.UV.Signal.stop`
+- **UV signal teardown** (`Beam/Cli/Broker.lean`): stops watchers with `Std.Internal.UV.Signal.stop`
   without an extra `cancel`; Lean 4.34–4.35 retain an upstream one-shot teardown race fixed in 4.36+.

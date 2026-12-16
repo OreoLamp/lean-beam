@@ -16,7 +16,6 @@ POSIX mode bits. Linked into the `BeamTest` library only; nothing shipped calls 
 #if !defined(_WIN32)
 #include <signal.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -101,22 +100,6 @@ LEAN_EXPORT lean_obj_res lean_beam_test_mode_bits(b_lean_obj_arg path, lean_obj_
   struct stat status;
   if (stat(lean_string_cstr(path), &status) != 0) return path_error(errno, path);
   return lean_io_result_mk_ok(lean_box_uint32((uint32_t)(status.st_mode & 07777)));
-#endif
-}
-
-/* Whether child `pid` has exited, observed without reaping it, so its owner stays the first
-waiter. POSIX only. */
-LEAN_EXPORT lean_obj_res lean_beam_test_exited_unreaped(uint32_t pid, lean_obj_arg world) {
-  (void)world;
-#if defined(_WIN32)
-  (void)pid;
-  return lean_io_result_mk_error(lean_decode_io_error(ENOSYS, NULL));
-#else
-  siginfo_t info;
-  memset(&info, 0, sizeof(info));
-  if (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0)
-    return lean_io_result_mk_error(lean_decode_io_error(errno, NULL));
-  return lean_io_result_mk_ok(lean_box(info.si_pid == (pid_t)pid));
 #endif
 }
 

@@ -27,12 +27,26 @@ inductive State where
   | notChild
   deriving BEq, Repr
 
-/-- Observe exit without consuming the retained child's identity on either platform. -/
-private def poll (child : IO.Process.Child cfg) : IO State := do
-  if System.Platform.isWindows then
-    -- Windows tryWait observes the original Child handle without closing or reaping it.
+open Lean Elab Term in
+/-- Lean 4.37's libuv process runtime ([lean4#16418](https://github.com/leanprover/lean4/pull/16418))
+reaps every spawned child on its event loop: `Child.tryWait` reads the recorded exit, and
+`Child.kill`, which gained its `force` parameter in the same release, signals a `setsid` child's
+whole group under the loop lock. Earlier POSIX runtimes reap in `tryWait`, so Beam observes with a
+non-reaping `waitid` and signals the retained leader itself. Selected during elaboration; remove the
+earlier branch once every supported SDK has the libuv runtime. -/
+elab "runtimeReapsChildren%" : term => do
+  return Lean.toExpr <| decide ((← getConstInfo ``IO.Process.Child.kill).type.getForallArity > 2)
+
+/-- Whether the SDK's process runtime reaps children itself (see `runtimeReapsChildren%`). -/
+def runtimeReapsChildren : Bool := runtimeReapsChildren%
+
+/-- Observe exit without consuming the retained child's identity. Only the native POSIX observation
+of an earlier runtime can lose the child (`notChild`), to a reaper outside this scope. -/
+def observe (child : IO.Process.Child cfg) : IO State := do
+  if System.Platform.isWindows || runtimeReapsChildren then
+    -- Windows and the libuv runtime's tryWait read the exit without closing or reaping anything.
     return if (← child.tryWait).isSome then .exited else .running
-  -- POSIX tryWait reaps, so retain the non-consuming waitid observation here.
+  -- Earlier POSIX tryWait reaps, so retain the non-consuming waitid observation here.
   match ← pollPosix (Beam.processChildPid child) with
   | 0 => pure .running
   | 1 => pure .exited
@@ -90,10 +104,14 @@ def runScope (assign : IO ScopeOperations) (cleanupUnassigned : IO Unit)
         (operations.finalize retained).toBaseIO
       return { operation, cleanup }
 
-/-- Request termination while the caller retains the unreaped child spawned with `setsid := true`
-(which may not yet have established its session). The caller must own that POSIX process group;
-this operation signals both the leader and `-pid`. It does not wait or consume ownership, and does
-not depend on `Child.takeStdin` preserving flags. -/
+/-- Request termination while the caller retains the child spawned with `setsid := true`. The caller
+must own that POSIX process group. It does not wait or consume ownership.
+
+On the libuv runtime, spawn returns after the child's `setsid`, and `Child.kill` signals the group
+under the loop lock. The leader is reaped as soon as it exits, so once every member has exited, the
+group's ID may name a new group, which this would then signal (Lean's documented limit). On earlier
+POSIX runtimes the child may not yet have established its session, so this signals both the retained
+unreaped leader and `-pid`, and does not depend on `Child.takeStdin` preserving flags. -/
 def requestTermination (child : IO.Process.Child cfg) : IO Unit := do
   if System.Platform.isWindows then
     try child.kill
@@ -101,6 +119,8 @@ def requestTermination (child : IO.Process.Child cfg) : IO Unit := do
       -- A child may have exited before assignment failed. Confirm through its retained handle
       -- before accepting a failed TerminateProcess. Windows tryWait does not reap.
       if (← child.tryWait).isNone then throw error
+  else if runtimeReapsChildren then
+    child.kill
   else
     terminatePosix (Beam.processChildPid child)
 
@@ -137,7 +157,7 @@ def withChild (child : IO.Process.Child cfg) (action : Scope → IO α) :
     BaseIO (Completion α) :=
   Internal.runScope (do
     let job ← attach (Beam.processChildPid child)
-    return { observe := poll child, finalize := closeAndWait child job })
+    return { observe := observe child, finalize := closeAndWait child job })
     (terminateAndWait child) action
 
 /-- Child-side owner-pipe EOF. POSIX group termination is guarded by session-leader ownership. -/

@@ -279,13 +279,6 @@ private opaque modeBitsNative (path : @& String) : IO UInt32
 def modeBits (path : System.FilePath) : IO UInt32 :=
   modeBitsNative path.toString
 
-@[extern "lean_beam_test_exited_unreaped"]
-private opaque exitedUnreapedNative (pid : UInt32) : IO Bool
-
-/-- Whether this process's child `pid` has exited, observed without reaping it. POSIX only. -/
-def exitedUnreaped (pid : UInt32) : IO Bool :=
-  exitedUnreapedNative pid
-
 @[extern "lean_beam_test_process_exists"]
 private opaque processExistsNative (pid : UInt32) : IO Bool
 

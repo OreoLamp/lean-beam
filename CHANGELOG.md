@@ -6,12 +6,17 @@ This project keeps a lightweight, reverse-chronological changelog. Dates use `YY
 
 ### Changed
 
+- Default to Lean 4.37.0 and admit the 4.37 release line; the supported window is 4.34–4.37.
 - Compact CLI/MCP profile spans with per-response thread numbers, optional nonempty tags,
   and timings rounded at both endpoints to tenths of a millisecond
   ([#432](https://github.com/leanprover/lean-beam/pull/432), @ejgallego).
 
 ### Fixed
 
+- On Lean 4.37, whose process runtime reaps children itself, observe and terminate owned Lake
+  helper and daemon process groups through Lean's own `Child` operations. The earlier raw-PID path
+  reported an exited helper as lost ownership, left its descendants running, and could signal a
+  reused PID.
 - Retain significant speculative profiling spans across the visited trace forest instead of
   filling the response from its first subtree. Shallow-first traversal and duration-ranked
   ancestor closure preserve later costly work within bounded traversal and output budgets

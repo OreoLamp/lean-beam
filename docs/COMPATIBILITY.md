@@ -19,9 +19,9 @@ A Lean release line is the canonical `major.minor` family recorded in
 `compatible-lean-release-lines`. An exact toolchain variant is a canonical immutable
 `major.minor.patch` or `major.minor.patch-rcN` name within that family.
 
-- The supported Lean release window is 4.34–4.36. The repository defaults to 4.36.0-rc1, a release
-  candidate. Lean 4.28–4.33, including their RC and patch
-  variants, are no longer admitted by the validated-toolchain or compatible-release-line registries.
+- The supported Lean release window is 4.34–4.37. The repository defaults to 4.37.0.
+  Lean 4.28–4.33, including their RC and patch variants, are no longer admitted by the
+  validated-toolchain or compatible-release-line registries.
   Lean 4.33 is retired because its module writer can report success after a payload or close-time
   write failure. Beam cannot recover the missing error by checking its later artifact copy.
   The [upstream fix](https://github.com/leanprover/lean4/pull/14204) checks stream failure after
@@ -38,11 +38,20 @@ A Lean release line is the canonical `major.minor` family recorded in
   qualification probe for their exact fingerprint.
   Shims must name the Lean/Lake API boundary they support and should be removed when the support
   window no longer needs them.
-- The tested Lean SDKs 4.34.1, 4.35.0, and 4.36.0-rc1 declare `IO.Process.Child.pid` with a
-  consuming child argument, but their C runtime implementations borrow that argument.
+- Lean 4.34–4.36 declare `IO.Process.Child.pid` with a consuming child argument, but their C
+  runtime implementations borrow that argument; 4.37 declares it borrowed.
   Beam uses the borrowed `Beam.processChildPid` declaration
   to avoid retaining child objects and their standard-stream pipe handles. Remove this declaration
   when every supported SDK borrows the child in `IO.Process.Child.pid`.
+- Lean 4.37 runs child processes on libuv
+  ([lean4#16418](https://github.com/leanprover/lean4/pull/16418)), which reaps each child as soon
+  as it exits; earlier POSIX runtimes reap only in `Child.wait` or `Child.tryWait`.
+  `Beam/ProcessJob.lean` selects its POSIX child observation and termination during elaboration. On
+  4.37 it uses Lean's non-consuming `tryWait` and `Child.kill`, which signals a `setsid` group under
+  the runtime's lock. On 4.34–4.36 it observes with a non-reaping `waitid` and keeps an exited
+  leader unreaped, so its group ID cannot be reused before termination. On 4.37 that last guarantee
+  narrows to Lean's: once every member of an owned group has exited, a later termination request
+  may signal a new group that reused its ID. Remove the earlier branch when 4.37 is the minimum.
 - Lean nightly toolchain distributions, qualified separately on Linux by
   [Lean Nightly](../.github/workflows/nightly.yml) through the native build/install interface.
   Each run selects one dated SDK and records its compiler identity. Standalone installations require
@@ -51,7 +60,7 @@ A Lean release line is the canonical `major.minor` family recorded in
 - Module saves publish the `.ir.sig` companion and its Lake output descriptor on every supported
   toolchain. The internal module-save request requires an IR signature output path. Save traces
   use Lake's full `ModulePreSetup.trace` directly. Lake 4.34–4.35 require the C output descriptor;
-  4.36 and current nightly SDKs use optional `ModuleOutputDescrs.c?`. Beam supplies the generated C
+  4.36, 4.37 and current nightly SDKs use optional `ModuleOutputDescrs.c?`. Beam supplies the generated C
   descriptor on both shapes.
 - `Lean.Lsp.VersionedTextDocumentIdentifier` uses positional construction and matching across
   the `version?` → `version` field rename in

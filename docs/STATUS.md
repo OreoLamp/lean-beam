@@ -192,7 +192,7 @@ steps.
 
 - **Experimental module flag & toolchain coupling:** Lean plugin loading currently requires
   `-Dexperimental.module=true` and is keyed to exact Lean builds rather than toolchain-agnostic.
-- **Support window:** Lean 4.34–4.36 (repo default: `4.36.0-rc1`); Lean 4.28–4.33 are unsupported.
+- **Support window:** Lean 4.34–4.37 (repo default: `4.37.0`); Lean 4.28–4.33 are unsupported.
   Exact CI-validated toolchains live in [validated-lean-toolchains](../validated-lean-toolchains);
   compatible release lines in [compatible-lean-release-lines](../compatible-lean-release-lines).
 - **Prebuilt targets only:** runtime requests select only complete entries in the installation's
@@ -315,7 +315,7 @@ Near-term work is mostly about hardening and simplifying:
 
 ### Lean Support Window
 
-The supported window is 4.34–4.36. Lean 4.33 is retired because its module writer can miss
+The supported window is 4.34–4.37. Lean 4.33 is retired because its module writer can miss
 late output errors before Beam copies the generated artifact. The validated 4.34.1 producer
 checks stream failure after close. This correctness improvement satisfies the
 [minimum-version change rule](COMPATIBILITY.md#raising-the-minimum-lean-version), which requires a benefit beyond
@@ -325,10 +325,13 @@ Lean 4.34 and 4.35 still require the generated-C descriptor adapter in
 eliminate per-request dispatch. That cleanup does not justify retiring the supported stable
 releases.
 
-The 4.36 default already receives upstream [timer/signal fixes](https://github.com/leanprover/lean4/pull/15523),
-[type-class cache restoration fixes](https://github.com/leanprover/lean4/pull/15355), and the
-[UTF-8 conversion leak fix](https://github.com/leanprover/lean4/pull/15654) without retiring older
-targets. Next opportunities are:
+The 4.37 default already receives upstream [timer/signal fixes](https://github.com/leanprover/lean4/pull/15523),
+[type-class cache restoration fixes](https://github.com/leanprover/lean4/pull/15355), the
+[UTF-8 conversion leak fix](https://github.com/leanprover/lean4/pull/15654), and a libuv process
+runtime ([lean4#16418](https://github.com/leanprover/lean4/pull/16418)) whose spawn no longer
+fails in a process holding many threads, without retiring older targets. A 4.37 minimum would
+remove the `Child.pid` declaration and the earlier POSIX branch of `Beam/ProcessJob.lean` (see
+[compatibility](COMPATIBILITY.md#current-targets)). Next opportunities are:
 
 - use [`lake samply`](https://github.com/leanprover/lean4/pull/12545) for native executable profiles
   with demangled Lean names; this developer workflow does not require a higher product minimum

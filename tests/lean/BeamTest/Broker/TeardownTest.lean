@@ -878,17 +878,18 @@ private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDi
 
 /-- Observe the child's exit without consuming its wait status; the owner must remain the first
 observer. -/
-private partial def waitForUnreapedExit
+private partial def waitForUnobservedExit
     {cfg : IO.Process.StdioConfig}
     (child : IO.Process.Child cfg)
     (tries : Nat := 200) : IO Unit := do
-  if ← BeamTest.Fixture.exitedUnreaped (Beam.processChildPid child) then
-    pure ()
-  else if tries == 0 then
-    throw <| IO.userError "owned fixture process did not exit before cleanup"
-  else
-    IO.sleep 10
-    waitForUnreapedExit child (tries - 1)
+  match ← Beam.ProcessJob.observe child with
+  | .exited => pure ()
+  | .notChild => throw <| IO.userError "owned fixture process was reaped before cleanup"
+  | .running =>
+      if tries == 0 then
+        throw <| IO.userError "owned fixture process did not exit before cleanup"
+      IO.sleep 10
+      waitForUnobservedExit child (tries - 1)
 
 private inductive ExitedSessionCleanup where
   | request
@@ -905,7 +906,7 @@ private def checkExitedSessionCleanupFailure
   BeamTest.Fixture.withFixtureCleanup (cleanup := closeInjected runtime) do
     let (capture, sourceFailure) ← failedStderrCapture (base / "write-only-source") .write
     withFixtureChild (exitConfirmed? := some exitConfirmed) #["exit", "23"] fun child proc => do
-      waitForUnreapedExit child
+      waitForUnobservedExit child
       unless alreadyObserved do
         require "exited fixture stays unobserved until cleanup observes it" !(← exitConfirmed.get)
       if alreadyObserved then

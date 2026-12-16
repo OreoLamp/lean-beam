@@ -287,7 +287,7 @@ def test_target_fingerprint_and_runtime_listing_use_the_selected_sdk(stand_ins, 
 TARGET_REJECTIONS = {
     "empty prefix": ({"SDK_PREFIX": ""}, "returned empty stdout"),
     "failed prefix with valid stdout": ({"SDK_PREFIX_STATUS": "7"}, "fixture selected prefix failed"),
-    "missing selected compiler": ({}, "could not execute external process"),
+    "missing selected compiler": ({}, "selected compiler command failed"),
     "empty selected version": ({"SDK_VERSION": ""}, "selected compiler command failed"),
     "failed version with valid stdout": ({"SDK_VERSION_STATUS": "9"}, "fixture selected version failed"),
     "wrong selected version": ({"SDK_VERSION": "Lean (version 4.35.0, fixture platform)"}, "name/version mismatch"),

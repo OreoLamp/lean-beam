@@ -52,7 +52,9 @@ def test_source_errors_accept_invalid_params_naming_the_path():
 @pytest.mark.parametrize(
     ("failure", "path", "reason", "message"),
     [
-        pytest.param(missing_error(error=False), MISSING, None, "", id="accepted"),
+        pytest.param(
+            missing_error(error=False), MISSING, None, "expected one text block with isError True", id="accepted"
+        ),
         pytest.param(
             missing_error(f"error: workerExited\nmessage: missing {MISSING}"),
             MISSING,

@@ -4,7 +4,8 @@
 """The `mcp` client: what its process and installed callers rely on.
 
 Against a scripted peer: responses read by ID in any order, notifications kept in order, a deadline
-or EOF that ends a wait with the client's context, and `finish` refusing an unclean exchange. The
+or EOF that ends a wait with the client's context, and `finish` refusing an unclean exchange,
+including a malformed response after the last one read. The
 text lookups are pinned to renderer samples; the text grammar itself is owned by `mcp.render.*`.
 """
 
@@ -76,6 +77,23 @@ def test_a_wait_ends_when_the_server_closes_stdout(mcp_child):
         pytest.param("sys.stdin.readline()", 1, 0, (), r"unanswered requests: \['1'\]", id="unanswered"),
         pytest.param("sys.stdin.readline()", 1, 0, (1,), None, id="declared-unanswered"),
         pytest.param("reply(); reply()", 2, 1, (), "unread responses", id="unread"),
+        pytest.param(
+            'reply(); print(json.dumps({"jsonrpc": "2.0", "id": None, "result": 1}), flush=True)',
+            1,
+            1,
+            (),
+            "reader error: stdout: MCP request ID must be a string or integer, got None",
+            id="null-id",
+        ),
+        pytest.param(
+            "request = json.loads(sys.stdin.readline())\n"
+            'print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": 1, "error": {}}), flush=True)',
+            1,
+            0,
+            (1,),
+            "reader error: stdout: a response holds exactly one of result and error",
+            id="result-and-error",
+        ),
     ],
 )
 def test_finish_requires_a_clean_exchange(mcp_child, action, requests, read, unanswered, expected):

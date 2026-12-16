@@ -6,7 +6,8 @@
 A suite is a selection over levels and needs; nothing here lists cases. A run has fixed phases:
 
     lint      the suite's lint checks, alongside phase 1
-    phase 1   SDK admission -> `lake build` for the selected levels and needs -> needs checks
+    phase 1   SDK admission -> `lake build` for the selected levels and needs -> both engines'
+              listings -> checks of the needs the selected cases declare
     phase 2   beam-test-engine and pytest (sharing `--jobs` processes), and the suite's other steps,
               concurrently
     summary   from both engines' records, plus each other step's exit status
@@ -230,7 +231,6 @@ class Run:
         # Suite steps that ran, so `-k` can tell a filter that selected nothing at all.
         self.selected_steps: list[str] = []
         self.records: list[dict] = []
-        self.retain = False
         # Set on interrupt: lanes still winding down start no further commands.
         self.interrupted = False
 
@@ -315,19 +315,18 @@ def _build(run, targets, sdk):
         )
 
 
-def _needs(run, selection):
-    """The unavailable run-level needs, or None when a required one is missing (a run failure)."""
-    if not selection.with_needs:
-        return {}
-    missing = unavailable(NEEDS, run.scratch)
-    print(f"[beam-test] unavailable needs: {', '.join(missing) or 'none'}", flush=True)
+def _needs(run, cases):
+    """The unavailable needs among those `cases` declare, each with why, or None when a required one
+    is missing (a run failure)."""
+    missing = unavailable({need for case in cases for need in case["needs"]}, run.scratch)
+    print(f"[beam-test] unavailable needs of the selected cases: {', '.join(missing) or 'none'}", flush=True)
     required = [f"need {need}: {reason}" for need, reason in missing.items() if NEEDS[need].required]
     run.failures += required
     return None if required else missing
 
 
 def _lean_selection(run, suite):
-    """The engine's selection arguments for `suite` and the IDs of the Lean cases it selects."""
+    """The engine's selection arguments for `suite` and the facts of the Lean cases it selects."""
     selection = SELECTIONS[suite]
     levels = [level for level in selection.levels if level in ("pure", "inprocess", "process")]
     if not levels:
@@ -335,7 +334,7 @@ def _lean_selection(run, suite):
     chosen = ["--level", ",".join(levels)]
     if not selection.with_needs:
         chosen += ["--needs", ""]
-    return chosen, [case for case in _listed(run, chosen) if not run.args.k or selects(run.args.k, case)]
+    return chosen, [case for case in _listed(run, chosen) if not run.args.k or selects(run.args.k, case["id"])]
 
 
 def _lean(run, suite, chosen, ids, engines, missing, sdk):
@@ -363,34 +362,42 @@ def _lean_shard(run, suite, index, ids, chosen, missing, sdk):
     # Cases start `lean` and `lake` from the SDK this run admitted and built with.
     argv = [_ENGINE, *chosen, "--cases", cases, "--report", report, "--scratch", scratch, "--sdk", sdk]
     if missing:
-        argv += ["--unavailable", ",".join(missing)]
-    finished = run.command(name, argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
+        argv += ["--unavailable", json.dumps(missing)]
+    run.command(name, argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
     records = _lean_records(report)
     run.records += records
-    if not finished and (unrun := [case for case in ids if case not in {r["id"] for r in records}]):
+    # The shard's IDs are authoritative, whatever the engine's exit: each has exactly one record.
+    seen = [record["id"] for record in records]
+    if unrun := [case for case in ids if case not in seen]:
         run.failures.append(f"{name}: {len(unrun)} selected case(s) never ran, from {unrun[0]}")
+    if stray := sorted({case for case in seen if case not in ids or seen.count(case) > 1}):
+        run.failures.append(f"{name}: unselected or repeated record(s) for {', '.join(stray)}")
 
 
 def _lean_records(report):
-    """The engine's records. A case it started but did not finish (the engine stopped at a
-    deadline, a crash or a panic) fails, so the summary names it."""
-    final, started = {}, {}
+    """The engine's terminal records. A case it started but did not finish (the engine stopped at
+    a deadline, a crash or a panic) fails, so the summary names it."""
+    final, started = [], {}
     if report.exists():
         for line in report.read_text(encoding="utf-8").splitlines():
             if line:
                 record = json.loads(line)
-                (started if record["outcome"] == "started" else final)[record["id"]] = record
+                if record["outcome"] == "started":
+                    started[record["id"]] = record
+                else:
+                    final.append(record)
+    finished = {record["id"] for record in final}
     unfinished = [
         record
         | {"outcome": "fail", "detail": "unfinished: the engine stopped while running this case (see the lean output)"}
         for case, record in started.items()
-        if case not in final
+        if case not in finished
     ]
-    return [*final.values(), *unfinished]
+    return [*final, *unfinished]
 
 
 def _listed(run, chosen):
-    """The IDs of the cases the engine selects for `chosen`, in the order it runs them."""
+    """The facts of the cases the engine selects for `chosen`, in the order it runs them."""
     listing = processes.run(
         [_ENGINE, "--list", "--json", *chosen],
         cwd=REPO_ROOT,
@@ -399,35 +406,48 @@ def _listed(run, chosen):
     )
     if listing.returncode:
         raise SystemExit(f"beam-test-engine --list failed: {listing.stderr.strip()}")
-    return [json.loads(line)["id"] for line in listing.stdout.splitlines() if line]
+    return [json.loads(line) for line in listing.stdout.splitlines() if line]
 
 
-def _pytest_command(run, *options):
-    """pytest on `tests/py` with this checkout's configuration and the run's scratch."""
+def _pytest_command(basetemp, *options):
+    """pytest on `tests/py` with this checkout's configuration and `basetemp` as its scratch, which
+    pytest clears first: each session gets its own."""
+    basetemp.parent.mkdir(parents=True, exist_ok=True)
     config = ["-c", REPO_ROOT / "pyproject.toml", "--rootdir", REPO_ROOT, "-p", "no:cacheprovider"]
-    return [_PYTHON, "-m", "pytest", *config, "--basetemp", run.scratch / "pytest", *options, REPO_ROOT / PYTEST_ROOT]
+    return [_PYTHON, "-m", "pytest", *config, "--basetemp", basetemp, *options, REPO_ROOT / PYTEST_ROOT]
+
+
+def _pytest_selection(run, suite):
+    """pytest's selection options for `suite`."""
+    selection = SELECTIONS[suite]
+    levels = [level for level in selection.levels if level in PYTEST_LEVELS]
+    options = ["--beam-levels", ",".join(levels), "--beam-needs", "all" if selection.with_needs else ""]
+    return [*options, "-k", run.args.k] if run.args.k else options
+
+
+def _pytest_listed(run, name, options):
+    """The facts of the tests pytest collects with `options`, or None if collection failed."""
+    listing = run.scratch / f"{name}.jsonl"
+    argv = _pytest_command(run.scratch / name, "--collect-only", "-q", "--beam-list", listing, *options)
+    # Exit 5: nothing collected, which is the selection's answer.
+    if not run.command(name, argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, quiet=True, accepted=(0, 5)):
+        return None
+    return [json.loads(line) for line in listing.read_text(encoding="utf-8").splitlines() if line]
 
 
 def _pytest(run, suite, missing, evidence, workers):
-    selection = SELECTIONS[suite]
-    levels = [level for level in selection.levels if level in PYTEST_LEVELS]
     report = run.scratch / f"{suite}.pytest.jsonl"
     argv = _pytest_command(
-        run,
-        "--beam-levels",
-        ",".join(levels),
+        run.scratch / "pytest" / suite,
+        *_pytest_selection(run, suite),
         "--beam-report",
         report,
-        "--beam-needs",
-        "all" if selection.with_needs else "",
         "--beam-unavailable",
-        ",".join(missing),
+        json.dumps(missing),
         "--durations",
         str(run.args.durations),
         *(["-q"] if not run.args.v else ["-v"] * run.args.v),
     )
-    if run.args.k:
-        argv += ["-k", run.args.k]
     if run.args.x:
         argv.append("-x")
     if workers > 1:
@@ -438,8 +458,12 @@ def _pytest(run, suite, missing, evidence, workers):
     # Under `-k`, pytest selecting none of its cases is the filter's answer, not a failure (exit 5);
     # `summarize` fails a run whose filter selects nothing at all.
     accepted = (0, 5) if run.args.k else (0,)
-    if not run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, accepted=accepted):
-        run.retain = True
+    if (
+        run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, accepted=accepted)
+        and not report.exists()
+    ):
+        # The records plugin writes the report, even an empty one, whenever its session ends.
+        run.failures.append("pytest: passed without writing its records")
     run.records_from(report)
 
 
@@ -476,8 +500,9 @@ def _engines(run, suite, sdk, evidence):
     with _lanes(run) as pool:
         linted = pool.submit(_lint, run, LINT.get(suite, ()))
         # Phase 2 is judged by this suite's own phase 1, not by failures elsewhere in the run.
-        if _build(run, targets, sdk) and (missing := _needs(run, selection)) is not None:
-            chosen, ids = _lean_selection(run, suite)
+        if _build(run, targets, sdk) and (selected := _selected(run, suite)) is not None:
+            chosen, cases, missing = selected
+            ids = [case["id"] for case in cases]
             jobs = run.args.jobs or default_jobs(selection)
             engines, workers = shares(jobs, len(ids))
             print(
@@ -493,25 +518,32 @@ def _engines(run, suite, sdk, evidence):
         linted.result()
 
 
+def _selected(run, suite):
+    """The Lean selection of `suite` (engine arguments and cases), and the unavailable needs among
+    those its cases in both engines declare; None when the suite cannot run (a listing failed or a
+    required need is missing)."""
+    chosen, cases = _lean_selection(run, suite)
+    if not SELECTIONS[suite].with_needs:
+        return chosen, cases, {}
+    collected = _pytest_listed(run, f"{suite}.pytest.collect", _pytest_selection(run, suite))
+    missing = None if collected is None else _needs(run, [*cases, *collected])
+    return None if missing is None else (chosen, cases, missing)
+
+
 def list_cases(run, sdk):
-    """Every case of both engines, one JSON object per line: engine, id, level and needs."""
+    """Every case of both engines (engine, id, level and needs), or None after a failure."""
     if not _build(run, [ENGINE_TARGET], sdk):
-        return 1
-    engine = processes.run(
-        [_ENGINE, "--list", "--json"], cwd=REPO_ROOT, env=case_environment(run.scratch / "env/list"), timeout=60
-    )
-    listing = run.scratch / "pytest-list.jsonl"
-    collected = run.command(
-        "pytest.collect", _pytest_command(run, "--collect-only", "-q", "--beam-list", listing), quiet=True
-    )
-    if engine.returncode or not collected:
-        print(engine.stderr, file=sys.stderr)
-        return 1
-    records = [json.loads(line) for line in (engine.stdout + listing.read_text(encoding="utf-8")).splitlines() if line]
-    require_known({need for record in records for need in record["needs"]}, "case listing")
-    for record in records:
-        print(json.dumps(record, sort_keys=True))
-    return 0
+        return None
+    records = _listed(run, [])
+    if (collected := _pytest_listed(run, "pytest.collect", [])) is None:
+        return None
+    records += collected
+    try:
+        require_known({need for record in records for need in record["needs"]}, "case listing")
+    except ValueError as error:
+        run.failures.append(str(error))
+        return None
+    return records
 
 
 def _size(root):
@@ -535,7 +567,9 @@ def summarize(run):
     for record in skips:
         print(f"  host-skip {record['engine']} {record['id']}: {record['detail']}")
     for record in by_outcome.get("known-bug", []):
-        print(f"  known-bug {record['bug']} {record['engine']} {record['id']}")
+        # The detail starts with the bug's ID, then the failure that matched its marker.
+        detail = " ".join(record["detail"].split())
+        print(f"  known-bug {record['engine']} {record['id']}: {detail[:300]}")
     counts: dict[tuple[str, str], int] = {}
     for record in run.records:
         counts[record["engine"], record["level"]] = counts.get((record["engine"], record["level"]), 0) + 1
@@ -548,13 +582,30 @@ def summarize(run):
         + ", ".join(f"{len(by_outcome.get(name, []))} {name}" for name in ("pass", "fail", "host-skip", "known-bug"))
     )
     failed = list(run.failures)
-    if run.args.k and not run.records and not run.selected_steps:
+    # Only a run that got as far as its selections can say its filter selected nothing.
+    if run.args.k and not run.records and not run.selected_steps and not failed:
         failed.append(f"-k {run.args.k!r} selected no case or step")
     if skips and run.args.forbid_host_skips:
         failed.append(f"{len(skips)} host skip(s) under --forbid-host-skips")
     for failure in failed:
         print(f"  failed {failure}")
     return int(bool(failed or by_outcome.get("fail")))
+
+
+def _execute(run, suites):
+    """Run `suites`; for `list`, return the listing."""
+    selector, sdk = admit(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
+    print(f"[beam-test] SDK {selector}: {sdk}", flush=True)
+    if suites == ["list"]:
+        return list_cases(run, sdk)
+    for suite in suites:
+        if suite in SELECTIONS:
+            _engines(run, suite, sdk, setting(EVIDENCE_ROOT))
+        elif suite == "lint":
+            _lint(run, tuple(CHECKS))
+        else:
+            _steps(run, suite, sdk)
+    return None
 
 
 def main(argv=None):
@@ -565,40 +616,44 @@ def main(argv=None):
     except ValueError as error:
         print(f"beam-test: {SCRATCH_ROOT}: {error}", file=sys.stderr)
         return 2
-    suites = ["unit", "fast", "slow"] if args.suites == ["all"] else args.suites
+    # `unit`'s cases are part of `fast`'s selection.
+    suites = ["fast", "slow"] if args.suites == ["all"] else args.suites
+    listing = suites == ["list"]
     scratch = Path(tempfile.mkdtemp(prefix="beam-test-", dir=root)).resolve()
     run = Run(scratch, args)
     cleanliness = Cleanliness()
+    listed = None
     try:
-        selector, sdk = admit(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
-        print(f"[beam-test] SDK {selector}: {sdk}", flush=True)
-        if suites == ["list"]:
-            return list_cases(run, sdk)
-        for suite in suites:
-            if suite in SELECTIONS:
-                _engines(run, suite, sdk, setting(EVIDENCE_ROOT))
-            elif suite == "lint":
-                _lint(run, tuple(CHECKS))
-            else:
-                _steps(run, suite, sdk)
+        # A listing's stdout is its JSON lines only; its progress goes to stderr.
+        with contextlib.redirect_stdout(sys.stderr) if listing else contextlib.nullcontext():
+            listed = _execute(run, suites)
     except SystemExit as error:
         run.failures.append(str(error))
     except KeyboardInterrupt:
         run.interrupted = True
         run.failures.append("interrupted; later steps did not run")
-    finally:
-        if changes := cleanliness.changes():
-            run.failures.append(
-                "cleanliness: the run changed places tests must not write:\n    " + "\n    ".join(changes)
-            )
-        if run.retain or run.failures:
-            # A rerun rebuilds the shared installations; the evidence is each test's own scratch.
-            discard_shared_builds(scratch / "pytest")
-            print(
-                f"[beam-test] kept scratch with failure evidence ({_size(scratch) >> 20} MiB): {scratch}",
-                file=sys.stderr,
-            )
-        else:
-            shutil.rmtree(scratch, ignore_errors=True)
-    status = summarize(run)
+    except BaseException:
+        print(f"[beam-test] kept scratch after a harness error: {scratch}", file=sys.stderr)
+        raise
+    if changes := cleanliness.changes():
+        run.failures.append("cleanliness: the run changed places tests must not write:\n    " + "\n    ".join(changes))
+    if listing:
+        for failure in run.failures:
+            print(f"  failed {failure}", file=sys.stderr)
+        status = int(bool(run.failures) or listed is None)
+        if not status:
+            for record in listed:
+                print(json.dumps(record, sort_keys=True))
+    else:
+        status = summarize(run)
+    # Decided after the summary, which can fail a run whose commands all passed.
+    if status:
+        # A rerun rebuilds the shared installations; the evidence is each test's own scratch.
+        for basetemp in (scratch / "pytest").glob("*"):
+            discard_shared_builds(basetemp)
+        print(
+            f"[beam-test] kept scratch with failure evidence ({_size(scratch) >> 20} MiB): {scratch}", file=sys.stderr
+        )
+    else:
+        shutil.rmtree(scratch, ignore_errors=True)
     return 130 if run.interrupted else status

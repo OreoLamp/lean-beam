@@ -29,9 +29,10 @@ _FRAME_BYTES = 16 * 1024 * 1024
 
 
 def _key(request_id):
-    """Responses are matched on the exact wire value: `1` and `"1"` are different IDs."""
+    """Responses are matched on the exact wire value: `1` and `"1"` are different IDs. A malformed
+    ID raises `ValueError`, which the stdout reader records as its error."""
     if type(request_id) not in (str, int):
-        raise AssertionError(f"MCP request ID must be a string or integer, got {request_id!r}")
+        raise ValueError(f"MCP request ID must be a string or integer, got {request_id!r}")
     return json.dumps(request_id)
 
 
@@ -78,6 +79,8 @@ class Client:
                         self._notifications.append(message)
                     else:
                         key = _key(message.get("id"))
+                        if ("result" in message) == ("error" in message):
+                            raise ValueError(f"a response holds exactly one of result and error: {message!r}")
                         if key not in self._unanswered or key in self._responses:
                             raise ValueError(f"response to no outstanding request: {message!r}")
                         self._responses[key] = message
@@ -245,7 +248,9 @@ def expect_error(response, code):
 def tool_text(result, *, error=False):
     """The single text block of a `tools/call` result whose `isError` is `error`."""
     content = result.get("content")
-    assert result.get("isError", False) is error and isinstance(content, list) and len(content) == 1, result
+    assert result.get("isError", False) is error and isinstance(content, list) and len(content) == 1, (
+        f"expected one text block with isError {error}: {result!r}"
+    )
     assert content[0].get("type") == "text" and isinstance(content[0].get("text"), str), result
     return content[0]["text"]
 

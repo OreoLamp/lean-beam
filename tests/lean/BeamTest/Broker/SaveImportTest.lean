@@ -53,14 +53,20 @@ private def refused (label : String) (response : Response) (path : String) (chan
   let error ← errorOf label response
   let data ← requireErrorData label error
   let reported ← IO.ofExcept <| data.getObjValAs? (Array String) "changedImports"
-  require s!"{label} did not name every changed import {changed}: {reported}" (changed.all reported.contains)
+  require s!"{label} named the changed imports {reported}, not exactly {changed}"
+    (reported.qsort (· < ·) == changed.qsort (· < ·))
   let plan ← IO.ofExcept <| data.getObjValAs? (Array RecoveryStep) "recoveryPlan"
   require s!"{label} planned the wrong recovery: {repr plan}" (plan == #[.refresh path])
   pure error
 
-/-- Whether Lake would trust `module`'s current outputs without rebuilding them. -/
+/-- Whether Lake would trust `module`'s current outputs without rebuilding them: `--no-build` exits
+0, or 3 (Lake's `noBuildCode`) when a rebuild is needed. Any other exit is a failed check. -/
 private def lakeTrusts (root : System.FilePath) (module : String) : IO Bool := do
-  pure ((← WorkerFixture.runLake root #["build", "--no-build", module]).exitCode == 0)
+  let output ← WorkerFixture.runLake root #["build", "--no-build", module]
+  match output.exitCode with
+  | 0 => pure true
+  | 3 => pure false
+  | code => throw <| IO.userError s!"lake build --no-build {module} exited {code}: {output.stderr}"
 
 private def trusted (root : System.FilePath) (module : String) : IO Unit := do
   require s!"Lake does not trust {module}" (← lakeTrusts root module)
@@ -114,7 +120,8 @@ def externalRebuild : IO Unit :=
     discard <| ok server (.saveOlean { path := "W/B.lean" })
     trusted root "W.B"
 
-/-- A transitive import change refuses the importer even when the direct import's olean is unchanged. -/
+/-- A transitive import change refuses the importer even when the direct import's olean is unchanged.
+Both are named: the direct import's Lake trace records the change in its dependency hash. -/
 @[beam_case inprocess "broker.save-import.transitive-unchanged-olean" needs "lean-worker"]
 def transitiveUnchangedOlean : IO Unit :=
   withProject "transitive-unchanged-olean" [("W.lean", "import W.B\n"), ("W/C.lean", "def c : Nat := 1\n"),
@@ -127,7 +134,7 @@ def transitiveUnchangedOlean : IO Unit :=
       WorkerFixture.lake root #["build", "W.A"]
       require "the direct import's olean changed" ((← IO.FS.readBinFile olean) == before)
       discard <| refused "transitive change" (← WorkerFixture.call server (.saveOlean { path := "W/B.lean" }))
-        "W/B.lean" #["W.C"]
+        "W/B.lean" #["W.A", "W.C"]
       untrusted root "W.B"
 
 /-- A legacy importer reaches a private module body through an unchanged direct import trace. -/
@@ -243,7 +250,7 @@ def sourceDirResave : IO Unit :=
       discard <| sync server "src/W/B.lean"
       let fingerprint := fun () => do
         let trace ← IO.ofExcept <| Json.parse (← IO.FS.readFile (root / ".lake/build/lib/lean/W/A.trace"))
-        pure (trace.getObjValD "depHash", trace.getObjValD "outputs")
+        pure (← IO.ofExcept (trace.getObjVal? "depHash"), ← IO.ofExcept (trace.getObjVal? "outputs"))
       let before ← fingerprint ()
       discard <| ok server (.saveOlean { path := "src/W/A.lean" })
       require "re-saving unchanged W.A changed its trace" ((← fingerprint ()) == before)

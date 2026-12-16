@@ -151,7 +151,8 @@ def assert_cancelled(request):
 
 
 def assert_descriptor_outlives(path, processes, timeout=30):
-    """The descriptor disappears, and never while one of `processes` still runs."""
+    """The descriptor disappears, and never while one of `processes` still runs. Polling can miss a
+    process that exits just after the removal, so callers keep one paused across the observation."""
     wait_until(
         lambda: not path.exists(),
         "the descriptor's removal",
@@ -235,10 +236,18 @@ def test_stop_cancels_the_request_and_reaps_before_removing_the_descriptor(case,
         first = descriptor(owner)["daemonId"]
         daemon = daemon_of(owner)
         request = held()
-        processes = [daemon, *backends_of(daemon)]
-        stopped = case.ok("stop", timeout=60)
-        assert stopped["state"] == "stopping", stopped
-        assert_descriptor_outlives(owner.descriptor, processes)
+        backends = backends_of(daemon)
+        processes = [daemon, *backends]
+        # Paused, the daemon's own backends can end only by its kill, so a descriptor removed while
+        # they run is seen as such, not missed between two samples.
+        own = [backend for backend in backends if backend.parent() == daemon.pid]
+        assert own, ("no backend is the daemon's child", backends)
+        with contextlib.ExitStack() as paused:
+            for backend in own:
+                paused.enter_context(backend.paused())
+            stopped = case.ok("stop", timeout=60)
+            assert stopped["state"] == "stopping", stopped
+            assert_descriptor_outlives(owner.descriptor, processes)
         assert owner.process.wait(timeout=30) == 0, owner.evidence()
         assert_cancelled(request)
     with case.owner() as owner:
@@ -266,7 +275,10 @@ def test_a_paused_daemon_is_not_treated_as_dead(case):
         assert case.ok("stats")
 
 
-@pytest.mark.parametrize("daemon_fate", ["killed", pytest.param("paused", marks=pytest.mark.known_bug("T1-4 F4"))])
+F4 = pytest.mark.known_bug("T1-4 F4", "descriptor removed while these still ran")
+
+
+@pytest.mark.parametrize("daemon_fate", ["killed", pytest.param("paused", marks=F4)])
 def test_owner_cleanup_after_drain_began_reaps_the_daemon_and_backends(case, held, daemon_fate):
     """Killed: the daemon's abnormal exit leaves the exact `draining` fence for explicit recovery.
 

@@ -75,27 +75,44 @@ def test_proof_workflow(installed_runtime, tmp_path, repo_selector):
 
 
 def test_concurrent_first_use_across_files_and_workspaces(installed_runtime, tmp_path, repo_selector):
-    """*Catches* a cold start that serializes into a failure, crosses two workspaces' runtimes, or
-    lets dropping one workspace disturb the other."""
-    roots = []
-    for name in ["a", "b"]:
+    """*Catches* a cold start that serializes into a failure, a request answered from another file
+    or workspace, or a drop that disturbs the other workspace's open documents."""
+
+    def source(answer):
+        return f'def answer : String := "{answer}"\n\n'
+
+    files = {"a": {"Main.lean": "a-main", "Other.lean": "a-other"}, "b": {"Main.lean": "b-main"}}
+    roots = {}
+    for name, answers in files.items():
         project = installed_runtime.project(tmp_path / name, toolchain=repo_selector)
-        project.project({"Main.lean": MAIN, "Other.lean": MAIN}, lakefile=lean_lib("Main"))
-        roots.append(project.root)
+        project.project({path: source(answer) for path, answer in answers.items()}, lakefile=lean_lib("Main"))
+        roots[name] = project.root
+    calls = [(name, path) for name, answers in files.items() for path in answers]
     with installed_runtime.mcp(cwd=tmp_path, timeout=180, label="concurrent first use") as client:
         initialize(client)
-        calls = [(roots[0], "Main.lean"), (roots[0], "Other.lean"), (roots[1], "Main.lean")]
+
+        def answer(name, path, version_):
+            at_end = {"path": path, "version": version_, "line": 2, "character": 0, "text": "#eval answer"}
+            return section(call_tool(client, "lean_run_at", on_workspace(roots[name], at_end)), "messages") or ""
+
         sent = [
-            client.send_request("tools/call", {"name": "lean_sync", "arguments": on_workspace(root, {"path": path})})
-            for root, path in calls
+            client.send_request(
+                "tools/call", {"name": "lean_sync", "arguments": on_workspace(roots[name], {"path": path})}
+            )
+            for name, path in calls
         ]
         for request in reversed(sent):
             response = client.read_response(request)
             assert version(response["result"]["content"][0]["text"]) == 1, response
-        drop = {"workspace": on_workspace(roots[0])["workspace"]}
+        for name, path in calls:
+            assert f'"{files[name][path]}"' in answer(name, path, 1), (name, path)
+        # Edited before the drop and not yet synced: only B's surviving document syncs to version 2.
+        (roots["b"] / "Main.lean").write_text(source("b-edited"), encoding="utf-8")
+        drop = {"workspace": on_workspace(roots["a"])["workspace"]}
         assert field(call_tool(client, "lean_drop_workspace", drop), "dropped") == "true"
         assert field(call_tool(client, "lean_drop_workspace", drop), "dropped") == "false"
-        assert version(call_tool(client, "lean_sync", on_workspace(roots[1], {"path": "Other.lean"}))) == 1
+        assert version(call_tool(client, "lean_sync", on_workspace(roots["b"], {"path": "Main.lean"}))) == 2
+        assert '"b-edited"' in answer("b", "Main.lean", 2)
         client.finish(timeout=60)
 
 

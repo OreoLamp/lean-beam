@@ -46,7 +46,8 @@ the checkout's build output, stated here instead of inherited from `lake env`, s
 import the test library's built modules. The server also runs from that directory, which is outside
 any Lake workspace: each file worker's `lake setup-file` then finds no lakefile and exits at once,
 and never builds into the checkout. These cases test the plugin; the broker's worker cases own the
-Lake path. -/
+Lake path. A server that `act` leaves running (it failed before shutting the server down) is
+killed and reaped; its file workers then see their stdin close and exit. -/
 def withLeanServer (act : Ipc.IpcM α) : IO α := do
   let plugin ← BeamTest.Fixture.pluginPath
   let lean ← BeamTest.Fixture.Program.sdk "lean"
@@ -54,7 +55,11 @@ def withLeanServer (act : Ipc.IpcM α) : IO α := do
   let child ← BeamTest.Fixture.spawn lean
     #["--server", s!"--plugin={plugin}", "-DstderrAsMessages=false", "-Dexperimental.module=true"]
     (stdio := Ipc.ipcStdioConfig) (cwd := searchPath) (env := #[("LEAN_PATH", some searchPath.toString)])
-  ReaderT.run act child
+  BeamTest.Fixture.withFixtureCleanup (ReaderT.run act child) do
+    -- An error here means the case already reaped the server (`Ipc.waitForExit`).
+    if let .ok none ← child.tryWait.toBaseIO then
+      child.kill
+      discard child.wait
 
 def initializeServer : Ipc.IpcM Unit := do
   let initializationOptions? : Option InitializationOptions := some {

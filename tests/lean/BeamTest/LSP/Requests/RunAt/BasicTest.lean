@@ -211,9 +211,11 @@ def checkRunAtResourceLimits : ScenarioM Unit := do
             result.messages.any (fun msg => msg.severity == .error && msg.text.contains needle) do
           throw <| IO.userError s!"resource limit must preserve the original goals: {(toJson result).compress}"
       -- A tactic advances the state before the limit is reached; failure restores the whole probe.
-      let direct : Beam.LSP.RunAt.Result ← awaitResponseAs <|
-        ← sendRunAt doc { line, character := 2, text, storeHandle := true, profile }
-      requireFailure direct
+      -- A direct request has no `linear`, so it runs once per `profile`.
+      unless linear do
+        let direct : Beam.LSP.RunAt.Result ← awaitResponseAs <|
+          ← sendRunAt doc { line, character := 2, text, storeHandle := true, profile }
+        requireFailure direct
       let continued : Beam.LSP.RunAt.Result ← awaitResponseAs <|
         ← runWithHandle doc handle { text, storeHandle := true, linear, profile }
       requireFailure continued

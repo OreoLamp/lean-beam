@@ -246,6 +246,8 @@ def _sync_sources(workspace):
     for name in _TARGET_BUILD_ROOT_FILES:
         if (REPO_ROOT / name).is_file():
             sync(REPO_ROOT / name, Path(name))
+        else:
+            (workspace / name).unlink(missing_ok=True)
     for tree in (Path("Beam"), Path(".lake/packages")):
         for source in (REPO_ROOT / tree).rglob("*") if (REPO_ROOT / tree).is_dir() else ():
             if source.is_file():

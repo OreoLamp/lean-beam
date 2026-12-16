@@ -34,6 +34,9 @@ module-name = "beam_test"
 testpaths = ["tests/py"]
 python_files = ["test_*.py"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
+# pytest's own warnings mark checks that cannot fail (an empty `match`) or exceptions in threads and
+# finalizers that would otherwise pass unseen.
+filterwarnings = ["error::pytest.PytestWarning"]
 
 [tool.ruff]
 line-length = 120

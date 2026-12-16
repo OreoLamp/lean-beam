@@ -72,10 +72,11 @@ def record(outcome, **fields):
 
 def test_summary_fails_only_for_failures(tmp_path, capsys):
     run = make_run(tmp_path)
-    run.records = [record("pass"), record("known-bug", bug="R25"), record("host-skip")]
+    run.records = [record("pass"), record("known-bug", bug="R25", detail="R25: stale\n  trace"), record("host-skip")]
     assert runner.summarize(run) == 0
     out = capsys.readouterr().out
-    assert "1 pass, 0 fail, 1 host-skip, 1 known-bug" in out and "known-bug R25" in out
+    assert "1 pass, 0 fail, 1 host-skip, 1 known-bug" in out
+    assert "known-bug pytest t::known-bug: R25: stale trace" in out
     run.records.append(record("fail"))
     assert runner.summarize(run) == 1
 
@@ -187,6 +188,7 @@ def _phase_two(monkeypatch, run, *, unavailable):
     monkeypatch.setattr(runner, "unavailable", lambda needs, scratch: unavailable)
     monkeypatch.setattr(runner, "_lint", lambda run, names: True)
     monkeypatch.setattr(runner, "_listed", lambda run, chosen: [])
+    monkeypatch.setattr(runner, "_pytest_listed", lambda run, name, options: [])
     for lane in ("_lean", "_pytest", "_steps"):
         monkeypatch.setattr(runner, lane, lambda *args, lane=lane: ran.append(lane))
     runner._engines(run, "fast", None, None)
@@ -201,6 +203,28 @@ def test_phase_two_depends_on_its_own_phase_one_not_on_earlier_failures(tmp_path
     run = make_run(tmp_path)
     assert _phase_two(monkeypatch, run, unavailable={"loopback": "blocked"}) == []
     assert run.failures == ["need loopback: blocked"]
+
+
+def test_only_the_needs_of_selected_cases_are_checked_and_each_keeps_its_reason(tmp_path, monkeypatch):
+    """*Catches* a run refused for a need no selected case declares (a sandboxed host without
+    loopback running one pure case), or a host skip that loses why the need is unavailable."""
+    checked = []
+
+    def unavailable(needs, scratch):
+        checked.append(needs)
+        return {"zip": "install `zip`"}
+
+    monkeypatch.setattr(runner, "unavailable", unavailable)
+    monkeypatch.setattr(runner, "_listed", lambda run, chosen: [{"id": "lean.case", "needs": ["zip"]}])
+    monkeypatch.setattr(runner, "_pytest_listed", lambda run, name, options: [{"id": "t", "needs": ["bash"]}])
+    run = make_run(tmp_path, "-k", "case")
+    assert runner._selected(run, "fast") == (
+        ["--level", "pure,inprocess,process"],
+        [{"id": "lean.case", "needs": ["zip"]}],
+        {"zip": "install `zip`"},
+    )
+    assert checked == [{"zip", "bash"}]
+    assert runner._selected(run, "unit")[2] == {} and len(checked) == 1
 
 
 def test_an_interrupt_kills_running_commands_and_starts_no_more(tmp_path, monkeypatch, spawn):
@@ -224,11 +248,14 @@ def test_forbidding_host_skips_reaches_every_command(tmp_path, spawn, capsys):
     assert "forbid=\n" in out and "forbid=1\n" in out
 
 
-def test_each_suite_in_a_run_contributes_its_records_once(tmp_path, monkeypatch):
-    """*Catches* suites sharing one appended report, which recounts earlier suites' cases."""
+def test_each_suite_in_a_run_contributes_its_records_and_evidence_once(tmp_path, monkeypatch):
+    """*Catches* suites sharing one appended report, which recounts earlier suites' cases, or one
+    pytest scratch, which a later suite's session clears with an earlier suite's evidence."""
     run = make_run(tmp_path)
+    basetemps = set()
 
     def command(name, argv, **_options):
+        basetemps.add(argv[argv.index("--basetemp") + 1])
         report = Path(argv[argv.index("--beam-report") + 1])
         with report.open("a", encoding="utf-8") as lines:
             lines.write('{"engine": "pytest", "outcome": "pass"}\n')
@@ -237,7 +264,7 @@ def test_each_suite_in_a_run_contributes_its_records_once(tmp_path, monkeypatch)
     monkeypatch.setattr(run, "command", command)
     for suite in ("unit", "fast", "slow"):
         runner._pytest(run, suite, {}, None, 1)
-    assert len(run.records) == 3
+    assert len(run.records) == len(basetemps) == 3
 
 
 def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path, monkeypatch):
@@ -257,12 +284,41 @@ def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path
         return False
 
     monkeypatch.setattr(run, "command", command)
-    monkeypatch.setattr(runner, "_listed", lambda run, chosen: listed)
-    chosen, ids = runner._lean_selection(run, "unit")
-    runner._lean(run, "unit", chosen, ids, 1, {}, tmp_path / "sdk")
+    monkeypatch.setattr(runner, "_listed", lambda run, chosen: [{"id": case, "needs": []} for case in listed])
+    chosen, cases = runner._lean_selection(run, "unit")
+    runner._lean(run, "unit", chosen, [case["id"] for case in cases], 1, {}, tmp_path / "sdk")
     assert [(r["id"], r["outcome"]) for r in run.records] == [("a.done", "pass"), ("b.hangs", "fail")]
     assert "unfinished" in run.records[1]["detail"] and run.records[1]["level"] == "inprocess"
     assert run.failures == ["lean.0: 2 selected case(s) never ran, from c.later"]
+
+
+def test_a_successful_engine_must_record_each_case_of_its_share_exactly_once(tmp_path, monkeypatch):
+    """*Catches* a shard that exits 0 while a case of its share has no record (its filters and the
+    runner's listing disagree), or with a repeated or unselected record."""
+    run = make_run(tmp_path)
+
+    def command(name, argv, **_options):
+        report = Path(argv[argv.index("--report") + 1])
+        lines = [
+            json.dumps({"engine": "lean", "id": case, "level": "pure", "needs": [], "outcome": "pass"})
+            for case in ("a.twice", "a.twice", "c.foreign")
+        ]
+        report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(run, "command", command)
+    runner._lean_shard(run, "unit", 0, ["a.twice", "b.missing"], [], {}, tmp_path / "sdk")
+    assert run.failures == [
+        "lean.0: 1 selected case(s) never ran, from b.missing",
+        "lean.0: unselected or repeated record(s) for a.twice, c.foreign",
+    ]
+
+
+def test_a_pytest_session_that_passes_without_its_report_fails(tmp_path, monkeypatch):
+    run = make_run(tmp_path)
+    monkeypatch.setattr(run, "command", lambda name, argv, **_options: True)
+    runner._pytest(run, "unit", {}, None, 1)
+    assert run.failures == ["pytest: passed without writing its records"]
 
 
 def test_jobs_split_evenly_but_never_to_engines_without_cases():
@@ -303,8 +359,9 @@ def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monk
         return name != "lean.1"
 
     monkeypatch.setattr(run, "command", command)
-    monkeypatch.setattr(runner, "_listed", lambda run, chosen: listed)
-    chosen, ids = runner._lean_selection(run, "unit")
+    monkeypatch.setattr(runner, "_listed", lambda run, chosen: [{"id": case, "needs": []} for case in listed])
+    chosen, cases = runner._lean_selection(run, "unit")
+    ids = [case["id"] for case in cases]
     runner._lean(run, "unit", chosen, ids, runner.shares(6, len(ids))[0], {}, tmp_path / "sdk")
     assert sorted(shards) == ["lean.0", "lean.1", "lean.2"]
     assert sorted(case for cases, _, _ in shards.values() for case in cases) == listed

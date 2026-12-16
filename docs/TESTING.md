@@ -31,8 +31,8 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 | `install` | Installer and runtime layout qualification (frozen). |
 | `maintainer` | macOS workflow drivers. |
 | `lint` | Every `uv run lint` check, read-only. |
-| `all` | `unit`, `fast` and `slow`. |
-| `list` | Every case of both engines that runs on this platform, as JSON lines: engine, ID, level, needs and any known bug. |
+| `all` | `fast` and `slow`; `fast` selects every `unit` case. |
+| `list` | Every case of both engines that runs on this platform, as JSON lines on stdout (progress goes to stderr): engine, ID, level, needs and any known bug. |
 
 `-k EXPRESSION` narrows both engines with one pytest `-k` expression, matched against pytest test
 names, Lean case IDs and step names alike (identifiers are case-insensitive substrings),
@@ -48,7 +48,8 @@ known product race (a cancelled request that still gets its result) fails some p
 A run has fixed phases. The suite's lint checks run alongside phase 1: SDK admission, one
 `lake build` of what the selected levels and needs require (`beam-test-engine` and `beam-test-peer`;
 for a selection with needs, also the `beamTestProducts` group and the modules that documents a Lean
-worker opens import; and each selected step's own targets), and the run-level need checks. Runs on
+worker opens import; and each selected step's own targets), then, for a selection with needs, both
+engines' listings of the selected cases and a check of only the needs those cases declare. Runs on
 one checkout take that build one at a time, behind `.lake/beam-test.lock`, since Lake locks only
 its configuration; a run that has to wait for it says so. The lock covers builds, not phase 2: after
 a source edit, another run's phase 1, like a build you start outside `beam-test`, can replace
@@ -58,11 +59,14 @@ installer suite); a hang ends as a labelled failure with its output tail. The su
 from both engines' per-case records: counts by engine and level, then each failure, host skip and
 known bug. Around the whole run the runner snapshots the checkout's Git status and `.beam/`, the
 host's real Beam locations (install root, command wrappers, home `.beam/`, installed client skills)
-and the toolchain names in the real Elan store, and fails the run if any changed, including an entry
+and the toolchain names in the Elan store that cases reach, and fails the run if any changed, including an entry
 that left `git status`. It is a backstop, not a sandbox: it does not see writes inside ignored
 directories such as `.lake/`, further edits to a file that
-was already dirty, changes inside an Elan toolchain, or the Lake cache. A failed run keeps its scratch, without the shared installations a rerun makes again (each
-test's own scratch and any failed build stay), and prints its path and size. An interrupt
+was already dirty, changes inside an Elan toolchain, or the Lake cache. Each suite's pytest session
+has its own scratch, since pytest clears it first. A failed run, including one that only its
+summary fails (`--forbid-host-skips`, a missing record), keeps its scratch without the shared
+installations a rerun makes again (each test's own scratch and any failed build stay), and prints
+its path and size. An interrupt
 (Ctrl-C) interrupts every running command's process group (so pytest tears down its fixtures),
 kills what has not exited within 10 seconds, starts nothing further, prints the summary of what
 finished, and exits 130.
@@ -110,17 +114,25 @@ Lean fixture helpers refuse a case whose level or needs do not cover the product
 **Needs** are host prerequisites from the closed table in
 [prerequisites.py](../tests/beam_test/prerequisites.py). A Lean case declares them as
 `needs "unprivileged"`; a pytest test requests the need's fixture (`unprivileged`,
-`filesystem_root_discovery`, …). The runner checks run-level needs once and reports each case that
-needs an unavailable one as `host-skip`; `loopback` and `lean-worker` are required, so the run
-fails without them. An in-case need is observed by the case itself, which calls `hostSkip need
+`filesystem_root_discovery`, …). The runner checks the run-level needs that the selected cases
+declare, once per suite, and reports each case that needs an unavailable one as `host-skip` with
+the reason; `loopback` and `lean-worker` are required, so a run that selects a case needing either
+fails without it. An in-case need is observed by the case itself, which calls `hostSkip need
 reason` (Lean) or the need fixture's `skip(reason)` (pytest). **Platforms** are declared with `on`
 (`on posix` in Lean, `@pytest.mark.on("posix")` in pytest); other platforms neither run nor report
-the case. A **known bug** (`bug "R25"`, `@pytest.mark.known_bug("R25")`) must fail; once it passes,
-the run fails until the marker is removed. Nothing else may skip: `uv run lint` bans `skip`,
-`skipif`, `xfail` and `importorskip`, and the `cases` plugin fails any skip that happens anyway.
+the case. A **known bug** names its Track 2 ID and text its failure contains (`bug "R25" "stale
+trace"`, `@pytest.mark.known_bug("R25", "stale trace")`): the case must fail with that text, in its
+call for pytest. Failing any other way is a `fail`, and once it passes, the run fails until the
+marker is removed. A host skip must name a need the case declares. Nothing else may skip:
+`uv run lint` bans `skip`, `skipif`, `xfail` and `importorskip`, and the `cases` plugin fails any
+skip that happens anyway.
 
 Every case produces one record (engine, ID, level, needs, outcome `pass`/`fail`/`host-skip`/
-`known-bug`, detail, duration). `beam-test list` prints the facts of every case this platform runs, without running any.
+`known-bug`, detail, duration), and every selected case must produce exactly one: a Lean engine
+process that leaves a case of its share without a record, or records one it was not given, fails
+the run whatever its exit status, and so does a pytest session that collected a test it never
+recorded. A pytest record passes only with receipts for the test's call and teardown.
+`beam-test list` prints the facts of every case this platform runs, without running any.
 
 ### Lean cases
 
@@ -133,7 +145,8 @@ registering module, and `uv run lint --check` fails while it is stale.
 [Engine.lean](../tests/lean/BeamTest/Engine.lean) builds the single binary `beam-test-engine`:
 it validates IDs, selects by `--level`, `--needs` (cases whose needs are among those given),
 `--cases FILE` (exact IDs; how `beam-test` passes each engine its share) or `--filter SUBSTRING`
-(direct use) and platform, reports `--unavailable` needs as host skips, prints
+(direct use) and platform, reports cases that need an `--unavailable` need (a JSON object from need
+to reason) as host skips, prints
 `start`/outcome lines, and writes JSON records to `--report`. Cases start `lean` and `lake` from
 `--sdk`, which the runner sets to the SDK it admitted and built with; without it (a direct
 invocation), from the SDK Elan selects for the checkout. The engine runs its cases one at a time;

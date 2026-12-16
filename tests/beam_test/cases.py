@@ -14,9 +14,13 @@ A test's facts come from what it already says:
   the test as `host-skip` when the need is unavailable; an in-case need fixture returns the
   function that does so once the test observes it.
 * **Platform**: `@pytest.mark.on("posix")`. Other platforms neither run nor report the test.
-* **Known bug**: `@pytest.mark.known_bug("R25")`. The test must fail; passing fails the run.
+* **Known bug**: `@pytest.mark.known_bug("R25", "expected message")`. The test must fail in its call
+  with an error whose text contains the expected message; passing, or failing any other way, fails
+  the run.
 
-Each test produces one record, written as a JSON line to `--beam-report`.
+Each test produces one record, written as a JSON line to `--beam-report`. A record passes only with
+receipts for the test's call and teardown, and a session in which a collected test has no record
+fails.
 """
 
 from __future__ import annotations
@@ -69,9 +73,9 @@ def facts(item):
     if unknown := sorted(set(platforms) - set(PLATFORMS)):
         raise pytest.UsageError(f"{item.nodeid}: unknown platform(s) {unknown}; expected {list(PLATFORMS)}")
     bugs = [marker.args for marker in item.iter_markers("known_bug")]
-    if any(len(args) != 1 or not isinstance(args[0], str) or not args[0] for args in bugs) or len(bugs) > 1:
-        raise pytest.UsageError(f"{item.nodeid}: `known_bug` names exactly one Track 2 ID")
-    return {"level": level, "needs": needs, "platforms": platforms, "bug": bugs[0][0] if bugs else None}
+    if len(bugs) > 1 or any(len(args) != 2 or not all(isinstance(arg, str) and arg for arg in args) for args in bugs):
+        raise pytest.UsageError(f"{item.nodeid}: `known_bug` names one Track 2 ID and the failure it expects")
+    return {"level": level, "needs": needs, "platforms": platforms, "bug": bugs[0] if bugs else None}
 
 
 def _list_option(value):
@@ -82,14 +86,20 @@ def pytest_addoption(parser):
     group = parser.getgroup("beam", "Beam case selection and records")
     group.addoption("--beam-levels", metavar="L,...", help="run only these levels (default: all)")
     group.addoption("--beam-needs", metavar="N,...", help="run only tests whose needs are among these (default: all)")
-    group.addoption("--beam-unavailable", metavar="N,...", help="needs the runner found unavailable")
+    group.addoption(
+        "--beam-unavailable", metavar="JSON", help="needs the runner found unavailable: a JSON object of need to why"
+    )
     group.addoption("--beam-report", metavar="FILE", help="write one JSON record per test")
     group.addoption("--beam-list", metavar="FILE", help="with --collect-only, write each selected test's facts")
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "on(*platforms): run only on these platforms (posix, linux, macos, windows)")
-    config.addinivalue_line("markers", "known_bug(id): a Track 2 bug this test reproduces; passing fails the run")
+    config.addinivalue_line(
+        "markers",
+        "known_bug(id, failure): a Track 2 bug this test reproduces, failing with `failure` in its error; "
+        "passing or another failure fails the run",
+    )
     config.pluginmanager.register(_Recorder(), "beam-records")
 
 
@@ -112,8 +122,11 @@ def pytest_collection_modifyitems(config, items):
         config.hook.pytest_deselected(items=deselected)
         items[:] = kept
     if under_runner(config):
-        given = _list_option(config.getoption("--beam-unavailable")) or []
-        config.stash[_UNAVAILABLE] = dict.fromkeys(given, "unavailable on this host (beam-test)")
+        config.stash[_UNAVAILABLE] = json.loads(config.getoption("--beam-unavailable"))
+        return
+    if config.getoption("--beam-list"):
+        # A listing runs nothing, so it checks no needs.
+        config.stash[_UNAVAILABLE] = {}
         return
     # A standalone run checks the needs its selection declares, once; a required one fails it.
     selected_needs = {need for item in items for need in item.stash[_FACTS]["needs"]}
@@ -154,26 +167,35 @@ for _need in _NEED_FIXTURES.values():
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = yield
-    if _FACTS in item.stash:
-        # Carried with the report, so a pytest-xdist controller can record a test it never collected.
-        report.beam_case = _describe(item)
-    bug = item.stash[_FACTS]["bug"] if _FACTS in item.stash else None
+    found = item.stash.get(_FACTS, None)
+    if found is None:
+        return report
+    # Carried with the report, so a pytest-xdist controller can record a test it never collected.
+    report.beam_case = _describe(item)
+    bug = found["bug"]
+    error = call.excinfo.exconly() if call.excinfo is not None else ""
     if call.excinfo is not None and call.excinfo.errisinstance(HostSkip):
-        report.outcome = "skipped"
-        report.longrepr = (str(item.path), item.location[1] or 0, f"host-skip {call.excinfo.value}")
-        report.beam_outcome = ("host-skip", str(call.excinfo.value))
-    elif bug and report.when == "call":
-        if report.failed:
-            report.beam_outcome = ("known-bug", f"{bug}: {call.excinfo.exconly() if call.excinfo else ''}")
+        if call.excinfo.value.need in found["needs"]:
             report.outcome = "skipped"
-            report.longrepr = (str(item.path), item.location[1] or 0, f"known-bug {bug}")
-        elif report.passed:
-            report.outcome = "failed"
-            report.longrepr = f"{bug} no longer reproduces; remove the `known_bug` marker"
+            report.longrepr = (str(item.path), item.location[1] or 0, f"host-skip {call.excinfo.value}")
+            report.beam_outcome = ("host-skip", str(call.excinfo.value))
+        else:
+            report.longrepr = f"host skip names need {call.excinfo.value.need!r}, which the test does not declare"
     elif report.skipped:
         # Lint bans every other skip; one that happens anyway, in any phase, is not a pass.
         report.outcome = "failed"
         report.longrepr = f"skipped without a declared need: {report.longrepr}"
+    elif bug and report.when == "call":
+        ident, expected = bug
+        if report.failed and expected in error:
+            report.beam_outcome = ("known-bug", f"{ident}: {error}")
+            report.outcome = "skipped"
+            report.longrepr = (str(item.path), item.location[1] or 0, f"known-bug {ident}")
+        elif report.failed:
+            report.beam_outcome = ("fail", f"{ident} expects a failure containing {expected!r}; got: {error}"[:2000])
+        else:
+            report.outcome = "failed"
+            report.longrepr = f"{ident} no longer reproduces; remove the `known_bug` marker"
     return report
 
 
@@ -186,7 +208,7 @@ def _describe(item):
     found = item.stash[_FACTS]
     line = {"engine": "pytest", "id": item.nodeid, "level": found["level"], "needs": found["needs"]}
     if found["bug"]:
-        line["bug"] = found["bug"]
+        line["bug"] = found["bug"][0]
     return line
 
 
@@ -200,22 +222,37 @@ def pytest_collection_finish(session):
 class _Recorder:
     """One record per test of this session, by node ID; written to `--beam-report` at the end.
 
-    Under pytest-xdist only the controller writes: it sees every worker's reports, including the one
-    xdist makes for a test whose worker crashed. That report carries no facts, so its record says so.
+    A test passes only with a passed call and a teardown receipt. Under pytest-xdist only the
+    controller writes: it sees every worker's reports, including the one xdist makes for a test whose
+    worker crashed. That report carries no facts, so its record says so. A collected test without
+    any record fails the session, naming the first.
     """
 
     def __init__(self):
         self.records: dict[str, dict] = {}
+        self.collected: dict[str, None] = {}
+
+    def pytest_collection_finish(self, session):
+        self.collected.update(dict.fromkeys(item.nodeid for item in session.items))
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_node_collection_finished(self, node, ids):
+        self.collected.update(dict.fromkeys(ids))
 
     def pytest_runtest_logreport(self, report):
-        record = self.records.setdefault(report.nodeid, {"case": None, "outcome": "pass", "detail": "", "seconds": 0.0})
+        record = self.records.setdefault(
+            report.nodeid, {"case": None, "outcome": None, "detail": "", "seconds": 0.0, "teardown": False}
+        )
         record["case"] = getattr(report, "beam_case", None) or record["case"]
         record["seconds"] += report.duration
+        record["teardown"] |= report.when == "teardown"
         if outcome := getattr(report, "beam_outcome", None):
-            if record["outcome"] in ("pass", "known-bug"):
+            if record["outcome"] in (None, "pass", "known-bug"):
                 record["outcome"], record["detail"] = outcome
         elif report.failed and record["outcome"] != "fail":
             record["outcome"], record["detail"] = "fail", _summary(report)
+        elif report.when == "call" and report.passed and record["outcome"] is None:
+            record["outcome"] = "pass"
 
     def pytest_sessionfinish(self, session):
         path = session.config.getoption("--beam-report")
@@ -224,5 +261,14 @@ class _Recorder:
         with open(path, "a", encoding="utf-8") as report:
             for nodeid, record in self.records.items():
                 case = record["case"] or {"engine": "pytest", "id": nodeid, "level": "unknown", "needs": []}
-                line = case | {"outcome": record["outcome"], "detail": record["detail"]}
+                outcome, detail = record["outcome"], record["detail"]
+                if outcome != "fail" and (outcome is None or not record["teardown"]):
+                    outcome, detail = "fail", "no call or teardown receipt: the test did not finish"
+                line = case | {"outcome": outcome, "detail": detail}
                 report.write(json.dumps(line | {"ms": round(record["seconds"] * 1000)}, sort_keys=True) + "\n")
+        if unrun := [nodeid for nodeid in self.collected if nodeid not in self.records]:
+            stopped = " (pytest stopped early)" if session.shouldstop or session.shouldfail else ""
+            message = f"{len(unrun)} collected test(s) have no record{stopped}, from {unrun[0]}"
+            session.config.get_terminal_writer().line(f"beam-records: {message}", red=True)
+            if session.exitstatus == pytest.ExitCode.OK:
+                session.exitstatus = pytest.ExitCode.TESTS_FAILED

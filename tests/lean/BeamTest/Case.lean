@@ -10,7 +10,7 @@ import Lean.Elab.Deriving.ToExpr
 Case registration for `beam-test-engine`. A case states its facts once, where it is written:
 
 ```
-@[beam_case inprocess "save.stale-trace" needs "lean-worker" on posix bug "D4 F1"]
+@[beam_case inprocess "save.stale-trace" needs "lean-worker" on posix bug "D4 F1" "stale trace"]
 def staleTrace : IO Unit := ...
 
 @[beam_cases pure]
@@ -21,11 +21,13 @@ def goldens : IO (Array (Case (IO Unit))) := ...
 ```
 
 * The level says what the case reaches: `pure` cases have type `Except String Unit` and so cannot
-  do I/O; the other levels run in `IO`.
+  do I/O; `inprocess` and `process` cases run in `IO`. `installed` and `multitoolchain` cases are
+  pytest tests, so a Lean registration at those levels is an error.
 * `needs` names host prerequisites from the needs table that `beam_test.prerequisites` owns; the
   runner rejects a name that table does not define.
 * `on` restricts the case to platforms. The engine neither runs nor reports it elsewhere.
-* `bug` marks a known Track 2 bug: the case is expected to fail, and passing fails the run.
+* `bug` marks a known Track 2 bug and the failure it causes: the case is expected to fail with an
+  error whose text contains that string. Passing, or failing any other way, fails the run.
 
 Table clauses apply to every case in the table. `beam_case_source` registers cases discovered at
 run time, such as goldens found in a directory. The engine collects every registration it imports
@@ -92,7 +94,8 @@ structure Facts where
   needs : Array String := #[]
   /-- Empty means every platform. -/
   platforms : Array Platform := #[]
-  bug? : Option String := none
+  /-- A known Track 2 bug's ID and text its failure contains. -/
+  bug? : Option (String × String) := none
   deriving Inhabited, Repr, ToExpr
 
 def Facts.runsHere (facts : Facts) : Bool :=
@@ -125,7 +128,7 @@ declare_syntax_cat beam_case_clause (behavior := symbol)
 -- Non-reserved keywords, so `needs`, `on` and `bug` stay ordinary identifiers elsewhere.
 syntax (name := needsClause) &"needs" (ppSpace str)+ : beam_case_clause
 syntax (name := onClause) &"on" (ppSpace ident)+ : beam_case_clause
-syntax (name := bugClause) &"bug" ppSpace str : beam_case_clause
+syntax (name := bugClause) &"bug" ppSpace str ppSpace str : beam_case_clause
 
 private def parseLevel (stx : Ident) : CoreM Level :=
   match Level.ofName? stx.getId.toString with
@@ -156,12 +159,16 @@ private def parseFacts (level : Ident) (clauses : Array (TSyntax `beam_case_clau
         facts := { facts with platforms }
     | ``bugClause =>
         let id : StrLit := ⟨clause.raw[1]⟩
+        let failure : StrLit := ⟨clause.raw[2]⟩
         if facts.bug?.isSome then throwErrorAt clause "state `bug` once"
-        if id.getString.isEmpty then throwErrorAt clause "a known bug names its Track 2 ID"
-        facts := { facts with bug? := some id.getString }
+        if id.getString.isEmpty || failure.getString.isEmpty then
+          throwErrorAt clause "a known bug names its Track 2 ID and text its failure contains"
+        facts := { facts with bug? := some (id.getString, failure.getString) }
     | _ => throwUnsupportedSyntax
   if facts.level == .pure && !facts.needs.isEmpty then
     throwError "a `pure` case cannot have host needs"
+  if facts.level.rank > Level.process.rank then
+    throwError m!"`beam-test` runs no `{facts.level.name}` Lean case; write it as a pytest test"
   pure facts
 
 private def checkType (level : Level) : Expr :=

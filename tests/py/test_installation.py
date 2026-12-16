@@ -6,6 +6,7 @@
 from pathlib import Path
 
 import pytest
+from beam_test import installation
 from beam_test.installation import _once, discard_shared_builds, stage
 from beam_test.scratch import write_stub_command
 
@@ -81,3 +82,20 @@ def test_a_kept_scratch_drops_completed_shared_builds_but_keeps_failed_ones_and_
     discard_shared_builds(tmp_path)
     left = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.suffix != ".lock")
     assert left == ["staged", "test_case0", "toolchains", "toolchains/installation"]
+
+
+def test_the_toolchain_mirror_drops_files_the_checkout_no_longer_has(tmp_path, monkeypatch):
+    """*Catches* a secondary-toolchain workspace that keeps a root file, such as the manifest, after
+    the checkout removed it, so its build reads a stale input."""
+    repo, workspace = tmp_path / "repo", tmp_path / "workspace"
+    (repo / "Beam").mkdir(parents=True)
+    for name in ("lakefile.lean", "lake-manifest.json", "Beam/A.lean"):
+        (repo / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(installation, "REPO_ROOT", repo)
+    installation._sync_sources(workspace)
+    (repo / "lake-manifest.json").unlink()
+    (repo / "Beam/A.lean").unlink()
+    (workspace / ".lake/build/kept").mkdir(parents=True)
+    installation._sync_sources(workspace)
+    files = sorted(path.relative_to(workspace).as_posix() for path in workspace.rglob("*") if path.is_file())
+    assert files == ["lakefile.lean"] and (workspace / ".lake/build/kept").is_dir()

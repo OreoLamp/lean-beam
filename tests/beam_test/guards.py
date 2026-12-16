@@ -28,7 +28,7 @@ import pytest
 
 from . import REPO_ROOT, processes
 from .cases import facts, under_runner
-from .env import CASE_MARKER, case_environment, host
+from .env import CASE_MARKER, case_environment, host, selected_elan_home
 
 
 @pytest.fixture(scope="session")
@@ -197,15 +197,6 @@ def _tree(path):
     return entries
 
 
-def _elan_toolchains(source):
-    """The real Elan store's toolchain directory, which every child reaches through `ELAN_HOME`."""
-    if elan := source.get("ELAN_HOME"):
-        return Path(elan) / "toolchains"
-    if user := source.get("USERPROFILE" if os.name == "nt" else "HOME"):
-        return Path(user) / ".elan/toolchains"
-    return None
-
-
 def _names(path):
     """The names directly under `path`: installed toolchains, without walking their contents."""
     try:
@@ -215,8 +206,8 @@ def _names(path):
 
 
 class Cleanliness:
-    """A snapshot of the checkout's Git status and `.beam/`, of the host's real Beam locations, and of
-    the toolchain names in the real Elan store.
+    """A snapshot of the checkout's Git status and `.beam/` tree, of the host's real Beam locations,
+    and of the toolchain names in the Elan store that cases reach (`selected_elan_home`).
 
     Not seen (a stated narrowing, see docs/TESTING.md): writes inside ignored directories such as
     `.lake/`, further edits to a file that was already dirty, and the Lake cache.
@@ -225,8 +216,9 @@ class Cleanliness:
     def __init__(self, repo=REPO_ROOT, source=None):
         self.repo = Path(repo)
         source = host() if source is None else source
-        self.locations = _real_locations(source)
-        self.toolchains = _elan_toolchains(source)
+        self.locations = [*_real_locations(source), self.repo / ".beam"]
+        elan = selected_elan_home(source)
+        self.toolchains = elan / "toolchains" if elan else None
         self.before = self._take()
 
     def _checkout(self):
@@ -253,7 +245,6 @@ class Cleanliness:
                 # A rename or copy names its source in the next record.
                 if any(code in "RC" for code in record[:2]):
                     next(records, None)
-        entries.update(path.relative_to(self.repo).as_posix() for path in (self.repo / ".beam").rglob("*"))
         return {entry for entry in entries if _TOOL_STATE.isdisjoint(entry.rstrip("/").split("/"))}
 
     def _take(self):

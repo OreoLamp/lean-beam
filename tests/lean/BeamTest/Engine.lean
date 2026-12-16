@@ -12,7 +12,7 @@ level, needs, IDs and platform, runs them sorted by ID, and reports one record p
 ```
 beam-test-engine --list [--json]
 beam-test-engine [--level L,...] [--needs NEED,...] [--cases FILE | --filter SUBSTRING]
-                 [--unavailable NEED,...] [--scratch DIR] [--sdk DIR] [--report FILE]
+                 [--unavailable JSON] [--scratch DIR] [--sdk DIR] [--report FILE]
 ```
 
 `--cases` selects exactly the IDs FILE lists, one per line; an ID no case has is an error. `beam-test`
@@ -20,13 +20,16 @@ passes it after evaluating its `-k` expression. `--filter` selects IDs containin
 use (and the legacy maintainer drivers until T1-5).
 
 `--needs` selects only cases whose needs are among those given (`--needs ''`: cases without needs).
+`--unavailable` maps each unavailable need to why, as a JSON object; a case that needs one is a
+`host-skip` with that reason.
 `--scratch` names an existing directory that non-pure cases allocate their scratch under; it is
 required when such a case is selected, and whoever passes it removes it. `--sdk` names the Lean
 SDK whose `lean` and `lake` cases start (`beam-test` passes the SDK it admitted and built with);
 without it, they are the ones Elan selects for the checkout.
 
 A record's outcome is `pass`, `fail`, `host-skip` (a declared need is unavailable) or `known-bug`
-(a case marked `bug` failed as expected; one that passes is a `fail`). Before a case runs, the report
+(a case marked `bug` failed with the text its marker expects; one that passes, or fails
+otherwise, is a `fail`). Before a case runs, the report
 gets a `started` record for it, so a reader can name the case an engine that stopped (a deadline,
 a crash or a panic) was running. The exit status is nonzero
 only for failures: whether host skips are acceptable is the caller's decision.
@@ -62,7 +65,8 @@ structure Options where
   needs? : Option (Array String) := none
   filter? : Option String := none
   casesFile? : Option System.FilePath := none
-  unavailable : Array String := #[]
+  /-- Unavailable needs, each with why. -/
+  unavailable : Array (String × String) := #[]
   scratch? : Option System.FilePath := none
   sdk? : Option System.FilePath := none
   report? : Option System.FilePath := none
@@ -88,8 +92,12 @@ private def parseOptions : Options → List String → Except String Options
       else parseOptions { options with filter? := some value } rest
   | options, "--cases" :: value :: rest =>
       parseOptions { options with casesFile? := some value } rest
-  | options, "--unavailable" :: value :: rest =>
-      parseOptions { options with unavailable := splitList value } rest
+  | options, "--unavailable" :: value :: rest => do
+      let fields ← (Json.parse value >>= (·.getObj?)).mapError (s!"--unavailable takes a JSON object: {·}")
+      let unavailable ← fields.toArray.mapM fun (need, reason) => do
+        let reason ← reason.getStr?.mapError fun _ => s!"--unavailable: the reason for {need.quote} is not a string"
+        pure (need, reason)
+      parseOptions { options with unavailable } rest
   | options, "--scratch" :: value :: rest =>
       parseOptions { options with scratch? := some value } rest
   | options, "--sdk" :: value :: rest =>
@@ -101,7 +109,7 @@ private def parseOptions : Options → List String → Except String Options
 private def usage : String :=
   "usage: beam-test-engine --list [--json]\n" ++
   "       beam-test-engine [--level L,...] [--needs NEED,...] [--cases FILE | --filter SUBSTRING]\n" ++
-  "                        [--unavailable NEED,...] [--scratch DIR] [--sdk DIR] [--report FILE]"
+  "                        [--unavailable JSON] [--scratch DIR] [--sdk DIR] [--report FILE]"
 
 private def selected (options : Options) (ids? : Option (Std.HashSet String)) (case : Runnable) : Bool :=
   case.facts.runsHere &&
@@ -114,18 +122,18 @@ private def describe (case : Runnable) : Json :=
   let fields : List (String × Json) := [
     ("engine", toJson "lean"), ("id", toJson case.id), ("level", toJson case.facts.level.name),
     ("needs", toJson case.facts.needs)]
-  Json.mkObj <| fields ++ (case.facts.bug?.map fun bug => [("bug", toJson bug)]).getD []
+  Json.mkObj <| fields ++ (case.facts.bug?.map fun (bug, _) => [("bug", toJson bug)]).getD []
 
 /-- The outcome of one case, with its detail. -/
 private def outcome (options : Options) (case : Runnable) : IO (String × String) := do
-  if let some need := case.facts.needs.find? options.unavailable.contains then
-    return ("host-skip", s!"{need} is unavailable on this host")
+  if let some (need, reason) := options.unavailable.find? (case.facts.needs.contains ·.1) then
+    return ("host-skip", s!"{need}: {reason}")
   runningCase.set (some case.facts)
   let result ← (case.run ()).toBaseIO
   runningCase.set none
   match result, case.facts.bug? with
   | .ok (), none => pure ("pass", "")
-  | .ok (), some bug => pure ("fail", s!"{bug} no longer reproduces; remove the `bug` marker")
+  | .ok (), some (bug, _) => pure ("fail", s!"{bug} no longer reproduces; remove the `bug` marker")
   | .error error, bug? =>
     let message := error.toString
     if message.startsWith hostSkipPrefix then
@@ -135,7 +143,9 @@ private def outcome (options : Options) (case : Runnable) : IO (String × String
         return ("host-skip", skip)
       return ("fail", s!"host skip names need {need.quote}, which the case does not declare: {skip}")
     match bug? with
-    | some bug => pure ("known-bug", s!"{bug}: {message}")
+    | some (bug, expected) =>
+      if message.contains expected then pure ("known-bug", s!"{bug}: {message}")
+      else pure ("fail", s!"{bug} expects a failure containing {expected.quote}; got: {message}")
     | none => pure ("fail", message)
 
 def run (options : Options) (cases : Array Runnable) : IO UInt32 := do

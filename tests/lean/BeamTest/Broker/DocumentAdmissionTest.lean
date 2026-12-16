@@ -307,7 +307,8 @@ private def checkPlainClose : IO Unit := withScratchDir fun base => do
 /-- A path through a missing directory gets one reason, naming the path one way, whichever request
 meets it. Today close says it "cannot be resolved" and names it as requested; source admission says
 it "does not exist" and names it joined to the root. -/
-@[beam_case inprocess "broker.document-admission.unresolvable-path-named-alike" bug "T1-3 N2"]
+@[beam_case inprocess "broker.document-admission.unresolvable-path-named-alike" bug "T1-3 N2"
+    "close and update name the path alike"]
 private def checkUnresolvablePathNamedAlike : IO Unit := withScratchDir fun base => do
   let root ← Beam.resolveExistingPath base
   IO.FS.writeFile (root / "Main.lean") "def fixture : Nat := 1\n"

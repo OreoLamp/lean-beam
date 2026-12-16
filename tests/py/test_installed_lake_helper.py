@@ -163,7 +163,7 @@ def release_and_stop(project, load, owner):
     assert "forcing daemon termination" not in owner.stderr(), "stop must let the daemon exit gracefully"
 
 
-def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime, tmp_path, repo_selector):
+def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime, tmp_path, repo_selector, loopback):
     """*Catches* buffered helper output, a filter that hides Lake's progress, or a forced stop."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     write_held_project(project, dependency=local_git_dependency(tmp_path, project.env))
@@ -186,7 +186,7 @@ def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime,
 
 
 @pytest.mark.parametrize("loss", ["interrupt", "owner-kill"])
-def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, repo_selector, loss):
+def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, repo_selector, loopback, loss):
     """*Catches* an interrupt that leaves the load running or the session needing recovery, and an
     owner loss that orphans the helper or its descendant."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)

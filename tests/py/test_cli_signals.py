@@ -67,7 +67,7 @@ def test_repeated_signals_leave_owner_scope_alive(fixture_cli, name):
             child.wait(timeout=0.2)
 
 
-def test_cancellation_during_owner_acquisition_fails_before_readiness(fixture_cli, products):
+def test_cancellation_during_owner_acquisition_fails_before_readiness(fixture_cli, products, loopback):
     # The child starts a real daemon fixture and plugin from the checkout build tree, located from its cwd.
     products("beam-daemon-fixture")
     result = fixture_cli.run("--interrupt-watcher", "owner-acquisition", cwd=REPO_ROOT, timeout=30)

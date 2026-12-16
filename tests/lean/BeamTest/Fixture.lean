@@ -30,11 +30,13 @@ initialize sdkRoot : IO.Ref (Option System.FilePath) ← IO.mkRef none
 
 initialize scratchCounter : IO.Ref Nat ← IO.mkRef 0
 
-/-- Return the check's outcome with cleanup issues added, so neither hides the other. -/
+/-- Return the check's outcome with cleanup issues added, so neither hides the other. The issues
+are also reported to `cleanupIssues`, so a known bug's match sees them apart from the outcome. -/
 def finishWithIssues (outcome : Except IO.Error α) (issues : Array String) : IO α := do
   if issues.isEmpty then
     IO.ofExcept outcome
   else
+    cleanupIssues.modify (· ++ issues)
     let failures := match outcome with
       | .ok _ => issues
       | .error err => #[err.toString] ++ issues

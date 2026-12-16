@@ -56,8 +56,8 @@ PROBE_LINE = str(HOLD.count("\n") + 1)
 
 
 @pytest.fixture
-def case(tmp_path, installed_runtime, repo_selector):
-    """A project that needs no build."""
+def case(tmp_path, installed_runtime, repo_selector, loopback):
+    """A project that needs no build; its cases start daemons."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     project.write({"lean-toolchain": repo_selector + "\n", "lakefile.toml": 'name = "sessions"\n', "Hold.lean": HOLD})
     return project
@@ -301,7 +301,12 @@ def test_owner_cleanup_after_drain_began_reaps_the_daemon_and_backends(case, hel
                 assert workers, ("no Lean file worker below the daemon's server", backends)
                 for worker in workers:
                     paused.enter_context(worker.paused())
+            # Whatever fails below, the interrupted owner ends before the `owner` block does, which
+            # would otherwise ask it to stop like a serving owner; the block still requires every
+            # process it tracked to end.
+            owner.track()
             owner.process.send_signal(signal.SIGINT)
+            paused.callback(owner.process.wait, timeout=60)
             draining = await_lifecycle(owner.descriptor, "draining")
             if daemon_fate == "killed":
                 daemon.kill()

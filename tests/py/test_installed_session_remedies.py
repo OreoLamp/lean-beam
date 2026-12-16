@@ -30,7 +30,8 @@ from beam_test.sdk import exe
 
 
 @pytest.fixture
-def case(tmp_path, installed_runtime, repo_selector):
+def case(tmp_path, installed_runtime, repo_selector, loopback):
+    """A project whose cases start daemons."""
     project = installed_runtime.project(tmp_path, toolchain=repo_selector)
     project.write({"lean-toolchain": repo_selector + "\n", "lakefile.toml": 'name = "remedies"\n'})
     return project

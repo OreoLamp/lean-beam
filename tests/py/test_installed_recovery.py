@@ -118,7 +118,7 @@ def follow_the_plan(project, call):
     assert output(olean) == saved, "the refresh rebuilt W/A instead of using the save"
 
 
-def test_following_the_cli_plan_recovers_save_readiness(w_project):
+def test_following_the_cli_plan_recovers_save_readiness(w_project, loopback):
     """*Catches* a CLI plan whose steps, run as printed, leave the importer unready."""
     with w_project.owner():
         follow_the_plan(w_project, lambda operation, path: cli_observation(w_project.beam(operation, path)))

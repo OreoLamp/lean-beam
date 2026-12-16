@@ -19,7 +19,7 @@ def digests(paths):
     return {path: sha256_file(path) for path in paths}
 
 
-def test_the_cli_edit_loop_syncs_saves_and_reopens(w_project):
+def test_the_cli_edit_loop_syncs_saves_and_reopens(w_project, loopback):
     """*Catches* a broken composition of the installed CLI edit loop: a probe that reads a stale
     version, a sync that bumps an unchanged file, a save that writes no checkpoint, or a reopen
     after close that reads stale text. Lake trusting the checkpoint is `test_save_replay.py`'s."""

@@ -187,10 +187,17 @@ def pytest_runtest_makereport(item, call):
         report.longrepr = f"skipped without a declared need: {report.longrepr}"
     elif bug and report.when == "call":
         ident, expected = bug
-        if report.failed and expected in error:
-            report.beam_outcome = ("known-bug", f"{ident}: {error}")
+        # Matched at its source: the raised exception alone. Its notes are failures added later,
+        # such as each cleanup `run_cleanup` saw fail, and a known bug must be the only failure.
+        value = call.excinfo.value if call.excinfo is not None else None
+        source = f"{type(value).__name__}: {value}"
+        notes = getattr(value, "__notes__", None)
+        if report.failed and expected in source and not notes:
+            report.beam_outcome = ("known-bug", f"{ident}: {source}")
             report.outcome = "skipped"
             report.longrepr = (str(item.path), item.location[1] or 0, f"known-bug {ident}")
+        elif report.failed and expected in source:
+            report.beam_outcome = ("fail", f"{ident} reproduced, but other failures came with it: {error}"[:2000])
         elif report.failed:
             report.beam_outcome = ("fail", f"{ident} expects a failure containing {expected!r}; got: {error}"[:2000])
         else:

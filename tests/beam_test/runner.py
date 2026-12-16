@@ -265,8 +265,11 @@ class Run:
         return not failure
 
     def records_from(self, path):
-        if path.exists():
-            self.records += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+        """Add the records `path` holds, if it exists; return them."""
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        records = [json.loads(line) for line in lines if line]
+        self.records += records
+        return records
 
 
 def _show(name, stdout, stderr):
@@ -366,10 +369,16 @@ def _lean_shard(run, suite, index, ids, chosen, missing, sdk):
     run.command(name, argv, owned={"LEAN_ABORT_ON_PANIC": "1"}, quiet=True)
     records = _lean_records(report)
     run.records += records
-    # The shard's IDs are authoritative, whatever the engine's exit: each has exactly one record.
+    _require_one_record_each(run, name, ids, records)
+
+
+def _require_one_record_each(run, name, ids, records, stopped=False):
+    """The selected IDs are authoritative, whatever the engine's exit: each has exactly one record,
+    unless `stopped` (pytest's `-x`) explains the missing ones."""
     seen = [record["id"] for record in records]
     if unrun := [case for case in ids if case not in seen]:
-        run.failures.append(f"{name}: {len(unrun)} selected case(s) never ran, from {unrun[0]}")
+        reason = "did not run after -x stopped pytest" if stopped else "never ran"
+        run.failures.append(f"{name}: {len(unrun)} selected case(s) {reason}, from {unrun[0]}")
     if stray := sorted({case for case in seen if case not in ids or seen.count(case) > 1}):
         run.failures.append(f"{name}: unselected or repeated record(s) for {', '.join(stray)}")
 
@@ -435,7 +444,9 @@ def _pytest_listed(run, name, options):
     return [json.loads(line) for line in listing.read_text(encoding="utf-8").splitlines() if line]
 
 
-def _pytest(run, suite, missing, evidence, workers):
+def _pytest(run, suite, missing, evidence, workers, ids):
+    """One pytest session over `suite`. With `ids`, the tests its inventory listed, each must have
+    exactly one record: the session collects again, and may select differently."""
     report = run.scratch / f"{suite}.pytest.jsonl"
     argv = _pytest_command(
         run.scratch / "pytest" / suite,
@@ -464,7 +475,10 @@ def _pytest(run, suite, missing, evidence, workers):
     ):
         # The records plugin writes the report, even an empty one, whenever its session ends.
         run.failures.append("pytest: passed without writing its records")
-    run.records_from(report)
+    records = run.records_from(report)
+    if ids is not None:
+        stopped = run.args.x and any(record["outcome"] == "fail" for record in records)
+        _require_one_record_each(run, "pytest", ids, records, stopped)
 
 
 def _suite_steps(run, suite):
@@ -501,7 +515,7 @@ def _engines(run, suite, sdk, evidence):
         linted = pool.submit(_lint, run, LINT.get(suite, ()))
         # Phase 2 is judged by this suite's own phase 1, not by failures elsewhere in the run.
         if _build(run, targets, sdk) and (selected := _selected(run, suite)) is not None:
-            chosen, cases, missing = selected
+            chosen, cases, missing, tests = selected
             ids = [case["id"] for case in cases]
             jobs = run.args.jobs or default_jobs(selection)
             engines, workers = shares(jobs, len(ids))
@@ -510,7 +524,7 @@ def _engines(run, suite, sdk, evidence):
             )
             lanes = [
                 pool.submit(_lean, run, suite, chosen, ids, engines, missing, sdk),
-                pool.submit(_pytest, run, suite, missing, evidence, workers),
+                pool.submit(_pytest, run, suite, missing, evidence, workers, tests),
                 pool.submit(_steps, run, suite, sdk),
             ]
             for lane in lanes:
@@ -519,15 +533,16 @@ def _engines(run, suite, sdk, evidence):
 
 
 def _selected(run, suite):
-    """The Lean selection of `suite` (engine arguments and cases), and the unavailable needs among
-    those its cases in both engines declare; None when the suite cannot run (a listing failed or a
-    required need is missing)."""
+    """The Lean selection of `suite` (engine arguments and cases), the unavailable needs among
+    those its cases in both engines declare, and the IDs of its pytest tests where they were
+    listed (suites with needs; None otherwise); None when the suite cannot run (a listing failed
+    or a required need is missing)."""
     chosen, cases = _lean_selection(run, suite)
     if not SELECTIONS[suite].with_needs:
-        return chosen, cases, {}
+        return chosen, cases, {}, None
     collected = _pytest_listed(run, f"{suite}.pytest.collect", _pytest_selection(run, suite))
     missing = None if collected is None else _needs(run, [*cases, *collected])
-    return None if missing is None else (chosen, cases, missing)
+    return None if missing is None else (chosen, cases, missing, [test["id"] for test in collected])
 
 
 def list_cases(run, sdk):

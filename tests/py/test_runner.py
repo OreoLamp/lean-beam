@@ -222,9 +222,10 @@ def test_only_the_needs_of_selected_cases_are_checked_and_each_keeps_its_reason(
         ["--level", "pure,inprocess,process"],
         [{"id": "lean.case", "needs": ["zip"]}],
         {"zip": "install `zip`"},
+        ["t"],
     )
     assert checked == [{"zip", "bash"}]
-    assert runner._selected(run, "unit")[2] == {} and len(checked) == 1
+    assert runner._selected(run, "unit")[2:] == ({}, None) and len(checked) == 1
 
 
 def test_an_interrupt_kills_running_commands_and_starts_no_more(tmp_path, monkeypatch, spawn):
@@ -263,7 +264,7 @@ def test_each_suite_in_a_run_contributes_its_records_and_evidence_once(tmp_path,
 
     monkeypatch.setattr(run, "command", command)
     for suite in ("unit", "fast", "slow"):
-        runner._pytest(run, suite, {}, None, 1)
+        runner._pytest(run, suite, {}, None, 1, None)
     assert len(run.records) == len(basetemps) == 3
 
 
@@ -317,8 +318,26 @@ def test_a_successful_engine_must_record_each_case_of_its_share_exactly_once(tmp
 def test_a_pytest_session_that_passes_without_its_report_fails(tmp_path, monkeypatch):
     run = make_run(tmp_path)
     monkeypatch.setattr(run, "command", lambda name, argv, **_options: True)
-    runner._pytest(run, "unit", {}, None, 1)
+    runner._pytest(run, "unit", {}, None, 1, None)
     assert run.failures == ["pytest: passed without writing its records"]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_pytest_session_must_record_each_test_its_inventory_listed(tmp_path, monkeypatch, stop):
+    """*Catches* a session that collects differently from the inventory that chose the run's needs
+    (a test that disappears between them passes unseen), and a `-x` stop reported as a lost test."""
+    run = make_run(tmp_path, *(["-x"] if stop else []))
+
+    def command(name, argv, **_options):
+        report = Path(argv[argv.index("--beam-report") + 1])
+        outcome = "fail" if stop else "pass"
+        report.write_text(json.dumps({"engine": "pytest", "id": "t::a", "outcome": outcome}) + "\n", encoding="utf-8")
+        return not stop
+
+    monkeypatch.setattr(run, "command", command)
+    runner._pytest(run, "fast", {}, None, 1, ["t::a", "t::b"])
+    reason = "did not run after -x stopped pytest" if stop else "never ran"
+    assert run.failures == [f"pytest: 1 selected case(s) {reason}, from t::b"]
 
 
 def test_jobs_split_evenly_but_never_to_engines_without_cases():

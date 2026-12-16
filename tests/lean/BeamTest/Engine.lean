@@ -129,24 +129,9 @@ private def outcome (options : Options) (case : Runnable) : IO (String × String
   if let some (need, reason) := options.unavailable.find? (case.facts.needs.contains ·.1) then
     return ("host-skip", s!"{need}: {reason}")
   runningCase.set (some case.facts)
-  let result ← (case.run ()).toBaseIO
+  let observed ← observeCase (case.run ())
   runningCase.set none
-  match result, case.facts.bug? with
-  | .ok (), none => pure ("pass", "")
-  | .ok (), some (bug, _) => pure ("fail", s!"{bug} no longer reproduces; remove the `bug` marker")
-  | .error error, bug? =>
-    let message := error.toString
-    if message.startsWith hostSkipPrefix then
-      let skip := (message.drop hostSkipPrefix.length).toString
-      let need := (skip.splitOn ": ").headD ""
-      if case.facts.needs.contains need then
-        return ("host-skip", skip)
-      return ("fail", s!"host skip names need {need.quote}, which the case does not declare: {skip}")
-    match bug? with
-    | some (bug, expected) =>
-      if message.contains expected then pure ("known-bug", s!"{bug}: {message}")
-      else pure ("fail", s!"{bug} expects a failure containing {expected.quote}; got: {message}")
-    | none => pure ("fail", message)
+  pure (case.facts.outcome observed)
 
 def run (options : Options) (cases : Array Runnable) : IO UInt32 := do
   -- Lean enables panic abort when the variable is present, including an empty value.

@@ -28,6 +28,31 @@ MODERN_PROTOCOL_VERSION = "2026-07-28"
 _FRAME_BYTES = 16 * 1024 * 1024
 
 
+def _envelope(message):
+    """`message` as a notification or request (it has a method) or a response (it has none):
+    whatever JSON-RPC 2.0 does not allow for its kind raises `ValueError`."""
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+        raise ValueError(f"not a JSON-RPC 2.0 object: {message!r}")
+    if "method" in message:
+        if not isinstance(message["method"], str) or "result" in message or "error" in message:
+            raise ValueError(f"a notification or request has a string method and no result or error: {message!r}")
+        if "id" in message:
+            _key(message["id"])
+        return message
+    _key(message.get("id"))
+    if ("result" in message) == ("error" in message):
+        raise ValueError(f"a response holds exactly one of result and error: {message!r}")
+    if "error" in message:
+        error = message["error"]
+        if (
+            not isinstance(error, dict)
+            or type(error.get("code")) is not int
+            or not isinstance(error.get("message"), str)
+        ):
+            raise ValueError(f"an error response has an integer code and a string message: {message!r}")
+    return message
+
+
 def _key(request_id):
     """Responses are matched on the exact wire value: `1` and `"1"` are different IDs. A malformed
     ID raises `ValueError`, which the stdout reader records as its error."""
@@ -71,16 +96,12 @@ class Client:
         lines = PipeLineReader(self.proc.stdout, max_bytes=_FRAME_BYTES)
         try:
             while line := lines.read_line():
-                message = decode_frame(line)
-                if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-                    raise ValueError(f"not a JSON-RPC 2.0 object: {message!r}")
+                message = _envelope(decode_frame(line))
                 with self._changed:
                     if "method" in message:
                         self._notifications.append(message)
                     else:
-                        key = _key(message.get("id"))
-                        if ("result" in message) == ("error" in message):
-                            raise ValueError(f"a response holds exactly one of result and error: {message!r}")
+                        key = _key(message["id"])
                         if key not in self._unanswered or key in self._responses:
                             raise ValueError(f"response to no outstanding request: {message!r}")
                         self._responses[key] = message
@@ -94,9 +115,13 @@ class Client:
                 self._changed.notify_all()
 
     def _read_stderr(self):
-        for line in iter(self.proc.stderr.readline, b""):
+        try:
+            for line in iter(self.proc.stderr.readline, b""):
+                with self._changed:
+                    self._stderr.append(line.decode("utf-8", "replace").rstrip("\n"))
+        except (OSError, ValueError) as error:
             with self._changed:
-                self._stderr.append(line.decode("utf-8", "replace").rstrip("\n"))
+                self._error = self._error or f"stderr: {error}"
 
     @property
     def notifications(self):
@@ -181,13 +206,16 @@ class Client:
         """End an ordinary exchange: close stdin, require a clean exit, every request answered and
         read (except `unanswered`), and no stderr unless the client allows it."""
         self.close_input()
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         try:
-            status = self.proc.wait(timeout=self.timeout if timeout is None else timeout)
+            status = self.proc.wait(timeout=deadline - time.monotonic())
         except subprocess.TimeoutExpired:
             raise AssertionError(f"no exit after EOF\n{self.context()}") from None
+        # Both pipes end with the server, unless a process it left behind still holds one.
         for reader in self._readers:
-            reader.join(timeout=10)
+            reader.join(timeout=max(0.0, deadline - time.monotonic()))
         context = self.context()
+        assert not any(reader.is_alive() for reader in self._readers), f"output still open after exit\n{context}"
         assert status == 0 and not self._error, context
         with self._changed:
             assert not self._responses, f"unread responses: {sorted(self._responses)}\n{context}"

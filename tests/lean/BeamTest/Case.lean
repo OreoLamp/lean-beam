@@ -239,6 +239,39 @@ observe. The case must declare `need`. -/
 def hostSkip (need reason : String) : IO α :=
   throw <| IO.userError s!"{hostSkipPrefix}{need}: {reason}"
 
+/-- Cleanup failures reported while the running case ran (`Fixture.finishWithIssues` adds them),
+apart from the error that carries them: a known bug must be the case's only failure. -/
+initialize cleanupIssues : IO.Ref (Array String) ← IO.mkRef #[]
+
+/-- Run `check`; return its result and the cleanup failures reported during it. Nests: the
+caller's own reports are kept apart and restored. -/
+def observeCase (check : IO Unit) : IO (Except IO.Error Unit × Array String) := do
+  let outer ← cleanupIssues.swap #[]
+  let result ← check.toBaseIO
+  let issues ← cleanupIssues.swap outer
+  pure (result, issues)
+
+/-- A case's outcome (`pass`, `fail`, `host-skip` or `known-bug`) and detail, from what `observeCase`
+returned for it. -/
+def Facts.outcome (facts : Facts) : Except IO.Error Unit × Array String → String × String
+  | (.ok (), _) => match facts.bug? with
+    | none => ("pass", "")
+    | some (bug, _) => ("fail", s!"{bug} no longer reproduces; remove the `bug` marker")
+  | (.error error, issues) =>
+    let message := error.toString
+    if message.startsWith hostSkipPrefix then
+      let skip := (message.drop hostSkipPrefix.length).toString
+      let need := (skip.splitOn ": ").headD ""
+      if facts.needs.contains need then ("host-skip", skip)
+      else ("fail", s!"host skip names need {need.quote}, which the case does not declare: {skip}")
+    else match facts.bug? with
+      | none => ("fail", message)
+      | some (bug, expected) =>
+        -- Without cleanup failures, the message is the case's own failure.
+        if !issues.isEmpty then ("fail", s!"{bug}: cleanup also failed, so the failure is not only the bug: {message}")
+        else if message.contains expected then ("known-bug", s!"{bug}: {message}")
+        else ("fail", s!"{bug} expects a failure containing {expected.quote}; got: {message}")
+
 /-- A case as the engine invokes it. -/
 structure Runnable where
   id : String

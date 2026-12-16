@@ -43,6 +43,7 @@ import BeamTest.Broker.WorkspaceLifecycleTest
 import BeamTest.Broker.WorkspaceOutputTest
 import BeamTest.Broker.WorkspaceResultTest
 import BeamTest.Broker.WrapperAuthorizationTest
+import BeamTest.CaseOutcomeTest
 import BeamTest.Cli.ArgsTest
 import BeamTest.Cli.BrokerClientTest
 import BeamTest.Cli.ClientDoctorTest
@@ -95,5 +96,6 @@ import BeamTest.PathBoundaryTest
 import BeamTest.StderrCaptureTest
 import BeamTest.SystemContractTest
 import BeamTest.SystemTimeTest
+import BeamTest.TestHarnessTest
 import BeamTest.TransactionTest
 import BeamTest.VersionTest

@@ -189,7 +189,9 @@ def record_outputs(project, case, destination):
 
 
 @pytest.mark.parametrize("kind", CASES)
-def test_lake_replays_a_beam_save_instead_of_rebuilding(toolchains, toolchain_context, copy, failure_evidence, kind):
+def test_lake_replays_a_beam_save_instead_of_rebuilding(
+    toolchains, toolchain_context, copy, failure_evidence, loopback, kind
+):
     case, packet = CASES[kind], failure_evidence
 
     control = copy("control")

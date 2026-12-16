@@ -431,7 +431,9 @@ def test_doctor_ignores_ambient_elan_overrides(installations, ambient_elan, proj
     assert (actual.returncode, actual.stdout, actual.stderr) == (0, expected.stdout, expected.stderr)
 
 
-def test_owner_serves_and_answers_a_probe_under_ambient_elan_overrides(installations, ambient_elan, tmp_path, project):
+def test_owner_serves_and_answers_a_probe_under_ambient_elan_overrides(
+    installations, ambient_elan, tmp_path, project, loopback
+):
     overridden, _ = ambient_elan
     cli, session = installations.cli, selection(project, tmp_path / "session")
     with serving(cli, project, overridden, tmp_path / "session"):
@@ -504,7 +506,7 @@ def test_lake_helper_refuses_a_foreign_lean_command(installations, products, env
 
 
 @pytest.fixture
-def owned_session(installations, env, tmp_path, project):
+def owned_session(installations, env, tmp_path, project, loopback):
     """An independent installation H owns a serving session for the project."""
 
     @contextmanager

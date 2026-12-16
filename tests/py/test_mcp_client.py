@@ -5,7 +5,7 @@
 
 Against a scripted peer: responses read by ID in any order, notifications kept in order, a deadline
 or EOF that ends a wait with the client's context, and `finish` refusing an unclean exchange,
-including a malformed response after the last one read. The
+including a malformed frame after the last response read and output a descendant keeps open. The
 text lookups are pinned to renderer samples; the text grammar itself is owned by `mcp.render.*`.
 """
 
@@ -93,6 +93,23 @@ def test_a_wait_ends_when_the_server_closes_stdout(mcp_child):
             (1,),
             "reader error: stdout: a response holds exactly one of result and error",
             id="result-and-error",
+        ),
+        pytest.param(
+            'reply(); print(json.dumps({"jsonrpc": "2.0", "method": "m", "id": 9, "result": 1, "error": {}}))',
+            1,
+            1,
+            (),
+            "reader error: stdout: a notification or request has a string method and no result or error",
+            id="method-and-response",
+        ),
+        pytest.param(
+            # A descendant inherits the server's pipes and outlives it.
+            'reply(); subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])',
+            1,
+            1,
+            (),
+            "output still open after exit",
+            id="inherited-pipes",
         ),
     ],
 )

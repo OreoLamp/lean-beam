@@ -25,6 +25,7 @@ spawn STEP...                  start a descendant peer running the remaining ste
 tcp-reset-server MS            print an ephemeral 127.0.0.1 port, accept one connection within MS,
                                and reset it once a line or EOF arrives on stdin
 tcp-send-reset PORT TEXT       connect to 127.0.0.1:PORT, send TEXT, close with a reset
+lsp-read PATH                  read one LSP message from stdin and write its body to PATH
 lsp-replay FILE REQUEST        read one LSP request from stdin and write its body to REQUEST, copy
                                FILE to stdout, then end at EOF or a `!` byte on stdin
 ```
@@ -107,6 +108,9 @@ private partial def steps (held : Option IO.FS.Handle) : List String → IO UInt
       steps held rest
   | "tcp-send-reset" :: port :: text :: rest => do
       tcpSendReset (← number "tcp-send-reset" port).toUInt16 text.toUTF8; steps held rest
+  | "lsp-read" :: path :: rest => do
+      IO.FS.writeBinFile path (← readLspBody (← IO.getStdin))
+      steps held rest
   | "lsp-replay" :: file :: request :: rest => do
       let stdin ← IO.getStdin
       IO.FS.writeBinFile request (← readLspBody stdin)

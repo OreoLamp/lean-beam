@@ -122,8 +122,10 @@ reason` (Lean) or the need fixture's `skip(reason)` (pytest). **Platforms** are 
 (`on posix` in Lean, `@pytest.mark.on("posix")` in pytest); other platforms neither run nor report
 the case. A **known bug** names its Track 2 ID and text its failure contains (`bug "R25" "stale
 trace"`, `@pytest.mark.known_bug("R25", "stale trace")`): the case must fail with that text, in its
-call for pytest. Failing any other way is a `fail`, and once it passes, the run fails until the
-marker is removed. A host skip must name a need the case declares. Nothing else may skip:
+call for pytest. The match is made on the failure itself, and the known bug must be the case's
+only failure: a cleanup that also failed (reported by `finishWithIssues` in Lean, added as an
+exception note by `run_cleanup` in pytest) makes it a `fail`. Failing any other way is a `fail`,
+and once it passes, the run fails until the marker is removed. A host skip must name a need the case declares. Nothing else may skip:
 `uv run lint` bans `skip`, `skipif`, `xfail` and `importorskip`, and the `cases` plugin fails any
 skip that happens anyway.
 
@@ -131,7 +133,8 @@ Every case produces one record (engine, ID, level, needs, outcome `pass`/`fail`/
 `known-bug`, detail, duration), and every selected case must produce exactly one: a Lean engine
 process that leaves a case of its share without a record, or records one it was not given, fails
 the run whatever its exit status, and so does a pytest session that collected a test it never
-recorded. A pytest record passes only with receipts for the test's call and teardown.
+recorded, or, for a selection with needs, did not record each test the listing found (pytest
+collects again when it runs; after `-x` stops it, the failure says so). A pytest record passes only with receipts for the test's call and teardown.
 `beam-test list` prints the facts of every case this platform runs, without running any.
 
 ### Lean cases

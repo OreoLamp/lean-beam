@@ -41,13 +41,27 @@ def decodePublishDiagnostics (params : Json) : IO PublishDiagnosticsParams := do
   | .ok diagnosticParam => pure <| Ipc.normalizePublishDiagnosticsParams diagnosticParam
   | .error inner => throw <| IO.userError s!"Cannot decode publishDiagnostics parameters\n{inner}"
 
+/-- Run `act` against `child`, a language server that `act` shuts down (`shutdownServer`). A
+server `act` leaves running is killed and reaped, so its file workers see their stdin close and
+exit. That is expected after `act` failed; after it returned, it is a cleanup failure. -/
+def withServer (child : IO.Process.Child Ipc.ipcStdioConfig) (act : Ipc.IpcM α) : IO α := do
+  let outcome ← (ReaderT.run act child).toBaseIO
+  -- An error here means `act` already reaped the server.
+  unless (← child.tryWait.toBaseIO) matches .ok none do
+    return ← IO.ofExcept outcome
+  let mut issues := #[]
+  if outcome matches .ok _ then
+    issues := issues.push "the case returned without shutting the server down; it was killed"
+  if let .error error ← (do child.kill; discard child.wait).toBaseIO then
+    issues := issues.push s!"killing the server failed: {error}"
+  BeamTest.Fixture.finishWithIssues outcome issues
+
 /-- Run `act` against one `lean --server` with the Beam plugin. The server's module search path is
 the checkout's build output, stated here instead of inherited from `lake env`, so documents may
 import the test library's built modules. The server also runs from that directory, which is outside
 any Lake workspace: each file worker's `lake setup-file` then finds no lakefile and exits at once,
 and never builds into the checkout. These cases test the plugin; the broker's worker cases own the
-Lake path. A server that `act` leaves running (it failed before shutting the server down) is
-killed and reaped; its file workers then see their stdin close and exit. -/
+Lake path. -/
 def withLeanServer (act : Ipc.IpcM α) : IO α := do
   let plugin ← BeamTest.Fixture.pluginPath
   let lean ← BeamTest.Fixture.Program.sdk "lean"
@@ -55,11 +69,7 @@ def withLeanServer (act : Ipc.IpcM α) : IO α := do
   let child ← BeamTest.Fixture.spawn lean
     #["--server", s!"--plugin={plugin}", "-DstderrAsMessages=false", "-Dexperimental.module=true"]
     (stdio := Ipc.ipcStdioConfig) (cwd := searchPath) (env := #[("LEAN_PATH", some searchPath.toString)])
-  BeamTest.Fixture.withFixtureCleanup (ReaderT.run act child) do
-    -- An error here means the case already reaped the server (`Ipc.waitForExit`).
-    if let .ok none ← child.tryWait.toBaseIO then
-      child.kill
-      discard child.wait
+  withServer child act
 
 def initializeServer : Ipc.IpcM Unit := do
   let initializationOptions? : Option InitializationOptions := some {
@@ -79,8 +89,11 @@ def initializeServer : Ipc.IpcM Unit := do
   let _ ← Ipc.readResponseAs 0 InitializeResult
   Ipc.writeNotification ⟨"initialized", InitializedParams.mk⟩
 
+/-- Shut the server down and reap it. An ordinary shutdown ends with exit status 0. -/
 def shutdownServer (requestNo : Nat) : Ipc.IpcM Unit := do
   Ipc.shutdown requestNo
-  discard <| Ipc.waitForExit
+  let status ← Ipc.waitForExit
+  unless status == 0 do
+    throw <| IO.userError s!"the server exited {status} after an ordinary shutdown"
 
 end BeamTest.TestHarness

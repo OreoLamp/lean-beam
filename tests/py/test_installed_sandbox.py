@@ -69,7 +69,7 @@ def lease_artifacts(case):
 
 
 @pytest.fixture
-def sandboxed_owner(sandbox, case, tmp_path):
+def sandboxed_owner(sandbox, case, tmp_path, loopback):
     release = tmp_path / "release-namespace"
     serve = case.cli_argv("serve")
 

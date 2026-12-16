@@ -70,6 +70,17 @@ def test_bug_skips():
     pytest.skip("not the bug")
 
 
+@pytest.mark.known_bug("R29", "the known failure")
+def test_bug_with_failed_cleanup():
+    from beam_test.cleanup import cleanup_on_exit
+
+    def cleanup():
+        raise RuntimeError("cleanup failed after the known failure")
+
+    with cleanup_on_exit(cleanup):
+        raise AssertionError("the known failure")
+
+
 def test_undeclared_host_skip():
     from beam_test.prerequisites import HostSkip
 
@@ -133,11 +144,14 @@ def test_outcomes_are_pass_fail_host_skip_or_known_bug(pytester):
     assert "R27 expects a failure containing 'the known failure'" in records["test_bug_fails_otherwise"]["detail"]
     assert "an unrelated failure" in records["test_bug_fails_otherwise"]["detail"]
     assert outcomes["test_bug_skips"] == "fail"
+    # The cleanup failure fails the test, even though its text also contains the expected failure.
+    assert outcomes["test_bug_with_failed_cleanup"] == "fail"
+    assert "R29 reproduced, but other failures came with it" in records["test_bug_with_failed_cleanup"]["detail"]
     assert outcomes["test_undeclared_host_skip"] == "fail"
     assert "'zip', which the test does not declare" in records["test_undeclared_host_skip"]["detail"]
     assert outcomes["test_stray_skip"] == "fail"
     assert outcomes["test_stray_setup_skip"] == "fail"
-    result.assert_outcomes(passed=4, failed=5, skipped=3, errors=1)
+    result.assert_outcomes(passed=4, failed=6, skipped=3, errors=1)
 
 
 def test_under_xdist_the_controller_records_every_test_once_despite_a_worker_crash(pytester, spawn):
@@ -151,7 +165,12 @@ def test_under_xdist_the_controller_records_every_test_once_despite_a_worker_cra
     assert len(lines) == len(records)
     expected = {"test_inprocess", "test_process_by_fixture", "test_process_transitively", "test_installed"}
     expected |= {"test_needs_zip", "test_in_case_need", "test_reproduces_bug", "test_bug_fixed"}
-    expected |= {"test_bug_fails_otherwise", "test_bug_skips", "test_undeclared_host_skip"}
+    expected |= {
+        "test_bug_fails_otherwise",
+        "test_bug_skips",
+        "test_bug_with_failed_cleanup",
+        "test_undeclared_host_skip",
+    }
     expected |= {"test_stray_skip", "test_stray_setup_skip", "test_dies"} | (
         {"test_windows_only"} if os.name == "nt" else set()
     )
@@ -170,6 +189,7 @@ def test_selection_by_level_needs_and_platform(pytester):
         "test_bug_fixed",
         "test_bug_fails_otherwise",
         "test_bug_skips",
+        "test_bug_with_failed_cleanup",
         "test_undeclared_host_skip",
         "test_stray_skip",
         "test_stray_setup_skip",

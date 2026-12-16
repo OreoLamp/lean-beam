@@ -33,11 +33,14 @@ class Need:
 
 def _loopback(_scratch):
     try:
+        # Both ends: a host can allow the listener but not the connection (loopback down).
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
+            with socket.create_connection(listener.getsockname(), timeout=5):
+                pass
     except OSError as error:
-        return f"IPv4 loopback TCP is unavailable ({error}); run on a host that permits local TCP listeners"
+        return f"IPv4 loopback TCP is unavailable ({error}); run on a host that permits local TCP connections"
     return None
 
 

@@ -102,7 +102,8 @@ private def withSharedChain (stem : String) (check : System.FilePath → ServerR
   WorkerFixture.withWorkerRuntime stem (fun root => copyTree template root) check
 
 /-- An import rebuilt outside Beam refuses the importer until a refresh reloads it. -/
-@[beam_case inprocess "broker.save-import.external-rebuild" needs "lean-worker"]
+@[beam_case inprocess "broker.save-import.external-rebuild" needs "lean-worker"
+    bug "T1-5 N3" "external rebuild planned the wrong recovery" in windows]
 def externalRebuild : IO Unit :=
   withProject "external-rebuild" (chain "def double (n : Nat) : Nat := n + n\n"
       "import W.A\n\ntheorem dz : double 1 = 2 := rfl\n") fun root server => do
@@ -122,7 +123,8 @@ def externalRebuild : IO Unit :=
 
 /-- A transitive import change refuses the importer even when the direct import's olean is unchanged.
 Both are named: the direct import's Lake trace records the change in its dependency hash. -/
-@[beam_case inprocess "broker.save-import.transitive-unchanged-olean" needs "lean-worker"]
+@[beam_case inprocess "broker.save-import.transitive-unchanged-olean" needs "lean-worker"
+    bug "T1-5 N3" "transitive change planned the wrong recovery" in windows]
 def transitiveUnchangedOlean : IO Unit :=
   withProject "transitive-unchanged-olean" [("W.lean", "import W.B\n"), ("W/C.lean", "def c : Nat := 1\n"),
       ("W/A.lean", "import W.C\n\ndef aa : Nat := 0\n"), ("W/B.lean", "import W.A\n\ntheorem tc : c = 1 := rfl\n")]
@@ -138,7 +140,8 @@ def transitiveUnchangedOlean : IO Unit :=
       untrusted root "W.B"
 
 /-- A legacy importer reaches a private module body through an unchanged direct import trace. -/
-@[beam_case inprocess "broker.save-import.legacy-private-body" needs "lean-worker"]
+@[beam_case inprocess "broker.save-import.legacy-private-body" needs "lean-worker"
+    bug "T1-5 N3" "private body planned the wrong recovery" in windows]
 def legacyPrivateBody : IO Unit :=
   withProject "legacy-private-body" [("W.lean", "import W.A\n"),
       ("W/C.lean", "module\n\npublic def value : Nat := 0\n"), ("W/B.lean", "module\n\npublic import W.C\n"),
@@ -175,7 +178,8 @@ def splitNamespace : IO Unit :=
       untrusted root "App"
 
 /-- A refused close-save keeps the previous checkpoint, the document, and its proof handles. -/
-@[beam_case inprocess "broker.save-import.rejected-close-save" needs "lean-worker"]
+@[beam_case inprocess "broker.save-import.rejected-close-save" needs "lean-worker"
+    bug "T1-5 N3" "close-save planned the wrong recovery" in windows]
 def rejectedCloseSave : IO Unit :=
   withSharedChain "rejected-close-save" fun root server => do
       let version := (← sync server "W/ProofB.lean").version
@@ -241,7 +245,8 @@ def unchangedImports : IO Unit :=
       trusted root "W.B"
 
 /-- Re-saving an unchanged import under `srcDir` refuses its importer by its publication record alone. -/
-@[beam_case inprocess "broker.save-import.source-dir-resave" needs "lean-worker"]
+@[beam_case inprocess "broker.save-import.source-dir-resave" needs "lean-worker"
+    bug "T1-5 N3" "re-saved import planned the wrong recovery" in windows]
 def sourceDirResave : IO Unit :=
   withProject "source-dir-resave" [("src/W.lean", "import W.B\n"), ("src/W/A.lean", "def a : Nat := 1\n"),
       ("src/W/B.lean", "import W.A\n\ntheorem ta : a = 1 := rfl\n")]
@@ -292,7 +297,8 @@ private def followPlan (server : ServerRuntime) (plan : Array RecoveryStep) : IO
     unless response.ok do break
   pure responses
 
-@[beam_case inprocess "broker.recovery-plan.regular" needs "lean-worker"]
+@[beam_case inprocess "broker.recovery-plan.regular" needs "lean-worker"
+    bug "T1-5 N2" "stale importer named the wrong dependencies" in windows]
 def recoveryRegular : IO Unit :=
   withSharedChain "recovery-regular" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := 2\n")
@@ -301,7 +307,8 @@ def recoveryRegular : IO Unit :=
     let refreshed ← requireSyncFileResult "planned refresh" (← requireResponseResult "refreshed" refreshed)
     require "the planned refresh did not restore save readiness" refreshed.readiness.saveReady
 
-@[beam_case inprocess "broker.recovery-plan.upstream-error" needs "lean-worker"]
+@[beam_case inprocess "broker.recovery-plan.upstream-error" needs "lean-worker"
+    bug "T1-5 N2" "stale importer named the wrong dependencies" in windows]
 def recoveryUpstreamError : IO Unit :=
   withSharedChain "recovery-upstream-error" fun root server => do
     let completed ← followPlan server (← changedDependencyPlan root server "def a : Nat := \"bad\"\n")
@@ -311,7 +318,8 @@ def recoveryUpstreamError : IO Unit :=
       (!(← errorSync "upstream error" (← errorOf "upstream save" saved)).readiness.saveReady)
 
 /-- An unsupported dependency setup is a terminal refusal; after cleanup, a rebuild recovers. -/
-@[beam_case inprocess "broker.recovery-plan.unsupported-save" needs "lean-worker"]
+@[beam_case inprocess "broker.recovery-plan.unsupported-save" needs "lean-worker"
+    bug "T1-5 N2" "stale importer named the wrong dependencies" in windows]
 def recoveryUnsupportedSave : IO Unit := withScratchProject "recovery-unsupported-save" fun root => do
   let config := lakefile ++ "moreLeanArgs = [\"-Dpp.universes=true\"]\n"
   writeFiles root (("lakefile.toml", config) :: goodFiles)

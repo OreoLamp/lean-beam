@@ -147,7 +147,8 @@ def deferredSaveScopedOption : IO Unit :=
   deferredSaveRefused "deferred-save-scoped-option" fun _ =>
     pure "module\n\nset_option compiler.postponeCompile true in\n"
 
-@[beam_case inprocess "broker.save-verdict.unsupported-setup-sync-verdict" needs "lean-worker"]
+@[beam_case inprocess "broker.save-verdict.unsupported-setup-sync-verdict" needs "lean-worker"
+    bug "T1-5 N3" "unsupported save lost helper failure data" in windows]
 def unsupportedSetupSyncVerdict : IO Unit := WorkerFixture.withWorkerRuntime "unsupported-save-setup"
     (fun root => copySaveProjectFixture root) fun root server => do
   IO.FS.writeFile (root / "lakefile.toml") <| String.intercalate "\n" [
@@ -244,7 +245,8 @@ def unchangedResave : IO Unit :=
 
 /-- A document with errors is refused with its sync verdict and save-blocking evidence. The code is
 the generic `invalidParams` (D4 F5), so the refusal is recognized by its message prefix. -/
-@[beam_case inprocess "broker.save-verdict.document-error-refusal" needs "lean-worker"]
+@[beam_case inprocess "broker.save-verdict.document-error-refusal" needs "lean-worker"
+    bug "T1-5 N2" "the stream includes the error" in windows]
 def documentErrorRefusal : IO Unit :=
   WorkerFixture.withWorkerRuntime "save-document-error" copySaveProjectFixture fun root server => do
     IO.FS.writeFile (root / "SaveSmoke" / "B.lean")
@@ -269,7 +271,8 @@ def documentErrorRefusal : IO Unit :=
 
 /-- Close-save returns its save's sync verdict and closes the document. Kept as it was until
 close-save is decided (D4 F24). -/
-@[beam_case inprocess "broker.save-verdict.close-save-verdict" needs "lean-worker"]
+@[beam_case inprocess "broker.save-verdict.close-save-verdict" needs "lean-worker"
+    bug "T1-5 N2" "expected full close-save non-error diagnostics for SaveSmoke/B.lean" in windows]
 def closeSaveVerdict : IO Unit :=
   WorkerFixture.withWorkerRuntime "save-close-verdict" copySaveProjectFixture fun root server => do
     writeSaveWarningFile root "-- full close-save"

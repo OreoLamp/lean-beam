@@ -26,7 +26,7 @@ def check_target_lake_reads_trace(fixture, root, env, prefixes):
 
     def check(command, timeout):
         result = run(command, cwd=root.parent, env=env, timeout=timeout)
-        assert result.returncode == 0, (command, result.stdout, result.stderr)
+        assert result.returncode == 0, f"{command}\n{result.stdout}\n{result.stderr}"
         return result.stdout
 
     check([fixture, "save-trace-fixture", root], 30)

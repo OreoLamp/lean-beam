@@ -130,7 +130,7 @@ def fill_pipe(write_fd):
 
 def wait_pipe_full(child):
     """The child's reply exceeds the pipe capacity: a full, unread pipe means its write is blocked."""
-    # POSIX only, imported here so the module imports on Windows.
+    # Linux only (`F_GETPIPE_SZ`), imported here so the module imports elsewhere.
     import fcntl
     import termios
 
@@ -189,6 +189,9 @@ def blocked_request(fixture_cli, execution_env, stream):
     assert broker.requests[0]["path"] == "Main.lean"
 
 
+# Linux only: telling that a stdout pipe is full needs its capacity, which only Linux reports
+# (`F_GETPIPE_SZ`); macOS grows a pipe's buffer as it is written.
+@pytest.mark.on("linux")
 @pytest.mark.parametrize("stream", ["stdout", "stdout-progress"])
 def test_completed_output_has_default_signal_policy(fixture_cli, execution_env, loopback, stream):
     with blocked_request(fixture_cli, execution_env, stream) as child:

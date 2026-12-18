@@ -122,7 +122,7 @@ private def describe (case : Runnable) : Json :=
   let fields : List (String × Json) := [
     ("engine", toJson "lean"), ("id", toJson case.id), ("level", toJson case.facts.level.name),
     ("needs", toJson case.facts.needs)]
-  Json.mkObj <| fields ++ (case.facts.bug?.map fun (bug, _) => [("bug", toJson bug)]).getD []
+  Json.mkObj <| fields ++ (case.facts.knownBug?.map fun (bug, _) => [("bug", toJson bug)]).getD []
 
 /-- The outcome of one case, with its detail. -/
 private def outcome (options : Options) (case : Runnable) : IO (String × String) := do

@@ -168,7 +168,9 @@ def marked_processes(marker, name):
     for process in psutil.process_iter():
         if process.pid == os.getpid():
             continue
-        with contextlib.suppress(psutil.Error):
+        # A process this one may not read is not one it started. On macOS psutil can report that as
+        # a `SystemError` rather than `AccessDenied`.
+        with contextlib.suppress(psutil.Error, SystemError):
             if process.environ().get(name) == marker and process.status() != psutil.STATUS_ZOMBIE:
                 found.add(process)
     return found

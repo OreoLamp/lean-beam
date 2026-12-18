@@ -619,7 +619,8 @@ def checkIdempotentLifecycleTools : IO Unit := withScratchProject "idempotent-li
   finally
     state.closeRuntime
 
-@[beam_case inprocess "mcp.dispatch.diagnostic-logs" needs "lean-worker"]
+@[beam_case inprocess "mcp.dispatch.diagnostic-logs" needs "lean-worker"
+    bug "T1-5 N2" "expected warning/warning diagnostic log for SaveSmoke/B.lean" in windows]
 def checkDiagnosticLogForwarding : IO Unit := withScratchProject "diagnostic-log" fun root => do
   let state ← Beam.Mcp.Server.ServerState.create
   try

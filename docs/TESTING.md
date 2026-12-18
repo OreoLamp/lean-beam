@@ -189,8 +189,9 @@ starts pytest with that many xdist workers (`--dist load`). Each worker keeps it
 only the controller writes records, so a test whose worker crashed is still recorded as failed.
 
 [tests/fenced](../tests/fenced) holds modules frozen until their Track 3 decisions. They run only as
-the `fenced.pytest` step of the runner's removal-only `FROZEN` block, with their own configuration,
-and import only `beam_test.legacy`.
+the `fenced.pytest` and `fenced.manifest` steps of the runner's removal-only `FROZEN` block, with
+their own configuration, and import only `beam_test.legacy`. `fenced.manifest` runs on Linux only:
+its checked-in corpus names Linux artifacts.
 
 ### LSP cases
 

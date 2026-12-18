@@ -12,6 +12,7 @@ from beam_test.prerequisites import Need
 
 pytest_plugins = ["pytester"]
 
+# `ELSEWHERE` is a platform this host is not, so its test is deselected on every host.
 TESTS = """
 import pytest
 
@@ -45,8 +46,8 @@ def test_in_case_need(filesystem_root_discovery):
     filesystem_root_discovery("the host's filesystem root is not inspectable")
 
 
-@pytest.mark.on("windows")
-def test_windows_only():
+@pytest.mark.on("ELSEWHERE")
+def test_elsewhere_only():
     pass
 
 
@@ -98,7 +99,7 @@ def skipping():
 
 def test_stray_setup_skip(skipping):
     pass
-"""
+""".replace("ELSEWHERE", "posix" if os.name == "nt" else "windows")
 
 
 def run(pytester, *options, subprocess=False):
@@ -124,7 +125,7 @@ def test_levels_and_needs_come_from_fixtures(pytester):
     assert facts["test_installed"] == ("installed", [])
     assert facts["test_needs_zip"] == ("inprocess", ["zip"])
     assert facts["test_in_case_need"] == ("inprocess", ["filesystem-root-discovery"])
-    assert ("test_windows_only" in records) == (os.name == "nt")
+    assert "test_elsewhere_only" not in records
 
 
 def test_outcomes_are_pass_fail_host_skip_or_known_bug(pytester):
@@ -171,9 +172,7 @@ def test_under_xdist_the_controller_records_every_test_once_despite_a_worker_cra
         "test_bug_with_failed_cleanup",
         "test_undeclared_host_skip",
     }
-    expected |= {"test_stray_skip", "test_stray_setup_skip", "test_dies"} | (
-        {"test_windows_only"} if os.name == "nt" else set()
-    )
+    expected |= {"test_stray_skip", "test_stray_setup_skip", "test_dies"}
     assert set(records) == expected
     assert (records["test_dies"]["outcome"], records["test_dies"]["level"]) == ("fail", "inprocess")
     assert records["test_process_transitively"]["level"] == "process"
@@ -216,6 +215,41 @@ def test_a_known_bug_names_the_failure_it_expects(pytester):
     result = pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "names one Track 2 ID and the failure it expects" in result.stderr.str()
+
+
+def test_a_known_bug_limited_to_another_platform_is_no_bug_here(pytester):
+    """*Catches* a platform-limited bug applied everywhere, which would hide a failure on platforms the
+    bug does not affect, or ignored on its own platform."""
+    here, elsewhere = ("windows", "posix") if os.name == "nt" else ("posix", "windows")
+    pytester.makepyfile(
+        test_subject=f"""import pytest
+
+@pytest.mark.known_bug("R30", "assert False", on="{here}")
+def test_here():
+    assert False
+
+@pytest.mark.known_bug("R31", "assert False", on="{elsewhere}")
+def test_elsewhere_fails():
+    assert False
+
+@pytest.mark.known_bug("R32", "assert False", on="{elsewhere}")
+def test_elsewhere_passes():
+    pass
+"""
+    )
+    report = pytester.path / "report.jsonl"
+    pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider", "--beam-report", str(report))
+    records = {json.loads(line)["id"].split("::")[1]: json.loads(line) for line in report.read_text().splitlines()}
+    outcomes = {name: record["outcome"] for name, record in records.items()}
+    assert outcomes == {"test_here": "known-bug", "test_elsewhere_fails": "fail", "test_elsewhere_passes": "pass"}
+    assert records["test_here"]["bug"] == "R30" and "bug" not in records["test_elsewhere_passes"]
+
+
+def test_a_known_bug_names_a_known_platform(pytester):
+    pytester.makepyfile('import pytest\n\n@pytest.mark.known_bug("R25", "x", on="plan9")\ndef test_t():\n    pass\n')
+    result = pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "unknown known_bug platform 'plan9'" in result.stderr.str()
 
 
 def test_a_test_without_receipts_fails_and_a_collected_test_without_a_record_fails_the_session(pytester):

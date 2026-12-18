@@ -131,7 +131,8 @@ private def serverWithSession (session : Session) : IO ServerRuntime := do
     set { state with workspaces := state.workspaces.insert session.workspaceId workspace }
   pure server
 
-@[beam_case inprocess "broker-stream.tracked-diagnostics"]
+@[beam_case inprocess "broker-stream.tracked-diagnostics"
+    bug "T1-5 N2" "expected relative paths and first-seen stream" in windows]
 def trackedDiagnostics : IO Unit := withScratchDir fun root => do
   let uri := sessionUri (root / sourceName)
   let method := "textDocument/waitForDiagnostics"
@@ -156,7 +157,8 @@ def trackedDiagnostics : IO Unit := withScratchDir fun root => do
     unless diagnostics.map (·.message) == #["second warning"] do
       throw <| IO.userError s!"expected only the latest diagnostic snapshot, got {(toJson diagnostics).compress}"
 
-@[beam_case inprocess "broker-stream.run-at-setup"]
+@[beam_case inprocess "broker-stream.run-at-setup"
+    bug "T1-5 N2" "expected only relative informational setup progress" in windows]
 def runAtSetup : IO Unit := withScratchDir fun root => do
   let path := root / sourceName
   let text := "def tracked : Nat := 1\n"

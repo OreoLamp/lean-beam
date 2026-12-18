@@ -519,7 +519,8 @@ def checkOversizedDelivery : IO Unit :=
   withStandaloneDaemon "daemon-oversized-delivery" true fun root _ endpoint _ =>
     checkOversizedResults endpoint root
 
-@[beam_case process "broker.daemon.live-stream" needs "loopback"]
+@[beam_case process "broker.daemon.live-stream" needs "loopback"
+    bug "T1-5 N2" "expected sync_file diagnostics for SaveSmoke/B.lean" in windows]
 def checkDaemonStream : IO Unit :=
   withStandaloneDaemon "daemon-live-stream" true fun root _ endpoint _ => do
     writeSaveWarningFile root "-- broker stream sync"

@@ -178,7 +178,7 @@ class InstalledProject:
     def lake_run(self, *args, check=True, root=None):
         result = run([self.lake, *args], cwd=root or self.root, env=self.env, timeout=300, scratch=self.env["TMPDIR"])
         if check:
-            assert result.returncode == 0, (args, result.stdout, result.stderr)
+            assert result.returncode == 0, f"{args}\n{result.stdout}\n{result.stderr}"
         return result
 
     def beam(self, *args, timeout=300):

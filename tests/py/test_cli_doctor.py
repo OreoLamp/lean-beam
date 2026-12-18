@@ -163,9 +163,11 @@ def test_client_doctor_text_report_goes_to_stdout(client_doctor):
     assert b'"kind"' not in result.stdout
 
 
+@pytest.mark.known_bug("T1-5 N2", "doctor names the workspace as given", on="windows")
 def test_client_doctor_explicit_root_needs_no_lean_project(client_doctor, tmp_path):
     result = client_doctor("codex", "--json", expected=0, global_args=("--root", client_doctor.workspace), cwd=tmp_path)
-    assert decode_json(result.stdout)["workspace"] == str(client_doctor.workspace)
+    workspace = decode_json(result.stdout)["workspace"]
+    assert workspace == str(client_doctor.workspace), f"doctor names the workspace as given: {workspace}"
 
 
 @pytest.mark.parametrize(

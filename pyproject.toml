@@ -37,6 +37,9 @@ addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importli
 # pytest's own warnings mark checks that cannot fail (an empty `match`) or exceptions in threads and
 # finalizers that would otherwise pass unseen.
 filterwarnings = ["error::pytest.PytestWarning"]
+# Failure evidence in full: by default pytest cuts the middle of a long assertion message or
+# compared value, which is where a build log or a child's output carries the error.
+verbosity_assertions = 2
 
 [tool.ruff]
 line-length = 120

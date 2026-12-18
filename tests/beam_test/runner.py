@@ -113,15 +113,13 @@ class Step:
 
 
 _PYTHON = sys.executable
+_FENCED = (_PYTHON, "-m", "pytest", "-c", "tests/fenced/pytest.ini", "--rootdir", ".", "-q")
+# Its checked-in corpus names Linux artifacts.
+_FENCED_LINUX = "tests/fenced/test_installation_manifest.py"
 FROZEN = [
     # Bash, and the pytest modules that test Bash, run on POSIX only.
-    Step(
-        "fast",
-        "fenced.pytest",
-        (_PYTHON, "-m", "pytest", "-c", "tests/fenced/pytest.ini", "--rootdir", ".", "-q", "tests/fenced"),
-        "T3-1",
-        on=("posix",),
-    ),
+    Step("fast", "fenced.pytest", (*_FENCED, f"--ignore={_FENCED_LINUX}", "tests/fenced"), "T3-1", on=("posix",)),
+    Step("fast", "fenced.manifest", (*_FENCED, _FENCED_LINUX), "T3-1", on=("linux",)),
     Step(
         "slow",
         "install.publication",

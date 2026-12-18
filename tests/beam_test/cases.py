@@ -16,7 +16,8 @@ A test's facts come from what it already says:
 * **Platform**: `@pytest.mark.on("posix")`. Other platforms neither run nor report the test.
 * **Known bug**: `@pytest.mark.known_bug("R25", "expected message")`. The test must fail in its call
   with an error whose text contains the expected message; passing, or failing any other way, fails
-  the run.
+  the run. `known_bug("R25", "expected message", on="windows")` limits the bug to one platform;
+  elsewhere the test must pass.
 * **Scratch**: a test keeps its `tmp_path` only if one of its phases failed, setup and fixture
   teardown included; a test that passed, was a host skip or reproduced its known bug leaves none.
   A failed run's kept scratch is then its failures' evidence.
@@ -77,10 +78,20 @@ def facts(item):
     platforms = [platform for marker in item.iter_markers("on") for platform in marker.args]
     if unknown := sorted(set(platforms) - set(PLATFORMS)):
         raise pytest.UsageError(f"{item.nodeid}: unknown platform(s) {unknown}; expected {list(PLATFORMS)}")
-    bugs = [marker.args for marker in item.iter_markers("known_bug")]
-    if len(bugs) > 1 or any(len(args) != 2 or not all(isinstance(arg, str) and arg for arg in args) for args in bugs):
+    bugs = list(item.iter_markers("known_bug"))
+    if len(bugs) > 1 or any(
+        len(bug.args) != 2 or not all(isinstance(arg, str) and arg for arg in bug.args) or set(bug.kwargs) - {"on"}
+        for bug in bugs
+    ):
         raise pytest.UsageError(f"{item.nodeid}: `known_bug` names one Track 2 ID and the failure it expects")
-    return {"level": level, "needs": needs, "platforms": platforms, "bug": bugs[0] if bugs else None}
+    scope = bugs[0].kwargs.get("on") if bugs else None
+    if scope is not None and scope not in PLATFORMS:
+        raise pytest.UsageError(
+            f"{item.nodeid}: unknown known_bug platform {scope!r}; expected one of {list(PLATFORMS)}"
+        )
+    # A bug limited to another platform is no bug here: the test must pass.
+    bug = bugs[0].args if bugs and (scope is None or platform_matches(scope)) else None
+    return {"level": level, "needs": needs, "platforms": platforms, "bug": bug}
 
 
 def _list_option(value):
@@ -102,8 +113,8 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "on(*platforms): run only on these platforms (posix, linux, macos, windows)")
     config.addinivalue_line(
         "markers",
-        "known_bug(id, failure): a Track 2 bug this test reproduces, failing with `failure` in its error; "
-        "passing or another failure fails the run",
+        "known_bug(id, failure, on=platform): a Track 2 bug this test reproduces, failing with `failure` in "
+        "its error, on `platform` only if given; passing or another failure fails the run",
     )
     config.pluginmanager.register(_Recorder(), "beam-records")
 

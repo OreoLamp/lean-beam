@@ -452,11 +452,13 @@ def test_owner_serves_and_answers_a_probe_under_ambient_elan_overrides(
         assert response["ok"] is True and response["result"]["success"] is True, response
 
 
+@pytest.mark.known_bug("T1-5 N2", "doctor names the plugin's own path", on="windows")
 def test_doctor_reports_the_installations_own_components(installations, env, project):
     doctor = run(installations.cli, "--root", str(project), "doctor", env=env, cwd=project)
     assert doctor.returncode == 0, doctor
     assert installations.target["lean"] in doctor.stdout, doctor.stdout
-    assert str(installations.g / installations.target["plugin"]) in doctor.stdout, doctor.stdout
+    plugin = str(installations.g / installations.target["plugin"])
+    assert plugin in doctor.stdout, f"doctor names the plugin's own path {plugin}: {doctor.stdout}"
 
 
 def test_daemon_rejects_a_foreign_lean_command(installations, env, project, foreign):

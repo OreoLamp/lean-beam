@@ -41,7 +41,8 @@ private def checkInactivePayload : IO Unit := do
   require "inactive session has empty files"
     ((← requireArray "inactive files" (← requireObjVal "inactive session" "files" session)).isEmpty)
 
-@[beam_case inprocess "broker.open-docs.doc-projection"]
+@[beam_case inprocess "broker.open-docs.doc-projection"
+    bug "T1-5 N2" "open docs file: expected path=Demo.lean" in windows]
 def docProjection : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "open-docs-project"
   IO.FS.createDirAll root

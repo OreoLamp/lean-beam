@@ -75,10 +75,16 @@ def test_every_step_names_a_known_suite_once_and_its_retirement():
     assert all(name in CHECKS for names in runner.LINT.values() for name in names)
 
 
-def test_frozen_pytest_step_selects_the_fenced_modules():
-    (step,) = [step for step in runner.FROZEN if step.name == "fenced.pytest"]
-    config = Path(step.command[step.command.index("-c") + 1])
-    assert (REPO_ROOT / config).is_file() and step.command[-1] == "tests/fenced"
+def test_frozen_pytest_steps_select_each_fenced_module_once():
+    """*Catches* a fenced module that neither step runs, or that both do."""
+    steps = {step.name: step for step in runner.FROZEN if step.name.startswith("fenced.")}
+    for step in steps.values():
+        config = Path(step.command[step.command.index("-c") + 1])
+        assert (REPO_ROOT / config).is_file(), step
+    everywhere, linux = steps["fenced.pytest"].command, steps["fenced.manifest"].command
+    ignored = [arg.removeprefix("--ignore=") for arg in everywhere if arg.startswith("--ignore=")]
+    assert everywhere[-1] == "tests/fenced" and ignored == [linux[-1]] and (REPO_ROOT / linux[-1]).is_file()
+    assert (steps["fenced.pytest"].on, steps["fenced.manifest"].on) == (("posix",), ("linux",))
 
 
 def test_a_step_reports_its_exit_status_and_output(tmp_path, spawn, capsys):
@@ -211,7 +217,7 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
         "ENV": str(hook),
     }
     launch = spawn.run([REPO_ROOT / "scripts/beam-test.py", "unit", "-q"], cwd=tmp_path, env=env, timeout=15)
-    assert launch.returncode == 0, (launch.stdout, launch.stderr)
+    assert launch.returncode == 0, f"{launch.stdout}\n{launch.stderr}"
     assert launch.stdout.splitlines() == [
         str(REPO_ROOT),
         str(tmp_path / "declared-cache"),

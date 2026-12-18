@@ -28,6 +28,7 @@ def goldens : IO (Array (Case (IO Unit))) := ...
 * `on` restricts the case to platforms. The engine neither runs nor reports it elsewhere.
 * `bug` marks a known Track 2 bug and the failure it causes: the case is expected to fail with an
   error whose text contains that string. Passing, or failing any other way, fails the run.
+  `bug "ID" "failure" in windows` limits the bug to one platform; elsewhere the case must pass.
 
 Table clauses apply to every case in the table. `beam_case_source` registers cases discovered at
 run time, such as goldens found in a directory. The engine collects every registration it imports
@@ -96,10 +97,16 @@ structure Facts where
   platforms : Array Platform := #[]
   /-- A known Track 2 bug's ID and text its failure contains. -/
   bug? : Option (String × String) := none
+  /-- The one platform the bug occurs on; none means every platform the case runs on. -/
+  bugOn? : Option Platform := none
   deriving Inhabited, Repr, ToExpr
 
 def Facts.runsHere (facts : Facts) : Bool :=
   facts.platforms.isEmpty || facts.platforms.any (·.current)
+
+/-- The known bug this process should reproduce: `bug?`, unless it is limited to another platform. -/
+def Facts.knownBug? (facts : Facts) : Option (String × String) :=
+  if facts.bugOn?.all (·.current) then facts.bug? else none
 
 /-- How a registration supplies its cases. -/
 inductive Shape where
@@ -128,7 +135,7 @@ declare_syntax_cat beam_case_clause (behavior := symbol)
 -- Non-reserved keywords, so `needs`, `on` and `bug` stay ordinary identifiers elsewhere.
 syntax (name := needsClause) &"needs" (ppSpace str)+ : beam_case_clause
 syntax (name := onClause) &"on" (ppSpace ident)+ : beam_case_clause
-syntax (name := bugClause) &"bug" ppSpace str ppSpace str : beam_case_clause
+syntax (name := bugClause) &"bug" ppSpace str ppSpace str (" in " ident)? : beam_case_clause
 
 private def parseLevel (stx : Ident) : CoreM Level :=
   match Level.ofName? stx.getId.toString with
@@ -163,7 +170,15 @@ private def parseFacts (level : Ident) (clauses : Array (TSyntax `beam_case_clau
         if facts.bug?.isSome then throwErrorAt clause "state `bug` once"
         if id.getString.isEmpty || failure.getString.isEmpty then
           throwErrorAt clause "a known bug names its Track 2 ID and text its failure contains"
-        facts := { facts with bug? := some (id.getString, failure.getString) }
+        -- The optional `in platform`: empty, or the `in` token and the platform.
+        let scope := clause.raw[3]
+        let bugOn? ← if scope.getNumArgs == 0 then pure none else
+            let stx : Ident := ⟨scope[1]⟩
+            match Platform.all.find? (·.name == stx.getId.toString) with
+            | some platform => pure (some platform)
+            | none => throwErrorAt stx
+                m!"unknown platform `{stx.getId}`; expected one of {Platform.all.map (·.name)}"
+        facts := { facts with bug? := some (id.getString, failure.getString), bugOn? }
     | _ => throwUnsupportedSyntax
   if facts.level == .pure && !facts.needs.isEmpty then
     throwError "a `pure` case cannot have host needs"
@@ -254,7 +269,7 @@ def observeCase (check : IO Unit) : IO (Except IO.Error Unit × Array String) :=
 /-- A case's outcome (`pass`, `fail`, `host-skip` or `known-bug`) and detail, from what `observeCase`
 returned for it. -/
 def Facts.outcome (facts : Facts) : Except IO.Error Unit × Array String → String × String
-  | (.ok (), _) => match facts.bug? with
+  | (.ok (), _) => match facts.knownBug? with
     | none => ("pass", "")
     | some (bug, _) => ("fail", s!"{bug} no longer reproduces; remove the `bug` marker")
   | (.error error, issues) =>
@@ -264,7 +279,7 @@ def Facts.outcome (facts : Facts) : Except IO.Error Unit × Array String → Str
       let need := (skip.splitOn ": ").headD ""
       if facts.needs.contains need then ("host-skip", skip)
       else ("fail", s!"host skip names need {need.quote}, which the case does not declare: {skip}")
-    else match facts.bug? with
+    else match facts.knownBug? with
       | none => ("fail", message)
       | some (bug, expected) =>
         -- Without cleanup failures, the message is the case's own failure.

@@ -30,4 +30,17 @@ def knownBugCleanup : IO Unit := do
     discard <| observeCase (Fixture.withFixtureCleanup (pure ()) (fails "inner cleanup"))
   requireEq "outer issues" issues #[]
 
+/-- A bug limited to another platform is no bug here: the case must pass, and its failure is an
+ordinary one. Limited to this platform, it is a known bug as usual. -/
+@[beam_case inprocess "engine.outcome.known-bug-platform"]
+def knownBugPlatform : IO Unit := do
+  let some here := Platform.all.find? (·.current) | throw <| IO.userError "no current platform"
+  let some elsewhere := Platform.all.find? (!·.current) | throw <| IO.userError "no other platform"
+  let failed : Except IO.Error Unit × Array String := (.error (IO.userError "the known failure"), #[])
+  let passed : Except IO.Error Unit × Array String := (.ok (), #[])
+  requireEq "here, failing" ({ bug with bugOn? := some here }.outcome failed).1 "known-bug"
+  requireEq "elsewhere, failing" ({ bug with bugOn? := some elsewhere }.outcome failed)
+    ("fail", "the known failure")
+  requireEq "elsewhere, passing" ({ bug with bugOn? := some elsewhere }.outcome passed).1 "pass"
+
 end BeamTest.CaseOutcomeTest

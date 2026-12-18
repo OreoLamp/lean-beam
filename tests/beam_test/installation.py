@@ -92,7 +92,7 @@ def stage(
     constructor_env = dict(env, **(constructor_overrides or {}))
     command = [product("beam-installation-stage-fixture"), REPO_ROOT, root, lean(sdk), selector]
     result = processes.run([*command, commit.stdout.strip(), *extra], cwd=REPO_ROOT, env=constructor_env, timeout=90)
-    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
 
 
 def frontend_member(root, name):
@@ -300,7 +300,7 @@ def _stage_toolchains(root, work, admitted):
                 env=build_environment(work, {"LEAN": lean(sdk), "LEAN_SYSROOT": sdk}),
                 timeout=3600,
             )
-            assert built.returncode == 0, (built.stdout, built.stderr)
+            assert built.returncode == 0, f"{built.stdout}\n{built.stderr}"
             extra.append((selector, lean(sdk), workspace))
         stage(root, admitted=(repo_selector, repo_sdk), work=work, extra_target_builds=extra, elan_home=elan)
     return elan

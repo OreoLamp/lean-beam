@@ -346,7 +346,7 @@ private def checkSessionDecisions : Except String Unit := do
     | throw "attached with another configuration"
   BeamTest.Assert.Pure.require "configuration mismatch names the owning installation's stop"
     (mismatch.failure.error.code == "setupError" && mismatch.remedyCommand? == some {
-      executable := "/beam-fixture/old installation/bin/lean-beam"
+      executable := ("/beam-fixture/old installation" / "bin" / Beam.executableName "lean-beam" : System.FilePath).toString
       arguments := #["--root", "/beam-fixture/root", "--session-dir", "/beam-fixture/session", "stop"] })
   let some data := mismatch.failure.error.data? | throw "configuration mismatch lost its data"
   for (field, value) in [("root", "/beam-fixture/root"), ("sessionDir", "/beam-fixture/session"),
@@ -386,38 +386,58 @@ private def checkSessionDecisions : Except String Unit := do
     "recovery generation 'requested ' generation' does not match recorded generation 'daemon-test'"
     generation.failure.error.message
 
+private def absentAdmission (_ : Beam.Cli.WrapperSessionCommand) (_ _ : System.FilePath)
+    (_ : Beam.Daemon.SessionDescriptor) : Beam.Cli.CliM Unit :=
+  pure ()
+
+/-- Commands that need an owner, on a selected session directory, with none registered. -/
+private def absentSessionCommands (root control : System.FilePath) : IO Unit := do
+  let selection := some control
+  let .error failure ← (Beam.Cli.withProjectDaemon (fun _ => pure "config") root (fun _ => pure ())
+      (explicitControlDir? := selection)).run
+    | throw <| IO.userError "attached without an owner"
+  require "attachment without an owner is noLiveSession" (failure.failure.error.code == "noLiveSession")
+  let .absent ← cliValue <| Beam.Cli.shutdownRegisteredProjectDaemon absentAdmission root selection
+    | throw <| IO.userError "stop without an owner changed state"
+  let .absent ← cliValue <| Beam.Cli.recoverProjectDaemon absentAdmission root "absent-generation" selection
+    | throw <| IO.userError "recovery without an owner changed state"
+  let .absent ← Beam.Cli.observeProjectRegistry root selection
+    | throw <| IO.userError "status without an owner is not absent"
+
 /-- With no owner, attaching, stopping, recovering and observing write nothing; an exact session
-path that is not private, or is a symbolic link, is refused without writing through it. -/
+path that is a symbolic link is refused without writing through it. -/
 @[beam_case inprocess "cli.daemon-control.absent-session-commands"]
 private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "absent-session"
   IO.FS.createDirAll root
   let control := scratch / "session"
-  let selection := some control
-  let admit := fun (_ : Beam.Cli.WrapperSessionCommand) (_ _ : System.FilePath) (_ : Beam.Daemon.SessionDescriptor) =>
-    (pure () : Beam.Cli.CliM Unit)
-  let commands : IO Unit := do
-    let .error failure ← (Beam.Cli.withProjectDaemon (fun _ => pure "config") root (fun _ => pure ())
-        (explicitControlDir? := selection)).run
-      | throw <| IO.userError "attached without an owner"
-    require "attachment without an owner is noLiveSession" (failure.failure.error.code == "noLiveSession")
-    let .absent ← cliValue <| Beam.Cli.shutdownRegisteredProjectDaemon admit root selection
-      | throw <| IO.userError "stop without an owner changed state"
-    let .absent ← cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection
-      | throw <| IO.userError "recovery without an owner changed state"
-    let .absent ← Beam.Cli.observeProjectRegistry root selection
-      | throw <| IO.userError "status without an owner is not absent"
-  commands
+  absentSessionCommands root control
   require "absent commands create no session directory" !(← control.pathExists)
-  IO.FS.createDirAll control
-  IO.setAccessRights control { user := { read := true, write := true, execution := true } }
-  commands
+  Beam.ensurePrivateDir "test Beam session directory" control
+  absentSessionCommands root control
   require "absent commands create no lock or descriptor" (← control.readDir).isEmpty
+  IO.FS.removeDir control
+  let target := scratch / "symlink-target"
+  IO.FS.createDirAll target
+  symlink target control .dir
+  let message ← failureMessage "a symlinked session path"
+    (cliValue <| Beam.Cli.recoverProjectDaemon absentAdmission root "absent-generation" (some control))
+  requireSubstring "a symlinked session path explains the exact-path boundary" "symbolic links are not accepted" message
+  require "a refused symlinked session path writes nothing through it" (← target.readDir).isEmpty
+
+/-- A session directory with POSIX mode 0755 is refused, named by its mode, and left as it is. -/
+@[beam_case inprocess "cli.daemon-control.non-private-session-directory" on posix]
+private def checkNonPrivateSessionDirectory : IO Unit := withScratchDir fun scratch => do
+  let root := scratch / "absent-session"
+  IO.FS.createDirAll root
+  let control := scratch / "session"
+  let selection := some control
+  IO.FS.createDirAll control
   IO.setAccessRights control
     { user := { read := true, write := true, execution := true },
       group := { read := true, execution := true }, other := { read := true, execution := true } }
   let message ← failureMessage "a non-private session directory"
-    (cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection)
+    (cliValue <| Beam.Cli.recoverProjectDaemon absentAdmission root "absent-generation" selection)
   requireSubstring "a non-private session directory names its mode" "existing mode is 0755, expected 0700" message
   let attached ← failureMessage "attach over a non-private session directory"
     (cliValue <| Beam.Cli.withProjectDaemon (fun _ => pure "config") root (fun _ => pure ())
@@ -427,14 +447,6 @@ private def checkAbsentSessionCommands : IO Unit := withScratchDir fun scratch =
   require "a refused non-private session directory keeps its mode"
     ((← Beam.observePrivateDir control) == .nonPrivate (.posixMode 0o755))
   require "a refused non-private session directory stays empty" (← control.readDir).isEmpty
-  IO.FS.removeDir control
-  let target := scratch / "symlink-target"
-  IO.FS.createDirAll target
-  symlink target control .dir
-  let message ← failureMessage "a symlinked session path"
-    (cliValue <| Beam.Cli.recoverProjectDaemon admit root "absent-generation" selection)
-  requireSubstring "a symlinked session path explains the exact-path boundary" "symbolic links are not accepted" message
-  require "a refused symlinked session path writes nothing through it" (← target.readDir).isEmpty
 
 /-- Every session command over a descriptor it cannot act on fails with that descriptor's typed
 failure and changes nothing in the exact session directory: unusable leaves (undecodable,
@@ -463,8 +475,7 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
   -- Each scenario starts from a fresh private directory holding a lock sentinel and one leaf.
   let prepare (leaf : IO Unit) : IO (Array (String × ByteArray)) := do
     if ← control.pathExists then IO.FS.removeDirAll control
-    IO.FS.createDirAll control
-    IO.setAccessRights control { user := { read := true, write := true, execution := true } }
+    Beam.ensurePrivateDir "test Beam session directory" control
     IO.FS.writeFile (control / "lock") "fixture lock sentinel"
     leaf
     snapshot control
@@ -579,7 +590,7 @@ private def checkRecoveryGenerationRecheck : IO Unit := withScratchDir fun scrat
 
 @[beam_case inprocess "cli.daemon-control.serve-does-not-probe" needs "loopback"]
 private def checkServeDoesNotProbe : IO Unit := withScratchDir fun scratch => do
-  let root := scratch / "serve-no-probe ' "
+  let root := scratch / "serve-no-probe ' quoted"
   let runtime : Beam.Runtime.Description := {
     command := "/missing/lean", plugin := "/missing/plugin", toolchain := "test"
     identity := ⟨"/missing/installation", "test-bundle"⟩
@@ -654,7 +665,7 @@ private def checkStartupTimeout : IO Unit := withScratchDir fun scratch => do
 
 @[beam_case inprocess "cli.daemon-control.unconfirmed-shutdown" needs "loopback"]
 private def checkUnconfirmedShutdown : IO Unit := withScratchDir fun scratch => do
-  let root := scratch / "unconfirmed-shutdown ' "
+  let root := scratch / "unconfirmed-shutdown ' quoted"
   let endpoint ← withBrokerListener fun _ endpoint => pure endpoint
   let .tcp port := endpoint
   writeTestRegistryEntry root port
@@ -997,7 +1008,8 @@ private def checkProjectDoctorReport : IO Unit := withScratchDir fun scratch => 
   let defaultControl ← Beam.Daemon.controlDirFor project none
   let (out, result) ← doctor opts (fun _ => throw <| .setup "fixture target is unavailable locally") true
   let failure ← failed "unavailable target" result
-  require "doctor keeps the inspection failure" (failure.failure.error.message == "fixture target is unavailable locally")
+  require s!"doctor keeps the inspection failure: {failure.failure.error.message}"
+    (failure.failure.error.message == "fixture target is unavailable locally")
   require s!"an unavailable target keeps the session report: {failure.contextLines}"
     (failure.contextLines.contains "daemon status: absent" && failure.contextLines.contains "daemon incidents: none")
   require "a failed inspection prints nothing itself" (out == "")
@@ -1005,10 +1017,10 @@ private def checkProjectDoctorReport : IO Unit := withScratchDir fun scratch => 
   let control := scratch / "selected-session"
   let registry ← Beam.Daemon.registryPathFor project (some control)
   let incident := control / "daemon-failures" / "20261016-fixture.json"
+  for dir in [control, control / "daemon-failures"] do
+    Beam.ensurePrivateDir "test Beam session directory" dir
   BeamTest.Fixture.writeFixtureFile control (registry.fileName.getD "") "{\"schemaVersion\":999}"
   BeamTest.Fixture.writeFixtureFile control "daemon-failures/20261016-fixture.json" "{}\n"
-  for dir in [control, control / "daemon-failures"] do
-    IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
   IO.setAccessRights registry { user := { read := true, write := true } }
   let before ← BeamTest.Fixture.snapshot control
   let selected := { opts with explicitControlDir? := some control }
@@ -1051,7 +1063,8 @@ private def checkDaemonFailureIncidentDoesNotRecreateRoot : IO Unit := withScrat
   require "incident logging must not recreate a deleted project root"
     (!(← root.pathExists))
 
-@[beam_case inprocess "cli.daemon-control.path-canonicalization"]
+@[beam_case inprocess "cli.daemon-control.path-canonicalization"
+    bug "T1-5 N2" "creation-path resolution should canonicalize the longest existing ancestor" in windows]
 private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "canonical-root"
   let alias := scratch / "canonical-alias"
@@ -1068,7 +1081,8 @@ private def checkPathCanonicalization : IO Unit := withScratchDir fun scratch =>
     (!(← Beam.sameFilePath missingUnderRoot missingUnderAlias))
   let resolvedBeforeCreation ← Beam.resolvePathForCreation missingUnderAlias
   let expectedBeforeCreation := (← Beam.resolveExistingPath root) / "missing" / "session"
-  require "creation-path resolution should canonicalize the longest existing ancestor"
+  require s!"creation-path resolution should canonicalize the longest existing ancestor: \
+      {resolvedBeforeCreation} is not {expectedBeforeCreation}"
     (resolvedBeforeCreation == expectedBeforeCreation)
   IO.FS.createDirAll missingUnderAlias
   let resolvedAfterCreation ← Beam.resolveExistingPath missingUnderAlias

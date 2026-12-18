@@ -216,7 +216,10 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
         "BASH_ENV": str(hook),
         "ENV": str(hook),
     }
-    launch = spawn.run([REPO_ROOT / "scripts/beam-test.py", "unit", "-q"], cwd=tmp_path, env=env, timeout=15)
+    # Started as documented: through an interpreter, which Windows needs (it runs no shebang).
+    launch = spawn.run(
+        [sys.executable, REPO_ROOT / "scripts/beam-test.py", "unit", "-q"], cwd=tmp_path, env=env, timeout=15
+    )
     assert launch.returncode == 0, f"{launch.stdout}\n{launch.stderr}"
     assert launch.stdout.splitlines() == [
         str(REPO_ROOT),

@@ -7,6 +7,7 @@ import BeamTest.Case
 import Beam.Cli.Output
 import Beam.Mcp.Server
 import BeamTest.Assert
+import BeamTest.NativePath
 
 /-! CLI and MCP adapter receipts, including live MCP reporting. Shared payload and text
 rules have their own tests. -/
@@ -18,14 +19,14 @@ namespace BeamTest.OutputEnvelopeTest
 
 @[beam_case pure "cli.output-envelope"]
 def cli : Except String Unit := do
-  let root : System.FilePath := "/repo"
+  let root := BeamTest.NativePath.rooted "repo"
   let raw := Beam.Broker.Response.success <| json% [{
-    uri: "file:///repo/Sub.lean", range: {start: {line: 1, character: 0}, "end": {line: 1, character: 3}}
+    uri: $(System.Uri.pathToUri (root / "Sub.lean")), range: {start: {line: 1, character: 0}, "end": {line: 1, character: 3}}
   }]
   let prepared ← (Beam.Cli.prepareOperationResponse (.broker .definition) raw
     (some "cli-ok") (some root)).mapError (·.message)
   requireJsonEq "successful CLI operation places workspace inside the result and id outside" prepared.json <|
-    json% {ok: true, client_request_id: "cli-ok", result: {workspace: {root: "/repo"}, locations: [
+    json% {ok: true, client_request_id: "cli-ok", result: {workspace: {root: $(root.toString)}, locations: [
       {path: "Sub.lean", range: {start: {line: 2, character: 0}, "end": {line: 2, character: 3}}}
     ]}}
   let rejected := Beam.Broker.errorResponseFor .invalidParams "save rejected"

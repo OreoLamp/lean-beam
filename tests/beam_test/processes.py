@@ -20,6 +20,7 @@ import contextlib
 import io
 import math
 import os
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -207,13 +208,18 @@ class LeakedProcesses(UnsettledGroup):
 
 
 def _described(pids):
-    """Running processes among `pids`, as `PID name` strings."""
+    """Running processes among `pids`, as `PID name` strings, with the command line when readable:
+    a survivor's name alone rarely says which of a tool's processes it is."""
     members = []
     for pid in pids:
         with contextlib.suppress(psutil.Error):
             process = psutil.Process(pid)
             if process.status() != psutil.STATUS_ZOMBIE:
-                members.append(f"{pid} {process.name() or '?'}")
+                description = f"{pid} {process.name() or '?'}"
+                with contextlib.suppress(psutil.Error):
+                    if command := process.cmdline():
+                        description += f" ({shlex.join(command)})"
+                members.append(description)
     return members
 
 

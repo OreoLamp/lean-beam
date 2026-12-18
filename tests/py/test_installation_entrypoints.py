@@ -31,7 +31,7 @@ from beam_test.installation import rebuildable, stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.mcp import Client, call_tool, expect_error, field, initialize, version
-from beam_test.scratch import link_directory, link_or_copy, write_stub_command
+from beam_test.scratch import link_directory, link_or_copy, private_directory, write_stub_command
 from beam_test.sdk import exe
 
 # The only search path Beam links into its executables (lakefile.lean beamSharedRuntimeLinkArgs).
@@ -207,7 +207,11 @@ def unavailable_sdk(request, installations):
             lean.unlink()
         else:
             sdk.rename(parked)
-            link_directory(sdk.parent / "absent-sdk", sdk)
+            # A Windows junction needs an existing target: link one, then remove it.
+            absent = sdk.parent / "absent-sdk"
+            absent.mkdir()
+            link_directory(absent, sdk)
+            absent.rmdir()
         yield sdk
     finally:
         if parked.exists():
@@ -269,6 +273,7 @@ def test_construction_with_a_captured_compiler_does_not_reselect_through_elan(in
     assert not installations.reselected, "construction reselected the captured frontend SDK"
 
 
+@pytest.mark.known_bug("T1-5 N2", "--version names the installation", on="windows")
 def test_unavailable_target_leaves_cli_identity_and_other_targets_intact(
     installations, env, tmp_path, project, unavailable_project
 ):
@@ -283,7 +288,9 @@ def test_unavailable_target_leaves_cli_identity_and_other_targets_intact(
     ]:
         for cwd in [project, unavailable_project]:
             version = run(executable, "--version", env=env, cwd=cwd)
-            assert version.returncode == 0 and str(g) in version.stdout, (executable, cwd, version)
+            assert version.returncode == 0 and str(g) in version.stdout, (
+                f"--version names the installation {g} ({executable} in {cwd}): {version}"
+            )
     healthy = run(installations.cli, "doctor", "--json", env=env, cwd=project)
     assert healthy.returncode == 0 and "error" not in decode_json(healthy.stdout.encode()), healthy
     rejected = run(installations.cli, "doctor", "--json", env=env, cwd=unavailable_project)
@@ -299,6 +306,7 @@ def test_unavailable_target_leaves_cli_identity_and_other_targets_intact(
     assert invocations(installations.unrelated_marker) == unrelated_before, "unavailable target ran a compiler"
 
 
+@pytest.mark.known_bug("T1-5 N2", "beam_version names the installation", on="windows")
 def test_unavailable_target_is_denied_per_request_over_mcp_while_a_healthy_runtime_serves(
     installations, env, tmp_path, project, unavailable_project
 ):
@@ -308,7 +316,7 @@ def test_unavailable_target_is_denied_per_request_over_mcp_while_a_healthy_runti
     with Client([installations.mcp], cwd=tmp_path, env=env, timeout=30, label="unavailable target") as client:
         initialize(client)
         identity = call_tool(client, "beam_version")
-        assert field(identity, "beam_home") == str(g), identity
+        assert field(identity, "beam_home") == str(g), f"beam_version names the installation {g}: {identity}"
         assert field(identity, "runtime_active") == "false", identity
         denied = expect_error(
             client.request(
@@ -342,7 +350,7 @@ def test_serve_for_a_target_outside_the_installation_is_refused_before_session_s
     project = write_project(tmp_path / "rejected-project", foreign.root, "rejected_target")
     control = tmp_path / "rejected-session" if explicit else project / ".beam"
     if existing:
-        control.mkdir(mode=0o700)
+        private_directory(control)
         (control / "retained-owner-state").write_bytes(b"must not change\n")
         control_mode = control.stat().st_mode
     arguments = ["--root", str(project)]
@@ -372,13 +380,15 @@ def test_serve_for_a_target_outside_the_installation_is_refused_before_session_s
 def test_each_executable_carries_its_own_shared_library_closure(
     installations, env, tmp_path, shared_library_closure, entry
 ):
-    core = "libleanshared" + (".dylib" if sys.platform == "darwin" else ".so")
+    core = "libleanshared" + {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
     executable, arguments, library_root = {
         "cli": (installations.cli, ["--version"], installations.g),
         "mcp": (installations.mcp, ["--version"], installations.g),
         "daemon": (installations.daemon, ["build-info"], installations.daemon.parent.parent),
     }[entry]
-    library = library_root / "lib/lean" / core
+    # Construction stages a runtime library beside its executable on Windows, which searches there
+    # first, and in the root's `lib/lean` elsewhere (`Construction.stageSharedLibraries`).
+    library = (executable.parent if os.name == "nt" else library_root / "lib/lean") / core
     assert library.is_file(), f"missing constructed runtime library: {library}"
     intact = run(executable, *arguments, env=env, cwd=tmp_path)
     assert intact.returncode == 0, intact
@@ -539,6 +549,7 @@ def test_independent_installation_cannot_attach_to_a_serving_session(
         assert owner.descriptor.read_bytes() == descriptor_bytes
 
 
+@pytest.mark.known_bug("T1-5 N2", "the refusal names the owning installation", on="windows")
 @pytest.mark.parametrize("command", ["stop", "recover"])
 def test_control_is_owned_by_the_installation_even_when_the_caller_cannot_validate_itself(
     installations, env, tmp_path, project, foreign, owned_session, restore_after, command
@@ -560,7 +571,9 @@ def test_control_is_owned_by_the_installation_even_when_the_caller_cannot_valida
         assert refused.returncode != 0, refused
         error = decode_json(refused.stdout.encode())["error"]
         assert error["code"] == "sessionInstallationMismatch", error
-        assert error["data"]["installation_root"] == str(h.resolve()), error
+        assert error["data"]["installation_root"] == str(h.resolve()), (
+            f"the refusal names the owning installation {h.resolve()}: {error}"
+        )
         assert error["data"]["current_installation_root"] == str(g.resolve()), error
         assert error["data"]["generation"] == descriptor["daemonId"], error
         assert shlex.split(refused.stderr.splitlines()[-1]) == [
@@ -580,7 +593,8 @@ def test_owning_installation_stops_its_session_without_its_plugin_selector_or_ma
     restore_after(plugin, manifest)
     with owned_session() as (owner, session):
         (project / "lean-toolchain").write_text(str(foreign.root) + "\n")
-        plugin.unlink()
+        # The daemon has the plugin loaded: Windows refuses to delete it, but lets it move away.
+        plugin.rename(tmp_path / "moved-plugin")
         if record == "missing":
             manifest.unlink()
         else:

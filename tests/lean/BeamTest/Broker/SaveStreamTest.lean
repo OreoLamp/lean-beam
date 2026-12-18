@@ -210,7 +210,8 @@ private def saveWarningOnly (stem : String) (scope? : Option Beam.Broker.Diagnos
 /-- A save returns the sync verdict it established, and its sync streams under the requested
 scope. Which diagnostics each scope streams is the sync contract (`broker.lean.warning-only-sync`);
 this checks that save routes its scope there. -/
-@[beam_case inprocess "broker.save-verdict.warning-only-save" needs "lean-worker"]
+@[beam_case inprocess "broker.save-verdict.warning-only-save" needs "lean-worker"
+    bug "T1-5 N2" "the all scope streams the warning once" in windows]
 def warningOnlySave : IO Unit := do
   for (label, scope?) in [("default", none), ("all", some Beam.Broker.DiagnosticScope.all)] do
     saveWarningOnly s!"save-warning-{label}" scope? fun _ response progress diagnostics => do
@@ -224,7 +225,7 @@ def warningOnlySave : IO Unit := do
       match scope? with
       | none => require s!"{label} save: the default scope streams no warning" diagnostics.isEmpty
       | some _ =>
-          require s!"{label} save: the all scope streams the warning once"
+          require s!"{label} save: the all scope streams the warning once: {diagnostics.map (·.path)}"
             (diagnostics.size == 1 && diagnostics.all fun item =>
               item.path == "SaveSmoke/B.lean" && item.severity? == some .warning)
 

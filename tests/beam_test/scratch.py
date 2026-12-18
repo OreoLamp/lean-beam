@@ -17,7 +17,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .env import SCRATCH_ROOT, setting
+from . import REPO_ROOT
+from .env import SCRATCH_ROOT, host, setting
+from .sdk import exe
+
+# `beam-test` builds the peer for every selection (`runner.PEER_TARGET`).
+_PEER = REPO_ROOT / ".lake/build/bin" / exe("beam-test-peer")
 
 _LINK_UNAVAILABLE = {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK}
 
@@ -56,23 +61,31 @@ def write_stub_command(directory, name, python_body):
 
     The body reads its arguments from `sys.argv[1:]`, and its exit status is the command's. It runs
     isolated from ambient Python configuration. On POSIX the command is `directory/name`, a
-    `/bin/sh` launcher that holds the body; on Windows it is `directory/name.cmd`, with the body
-    beside it in `name.py`. `cmd.exe` re-parses `%*`, so Windows arguments must not rely on
-    embedded quotes or empty strings. Returns the command's path.
+    `/bin/sh` launcher that holds the body and `exec`s Python, so signals reach the body. Windows
+    runs no shebang and Beam looks for `name.exe`, so there the command is a `write_stand_in`
+    executable that runs the body beside it in `name.py`. Returns the command's path.
     """
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
         script = directory / f"{name}.py"
         script.write_text(python_body, encoding="utf-8")
-        command = directory / f"{name}.cmd"
-        command.write_text(f'@"{sys.executable}" -I "{script}" %*\r\n', encoding="utf-8", newline="")
-        return command
+        return write_stand_in(directory, name, [sys.executable, "-I", script])
     command = directory / name
     launcher = f'exec {shlex.quote(sys.executable)} -I -c {shlex.quote(python_body)} "$@"\n'
     command.write_text("#!/bin/sh\n" + launcher, encoding="utf-8")
     command.chmod(0o755)
     return command
+
+
+def write_stand_in(directory, name, command):
+    """Write an executable `directory/name` (`name.exe` on Windows) that runs `command` followed by
+    its own arguments, with its stdio, and exits with that command's status. It is the peer under
+    another name, reading `command` from `name.argv` beside it (see `BeamTest.Peer`)."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{name}.argv").write_text("\0".join(map(str, command)), encoding="utf-8")
+    return link_or_copy(_PEER, directory / exe(name))
 
 
 def link_directory(target, link):
@@ -86,6 +99,23 @@ def link_directory(target, link):
         _winapi.CreateJunction(str(target), str(link))
     else:
         Path(link).symlink_to(target, target_is_directory=True)
+
+
+def private_directory(path):
+    """Create `path` as a directory only the current user can reach: mode 0700, or on Windows a
+    DACL with one full-access entry for that user and nothing inherited."""
+    path = Path(path)
+    path.mkdir(mode=0o700)
+    if os.name == "nt":
+        # Here, not at module level: isolated scripts import this module without `psutil`.
+        from . import processes
+
+        account = host()
+        user = f"{account['USERDOMAIN']}\\{account['USERNAME']}"
+        command = ["icacls", path, "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F"]
+        restricted = processes.run(command, timeout=30)
+        assert restricted.returncode == 0, f"icacls made {path} private: {restricted}"
+    return path
 
 
 @contextlib.contextmanager

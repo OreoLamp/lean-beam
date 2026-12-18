@@ -67,11 +67,22 @@ def selectors : Except String Unit := do
   Pure.require "canonical Lean version prefix should use the exact RC"
     (expectedCanonicalLeanVersionPrefix? "leanprover/lean4:v4.34.0-rc2" == some "Lean (version 4.34.0-rc2,")
 
+/-- Shared runtime libraries sit directly in the platform's `directory`, once each. -/
+private def sharedRuntimePaths (directory library : String) : Except String Unit := do
+  for invalid in [#[], #[s!"{directory}/../escape"], #[s!"{directory}/{library}", s!"{directory}/{library}"],
+      #[s!"other/{library}"]] do
+    Pure.require s!"invalid shared-runtime paths were accepted: {invalid}" (!validSharedRuntimePaths invalid)
+  Pure.require "a declared shared runtime was refused" (validSharedRuntimePaths #[s!"{directory}/{library}"])
+
+@[beam_case pure "installation.construction.shared-runtime-paths" on posix]
+def posixSharedRuntimePaths : Except String Unit := sharedRuntimePaths "lib/lean" "libInit_shared.so"
+
+/-- Windows finds a DLL beside the executable that loads it. -/
+@[beam_case pure "installation.construction.shared-runtime-paths-windows" on windows]
+def windowsSharedRuntimePaths : Except String Unit := sharedRuntimePaths "bin" "libInit_shared.dll"
+
 @[beam_case pure "installation.construction.paths"]
 def paths : Except String Unit := do
-  for invalid in [#[], #["lib/lean/../escape.so"], #["lib/lean/a.so", "lib/lean/a.so"], #["other/a.so"]] do
-    Pure.require s!"invalid shared-runtime paths were accepted: {invalid}" (!validSharedRuntimePaths invalid)
-  Pure.require "a declared shared runtime was refused" (validSharedRuntimePaths #["lib/lean/libInit_shared.so"])
   for path in ["bin/CON.exe", "bin/Lpt¹.dll", "bin/helper.", "bin/helper ", "bin/plug?in"] do
     Pure.require s!"nonportable inventory path was accepted: {path}" (!relativePath path)
 
@@ -94,11 +105,10 @@ def checksumOutput : Except String Unit := do
     | .error error =>
         Pure.require s!"{label} checksum output was refused for the wrong reason: {error}" (error.startsWith message)
 
-/-- Each checksum tool available on this host hashes raw bytes behind a name it must escape; at
-least one is available on every supported host. -/
-@[beam_case inprocess "installation.construction.checksum-tools"]
-def checksumTools : IO Unit := withScratchDir fun directory => do
-  let file := directory / "back\\slash\nnewline"
+/-- Each checksum tool available on this host hashes the raw bytes of the file `name`; at least one
+is available on every supported host. -/
+private def checksumTools (name : String) : IO Unit := withScratchDir fun directory => do
+  let file := directory / name
   IO.FS.writeBinFile file payload
   let mut used := 0
   for tool in Checksum.tools do
@@ -106,6 +116,13 @@ def checksumTools : IO Unit := withScratchDir fun directory => do
     require s!"{tool.1} changed the raw-byte digest" ((← context.fileHash file) == payloadDigest)
     used := used + 1
   require "no supported checksum tool is available" (used > 0)
+
+@[beam_case inprocess "installation.construction.checksum-tools"]
+def portableChecksumTools : IO Unit := checksumTools "spaced name's.bin"
+
+/-- POSIX names may hold a backslash and a newline, which the tools must escape. -/
+@[beam_case inprocess "installation.construction.checksum-tools-escaped-names" on posix]
+def escapedChecksumTools : IO Unit := checksumTools "back\\slash\nnewline"
 
 @[beam_case inprocess "installation.construction.generation-digest"]
 def generationDigest : IO Unit := do
@@ -133,7 +150,7 @@ def stageOutput : IO Unit := withScratchDir fun directory => do
   IO.FS.writeBinFile cache payload
   let output := directory / "build-output/plugin"
   IO.FS.createDirAll (directory / "build-output")
-  Beam.hardLinkNoFollow cache output
+  IO.FS.hardLink cache output
   let staged := directory / "staged/runtimes/0/plugin"
   Construction.stageOutput output staged
   require "staged output differs from its build output" ((← IO.FS.readBinFile staged) == payload)
@@ -195,7 +212,8 @@ def existingConstructionRefused : IO Unit := withScratchDir fun directory => do
     unpublished s!"existing {kind}" root
 
 /-- Discarding a build directory removes a toolchain link without following it. -/
-@[beam_case inprocess "installation.construction.discard-keeps-linked-toolchain"]
+@[beam_case inprocess "installation.construction.discard-keeps-linked-toolchain"
+    bug "T1-5 N4" "toolchain/lib/lean/Init/Prelude.olean" in windows]
 def discardKeepsLinkedToolchain : IO Unit := withScratchDir fun directory => do
   writeFixtureFile directory "toolchain/lib/lean/Init/Prelude.olean" "toolchain bytes"
   let buildDir := directory / "discarded-build"
@@ -277,6 +295,11 @@ def invalidMembership : IO Unit := withScratchDir fun directory => do
   require s!"linked inventory was refused for the wrong reason: {message}"
     (message == s!"installation contains a symlink or special file: {linked / "extra"}")
   unpublished "linked inventory" linked
+
+/-- A POSIX name may hold a backslash, which is a separator on Windows: the inventory refuses it. -/
+@[beam_case inprocess "installation.construction.backslash-membership" on posix]
+def backslashMembership : IO Unit := withScratchDir fun directory => do
+  let members ← members directory
   let nonportable := directory / "nonportable-inventory"
   stage nonportable
   writeFixtureFile nonportable "literal\\backslash" "not a directory separator on POSIX"

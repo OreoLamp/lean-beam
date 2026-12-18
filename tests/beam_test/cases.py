@@ -13,7 +13,8 @@ A test's facts come from what it already says:
   (`filesystem_root_discovery` declares `filesystem-root-discovery`). A run-level need fixture ends
   the test as `host-skip` when the need is unavailable; an in-case need fixture returns the
   function that does so once the test observes it.
-* **Platform**: `@pytest.mark.on("posix")`. Other platforms neither run nor report the test.
+* **Platform**: `@pytest.mark.on("posix")`. Other platforms neither run nor report the test. A
+  fixture can also limit them (see `_PLATFORM_FIXTURES`); a test's own `on` narrows that further.
 * **Known bug**: `@pytest.mark.known_bug("R25", "expected message")`. The test must fail in its call
   with an error whose text contains the expected message; passing, or failing any other way, fails
   the run. `known_bug("R25", "expected message", on="windows")` limits the bug to one platform;
@@ -49,6 +50,16 @@ _LEVEL_FIXTURES = {
 }
 
 
+# Fixtures that work on some platforms only, and the platforms they work on.
+_PLATFORM_FIXTURES = {
+    # A staged installation's CLI is the installer's POSIX launcher; the Windows installer (T3-1)
+    # is what stages a native `lean-beam.exe`.
+    "installed_runtime": ("posix",)
+}
+# The platforms each platform name covers.
+_COVERS = {"posix": {"posix", "linux", "macos"}, "linux": {"linux"}, "macos": {"macos"}, "windows": {"windows"}}
+
+
 def _fixture_name(need):
     return need.replace("-", "_")
 
@@ -78,6 +89,12 @@ def facts(item):
     platforms = [platform for marker in item.iter_markers("on") for platform in marker.args]
     if unknown := sorted(set(platforms) - set(PLATFORMS)):
         raise pytest.UsageError(f"{item.nodeid}: unknown platform(s) {unknown}; expected {list(PLATFORMS)}")
+    for name in sorted(names & _PLATFORM_FIXTURES.keys()):
+        limit = _PLATFORM_FIXTURES[name]
+        covered = set().union(*(_COVERS[platform] for platform in limit))
+        platforms = [platform for platform in platforms or limit if platform in covered]
+        if not platforms:
+            raise pytest.UsageError(f"{item.nodeid}: `on` excludes every platform {name} works on: {list(limit)}")
     bugs = list(item.iter_markers("known_bug"))
     if len(bugs) > 1 or any(
         len(bug.args) != 2 or not all(isinstance(arg, str) and arg for arg in bug.args) or set(bug.kwargs) - {"on"}

@@ -727,8 +727,9 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
           ((← failedWrites.get) == 0)
 
 /-- Runtime close shuts every session down once, in workspace order, even after one fails, and keeps
-reporting the first failure; a later failure or a repeated close must not replace it. -/
-@[beam_case inprocess "broker.teardown.runtime-close-detaches-all-sessions-and-retains-first-failure"]
+reporting the first failure; a later failure or a repeated close must not replace it. The second
+failure reads a directory, which only POSIX opens as a file. -/
+@[beam_case inprocess "broker.teardown.runtime-close-detaches-all-sessions-and-retains-first-failure" on posix]
 private def checkRuntimeCloseDetachesAllSessions : IO Unit := withScratchDir fun scratch => do
   let base := scratch / "close-sessions"
   let shutdownLog := base / "shutdown-order"
@@ -794,7 +795,8 @@ private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDi
   let runtime ← ServerRuntime.create targetConfig targetId
   let session ← exitedSessionWithInheritedStdio targetId targetRoot pipesReady release done
   unless ← waitForPath pipesReady do
-    throw <| IO.userError "dead-session fixture did not retain its inherited pipes"
+    throw <| IO.userError
+      s!"dead-session fixture did not retain its inherited pipes; stderr: {← session.stderrCapture.snapshot}"
   let cleanupPending : PendingRequest := {
     promise := ← IO.Promise.new
     progressRef := ← IO.mkRef none

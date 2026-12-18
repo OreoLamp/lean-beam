@@ -25,12 +25,13 @@ private structure Tree where
   elan : System.FilePath
   project : System.FilePath
 
-private def Tree.compiler (tree : Tree) (sdk : String) : System.FilePath := tree.dir / sdk / "bin/lean"
+private def Tree.compiler (tree : Tree) (sdk : String) : System.FilePath :=
+  tree.dir / sdk / "bin" / Beam.executableName "lean"
 private def Tree.invocations (tree : Tree) : System.FilePath := tree.dir / "candidate-invocations"
 
 /-- An executable candidate compiler that records any invocation. -/
 private def Tree.writeCompiler (tree : Tree) (sdk : String) : IO Unit := do
-  writeFixtureFile tree.dir s!"{sdk}/bin/lean"
+  writeFixtureFile tree.dir s!"{sdk}/bin/{Beam.executableName "lean"}"
     s!"#!/bin/sh\nprintf invoked >> '{tree.invocations}'\nexit 99\n"
   let rwx : IO.AccessRight := { read := true, write := true, execution := true }
   IO.setAccessRights (tree.compiler sdk) ⟨rwx, {}, {}⟩

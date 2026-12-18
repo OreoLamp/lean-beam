@@ -18,7 +18,8 @@ private def copyScenarioFile (relative : String) (root : System.FilePath) : IO U
   let source ← IO.FS.readFile ((← repoRoot) / "tests" / "scenario" / "docs" / relative)
   IO.FS.writeFile (root / "Main.lean") source
 
-@[beam_case inprocess "broker.lean.error-only-sync" needs "lean-worker"]
+@[beam_case inprocess "broker.lean.error-only-sync" needs "lean-worker"
+    bug "T1-5 N2" "error-only sync streams its diagnostic" in windows]
 def errorOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-error-only" (fun root => do
   IO.FS.writeFile (root / "Main.lean") "def brokenValue : Nat := \"broken\"\n"
   ) fun _ server => do
@@ -34,7 +35,7 @@ def errorOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-error-only"
       (1, 1, 0, { error := 1 })
     require "error-only sync completes file progress" ((← requireFileProgress "error-only sync" response).done)
     require "error-only sync emits terminal progress" (progress.back?.map (·.done) == some true)
-    require "error-only sync streams its diagnostic"
+    require s!"error-only sync streams its diagnostic: {diagnostics.map (·.path)}"
       (diagnostics.any (fun item => item.path == "Main.lean" && item.severity? == some .error))
     require "error-only sync does not stream non-error diagnostics"
       (diagnostics.all (·.severity? == some .error))
@@ -59,7 +60,8 @@ def guardMsgsCapturesStderr : IO Unit := WorkerFixture.withWorkerRuntime "lean-g
 
 /-- A real unused-variable warning is counted and does not block saving; only the `all`
 diagnostic scope streams it. -/
-@[beam_case inprocess "broker.lean.warning-only-sync" needs "lean-worker"]
+@[beam_case inprocess "broker.lean.warning-only-sync" needs "lean-worker"
+    bug "T1-5 N2" "the all scope streams the warning once" in windows]
 def warningOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-warning-only" (fun root => do
   let source := "def bVal : Nat := 1\n\nset_option linter.unusedVariables true in\n" ++
     "theorem warnOnly (n : Nat) : True := by\n  trivial\n"
@@ -81,7 +83,8 @@ def warningOnlySync : IO Unit := WorkerFixture.withWorkerRuntime "lean-warning-o
       | none =>
           require s!"{path}: the default scope does not stream the warning" diagnostics.isEmpty
       | some _ =>
-          require s!"{path}: the all scope streams the warning once, without blocking"
+          require s!"{path}: the all scope streams the warning once, without blocking: \
+              {diagnostics.map (·.path)}"
             (diagnostics.size == 1 && diagnostics.all fun item =>
               item.path == path && item.severity? == some .warning &&
                 item.message.contains "`n`" && !item.completionBlocking)

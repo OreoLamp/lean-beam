@@ -206,10 +206,20 @@ def installation(tmp_path_factory, pytestconfig, repo_selector, repo_sdk):
     return _once(shared / "installation", lambda root: stage(root, admitted=admitted, work=shared / "work"))
 
 
+def _admitted(root, selectors, elan_home=None):
+    """Admit a staged installation for session fixtures. Admission exits like a CLI; a fixture fails
+    instead, because an exit escaping a session fixture leaves pytest's own bookkeeping broken for
+    every later test that requests it."""
+    try:
+        return StagedInstallation.admit(root, selectors, elan_home)
+    except SystemExit as error:
+        pytest.fail(str(error), pytrace=False)
+
+
 @pytest.fixture(scope="session")
 def installed_runtime(installation, repo_selector):
     """The staged installation. Projects and MCP clients belong to individual tests."""
-    return StagedInstallation.admit(installation, [repo_selector])
+    return _admitted(installation, [repo_selector])
 
 
 @pytest.fixture(scope="session")
@@ -222,7 +232,7 @@ def second_installation(installed_runtime, tmp_path_factory):
     root = directory / "installation"
     shutil.copytree(installed_runtime.root, root, symlinks=True, copy_function=link_or_copy)
     rebuildable(directory)
-    return StagedInstallation.admit(root, list(installed_runtime.lean_by_toolchain))
+    return _admitted(root, list(installed_runtime.lean_by_toolchain))
 
 
 @pytest.fixture(scope="session")
@@ -320,4 +330,4 @@ def toolchains(tmp_path_factory, pytestconfig, repo_selector, repo_sdk):
         shared / "installation",
         lambda root: _stage_toolchains(root, shared / "work", [(repo_selector, repo_sdk), fixture]),
     )
-    return StagedInstallation.admit(root, [repo_selector, fixture[0]], elan_home=shared / "elan")
+    return _admitted(root, [repo_selector, fixture[0]], elan_home=shared / "elan")

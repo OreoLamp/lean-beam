@@ -10,7 +10,7 @@ import Lean.Elab.Deriving.ToExpr
 Case registration for `beam-test-engine`. A case states its facts once, where it is written:
 
 ```
-@[beam_case inprocess "save.stale-trace" needs "lean-worker" on posix bug "D4 F1" "stale trace"]
+@[beam_case inprocess "save.stale-trace" needs "lean-worker" bug "D4 F1" "stale trace" on posix]
 def staleTrace : IO Unit := ...
 
 @[beam_cases pure]
@@ -25,7 +25,8 @@ def goldens : IO (Array (Case (IO Unit))) := ...
   pytest tests, so a Lean registration at those levels is an error.
 * `needs` names host prerequisites from the needs table that `beam_test.prerequisites` owns; the
   runner rejects a name that table does not define.
-* `on` restricts the case to platforms. The engine neither runs nor reports it elsewhere.
+* `on` restricts the case to platforms. The engine neither runs nor reports it elsewhere. It takes
+  every identifier after it, so it comes last.
 * `bug` marks a known Track 2 bug and the failure it causes: the case is expected to fail with an
   error whose text contains that string. Passing, or failing any other way, fails the run.
   `bug "ID" "failure" in windows` limits the bug to one platform; elsewhere the case must pass.

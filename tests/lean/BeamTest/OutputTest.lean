@@ -10,11 +10,12 @@ import Beam.Broker.Readiness
 import Beam.Broker.StaleDirectDeps
 import Beam.Output
 import BeamTest.Assert
+import BeamTest.NativePath
 
 /-! Literal oracles for the shared broker-to-public output boundary. -/
 
 open Lean Lean.Json
-open BeamTest.Assert.Pure
+open BeamTest.Assert.Pure BeamTest.NativePath
 
 namespace BeamTest.OutputTest
 
@@ -597,18 +598,20 @@ def checkHoverContents : Except String Unit := do
     Beam.Output.projectResponse (.broker .hover) (.success raw)
   requireJsonEq "hover flattens MarkupContent" actual (json% {contents: "```lean\nNat\n```"})
 
-@[beam_case pure "output.definition-location"]
+@[beam_case pure "output.definition-location"
+    bug "T1-5 N3" "definition returns a workspace-relative location" in windows]
 def checkDefinitionLocation : Except String Unit := do
+  let root := rooted "repo"
   let range := json% {start: {line: 3, character: 0}, "end": {line: 3, character: 5}}
   let defProjected ← expectToolOk "definition normalizes file:// URI to workspace-relative path" <|
     Beam.Output.projectResponse (.broker .definition)
       (Beam.Broker.Response.success <| Json.arr #[
         Json.mkObj [
-          ("uri", toJson "file:///repo/Sub/Foo.lean"),
+          ("uri", toJson (System.Uri.pathToUri (root / "Sub" / "Foo.lean"))),
           ("range", range)
         ]
       ])
-      (some (System.FilePath.mk "/repo"))
+      (some root)
   requireJsonEq "definition returns a workspace-relative location" defProjected <| json% {
     locations: [{path: "Sub/Foo.lean", range: {start: {line: 4, character: 0}, "end": {line: 4, character: 5}}}]
   }
@@ -708,7 +711,7 @@ def checkCodeActionResolveNormalization : Except String Unit := do
 
 @[beam_case pure "output.todo-code-actions"]
 def checkTodoCodeActions : Except String Unit := do
-  let root : System.FilePath := "/tmp/beam-output-test-ws"
+  let root := rooted "beam-output-test-ws"
   let reqUri := System.Uri.pathToUri (root / "Demo.lean")
   let otherUri := System.Uri.pathToUri (root / "Other.lean")
   let editRange : Lean.Lsp.Range := {
@@ -838,12 +841,13 @@ def checkBlockingDiagnostics : Except String Unit := do
 
 @[beam_case pure "output.references"]
 def checkReferenceReceipts : Except String Unit := do
-  let root : System.FilePath := "/repo"
-  let early := json% {uri: "file:///repo/Demo.lean",
+  let root := rooted "repo"
+  let demo := System.Uri.pathToUri (root / "Demo.lean")
+  let early := json% {uri: $(demo),
     range: {start: {line: 1, character: 0}, "end": {line: 1, character: 5}}}
-  let late := json% {uri: "file:///repo/Demo.lean",
+  let late := json% {uri: $(demo),
     range: {start: {line: 9, character: 0}, "end": {line: 9, character: 3}}}
-  let external := json% {uri: "file:///repo/Other.lean",
+  let external := json% {uri: $(System.Uri.pathToUri (root / "Other.lean")),
     range: {start: {line: 1, character: 0}, "end": {line: 1, character: 5}}}
   let publicEarly := json% {path: "Demo.lean",
     range: {start: {line: 2, character: 0}, "end": {line: 2, character: 5}}}
@@ -863,13 +867,14 @@ def checkReferenceReceipts : Except String Unit := do
 
 @[beam_case pure "output.definition-targets"]
 def checkDefinitionTargets : Except String Unit := do
+  let root := rooted "repo"
   let raw := json% [{
-    targetUri: "file:///repo/Other.lean",
+    targetUri: $(System.Uri.pathToUri (root / "Other.lean")),
     targetRange: {start: {line: 1, character: 0}, "end": {line: 1, character: 5}},
     targetSelectionRange: {start: {line: 3, character: 4}, "end": {line: 3, character: 8}}
   }]
   let actual ← expectToolOk "definition LocationLink" <|
-    Beam.Output.projectResponse (.broker .definition) (.success raw) (some "/repo")
+    Beam.Output.projectResponse (.broker .definition) (.success raw) (some root)
   requireJsonEq "definition link uses its target selection with 1-based lines" actual <| json% {
     locations: [{path: "Other.lean", range: {start: {line: 4, character: 4}, "end": {line: 4, character: 8}}}]
   }

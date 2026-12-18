@@ -253,12 +253,12 @@ def unownedEntries : IO Unit := do
     ("unmarked", fun install => IO.FS.createDirAll (install.versions / "unmarked"),
       fun install => s!"refusing to prune unmarked runtime directory: {install.versions / "unmarked"}"),
     ("invalid schema", fun install => writeManifest (install.versions / "invalid-payload/manifest.json") "invalid-payload" 1,
-      fun install => s!"refusing to prune runtime with invalid manifest: {install.versions / "invalid-payload/manifest.json"}"),
+      fun install => s!"refusing to prune runtime with invalid manifest: {install.versions / "invalid-payload" / "manifest.json"}"),
     ("linked manifest", fun install => do
         writeManifest (install.root.parent.get! / "manifest-target.json") "linked-manifest"
         IO.FS.createDirAll (install.versions / "linked-manifest")
         symlink (install.root.parent.get! / "manifest-target.json") (install.versions / "linked-manifest/manifest.json") .file,
-      fun install => s!"refusing to prune runtime with invalid manifest: {install.versions / "linked-manifest/manifest.json"}"),
+      fun install => s!"refusing to prune runtime with invalid manifest: {install.versions / "linked-manifest" / "manifest.json"}"),
     ("linked runtime", fun install => do
         writeManifest (install.root.parent.get! / "external-runtime/manifest.json") "external-runtime"
         symlink (install.root.parent.get! / "external-runtime") (install.versions / "linked-payload") .dir,

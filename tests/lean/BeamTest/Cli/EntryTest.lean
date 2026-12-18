@@ -257,18 +257,27 @@ def controlsEscaped : IO Unit := withWorkspace fun workspace => do
   requireEscaped "summary" exit
   requireEq "summary: stdout keeps the exact message" (← message "summary" error) s!"fixture {raw}"
 
-@[beam_case inprocess "cli.entry.no-live-owner-remedy"]
-def noLiveOwnerRemedy : IO Unit := withWorkspace fun workspace => do
-  -- A plain scratch spelling, so each displayed word is its single-quoted argument.
-  require s!"scratch path needs no quoting: {workspace}"
-    (workspace.toString.toList.all fun c => c.isAlphanum || "/-_.".contains c)
+/-- The remedy for a missing owner, and its copyable display: `shell` spells the command line. -/
+private def noLiveOwnerRemedy (shell : List String → String) : IO Unit := withWorkspace fun workspace => do
+  -- No quote or control character, so each displayed word is its argument in single quotes.
+  require s!"scratch path needs no escaping: {workspace}"
+    (workspace.toString.toList.all fun c => c != '\'' && c.toNat >= 32)
   let exit ← runIn workspace ["stats"]
   let error ← requireCliFailure "no live owner" exit "noLiveSession" 3
   let arguments := ["--root", workspace.toString, "--session-dir", (workspace / ".beam").toString, "serve"]
   requireJsonEq "remedy command" (← requireObjVal "remedy" "remedy_command" (← requireObjVal "data" "data" error))
     (Json.mkObj [("executable", "lean-beam"), ("arguments", toJson arguments)])
-  requireEq "copyable remedy" ((stderrLines exit).getLast!)
-    (" ".intercalate (("lean-beam" :: arguments).map fun word => s!"'{word}'"))
+  requireEq "copyable remedy" ((stderrLines exit).getLast!) (shell ("lean-beam" :: arguments))
+
+private def singleQuoted (words : List String) : String :=
+  " ".intercalate (words.map fun word => s!"'{word}'")
+
+@[beam_case inprocess "cli.entry.no-live-owner-remedy" on posix]
+def posixRemedy : IO Unit := noLiveOwnerRemedy singleQuoted
+
+/-- PowerShell runs a quoted executable only through its call operator. -/
+@[beam_case inprocess "cli.entry.no-live-owner-remedy-powershell" on windows]
+def powershellRemedy : IO Unit := noLiveOwnerRemedy fun words => "& " ++ singleQuoted words
 
 @[beam_case inprocess "cli.entry.control-bearing-remedy" on posix]
 def controlBearingRemedy : IO Unit := withWorkspace fun workspace => do

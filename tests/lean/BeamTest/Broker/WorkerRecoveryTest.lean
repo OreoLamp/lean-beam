@@ -176,7 +176,7 @@ private def runCase (description : Beam.Runtime.Description) (root : System.File
       let files : Array Json ← IO.ofExcept <| (← IO.ofExcept <| view.getObjVal? "session").getObjValAs? _ "files"
       let some file := files.find? (fun file =>
           match file.getObjValAs? String "path" with | .ok "Main.lean" => true | _ => false)
-        | throw <| IO.userError "failed document disappeared from open_docs"
+        | throw <| IO.userError s!"failed document disappeared from open_docs: {files.map (·.getObjValD "path")}"
       discard <| requireObjVal "failed document" "workerError" file
       requireFieldAbsent "failed document" "fileProgress" file
       requireJsonBool "failure retains checkpoint association" "checkpointed" true file
@@ -722,13 +722,13 @@ private def inMemoryCase (name : String)
   ⟨s!"broker.worker-recovery.{name}",
     BeamTest.Fixture.withScratchProject name fun root => check (Backend.description root) root⟩
 
-@[beam_cases inprocess]
-def inMemoryCases : Array (Case (IO Unit)) := #[
+/-- A worker failure keeps its document in `open_docs`, marked failed, until recovery. -/
+@[beam_cases inprocess bug "T1-5 N2" "failed document disappeared from open_docs" in windows]
+def workerFailureCases : Array (Case (IO Unit)) := #[
   inMemoryCase "exited" fun runtime root => runCase runtime root .workerExited false .sync,
   inMemoryCase "crashed" fun runtime root => runCase runtime root .workerCrashed false .update,
   inMemoryCase "cancelled" fun runtime root => runCase runtime root .workerCrashed true .sync,
   inMemoryCase "refresh-failed" fun runtime root => runCase runtime root .workerCrashed false .refresh,
-  inMemoryCase "ordinary-error" fun runtime root => runCase runtime root .contentModified false .sync,
   inMemoryCase "missing-source-sync" fun runtime root =>
     runCase runtime root .workerCrashed false .sync (some .missing),
   inMemoryCase "missing-source-update" fun runtime root =>
@@ -736,7 +736,12 @@ def inMemoryCases : Array (Case (IO Unit)) := #[
   inMemoryCase "invalid-utf8-sync" fun runtime root =>
     runCase runtime root .workerCrashed false .sync (some .invalidUtf8),
   inMemoryCase "invalid-utf8-update" fun runtime root =>
-    runCase runtime root .workerCrashed false .update (some .invalidUtf8),
+    runCase runtime root .workerCrashed false .update (some .invalidUtf8)
+]
+
+@[beam_cases inprocess]
+def inMemoryCases : Array (Case (IO Unit)) := #[
+  inMemoryCase "ordinary-error" fun runtime root => runCase runtime root .contentModified false .sync,
   inMemoryCase "late-document" fun runtime root => runLateError runtime root .reopen,
   inMemoryCase "late-workspace" fun runtime root => runLateError runtime root .workspace,
   inMemoryCase "late-change" fun runtime root => runLateError runtime root .change,

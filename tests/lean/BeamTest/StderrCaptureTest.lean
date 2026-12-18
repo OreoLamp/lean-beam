@@ -101,7 +101,8 @@ private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := withScratchD
     match ← capture.awaitCompletion 50 with
     | .pipeStillOpen => pure ()
     | .drained | .sourceFailed _ =>
-        throw <| IO.userError "an inherited stderr pipe should remain unreaped before its writer exits"
+        throw <| IO.userError
+          s!"an inherited stderr pipe should remain unreaped before its writer exits; stderr: {← capture.snapshot}"
     let elapsedMs := ((← IO.monoNanosNow) - started) / 1000000
     require "stderr finalization must remain bounded while a descendant owns the pipe"
       (elapsedMs < 500)

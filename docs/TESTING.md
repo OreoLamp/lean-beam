@@ -383,7 +383,7 @@ changes the checkout or the host's real Beam locations fails, as a runner run do
 **Shared helpers.** Cases name the checkout as `beam_test.REPO_ROOT`, poll with `wait_until` from
 [polling.py](../tests/beam_test/polling.py), and write stand-in commands with `write_stub_command`
 from [scratch.py](../tests/beam_test/scratch.py): a Python body behind a POSIX `/bin/sh`
-launcher or a Windows `.cmd`, never a shell script. Executable names come from `exe` in
+launcher, or on Windows behind `beam-test-peer` run as `name.exe`, never a shell script. Executable names come from `exe` in
 [sdk.py](../tests/beam_test/sdk.py). The `python-tests` lint check gives each of these rules, the
 environment reader and the process starter one owning module.
 

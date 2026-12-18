@@ -25,7 +25,7 @@ def test_snapshot_copies_only_declared_source_files(tmp_path):
     snapshot_inputs(source, destination, ["W/Main.lean", "lean-toolchain"])
 
     assert {
-        str(path.relative_to(destination)): path.read_bytes() for path in destination.rglob("*") if path.is_file()
+        path.relative_to(destination).as_posix(): path.read_bytes() for path in destination.rglob("*") if path.is_file()
     } == {"W/Main.lean": b"def x := 3\n", "lean-toolchain": b"test-sdk\n"}
 
 

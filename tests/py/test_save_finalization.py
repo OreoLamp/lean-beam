@@ -184,9 +184,15 @@ class Broker:
         # This fixture's operations address its declared standalone workspace.
         return broker_request(self.port, {"op": op, "workspaceId": WORKSPACE, **fields}, timeout=wait_seconds)
 
+    def documents(self):
+        """The session's `open_docs` entries, by path."""
+        return {f["path"]: f for f in ok(self.call("open_docs")).get("session", {}).get("files", [])}
+
     def tracked(self):
-        view = ok(self.call("open_docs"))
-        return next((f for f in view.get("session", {}).get("files", []) if f["path"] == "Main.lean"), None)
+        """`Main.lean`'s `open_docs` entry, which the session must hold."""
+        documents = self.documents()
+        assert "Main.lean" in documents, f"open_docs tracks Main.lean: {sorted(documents)}"
+        return documents["Main.lean"]
 
 
 @contextmanager
@@ -291,11 +297,12 @@ def held_save(broker, op, *, seed=False, **fields):
 
 
 def assert_reopens_at_version_one(broker):
-    assert broker.tracked() is None
+    assert "Main.lean" not in broker.documents()
     # A fresh caller is free to reopen after closure.
     assert ok(broker.call("sync_file", path="Main.lean"))["version"] == 1
 
 
+@pytest.mark.known_bug("T1-5 N2", "open_docs tracks Main.lean", on="windows")
 @pytest.mark.parametrize("gate", ["artifacts", "prepare-save"])
 def test_closing_save_reserves_its_document_and_finalizes_exactly(save_tools, tmp_path, loopback, gate):
     with running_broker(save_tools, tmp_path, gate) as broker:
@@ -352,6 +359,7 @@ PRECOMMIT_FAILURES = {
 }
 
 
+@pytest.mark.known_bug("T1-5 N2", "open_docs tracks Main.lean", on="windows")
 @pytest.mark.parametrize("case", PRECOMMIT_FAILURES.values(), ids=PRECOMMIT_FAILURES)
 def test_precommit_failure_keeps_the_checkpoint_and_releases_the_document(save_tools, tmp_path, loopback, case):
     with running_broker(save_tools, tmp_path, case.gate) as broker:
@@ -404,6 +412,7 @@ REPLACEMENTS = {
 }
 
 
+@pytest.mark.known_bug("T1-5 N2", "open_docs tracks Main.lean", on="windows")
 @pytest.mark.parametrize("case", REPLACEMENTS.values(), ids=REPLACEMENTS)
 def test_replaced_document_refuses_the_old_save_and_keeps_its_state(save_tools, tmp_path, loopback, case):
     with running_broker(save_tools, tmp_path, case.gate) as broker:
@@ -484,7 +493,7 @@ def run_owner_case(tools, base, case, *, extra_env=None):
         scratch=base,
     )
     (base / "owner.log").write_text(f"{result.stdout}\n--- stderr ---\n{result.stderr}")
-    assert result.returncode == 0, result
+    assert result.returncode == 0, f"the owner fixture exits 0: {result.returncode}\n{result.stdout}\n{result.stderr}"
     # The fixture prints its receipt last.
     assert f"save owner ({case}): passed" in result.stdout, result
 

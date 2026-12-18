@@ -6,13 +6,24 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import BeamTest.Case
 import Beam.Mcp.Render
 import BeamTest.Assert
+import BeamTest.NativePath
 
 open Lean Lean.Json
-open BeamTest.Assert.Pure
+open BeamTest.Assert.Pure BeamTest.NativePath
 
 namespace BeamTest.Mcp.RenderTest
 
 /-! MCP text rendering from accepted results and errors. -/
+
+/-- The workspace root of the cases that relativize paths, and URIs and build outputs under it. -/
+private def repo := rooted "repo"
+
+private def repoUri (relative : String) : String :=
+  System.Uri.pathToUri (repo / relative)
+
+/-- `module`'s build output with extension `ext`, joined as Lake joins it. -/
+private def buildOutput (dir : List String) (module ext : String) : String :=
+  (dir.foldl (· / ·) (repo / ".lake" / "build") / "SaveSmoke" / s!"{module}.{ext}").toString
 
 private def requireEq (label actual expected : String) : Except String Unit :=
   require s!"{label}:\n--- actual ---\n{actual}\n--- expected ---\n{expected}\n---" (actual == expected)
@@ -141,7 +152,9 @@ private def checkSyncAndProgress : Except String Unit := do
   require "the same result renders full messages without the compact presentation"
     ((Beam.Mcp.renderProjectedResponse declCompactProj).contains "  expected Nat")
 
-private def checkSaveReceipt : Except String Unit := do
+@[beam_case pure "mcp.render.save-receipt"
+    bug "T1-5 N3" "save receipt is compact with workspace-relative trace" in windows]
+def checkSaveReceipt : Except String Unit := do
   let sync : Beam.Broker.SyncFileResult := {
     path := "SaveSmoke/B.lean"
     version := 2
@@ -151,15 +164,15 @@ private def checkSaveReceipt : Except String Unit := do
   let saved : Beam.Broker.SaveOleanResult := {
     module := "SaveSmoke.B"
     sourceHash := "deadbeef"
-    olean := "/repo/.lake/build/lib/lean/SaveSmoke/B.olean"
-    ilean := "/repo/.lake/build/lib/lean/SaveSmoke/B.ilean"
-    c := "/repo/.lake/build/ir/SaveSmoke/B.c"
-    trace := "/repo/.lake/build/lib/lean/SaveSmoke/B.trace"
-    oleanServer? := some "/repo/.lake/build/lib/lean/SaveSmoke/B.olean.server"
-    ir? := some "/repo/.lake/build/ir/SaveSmoke/B.ir"
+    olean := buildOutput ["lib", "lean"] "B" "olean"
+    ilean := buildOutput ["lib", "lean"] "B" "ilean"
+    c := buildOutput ["ir"] "B" "c"
+    trace := buildOutput ["lib", "lean"] "B" "trace"
+    oleanServer? := some (buildOutput ["lib", "lean"] "B" "olean.server")
+    ir? := some (buildOutput ["ir"] "B" "ir")
     sync
   }
-  let proj : Beam.Output.ProjectedResponse := {payload := .save saved, workspaceRoot? := some "/repo"}
+  let proj : Beam.Output.ProjectedResponse := {payload := .save saved, workspaceRoot? := some repo}
   requireEq "save receipt is compact with workspace-relative trace"
     (Beam.Mcp.renderProjectedResponse proj)
     "v2\nmodule: SaveSmoke.B\nsource_hash: deadbeef\ntrace: .lake/build/lib/lean/SaveSmoke/B.trace\nsave_ready: true"
@@ -209,8 +222,8 @@ private def checkRunAtAndProfile : Except String Unit := do
     "v6\nsuccess: true\nbasis: tactic\ngoals: 1\n\n[messages]\ninformation:\n  Nat.add : Nat → Nat → Nat\n\n[goals]\n1:\n  case case1\n  n : Nat\n  ⊢ n = n\n\n[profile]\nelapsed_ms: 12.5\ninitial_threshold_ms: 1\ncollapsed_spans: 1\nomitted_from_top: 0\n\n[top_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\tinner_span\tinner_category\tinner_duration_ms\tinner_tag\tinner_label\n0\tElab.definition.value\t12\telab\tdef foo\t1\tKernel\t8\ttypecheck\tsimp\n\n[phase_spans]\nspan\tcategory\tduration_ms\ttag\tlabel\n1\tKernel\t8\ttypecheck\tsimp\n0\tElab.definition.value\t12\telab\tdef foo\n\n[spans]\nspan\tparent\tthread\tstart_ms\tduration_ms\tcategory\ttag\trange\tlabel\n0\t\t0\t0\t12\tElab.definition.value\telab\t1:0-3:5\tdef foo\n1\t0\t0\t2\t8\tKernel\ttypecheck\t2:2-2:8\tsimp"
 
 private def checkTodo : Except String Unit := do
-  let docUri := "file:///repo/Demo.lean"
-  let otherUri := "file:///repo/Other.lean"
+  let docUri := repoUri "Demo.lean"
+  let otherUri := repoUri "Other.lean"
   let g1 : Beam.LSP.Lib.Goal := { hyps := #[], goalPrefix := "⊢ ", target := "P" }
   let g2 : Beam.LSP.Lib.Goal := { hyps := #[], goalPrefix := "⊢ ", target := "Q" }
   let tacticGoal : Beam.LSP.Lib.Goal := { hyps := #[{ names := #["h"], type := "P" }], goalPrefix := "⊢ ", target := "Q" }
@@ -230,7 +243,7 @@ private def checkTodo : Except String Unit := do
           textDocument := { uri := otherUri, version? := none }
           edits := #[{ range := mkRange 0 0 0 0, newText := "import Foo\n" }]
         },
-        .create { uri := "file:///repo/New.lean" }
+        .create { uri := repoUri "New.lean" }
       ]
     }
   }
@@ -296,7 +309,7 @@ private def checkTodo : Except String Unit := do
       }
     ]
   }
-  let wholeProj : Beam.Output.ProjectedResponse := {payload := .todo todoResult, workspaceRoot? := some "/repo"}
+  let wholeProj : Beam.Output.ProjectedResponse := {payload := .todo todoResult, workspaceRoot? := some repo}
   let wholeText := Beam.Mcp.renderProjectedResponse wholeProj
   requireEq "todo shows failed-tactic goals, marks a missing run_at, and JSON-quotes multiline edits"
     wholeText
@@ -365,12 +378,12 @@ private def checkHoverSearchLocationsGoalsCloseDrop : Except String Unit := do
     "dropped: false\nreason: notFound"
 
 private def checkErrors : Except String Unit := do
-  let root := some (System.FilePath.mk "/repo")
+  let root := some repo
 
   -- 1. contentModified / documentVersionMismatch normalizes file:// URI to workspace-relative path
   let versionErr : Beam.Output.OutputError := {
     code := "contentModified", message := "document version mismatch",
-    typedData? := some (.versionMismatch 1 2 (some 2) (some "file:///repo/CommandA.lean"))
+    typedData? := some (.versionMismatch 1 2 (some 2) (some (repoUri "CommandA.lean")))
   }
   requireEq "version mismatch normalizes uri to path"
     (Beam.Mcp.renderToolError versionErr root)
@@ -425,24 +438,6 @@ private def checkErrors : Except String Unit := do
     (Beam.Mcp.renderToolError importsErr root)
     "error: saveImportsChanged\nmessage: imports changed\npath: App/Main.lean\n\n[changed_imports]\nApp.Dep\n\n[recovery_plan]\nlean_sync {\"path\":\"App/Main.lean\",\"refresh\":true}\n\n[sync]\nv3\nsave_ready: true"
 
-  -- 4. savedDocumentChanged renders compact nested [saved]
-  let saved : Beam.Broker.SaveOleanResult := {
-    module := "App.Main"
-    sourceHash := "cafebabe"
-    olean := "/repo/.lake/build/lib/lean/App/Main.olean"
-    ilean := "/repo/.lake/build/lib/lean/App/Main.ilean"
-    c := "/repo/.lake/build/ir/App/Main.c"
-    trace := "/repo/.lake/build/lib/lean/App/Main.trace"
-    sync
-  }
-  let savedChangedErr : Beam.Output.OutputError := {
-    code := "contentModified", message := "saved document changed",
-    typedData? := some (.savedDocumentChanged saved (some 4))
-  }
-  requireEq "savedDocumentChanged renders compact nested [saved]"
-    (Beam.Mcp.renderToolError savedChangedErr root)
-    "error: contentModified\nmessage: saved document changed\nreason: savedDocumentChanged\nclosed: false\ncurrent_version: 4\n\n[saved]\nv3\nmodule: App.Main\nsource_hash: cafebabe\ntrace: .lake/build/lib/lean/App/Main.trace\nsave_ready: true"
-
   let malformed : Beam.Output.OutputError := {
     code := "invalidResult", message := "malformed save receipt",
     typedData? := some (.observedResponse (.success (json% {module: "Main"})))
@@ -450,6 +445,33 @@ private def checkErrors : Except String Unit := do
   requireEq "invalidResult includes observed response as compact JSON"
     (Beam.Mcp.renderToolError malformed root)
     "error: invalidResult\nmessage: malformed save receipt\n\n[observed_response]\n{\"ok\":true,\"result\":{\"module\":\"Main\"}}"
+
+/-- A saved receipt nested in an error relativizes its trace like the save receipt itself. -/
+@[beam_case pure "mcp.render.saved-document-changed"
+    bug "T1-5 N3" "savedDocumentChanged renders compact nested [saved]" in windows]
+def checkSavedDocumentChanged : Except String Unit := do
+  let sync : Beam.Broker.SyncFileResult := {
+    path := "SaveSmoke/B.lean"
+    version := 3
+    diagnostics := { counts := {} }
+    readiness := { saveReady := true, reason := "ok" }
+  }
+  let saved : Beam.Broker.SaveOleanResult := {
+    module := "SaveSmoke.B"
+    sourceHash := "cafebabe"
+    olean := buildOutput ["lib", "lean"] "B" "olean"
+    ilean := buildOutput ["lib", "lean"] "B" "ilean"
+    c := buildOutput ["ir"] "B" "c"
+    trace := buildOutput ["lib", "lean"] "B" "trace"
+    sync
+  }
+  let savedChangedErr : Beam.Output.OutputError := {
+    code := "contentModified", message := "saved document changed",
+    typedData? := some (.savedDocumentChanged saved (some 4))
+  }
+  requireEq "savedDocumentChanged renders compact nested [saved]"
+    (Beam.Mcp.renderToolError savedChangedErr (some repo))
+    "error: contentModified\nmessage: saved document changed\nreason: savedDocumentChanged\nclosed: false\ncurrent_version: 4\n\n[saved]\nv3\nmodule: SaveSmoke.B\nsource_hash: cafebabe\ntrace: .lake/build/lib/lean/SaveSmoke/B.trace\nsave_ready: true"
 
 /-- MCP recovery steps are tool calls with JSON arguments; only JSON escaping applies to the path. -/
 private def checkRecoveryCommands : Except String Unit := do
@@ -465,7 +487,7 @@ existing files, so an agent cannot apply the action correctly without them. -/
 private def checkResourceOpOptions : Except String Unit := do
   let renderOp (change : Lean.Lsp.DocumentChange) : String :=
     let todo : Beam.LSP.Todo.TodoResult := {
-      uri := "file:///repo/Main.lean"
+      uri := repoUri "Main.lean"
       version := 1
       range := mkRange 0 0 1 0
       items := #[{
@@ -475,25 +497,25 @@ private def checkResourceOpOptions : Except String Unit := do
         codeAction? := some { title := "File op", edit? := some { documentChanges? := some #[change] } }
       }]
     }
-    Beam.Mcp.renderProjectedResponse {payload := .todo todo, workspaceRoot? := some "/repo"}
+    Beam.Mcp.renderProjectedResponse {payload := .todo todo, workspaceRoot? := some repo}
   let expectOp (label line : String) (change : Lean.Lsp.DocumentChange) : Except String Unit := do
     requireEq label (renderOp change)
       s!"v1\nitems: 1\n\n[code_actions]\n1:0-1:0: File op\n  resource_op: {line}"
-  expectOp "create without options" "create New.lean" (.create { uri := "file:///repo/New.lean" })
+  expectOp "create without options" "create New.lean" (.create { uri := repoUri "New.lean" })
   expectOp "create with default options" "create New.lean"
-    (.create { uri := "file:///repo/New.lean", options? := some {} })
+    (.create { uri := repoUri "New.lean", options? := some {} })
   expectOp "create overwrite" "create New.lean (overwrite)"
-    (.create { uri := "file:///repo/New.lean", options? := some { overwrite := true } })
+    (.create { uri := repoUri "New.lean", options? := some { overwrite := true } })
   expectOp "create ignore existing" "create New.lean (ignore_if_exists)"
-    (.create { uri := "file:///repo/New.lean", options? := some { ignoreIfExists := true } })
+    (.create { uri := repoUri "New.lean", options? := some { ignoreIfExists := true } })
   let rename : Lean.Lsp.RenameFile := {
-    oldUri := "file:///repo/Old.lean"
-    newUri := "file:///repo/New.lean"
+    oldUri := repoUri "Old.lean"
+    newUri := repoUri "New.lean"
     options? := some { overwrite := true }
   }
   expectOp "rename overwrite" "rename Old.lean -> New.lean (overwrite)" (.rename rename)
   let delete : Lean.Lsp.DeleteFile := {
-    uri := "file:///repo/Gen"
+    uri := repoUri "Gen"
     options? := some { recursive := true, ignoreIfNotExists := true }
   }
   expectOp "delete recursive, ignore missing" "delete Gen (recursive, ignore_if_not_exists)"
@@ -520,7 +542,6 @@ def renderCases : Array (Case (Except String Unit)) := #[
   ⟨"mcp.render.tsv-cell", checkTsvCell⟩,
   ⟨"mcp.render.beam-version", checkBeamVersion⟩,
   ⟨"mcp.render.sync-and-progress", checkSyncAndProgress⟩,
-  ⟨"mcp.render.save-receipt", checkSaveReceipt⟩,
   ⟨"mcp.render.run-at-and-profile", checkRunAtAndProfile⟩,
   ⟨"mcp.render.todo", checkTodo⟩,
   ⟨"mcp.render.hover-search-locations-goals-close-drop", checkHoverSearchLocationsGoalsCloseDrop⟩,

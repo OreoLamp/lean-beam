@@ -121,7 +121,9 @@ def client_doctor(products, spawn, execution_env, tmp_path):
         result = spawn.run(command, cwd=cwd, env=env, timeout=15, observe=observe)
         # Exact bytes: the formats' line structure is part of the contract.
         result = SimpleNamespace(returncode=result.returncode, **output)
-        assert result.returncode == expected, (result.stdout, result.stderr)
+        assert result.returncode == expected, (
+            f"doctor exits {expected}: {result.returncode} {result.stdout} {result.stderr}"
+        )
         assert snapshot() == before, "client doctor changed inspected files or created state"
         assert not marker.exists(), "client doctor launched a configured executable"
         return result
@@ -156,6 +158,7 @@ def test_client_doctor_exits_by_severity_in_both_formats(client_doctor, config, 
     assert report["kind"] == "clientInspection" and "ok" not in report, report
 
 
+@pytest.mark.known_bug("T1-5 N5", "doctor exits 0", on="windows")
 def test_client_doctor_text_report_goes_to_stdout(client_doctor):
     client_doctor.configure(f"[mcp_servers.'lean-beam']\ncommand = {json.dumps(str(client_doctor.launcher))}\n")
     result = client_doctor("codex", expected=0)

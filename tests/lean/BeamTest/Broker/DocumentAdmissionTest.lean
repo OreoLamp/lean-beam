@@ -162,8 +162,6 @@ private def portableInputs : Array RejectedInput := #[
   { label := "a missing source", path := "Missing.lean", reason := (missing · "Missing.lean") },
   { label := "a missing ancestor", path := "Absent/Child.lean",
     reason := (missing · "Absent/Child.lean") },
-  { label := "`..` through a missing directory", path := "Absent/../Main.lean",
-    reason := (missing · "Absent/../Main.lean") },
   { label := "a file used as a directory", path := "Main.lean/x",
     reason := (notRegular · "Main.lean/x") },
   { label := "an empty path", path := "", reason := fun _ => "document path must not be empty" },
@@ -190,7 +188,18 @@ private def linkInputs : Array RejectedInput := #[
     reason := (missing · "Dangling.lean") },
   { label := "a link loop", path := "Loop.lean",
     create := fun root => BeamTest.Fixture.symlink (root / "Loop.lean") (root / "Loop.lean") .file,
-    reason := (unresolvable · "Loop.lean") },
+    reason := (unresolvable · "Loop.lean") }
+]
+
+/-- POSIX resolves `..` after the missing directory, so the path is missing. Windows removes
+`..` lexically first, which leaves an ordinary in-root path. -/
+private def dotDotThroughMissing : Array RejectedInput := #[
+  { label := "`..` through a missing directory", path := "Absent/../Main.lean",
+    reason := (missing · "Absent/../Main.lean") }
+]
+
+/-- POSIX reports a loop while resolving the path; Windows reports the path as not found. -/
+private def pathThroughLinkLoop : Array RejectedInput := #[
   { label := "a path through a link loop", path := "Loop/Child.lean",
     create := fun root => BeamTest.Fixture.symlink (root / "Loop") (root / "Loop") .dir,
     reason := (unresolvable · "Loop/Child.lean") }
@@ -232,6 +241,13 @@ private def checkPortableRejectedInputs : IO Unit := checkRejectedInputs portabl
 
 @[beam_case inprocess "broker.document-admission.rejected-link-inputs" needs "symlinks"]
 private def checkLinkRejectedInputs : IO Unit := checkRejectedInputs linkInputs
+
+@[beam_case inprocess "broker.document-admission.rejected-dot-dot-through-missing" on posix]
+private def checkDotDotThroughMissing : IO Unit := checkRejectedInputs dotDotThroughMissing
+
+@[beam_case inprocess "broker.document-admission.rejected-path-through-link-loop" needs "symlinks"
+    on posix]
+private def checkPathThroughLinkLoop : IO Unit := checkRejectedInputs pathThroughLinkLoop
 
 @[beam_case inprocess "broker.document-admission.rejected-fifo-input" on posix]
 private def checkFifoRejectedInput : IO Unit := checkRejectedInputs fifoInputs
@@ -296,19 +312,14 @@ private def checkPlainClose : IO Unit := withScratchDir fun base => do
     require "plain close sends exactly one didClose"
       (((← writes.get).filter (fun write => write.1 == "textDocument/didClose")).size == 1)
     require "cleanup never reads contents" ((← reads.get) == readCount)
-    -- Its reason and wording are `unresolvable-path-named-alike`'s.
-    discard <| requireErrorCode "an unresolvable cleanup path" "invalidParams"
-      (← runtime.dispatchRequest {
-        workspaceId? := some "document-admission"
-        payload := .close { path := "Absent/../Main.lean" }
-      })
     requireReleasedDocumentScopes "plain close" runtime
 
 /-- A path through a missing directory gets one reason, naming the path one way, whichever request
 meets it. Today close says it "cannot be resolved" and names it as requested; source admission says
-it "does not exist" and names it joined to the root. -/
+it "does not exist" and names it joined to the root. Windows removes `..` lexically, so there the
+path is an ordinary in-root path. -/
 @[beam_case inprocess "broker.document-admission.unresolvable-path-named-alike" bug "T1-3 N2"
-    "close and update name the path alike"]
+    "close and update name the path alike" on posix]
 private def checkUnresolvablePathNamedAlike : IO Unit := withScratchDir fun base => do
   let root ← Beam.resolveExistingPath base
   IO.FS.writeFile (root / "Main.lean") "def fixture : Nat := 1\n"
@@ -426,8 +437,16 @@ private def checkSourceObservationFailures : IO Unit := withScratchDir fun root 
       require s!"{label}: failure precedes backend document writes" (← writes.get).isEmpty
       requireReleasedDocumentScopes label runtime
 
-@[beam_case inprocess "broker.document-admission.document-admission" needs "symlinks"]
-private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
+private def admissionSource := "def admissionFixture : Nat := 1\n"
+
+/-- A workspace beside an external tree and a sibling, with links into and out of it. -/
+private structure AdmissionFixture where
+  root : System.FilePath
+  inside : System.FilePath
+  outside : System.FilePath
+  sibling : System.FilePath
+
+private def admissionFixture (base : System.FilePath) : IO AdmissionFixture := do
   let selectedRoot := base / "workspace"
   let external := base / "external"
   let sibling := base / "workspace-other"
@@ -437,21 +456,24 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
   let root ← Beam.resolveExistingPath selectedRoot
   let inside := root / "Main.lean"
   let outside := external / "Other.lean"
-  let source := "def admissionFixture : Nat := 1\n"
   for path in #[inside, outside, external / "nested" / "Other.lean", sibling / "Other.lean"] do
-    IO.FS.writeFile path source
+    IO.FS.writeFile path admissionSource
   BeamTest.Fixture.symlink inside (root / "inside-alias.lean") .file
   BeamTest.Fixture.symlink outside (root / "outside-alias.lean") .file
   BeamTest.Fixture.symlink (external / "nested") (root / "outside-directory") .dir
   BeamTest.Fixture.symlink (root / "sub") (base / "root-alias") .dir
   BeamTest.Fixture.symlink root (base / "workspace-alias") .dir
+  pure { root, inside, outside, sibling }
+
+@[beam_case inprocess "broker.document-admission.document-admission" needs "symlinks"]
+private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
+  let { root, inside, outside, sibling } ← admissionFixture base
+  let source := admissionSource
   let (reads, readSource) ← countingReader
   let cold ← ServerRuntime.create { root } "document-admission" (readSource := readSource)
   withFixtureCleanup (cleanup := cold.close) do
     for path in #[outside.toString, (sibling / "Other.lean").toString,
-        "../external/Other.lean", "outside-alias.lean", "outside-directory/Other.lean",
-        "outside-directory/../Other.lean",
-        (base / "root-alias" / ".." / ".." / "external" / "Other.lean").toString] do
+        "../external/Other.lean", "outside-alias.lean", "outside-directory/Other.lean"] do
       let canonical ← Beam.resolvePathAgainstRoot root (System.FilePath.mk path)
       for request in documentAdmissionRequests "document-admission" path do
         requireDocumentBoundaryFailure root canonical (← cold.dispatchRequest request)
@@ -469,8 +491,7 @@ private def checkDocumentAdmission : IO Unit := withScratchDir fun base => do
       ((← IO.ofExcept <| metrics.getObjValAs? Nat "sessionStarts") == 0)
     require "external documents are rejected before any content read" ((← reads.get) == 0)
   withDocumentAdmissionSession root fun runtime writes => do
-    for path in #["Main.lean", inside.toString, "sub/../Main.lean", "inside-alias.lean",
-        (base / "root-alias" / ".." / "Main.lean").toString] do
+    for path in #["Main.lean", inside.toString, "sub/../Main.lean", "inside-alias.lean"] do
       let response ← runtime.dispatchRequest {
         workspaceId? := some "document-admission", payload := .updateFile { path }
       }
@@ -688,6 +709,26 @@ private def checkRefreshAdmittedIdentity (race : RefreshRace) : IO Unit := withS
       if let some newer ← newerTask?.get then
         let some _ ← Beam.waitTaskWithTimeout newer 5000
           | throw <| IO.userError "refresh fixture left a newer sync running"
+
+/-- POSIX resolves `..` after a link through the link's target, so these spellings leave the root
+(or stay in it) only through the link. Windows removes `..` lexically before following links. -/
+@[beam_case inprocess "broker.document-admission.dot-dot-after-link" needs "symlinks" on posix]
+private def checkDotDotAfterLink : IO Unit := withScratchDir fun base => do
+  let { root, .. } ← admissionFixture base
+  let (_, readSource) ← countingReader
+  let cold ← ServerRuntime.create { root } "document-admission" (readSource := readSource)
+  withFixtureCleanup (cleanup := cold.close) do
+    for path in #["outside-directory/../Other.lean",
+        (base / "root-alias" / ".." / ".." / "external" / "Other.lean").toString] do
+      let canonical ← Beam.resolvePathAgainstRoot root (System.FilePath.mk path)
+      for request in documentAdmissionRequests "document-admission" path do
+        requireDocumentBoundaryFailure root canonical (← cold.dispatchRequest request)
+  withDocumentAdmissionSession root fun runtime _ => do
+    let response ← runtime.dispatchRequest {
+      workspaceId? := some "document-admission"
+      payload := .updateFile { path := (base / "root-alias" / ".." / "Main.lean").toString }
+    }
+    require "an in-root alias through a link is admitted" response.ok
 
 @[beam_case inprocess "broker.document-admission.refresh-fences-older-read"]
 private def checkRefreshFencesOlderRead : IO Unit := withScratchDir fun root => do

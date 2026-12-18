@@ -501,7 +501,10 @@ def checkShutdownAcknowledgement : IO Unit :=
     discard <| requireResponseResult "runClient" (← runClient endpoint Beam.Broker.Request.shutdown)
     requireGracefulExit "shutdown after its acknowledgement" broker
 
-@[beam_case process "broker.daemon.shutdown-after-reset" needs "loopback"]
+/-- A shutdown whose acknowledgement meets a reset connection still stops the daemon. The client
+resets right after sending; POSIX keeps received data readable after a reset, while Windows discards
+what the daemon has not yet read, so there the shutdown itself can be lost. -/
+@[beam_case process "broker.daemon.shutdown-after-reset" needs "loopback" on posix]
 def checkShutdownAfterReset : IO Unit :=
   withStandaloneDaemon "daemon-shutdown-reset" false fun root identity endpoint broker => do
     let .tcp port := endpoint

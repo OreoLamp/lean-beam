@@ -8,6 +8,7 @@ import os
 
 import pytest
 from beam_test import prerequisites
+from beam_test.cases import platform_matches
 from beam_test.prerequisites import Need
 
 pytest_plugins = ["pytester"]
@@ -250,6 +251,48 @@ def test_a_known_bug_names_a_known_platform(pytester):
     result = pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "unknown known_bug platform 'plan9'" in result.stderr.str()
+
+
+_STAGED_CLI = """import pytest
+
+@pytest.fixture
+def installed_runtime():
+    pass
+
+"""
+
+
+def test_a_platform_fixture_limits_its_tests_and_their_own_on_narrows_it(pytester):
+    """*Catches* a fixture's platform limit that is ignored, or that widens a test's own `on`."""
+    pytester.makepyfile(
+        test_subject=_STAGED_CLI
+        + """def test_plain(installed_runtime):
+    pass
+
+@pytest.mark.on("linux")
+def test_linux(installed_runtime):
+    pass
+
+@pytest.mark.on("linux", "windows")
+def test_linux_or_windows(installed_runtime):
+    pass
+"""
+    )
+    report = pytester.path / "report.jsonl"
+    pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider", "--beam-report", str(report))
+    ran = {json.loads(line)["id"].split("::")[1] for line in report.read_text().splitlines()}
+    posix, linux = platform_matches("posix"), platform_matches("linux")
+    expected = {"test_plain": posix, "test_linux": linux, "test_linux_or_windows": linux}
+    assert ran == {name for name, runs in expected.items() if runs}
+
+
+def test_an_on_that_excludes_every_platform_of_its_fixture_is_a_usage_error(pytester):
+    pytester.makepyfile(
+        test_subject=_STAGED_CLI + '@pytest.mark.on("windows")\ndef test_t(installed_runtime):\n    pass\n'
+    )
+    result = pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "excludes every platform installed_runtime works on" in result.stderr.str()
 
 
 def test_a_test_without_receipts_fails_and_a_collected_test_without_a_record_fails_the_session(pytester):

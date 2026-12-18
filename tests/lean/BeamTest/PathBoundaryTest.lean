@@ -7,17 +7,13 @@ Author: Emilio J. Gallego Arias
 import Beam.Path
 import BeamTest.Case
 import BeamTest.Assert
+import BeamTest.NativePath
 
 namespace BeamTest.PathBoundaryTest
 
 private def separator := String.singleton System.FilePath.pathSeparator
 
-private def filesystemRoot : System.FilePath :=
-  if System.Platform.isWindows then "C:\\" else "/"
-
--- FilePath.join inserts a separator even at a filesystem root. Keep these fixtures canonical.
-private def rooted (name : String) : System.FilePath :=
-  System.FilePath.mk (filesystemRoot.toString ++ name)
+open BeamTest.NativePath
 
 private def projectRoot := rooted "beam-root"
 private def childPath := projectRoot / "src" / "Main.lean"

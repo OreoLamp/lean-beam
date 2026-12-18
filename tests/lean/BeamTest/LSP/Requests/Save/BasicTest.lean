@@ -537,8 +537,6 @@ def run : ScenarioM Unit := do
   checkSaveArtifactsBufferedWriteFailure "c"
   checkSaveArtifactsBufferedWriteFailure "olean.private"
   checkSaveArtifactsWriteModuleFamily
-  -- A legal destination basename must not grow into the serializer's companion filenames.
-  checkSaveArtifactsWriteModuleFamily (String.ofList (List.replicate 243 'a') ++ ".olean")
   checkDeferredCompilationReadiness
   checkSaveArtifactsPartialPrivateFailure
   checkSaveArtifactsInvalidShape
@@ -555,5 +553,11 @@ def run : ScenarioM Unit := do
 /-- One Lean server with the Beam plugin runs this family. -/
 @[beam_case inprocess "lsp.save" needs "lean-worker"]
 def case : IO Unit := BeamTest.LSP.Scenario.run run
+
+/-- A legal destination basename must not grow into the serializer's companion filenames. The
+longest POSIX basename (255 bytes) exceeds Windows' 260-character path limit under any scratch root. -/
+@[beam_case inprocess "lsp.save.longest-basename" needs "lean-worker" on posix]
+def longestBasename : IO Unit := BeamTest.LSP.Scenario.run do
+  checkSaveArtifactsWriteModuleFamily (String.ofList (List.replicate 243 'a') ++ ".olean")
 
 end BeamTest.LSP.Requests.Save.BasicTest

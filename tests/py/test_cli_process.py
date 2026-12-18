@@ -172,7 +172,7 @@ def test_debug_text_describes_the_probe_text_before_the_request_is_sent(cli, pro
         args, stdin, prefix, env = ("--stdin",), text, "beam:", {}
     else:
         text_file = project / "probe text.txt"
-        text_file.write_text(text, encoding="utf-8")
+        text_file.write_bytes(text.encode())  # exact bytes: text mode writes CRLF on Windows
         args, stdin, prefix, env = ("--text-file", text_file), None, "beam[req-7]:", {"BEAM_REQUEST_ID": "req-7"}
         source = f"text-file:{text_file}"
     result = cli(

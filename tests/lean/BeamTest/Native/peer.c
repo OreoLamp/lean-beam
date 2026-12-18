@@ -4,8 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 */
 
 /* The operations `beam-test-peer` needs that Lean's runtime does not expose: ignoring SIGTERM,
-closing its own standard streams, and closing a TCP connection with a reset. Linked into the peer
-only. */
+closing its own standard streams, closing a TCP connection with a reset, and taking its descendants
+down with it on Windows. Linked into the peer only. */
 
 #include <lean/lean.h>
 #include <errno.h>
@@ -15,6 +15,7 @@ only. */
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h> /* after winsock2.h; declares the Job Object APIs */
 #include <io.h>
 typedef SOCKET peer_socket;
 #define PEER_INVALID INVALID_SOCKET
@@ -45,6 +46,27 @@ LEAN_EXPORT lean_obj_res lean_beam_peer_ignore_sigterm(lean_obj_arg world) {
   (void)world;
 #if !defined(_WIN32)
   if (signal(SIGTERM, SIG_IGN) == SIG_ERR) return fail("signal(SIGTERM, SIG_IGN)", errno);
+#endif
+  return ok_unit();
+}
+
+/* On Windows, put the peer in a kill-on-close Job Object, which every child it starts afterwards
+joins: when the peer ends, however it ends, the system closes the job's only handle and its
+descendants end too. POSIX has no such need: a stand-in `exec`s instead. */
+LEAN_EXPORT lean_obj_res lean_beam_peer_hold_descendants(lean_obj_arg world) {
+  (void)world;
+#if defined(_WIN32)
+  HANDLE job = CreateJobObjectW(NULL, NULL);
+  if (!job) return fail("CreateJobObjectW", (int)GetLastError());
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
+      !AssignProcessToJobObject(job, GetCurrentProcess())) {
+    int error = (int)GetLastError();
+    CloseHandle(job);
+    return fail("holding descendants in a job", error);
+  }
+  /* The handle stays open for the peer's life on purpose. */
 #endif
   return ok_unit();
 }

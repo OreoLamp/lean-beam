@@ -32,12 +32,19 @@ lsp-replay FILE REQUEST        read one LSP request from stdin and write its bod
 
 Without `exit`, the peer exits 0 after its last step. A failing step prints its reason on stderr and
 exits 1.
+
+Under any other name, the peer is a stand-in command: it runs the command line recorded beside it
+in `NAME.argv` (arguments separated by NUL), then its own arguments, with its stdio, and exits with
+that command's status. The command ends when the stand-in does, however it ends, as if the stand-in
+had `exec`ed it. `beam_test.scratch.write_stub_command` makes Windows stand-ins this way: Windows
+runs no shebang, and Beam looks for `NAME.exe`.
 -/
 
 namespace BeamTest.Peer
 
 @[extern "lean_beam_peer_ignore_sigterm"] private opaque ignoreSigterm : IO Unit
 @[extern "lean_beam_peer_close_stdio"] private opaque closeStdio : IO Unit
+@[extern "lean_beam_peer_hold_descendants"] private opaque holdDescendants : IO Unit
 @[extern "lean_beam_peer_tcp_accept"] private opaque tcpAccept (timeoutMs : UInt32) : IO UInt64
 @[extern "lean_beam_peer_tcp_reset"] private opaque tcpReset (socket : UInt64) : IO Unit
 @[extern "lean_beam_peer_tcp_send_reset"] private opaque tcpSendReset (port : UInt16) (payload : @& ByteArray) : IO Unit
@@ -123,7 +130,21 @@ private partial def steps (held : Option IO.FS.Handle) : List String → IO UInt
       steps held rest
   | step :: _ => throw <| IO.userError s!"unknown or incomplete step {step.quote}"
 
+private def standIn (app : System.FilePath) (args : List String) : IO UInt32 := do
+  let recorded := (← IO.FS.readFile (app.withExtension "argv")).splitOn "\x00"
+  let cmd :: leading := recorded | throw <| IO.userError "stand-in: no recorded command"
+  holdDescendants
+  let child ← IO.Process.spawn {
+    cmd, args := (leading ++ args).toArray, stdin := .inherit, stdout := .inherit, stderr := .inherit }
+  child.wait
+
 def main (args : List String) : IO UInt32 := do
+  let app ← IO.appPath
+  if app.fileStem != some "beam-test-peer" then
+    try return ← standIn app args
+    catch error =>
+      IO.eprintln s!"beam-test-peer as {app}: {error}"
+      return 1
   let pid := toString (← IO.Process.getPID)
   -- Steps after `spawn` belong to the descendant, which substitutes its own PID.
   let (own, descendant) := args.span (· != "spawn")

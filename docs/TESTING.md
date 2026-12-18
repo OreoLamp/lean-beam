@@ -423,7 +423,7 @@ header value, `[section]` or version line with `field`, `section` and `version`;
 envelope's grammar is owned by the Lean `mcp.render.*` cases.
 
 **Failure evidence.** A case's evidence is what it writes into its own scratch (`tmp_path` in
-pytest). A test keeps that scratch only if one of its phases failed, setup and fixture teardown
+pytest, and `pytester`'s directory). A test keeps that scratch only if one of its phases failed, setup and fixture teardown
 included ([cases.py](../tests/beam_test/cases.py)); a test that passed, was a host skip or reproduced
 its known bug leaves none. A failed run keeps its scratch root without the builds marked
 `rebuildable` in [installation.py](../tests/beam_test/installation.py) (the staged installations,

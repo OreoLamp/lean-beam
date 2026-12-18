@@ -83,6 +83,15 @@ def test_a_passing_test_leaves_no_read_only_scratch(pytester):
     assert not scratch.exists(), sorted(scratch.iterdir())
 
 
+def test_a_passing_pytester_test_leaves_no_scratch(pytester):
+    """*Catches* removal that sees only `tmp_path`: `pytester` keeps its own directory apart from it."""
+    result, scratch = _run(
+        pytester, "pytest_plugins = ['pytester']\n\ndef test_t(pytester):\n    pytester.makefile('.txt', made='x')\n"
+    )
+    result.assert_outcomes(passed=1)
+    assert not scratch.exists(), sorted(scratch.iterdir())
+
+
 @pytest.mark.on("posix")
 def test_a_passing_test_whose_scratch_resists_removal_fails(pytester):
     """*Catches* a scratch removal failure that is ignored, leaving the scratch unseen."""

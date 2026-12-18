@@ -191,8 +191,11 @@ def test_an_owner_that_never_became_ready_is_terminated_not_stopped(spawn, tmp_p
     assert owner.receipt is None and owner.process.returncode == (1 if os.name == "nt" else 143)
 
 
+@pytest.mark.on("posix")
 def test_an_owner_whose_stop_fails_still_has_its_descendants_reaped(spawn, tmp_path, monkeypatch):
-    """*Catches* a teardown that re-raises the stop failure before reaping the owner's processes."""
+    """*Catches* a teardown that re-raises the stop failure before reaping the owner's processes.
+    It needs a descendant that outlives its terminated owner: a Windows stand-in ends its command's
+    tree with itself (`BeamTest.Peer`), so there the helper never survives to be reaped."""
     monkeypatch.setattr(processes, "SETTLE_SECONDS", 0.5)
     case, command = owner_command(tmp_path)
     (tmp_path / "spawn-helper").touch()

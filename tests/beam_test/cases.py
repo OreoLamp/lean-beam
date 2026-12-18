@@ -20,7 +20,8 @@ A test's facts come from what it already says:
   with an error whose text contains the expected message; passing, or failing any other way, fails
   the run. `known_bug("R25", "expected message", on="windows")` limits the bug to one platform;
   elsewhere the test must pass.
-* **Scratch**: a test keeps its `tmp_path` only if one of its phases failed, setup and fixture
+* **Scratch**: a test keeps its scratch (`tmp_path`, and `pytester`'s directory, which is apart
+  from it) only if one of its phases failed, setup and fixture
   teardown included; a test that passed, was a host skip or reproduced its known bug leaves none,
   and fails its teardown if its scratch cannot be removed.
   A failed run's kept scratch is then its failures' evidence.
@@ -251,17 +252,22 @@ def pytest_runtest_makereport(item, call):
             report.longrepr = f"{ident} no longer reproduces; remove the `known_bug` marker"
     if report.failed:
         item.stash[_FAILED] = True
-    elif (
-        report.when == "teardown"
-        and not item.stash.get(_FAILED, False)
-        and (path := (item.funcargs or {}).get("tmp_path")) is not None
-    ):
+    elif report.when == "teardown" and not item.stash.get(_FAILED, False):
         try:
-            remove_scratch(path)
+            for path in _own_scratch(item.funcargs or {}):
+                remove_scratch(path)
         except OSError as error:
             report.outcome = "failed"
             report.longrepr = f"the test's scratch could not be removed: {error}"
     return report
+
+
+def _own_scratch(funcargs):
+    """The directories a test owns: its `tmp_path`, and `pytester`'s, which is not inside it."""
+    if (path := funcargs.get("tmp_path")) is not None:
+        yield path
+    if (pytester := funcargs.get("pytester")) is not None:
+        yield pytester.path
 
 
 def _summary(report):

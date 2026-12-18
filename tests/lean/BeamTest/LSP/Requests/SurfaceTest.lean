@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 import Beam.LSP.Plugin
 import BeamTest.Case
-import BeamTest.Fixture
 import BeamTest.LSP.Scenario
 
 /-!
@@ -44,7 +43,7 @@ private def noPosition : Probe := .error "takes no position"
 /-- `saveArtifacts` reports a rejected save as a failed completion, which the broker reads as the
 save's outcome, rather than as a request error. -/
 private def staleSave : Probe := .ok fun doc => do
-  let out ← BeamTest.Fixture.createScratchDir
+  let out ← scratchDir
   let req ← sendSaveArtifacts doc {
     expectedVersionOverride? := some stale
     oleanFile := (out / "Stale.olean").toString

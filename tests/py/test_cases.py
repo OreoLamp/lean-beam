@@ -286,6 +286,36 @@ def test_linux_or_windows(installed_runtime):
     assert ran == {name for name, runs in expected.items() if runs}
 
 
+def test_a_module_on_and_a_test_on_both_hold(pytester):
+    """*Catches* stacked `on` marks that widen each other: a module's `posix` and a test's `linux`
+    running the test on macOS."""
+    pytester.makepyfile(
+        test_subject='import pytest\n\npytestmark = pytest.mark.on("posix")\n\n'
+        '@pytest.mark.on("linux")\ndef test_linux():\n    pass\n\n'
+        '@pytest.mark.on("macos", "windows")\ndef test_macos():\n    pass\n\n'
+        "def test_posix():\n    pass\n"
+    )
+    report = pytester.path / "report.jsonl"
+    pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider", "--beam-report", str(report))
+    ran = {json.loads(line)["id"].split("::")[1] for line in report.read_text().splitlines()}
+    expected = {
+        "test_linux": platform_matches("linux"),
+        "test_macos": platform_matches("macos"),
+        "test_posix": platform_matches("posix"),
+    }
+    assert ran == {name for name, runs in expected.items() if runs}
+
+
+def test_on_marks_without_a_common_platform_are_a_usage_error(pytester):
+    pytester.makepyfile(
+        test_subject='import pytest\n\npytestmark = pytest.mark.on("posix")\n\n'
+        '@pytest.mark.on("windows")\ndef test_t():\n    pass\n'
+    )
+    result = pytester.runpytest_inprocess("-p", "beam_test.cases", "-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "its `on` marks have no platform in common" in result.stderr.str()
+
+
 def test_an_on_that_excludes_every_platform_of_its_fixture_is_a_usage_error(pytester):
     pytester.makepyfile(
         test_subject=_STAGED_CLI + '@pytest.mark.on("windows")\ndef test_t(installed_runtime):\n    pass\n'

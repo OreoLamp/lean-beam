@@ -40,11 +40,13 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
       # The native qualification runs its pytest component checks in the locked dev environment.
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+          # Keep downloaded wheels (ruff, ShellCheck, ...): the default prune drops them.
+          prune-cache: false
       - name: Install native build dependencies
         run: |
           sudo apt-get update

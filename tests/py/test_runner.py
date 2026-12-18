@@ -7,7 +7,6 @@ import itertools
 import json
 import os
 import shlex
-import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -190,7 +189,8 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
         "        sys.exit(f'leaked {key}')\n"
         "print(os.getcwd(), os.environ.get('UV_CACHE_DIR', ''), *sys.argv[1:], sep='\\n')\n"
     )
-    write_stub_command(tmp_path, "uv", fake_uv)
+    # In a relative PATH entry: it names a directory of the caller's, not of the checkout.
+    write_stub_command(tmp_path / "bin", "uv", fake_uv)
     before_uv = tmp_path / "before-uv"
     hook = tmp_path / "hook.sh"
     hook.write_text(f"touch -- {shlex.quote(str(before_uv))}\n", encoding="utf-8")
@@ -208,7 +208,7 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
             ),
             str(tmp_path / "foreign"),
         ),
-        "PATH": f"{tmp_path}{os.pathsep}{case_environment(tmp_path / 'env')['PATH']}",
+        "PATH": f"bin{os.pathsep}{case_environment(tmp_path / 'env')['PATH']}",
         "UV_CACHE_DIR": str(tmp_path / "declared-cache"),
         "UV_NO_PROJECT": "1",
         "UV_ISOLATED": "1",
@@ -221,11 +221,7 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
     launch = spawn.run(
         [sys.executable, REPO_ROOT / "scripts/beam-test.py", "unit", "-q"], cwd=tmp_path, env=env, timeout=15
     )
-    found = shutil.which("uv", path=env["PATH"])
-    assert launch.returncode == 0, (
-        f"the launcher ran the fake uv ({found}; beside it: {sorted(p.name for p in tmp_path.iterdir())})\n"
-        f"{launch.stdout}\n{launch.stderr}"
-    )
+    assert launch.returncode == 0, f"the launcher ran the fake uv\n{launch.stdout}\n{launch.stderr}"
     assert launch.stdout.splitlines() == [
         str(REPO_ROOT),
         str(tmp_path / "declared-cache"),
@@ -468,3 +464,24 @@ def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monk
     assert len(run.records) == 6 and outcomes.pop("case.1") == "fail"
     assert set(outcomes.values()) == {"pass"}
     assert run.failures == ["lean.1: 1 selected case(s) never ran, from case.4"]
+
+
+@pytest.mark.on("posix")
+def test_a_passing_run_whose_scratch_resists_removal_fails(tmp_path, monkeypatch, capsys):
+    """*Catches* a passing run leaving its scratch behind unreported. A directory without write
+    permission resists removal on POSIX."""
+    monkeypatch.setenv(runner.SCRATCH_ROOT, str(tmp_path))
+    locked = []
+
+    def execute(run, _suites):
+        (run.scratch / "locked" / "entry").mkdir(parents=True)
+        locked.append(run.scratch / "locked")
+        locked[0].chmod(0o500)
+
+    monkeypatch.setattr(runner, "_execute", execute)
+    monkeypatch.setattr(runner, "Cleanliness", lambda: SimpleNamespace(changes=list))
+    try:
+        assert runner.main(["lint"]) == 1
+    finally:
+        locked[0].chmod(0o700)
+    assert "the run's scratch could not be removed" in capsys.readouterr().err

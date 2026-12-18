@@ -3,14 +3,13 @@
 # Author: Emilio J. Gallego Arias
 
 name: Lean CI Setup
-description: Install system dependencies, elan, and restore the Lean toolchain and Beam build caches for CI jobs.
+description: Install system dependencies, elan and the job's Lean toolchains, and restore the Beam build cache for CI jobs.
 
 inputs:
   toolchain-list:
     description: >-
       A file naming further toolchains the job needs, one selector per line (`#` starts a comment).
-      The harness never installs a toolchain, so the job installs them here; the file is part of the
-      toolchain cache key.
+      The harness never installs a toolchain, so the job installs them here.
     required: false
     default: lean-toolchain
   build-cache:
@@ -39,16 +38,19 @@ runs:
         sudo apt-get update
         sudo apt-get install -y clang lld curl bubblewrap
 
-    # `python` starts `scripts/beam-test.py` on every OS.
+    # `python` starts `scripts/beam-test.py` on every OS. It is the version `.python-version` names,
+    # so `uv run` uses it rather than downloading its own.
     - uses: actions/setup-python@v6
       with:
-        python-version: '3.12'
+        python-version-file: .python-version
 
-    # `uv run` installs the Python version from `.python-version` and the locked test dependencies.
+    # `uv run` installs the locked test dependencies.
     - name: Install uv
       uses: astral-sh/setup-uv@v7
       with:
         enable-cache: true
+        # Keep downloaded wheels (ruff, ShellCheck, ...): the default prune drops them.
+        prune-cache: false
 
     - name: Install elan
       if: runner.os != 'Windows'
@@ -106,15 +108,6 @@ runs:
         New-Item -ItemType Directory -Force $root | Out-Null
         "BEAM_TEST_TMP_ROOT=$root" >> $env:GITHUB_ENV
 
-    - name: Restore Lean Toolchain Cache
-      uses: actions/cache@v5
-      with:
-        path: |
-          ~/.elan/toolchains
-          ~/.elan/settings.toml
-          !~/.elan/toolchains/*/lake/cache
-        key: ${{ runner.os }}-${{ runner.arch }}-elan-${{ inputs.toolchain-list }}-${{ hashFiles('lean-toolchain', inputs.toolchain-list) }}
-
     - name: Restore the Beam build
       id: build-cache
       if: inputs.build-cache == 'true'
@@ -124,6 +117,9 @@ runs:
         key: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
         restore-keys: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-
 
+    # Elan downloads each toolchain here, uncached: a release archive downloads and unpacks faster
+    # than an Actions cache of the unpacked toolchain restores (1.6 GB for two), and such caches
+    # would crowd the repository's cache quota.
     - name: Show Tool Versions
       shell: bash
       run: |

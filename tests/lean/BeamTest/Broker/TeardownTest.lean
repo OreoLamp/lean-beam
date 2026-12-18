@@ -349,7 +349,8 @@ private def exitedSessionWithInheritedStdio
 
 /-- Reset and drop are pure transitions committed by one runner, `runWorkspaceTransition`, which
 drains the detached session outside the state mutex; reset exercises it here. An unrelated
-workspace stays queryable while the old backend stalls in shutdown. -/
+workspace stays queryable while the old backend stalls in shutdown. The stall lasts until the case
+ends it, so the query's completion precedes teardown's by construction, not by a shutdown bound. -/
 @[beam_case inprocess "broker.teardown.workspace-transition-releases-state-mutex"]
 private def checkWorkspaceTransitionReleasesStateMutex : IO Unit := withScratchDir fun scratch => do
   let targetId := "teardown-target"
@@ -360,7 +361,7 @@ private def checkWorkspaceTransitionReleasesStateMutex : IO Unit := withScratchD
   let targetConfig : BrokerConfig := { root := targetRoot }
   let observerConfig : BrokerConfig := { root := observerRoot }
   let runtime ← ServerRuntime.create targetConfig targetId
-  withShutdownObservedSession targetId targetRoot sentinel .stall fun session => do
+  withShutdownObservedSession targetId targetRoot sentinel .stall (shutdownTimeoutMs := 30000) fun session => do
     runtime.state.atomically do
       let state ← get
       let targetWorkspace : WorkspaceState := {
@@ -382,6 +383,9 @@ private def checkWorkspaceTransitionReleasesStateMutex : IO Unit := withScratchD
       | throw <| IO.userError "unrelated workspace query blocked on teardown"
     require "unrelated workspace query should retain its root" ((← IO.ofExcept queryOutcome) == some observerRoot)
     require "unrelated workspace query should finish before teardown" (!(← IO.hasFinished teardownTask))
+    -- End the stall; teardown observes the exit through the same process owner.
+    let .exited _ ← session.proc.terminate 1000
+      | throw <| IO.userError "the stalled backend did not exit when killed"
     match ← IO.ofExcept (← IO.wait teardownTask) with
     | .error failure => throw <| IO.userError s!"reset failed: {failure.error.message}"
     | .ok result => require "reset should invalidate handles" result.invalidatedHandles

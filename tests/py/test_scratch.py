@@ -45,10 +45,12 @@ def test_a_stub_command_passes_arguments_streams_and_status_through(tmp_path, sp
 
 def test_a_stand_in_runs_its_recorded_command_with_its_own_arguments(tmp_path, spawn):
     """Windows stubs are stand-ins; this proves the mechanism on every OS. *Catches* a stand-in that
-    drops or re-splits an argument, loses stdin, or reports its own status instead of the command's."""
+    drops or re-splits an argument, loses stdin, or reports its own status instead of the command's,
+    or that is read-only, which Windows refuses to delete or replace."""
     body = tmp_path / "echo.py"
     body.write_text(ECHO, encoding="utf-8")
     stand_in = write_stand_in(tmp_path / "bin dir", "it's", [sys.executable, "-I", body, "recorded"])
+    assert os.stat(stand_in).st_mode & 0o200, f"the stand-in is writable: {oct(os.stat(stand_in).st_mode)}"
     result = spawn.run([stand_in, *ARGUMENTS], input=b"piped\n", env=case_environment(tmp_path / "env"), timeout=30)
     assert (result.returncode, result.stderr) == (7, ""), result
     assert result.stdout.splitlines() == [

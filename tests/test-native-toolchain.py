@@ -211,7 +211,9 @@ NATIVE_COMPONENT_MODULES = {
         "tests/fenced/test_installation_manifest.py",
         "tests/fenced/test_installation_construction.py",
     ),
-    "pyproject.toml": ("tests/py/test_installation_lookup_remedy.py",),
+    # The lookup remedy is a POSIX command line, so its module runs nothing elsewhere, and pytest
+    # fails a run that selects nothing.
+    **({"pyproject.toml": ("tests/py/test_installation_lookup_remedy.py",)} if os.name == "posix" else {}),
 }
 
 

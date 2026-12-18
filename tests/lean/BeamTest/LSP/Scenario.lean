@@ -171,6 +171,10 @@ private structure ReqState where
   outcome? : Option RequestOutcome := none
 
 private structure State where
+  /-- The scenario's scratch, which `run` removes once the server is down. None outside the
+  engine, where there is no scratch root. -/
+  scratch : Option System.FilePath
+  nextScratch : Nat := 0
   nextRequestNo : Nat := 1
   nextDocHandle : Nat := 0
   nextReqHandle : Nat := 0
@@ -182,6 +186,16 @@ abbrev ScenarioM := StateT State Ipc.IpcM
 
 private def ScenarioM.run (act : ScenarioM α) (init : State) : Ipc.IpcM (α × State) :=
   StateT.run act init
+
+/-- A fresh directory in the scenario's scratch, for a check's files such as a gate or save
+outputs. `run` removes it with the scenario, once the server is reaped. -/
+def scratchDir : ScenarioM System.FilePath := do
+  -- Without a scenario scratch there is no scratch root, and `createScratchDir` fails saying so.
+  let some scratch := (← get).scratch | BeamTest.Fixture.createScratchDir
+  let n ← modifyGet fun s => (s.nextScratch, { s with nextScratch := s.nextScratch + 1 })
+  let dir := scratch / toString n
+  IO.FS.createDir dir
+  pure dir
 
 private def getDocState (doc : DocHandle) : ScenarioM DocState := do
   let some docState := (← get).docs.get? doc.id
@@ -629,16 +643,24 @@ def ensureAllRequestsAwaited : ScenarioM Unit := do
     if reqState.outcome?.isNone then
       throw <| IO.userError s!"request handle {reqID} was never awaited or asserted"
 
-/-- Run `act` against one Lean server with the Beam plugin (see `withLeanServer`). -/
-def run (act : ScenarioM α) : IO α := do
+private def runIn (scratch : Option System.FilePath) (act : ScenarioM α) : IO α :=
   withLeanServer do
     initializeServer
-    let init : State := {}
+    let init : State := { scratch }
     let (result, state) ← (do
       let result ← act
       ensureAllRequestsAwaited
       pure result : ScenarioM α).run init
     shutdownServer state.nextRequestNo
     pure result
+
+/-- Run `act` against one Lean server with the Beam plugin (see `withLeanServer`), in its own
+scratch (`scratchDir`). The server is reaped before the scratch is removed, so a file it still
+holds is a cleanup failure, not a leftover. A step's own executable runs outside the engine,
+without a scratch root, and so without scratch. -/
+def run (act : ScenarioM α) : IO α := do
+  if (← BeamTest.Fixture.scratchRoot.get).isNone then
+    return ← runIn none act
+  BeamTest.Fixture.withScratchDir fun scratch => runIn (some scratch) act
 
 end BeamTest.LSP.Scenario

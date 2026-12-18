@@ -26,10 +26,17 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # The Python `.python-version` names, which `uv run` uses rather than downloading its own.
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
       # The locked dev dependencies provide ruff and ShellCheck.
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+          # Keep downloaded wheels (ruff, ShellCheck, ...): the default prune drops them.
+          prune-cache: false
 
       - name: Lint
         run: python3 scripts/beam-test.py lint --forbid-host-skips
@@ -138,10 +145,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # The matrix toolchain is one of these; sharing `install`'s list shares its toolchain cache.
+      # The check needs the pinned toolchain, which the setup installs, and the matrix one.
       - uses: ./.github/actions/lean-ci-setup
-        with:
-          toolchain-list: validated-lean-toolchains
+
+      - name: Install the matrix toolchain
+        run: elan toolchain install '${{ matrix.toolchain }}'
 
       # Its Python helpers need the locked dev environment, which `uv run` puts first on `PATH`.
       - name: Validate toolchain compatibility
@@ -159,12 +167,14 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
 
       # The qualification and its pytest checks run in the locked dev environment.
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+          # Keep downloaded wheels (ruff, ShellCheck, ...): the default prune drops them.
+          prune-cache: false
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'

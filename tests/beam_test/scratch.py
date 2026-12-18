@@ -13,6 +13,7 @@ import hashlib
 import os
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -83,12 +84,15 @@ def write_stand_in(directory, name, command):
     its own arguments, with its stdio, and exits with that command's status. It is the peer under
     another name, reading `command` from `name.argv` beside it (see `BeamTest.Peer`).
 
-    It is a copy, never a link: Windows refuses to delete or replace any link to an image a process
-    is running, and peers run throughout a test run."""
+    It is a copy with its own mode: the built peer is read-only (Lake's artifact cache links it), a
+    link or a mode-preserving copy would be too, and Windows refuses to delete or replace a read-only
+    file, as cases do to their stand-ins."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / f"{name}.argv").write_text("\0".join(map(str, command)), encoding="utf-8")
-    return Path(shutil.copy2(_PEER, directory / exe(name)))
+    stand_in = Path(shutil.copyfile(_PEER, directory / exe(name)))
+    stand_in.chmod(0o755)
+    return stand_in
 
 
 def link_directory(target, link):
@@ -102,6 +106,17 @@ def link_directory(target, link):
         _winapi.CreateJunction(str(target), str(link))
     else:
         Path(link).symlink_to(target, target_is_directory=True)
+
+
+def remove_scratch(path):
+    """Remove the scratch tree `path`. A read-only entry, such as a build output from Lake's artifact
+    cache, is made writable first: Windows refuses to delete it. Anything else raises."""
+
+    def writable_then_retry(remove, target, _error):
+        os.chmod(target, os.lstat(target).st_mode | stat.S_IWRITE)
+        remove(target)
+
+    shutil.rmtree(path, onexc=writable_then_retry)
 
 
 def private_directory(path):

@@ -13,14 +13,16 @@ A test's facts come from what it already says:
   (`filesystem_root_discovery` declares `filesystem-root-discovery`). A run-level need fixture ends
   the test as `host-skip` when the need is unavailable; an in-case need fixture returns the
   function that does so once the test observes it.
-* **Platform**: `@pytest.mark.on("posix")`. Other platforms neither run nor report the test. A
-  fixture can also limit them (see `_PLATFORM_FIXTURES`); a test's own `on` narrows that further.
+* **Platform**: `@pytest.mark.on("posix")`. Other platforms neither run nor report the test. Each
+  `on` narrows the others, so a module's and a test's both hold. A fixture can also limit them (see
+  `_PLATFORM_FIXTURES`); a test's own `on` narrows that further.
 * **Known bug**: `@pytest.mark.known_bug("R25", "expected message")`. The test must fail in its call
   with an error whose text contains the expected message; passing, or failing any other way, fails
   the run. `known_bug("R25", "expected message", on="windows")` limits the bug to one platform;
   elsewhere the test must pass.
 * **Scratch**: a test keeps its `tmp_path` only if one of its phases failed, setup and fixture
-  teardown included; a test that passed, was a host skip or reproduced its known bug leaves none.
+  teardown included; a test that passed, was a host skip or reproduced its known bug leaves none,
+  and fails its teardown if its scratch cannot be removed.
   A failed run's kept scratch is then its failures' evidence.
 
 Each test produces one record, written as a JSON line to `--beam-report`. A record passes only with
@@ -32,12 +34,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 
 import pytest
 
 from .prerequisites import NEEDS, HostSkip, unavailable
+from .scratch import remove_scratch
 
 LEVELS = ("pure", "inprocess", "process", "installed", "multitoolchain")
 PLATFORMS = ("posix", "linux", "macos", "windows")
@@ -53,11 +55,16 @@ _LEVEL_FIXTURES = {
 # Fixtures that work on some platforms only, and the platforms they work on.
 _PLATFORM_FIXTURES = {
     # A staged installation's CLI is the installer's POSIX launcher; the Windows installer (T3-1)
-    # is what stages a native `lean-beam.exe`.
-    "installed_runtime": ("posix",)
+    # is what stages a native `lean-beam.exe`. Both staged installations admit that CLI.
+    "installed_runtime": ("posix",),
+    "toolchains": ("posix",),
 }
 # The platforms each platform name covers.
 _COVERS = {"posix": {"posix", "linux", "macos"}, "linux": {"linux"}, "macos": {"macos"}, "windows": {"windows"}}
+
+
+def _covered(platforms):
+    return set().union(*(_COVERS[platform] for platform in platforms))
 
 
 def _fixture_name(need):
@@ -86,12 +93,18 @@ def facts(item):
         (_LEVEL_FIXTURES[name] for name in names if name in _LEVEL_FIXTURES), key=LEVELS.index, default="inprocess"
     )
     needs = sorted(need for name, need in _NEED_FIXTURES.items() if name in names)
-    platforms = [platform for marker in item.iter_markers("on") for platform in marker.args]
+    marks = [marker.args for marker in item.iter_markers("on")]
+    platforms = [platform for mark in marks for platform in mark]
     if unknown := sorted(set(platforms) - set(PLATFORMS)):
         raise pytest.UsageError(f"{item.nodeid}: unknown platform(s) {unknown}; expected {list(PLATFORMS)}")
+    platforms = list(
+        dict.fromkeys(platform for platform in platforms if all(platform in _covered(mark) for mark in marks))
+    )
+    if marks and not platforms:
+        raise pytest.UsageError(f"{item.nodeid}: its `on` marks have no platform in common: {marks}")
     for name in sorted(names & _PLATFORM_FIXTURES.keys()):
         limit = _PLATFORM_FIXTURES[name]
-        covered = set().union(*(_COVERS[platform] for platform in limit))
+        covered = _covered(limit)
         platforms = [platform for platform in platforms or limit if platform in covered]
         if not platforms:
             raise pytest.UsageError(f"{item.nodeid}: `on` excludes every platform {name} works on: {list(limit)}")
@@ -243,7 +256,11 @@ def pytest_runtest_makereport(item, call):
         and not item.stash.get(_FAILED, False)
         and (path := (item.funcargs or {}).get("tmp_path")) is not None
     ):
-        shutil.rmtree(path, ignore_errors=True)
+        try:
+            remove_scratch(path)
+        except OSError as error:
+            report.outcome = "failed"
+            report.longrepr = f"the test's scratch could not be removed: {error}"
     return report
 
 

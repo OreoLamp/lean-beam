@@ -6,7 +6,6 @@ Author: Emilio J. Gallego Arias
 
 import BeamTest.LSP.Requests.Interference
 import BeamTest.LSP.Scenario
-import BeamTest.Fixture
 
 open Lean
 open BeamTest.LSP.Scenario
@@ -147,10 +146,10 @@ def requireRunAtFailureMessage
     throw <| IO.userError
       s!"{label}: expected error message containing '{needle}', got {(toJson result).compress}"
 
-/-- Allocate an exclusive directory under `TMPDIR`, so the runner's owned scratch removes it.
-The stem stays visible as the leaf name in failure messages. -/
+/-- Allocate an exclusive directory in the scenario's scratch, removed with the scenario. The stem
+stays visible as the leaf name in failure messages. -/
 def mkTmpDir (stem : String) : ScenarioM System.FilePath := do
-  let dir := (← BeamTest.Fixture.createScratchDir) / stem
+  let dir := (← scratchDir) / stem
   IO.FS.createDir dir
   pure dir
 

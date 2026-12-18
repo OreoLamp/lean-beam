@@ -353,9 +353,10 @@ formatter panic can otherwise coexist with an apparently successful tactic resul
 **Lean scratch.** Lean cases allocate scratch with `withScratchDir` or `withScratchProject` from
 [Fixture.lean](../tests/lean/BeamTest/Fixture.lean). Each call creates an exclusive directory under
 the engine's `--scratch` directory, which the runner owns, and removes it after the check, including
-after a failed fixture copy or spawn. Only scratch that outlives one check (a template shared by
-cases, or a held-elaboration gate) uses `createScratchDir` directly; the runner's scratch removes
-it. A cleanup
+after a failed fixture copy or spawn. An LSP scenario (`Scenario.run`) is such a check: its steps
+allocate with `scratchDir`, removed once the server is reaped. Only scratch that outlives one check
+(a template shared by cases, or a held-elaboration gate, which its case releases after the server
+is reaped) uses `createScratchDir` directly; the runner's scratch removes it. A cleanup
 failure is reported together with the check's own failure; `withFixtureCleanup` applies the same
 rule to a runtime close or permission restore that a check opens itself. `withScratchProject`
 passes a not-yet-created child for a fixture copy or a deliberately absent path. Broker fixture
@@ -427,7 +428,8 @@ included ([cases.py](../tests/beam_test/cases.py)); a test that passed, was a ho
 its known bug leaves none. A failed run keeps its scratch root without the builds marked
 `rebuildable` in [installation.py](../tests/beam_test/installation.py) (the staged installations,
 their module-scoped copies and templates), which a rerun makes again, and prints its path and size.
-That kept root is the one evidence location; CI uploads it from failed jobs.
+That kept root is the one evidence location; CI uploads it from failed jobs. A passing run removes
+its scratch root, and fails if it cannot.
 
 ## Local Artifact Cache and CI Caching
 
@@ -453,7 +455,10 @@ and native packaging copy executables into independent files before running them
 `installation.construction.stage-output` checks that boundary. Do not modify a cache-linked build
 output in place.
 
-The shared Lean CI setup caches Elan SDKs, Lake source packages, and uv dependencies. Slow jobs
+The shared Lean CI setup caches the Beam build and uv dependencies (unpruned, so the wheels
+themselves). Elan downloads each job's Lean SDKs uncached: a release archive downloads and unpacks
+faster than a cache of the unpacked SDK restores. CI Python is the version `.python-version` names,
+from `setup-python`. Slow jobs
 also provision the SDK named by the save project.
 
 ## Native Toolchain Qualification

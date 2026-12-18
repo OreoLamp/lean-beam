@@ -346,7 +346,7 @@ sys.exit(int(sys.argv[2]))
             result = run_child(command, timeout=5)
             assert f"killed surviving same-job process(es): {pid_file.read_text()} " in result.stderr
         assert (result.returncode, result.stdout) == (status, "leader finished\n")
-        assert not psutil.pid_exists(int(pid_file.read_text())), "settlement left the holder running"
+        assert not processes.running(int(pid_file.read_text())), "settlement left the holder running"
     finally:
         _reap_recorded(pid_file)
 
@@ -367,7 +367,7 @@ time.sleep(60)
             run_child([sys.executable, "-c", code, pid_file], timeout=2)
         assert "partial response" in raised.value.output
         assert "diagnostic before stall" in raised.value.stderr
-        assert not psutil.pid_exists(int(pid_file.read_text())), "the timeout left a tree member running"
+        assert not processes.running(int(pid_file.read_text())), "the timeout left a tree member running"
     finally:
         _reap_recorded(pid_file)
 

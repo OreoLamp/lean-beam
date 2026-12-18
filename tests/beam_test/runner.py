@@ -23,7 +23,6 @@ import argparse
 import contextlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +41,7 @@ from .guards import Cleanliness
 from .installation import discard_shared_builds
 from .lint import CHECKS
 from .prerequisites import NEEDS, require_known, unavailable
-from .scratch import exclusive, scratch_root
+from .scratch import exclusive, remove_scratch, scratch_root
 from .sdk import REPO_TOOLCHAIN_MARKER, admit, exe, lake, lean
 
 # Every step is bounded, so a hang ends as a labelled failure with its output tail.
@@ -687,5 +686,9 @@ def main(argv=None):
             f"[beam-test] kept scratch with failure evidence ({_size(scratch) >> 20} MiB): {scratch}", file=sys.stderr
         )
     else:
-        shutil.rmtree(scratch, ignore_errors=True)
+        try:
+            remove_scratch(scratch)
+        except OSError as error:
+            print(f"[beam-test] failed: the run's scratch could not be removed: {error}", file=sys.stderr)
+            status = 1
     return 130 if run.interrupted else status

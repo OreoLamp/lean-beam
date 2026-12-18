@@ -26,9 +26,18 @@ def _startup_policy():
     return module
 
 
+def _uv(path):
+    """`uv` from `path`'s directories alone, made absolute: Windows `which` would try the current
+    directory first, and a relative result would no longer name it after the `chdir` below."""
+    for directory in filter(None, (path or "").split(os.pathsep)):
+        if found := shutil.which(os.path.join(directory, "uv")):
+            return os.path.abspath(found)
+    return None
+
+
 def main(argv):
     env = _startup_policy().startup_environment()
-    uv = shutil.which("uv", path=env.get("PATH"))
+    uv = _uv(env.get("PATH"))
     if uv is None:
         print("beam-test: install uv and put it on PATH (https://docs.astral.sh/uv/)", file=sys.stderr)
         return 127

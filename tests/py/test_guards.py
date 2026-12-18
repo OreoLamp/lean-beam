@@ -102,7 +102,7 @@ def test_settled_resources_fails_and_kills_what_a_test_leaves_behind(pytester, m
         assert problem in output, output
     for name in ("child", "grandchild"):
         pid = int((pids / name).read_text())
-        assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE, name
+        assert not processes.running(pid), name
 
 
 def test_cleanliness_reports_checkout_and_real_location_changes(tmp_path, spawn, monkeypatch):

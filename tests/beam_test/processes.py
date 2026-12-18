@@ -177,6 +177,12 @@ def marked_processes(marker, name):
     return found
 
 
+def running(pid):
+    """Whether `pid` is a running process. `psutil.pid_exists` is not: it also counts a POSIX zombie
+    and, on Windows, an exited process whose object an open handle keeps."""
+    return _live(pid) is not None
+
+
 def still_running(processes, timeout=None):
     """Wait up to `timeout` (default: the settle window) seconds for `processes` to exit; return those still running."""
     deadline = time.monotonic() + (SETTLE_SECONDS if timeout is None else timeout)

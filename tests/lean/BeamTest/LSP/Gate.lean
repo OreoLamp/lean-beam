@@ -20,7 +20,9 @@ structure Gate where
 
 namespace Gate
 
-/-- A gate in its own scratch directory, which the scratch root's owner removes. -/
+/-- A gate in its own scratch directory, which the scratch root's owner removes. It outlives the
+scenario: its case releases it after the server is reaped, so a held worker a killed server left
+behind still finishes, and that release needs the directory. -/
 def create : IO Gate := do
   pure { dir := ← BeamTest.Fixture.createScratchDir }
 

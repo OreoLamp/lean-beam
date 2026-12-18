@@ -17,6 +17,9 @@ A test's facts come from what it already says:
 * **Known bug**: `@pytest.mark.known_bug("R25", "expected message")`. The test must fail in its call
   with an error whose text contains the expected message; passing, or failing any other way, fails
   the run.
+* **Scratch**: a test keeps its `tmp_path` only if one of its phases failed, setup and fixture
+  teardown included; a test that passed, was a host skip or reproduced its known bug leaves none.
+  A failed run's kept scratch is then its failures' evidence.
 
 Each test produces one record, written as a JSON line to `--beam-report`. A record passes only with
 receipts for the test's call and teardown, and a session in which a collected test has no record
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 
 import pytest
@@ -50,6 +54,7 @@ def _fixture_name(need):
 
 _NEED_FIXTURES = {_fixture_name(need): need for need in NEEDS if need != "lean-worker"}
 _FACTS = pytest.StashKey[dict]()
+_FAILED = pytest.StashKey[bool]()
 _UNAVAILABLE = pytest.StashKey[dict]()
 
 
@@ -203,6 +208,14 @@ def pytest_runtest_makereport(item, call):
         else:
             report.outcome = "failed"
             report.longrepr = f"{ident} no longer reproduces; remove the `known_bug` marker"
+    if report.failed:
+        item.stash[_FAILED] = True
+    elif (
+        report.when == "teardown"
+        and not item.stash.get(_FAILED, False)
+        and (path := (item.funcargs or {}).get("tmp_path")) is not None
+    ):
+        shutil.rmtree(path, ignore_errors=True)
     return report
 
 

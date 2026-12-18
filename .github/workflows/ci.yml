@@ -11,8 +11,6 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Default to one broad macOS runner. BEAM_FULL_MACOS_CI=true enables the full OS matrices.
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -20,95 +18,118 @@ concurrency:
 permissions:
   contents: read
 
+# Which suite runs on which OS; the runner owns what each suite selects. Every job forbids host skips.
 jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # The locked dev dependencies provide ruff and ShellCheck.
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Lint
+        run: python3 scripts/beam-test.py lint --forbid-host-skips
+
+  fast:
+    name: fast (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/lean-ci-setup
+
+      - name: Fast
+        run: python scripts/beam-test.py fast --forbid-host-skips
+
+      - name: Retain test failure evidence
+        if: ${{ !success() }}
+        uses: ./.github/actions/test-evidence
+
+  slow:
+    name: slow (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/lean-ci-setup
+        with:
+          install-save-olean-toolchain: "true"
+
+      - name: Slow
+        run: python scripts/beam-test.py slow --forbid-host-skips
+
+      - name: Retain test failure evidence
+        if: ${{ !success() }}
+        uses: ./.github/actions/test-evidence
+
+  # ---------------------------------------------------------------------------------------------
+  # FROZEN (T3-1): the Bash installer, its toolchain compatibility check and the native-toolchain
+  # qualification. They retire with T3-1 and are scheduled here, never extended. Each job states
+  # its OS list.
+  # ---------------------------------------------------------------------------------------------
+
   toolchains:
     name: toolchains
     runs-on: ubuntu-latest
     outputs:
       toolchains: ${{ steps.matrix.outputs.toolchains }}
-      macos-profile: ${{ steps.coverage.outputs.profile }}
+      pinned: ${{ steps.matrix.outputs.pinned }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 2
-
-      - name: Determine macOS coverage
-        id: coverage
-        run: python3 scripts/ci-macos.py >> "$GITHUB_OUTPUT"
 
       - name: Validate and export toolchains
         id: matrix
         run: |
-          toolchains="$(python3 scripts/ci-toolchains.py)"
-          printf 'toolchains=%s\n' "$toolchains" >> "$GITHUB_OUTPUT"
+          printf 'toolchains=%s\n' "$(python3 scripts/ci-toolchains.py)" >> "$GITHUB_OUTPUT"
+          printf 'pinned=%s\n' "$(head -n 1 lean-toolchain)" >> "$GITHUB_OUTPUT"
 
-  macos-platform:
-    name: macos-platform
-    needs: toolchains
-    if: ${{ !cancelled() && vars.BEAM_FULL_MACOS_CI != 'true' && (needs.toolchains.result != 'success' || needs.toolchains.outputs.macos-profile != 'skip') }}
-    runs-on: macos-latest
-    timeout-minutes: 120
+  install:
+    name: install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/lean-ci-setup
-        id: lean_setup
-        with:
-          install-save-olean-toolchain: "true"
 
-      - name: Shell Lint
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        run: uv run lint --check shell
+      - name: Install
+        run: python scripts/beam-test.py install --forbid-host-skips
 
-      - name: Beam Fast Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && (needs.toolchains.result != 'success' || needs.toolchains.outputs.macos-profile != 'platform') }}
-        run: python3 scripts/beam-test.py fast --forbid-host-skips
+  toolchain-compat:
+    name: toolchain-compat (${{ matrix.os }}, ${{ matrix.toolchain }})
+    needs: toolchains
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        toolchain: ${{ fromJSON(needs.toolchains.outputs.toolchains) }}
+        include:
+          - os: macos-latest
+            toolchain: ${{ needs.toolchains.outputs.pinned }}
+    steps:
+      - uses: actions/checkout@v6
 
-      - name: Native Platform PR Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' }}
-        run: bash tests/test-macos-platform.sh
+      - uses: ./.github/actions/lean-ci-setup
 
-      - name: LSP Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && needs.toolchains.result == 'success' && needs.toolchains.outputs.macos-profile == 'platform' }}
-        run: python3 scripts/beam-test.py fast -k lsp. --forbid-host-skips
-
-      - name: Beam Slow Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        env:
-          BEAM_TEST_EVIDENCE_ROOT: ${{ github.workspace }}/.beam/test-failures
-        run: python3 scripts/beam-test.py slow --forbid-host-skips
-
-      - name: Pinned Lean Toolchain Compatibility Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        run: bash tests/test-beam-toolchain-compat.sh "$(head -n 1 lean-toolchain)"
-
-      - name: Native Toolchain Installation and Relocation Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' }}
-        run: |
-          lean_prefix="$(lean --print-prefix)"
-          python3 tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf
-
-      - name: Retain native qualification evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: native-qualification-macos-platform
-          include-hidden-files: true
-          retention-days: 14
-          path: |
-            .native-test/**/qualification.json
-            .native-test/**/owner.log
-            .native-test/**/postponed-owner.log
-            .native-test/**/.beam/*.log
-            .native-test/**/.beam/*.json
-
-      - name: Beam Install Test
-        if: ${{ !cancelled() && steps.lean_setup.outcome == 'success' && (needs.toolchains.result != 'success' || needs.toolchains.outputs.macos-profile != 'platform') }}
-        run: bash tests/test-beam-install.sh
-
-      - name: Retain test failure evidence
-        if: always()
-        uses: ./.github/actions/test-evidence
+      # Its Python helpers need the locked dev environment, which `uv run` puts first on `PATH`.
+      - name: Validate toolchain compatibility
+        run: uv run --locked bash tests/test-beam-toolchain-compat.sh '${{ matrix.toolchain }}'
 
   native-toolchain:
     name: native-toolchain (${{ matrix.os }})
@@ -116,7 +137,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","ubuntu-24.04-arm","macos-15-intel","macos-latest","windows-latest"]' || '["ubuntu-latest","ubuntu-24.04-arm","windows-latest"]') }}
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v6
 
@@ -124,7 +145,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # The native qualification runs its pytest component checks in the locked dev environment.
+      # The qualification and its pytest checks run in the locked dev environment.
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
@@ -164,25 +185,21 @@ jobs:
           MSYS2_LOCATION: ${{ steps.native-msys2.outputs.msys2-location }}
         run: '"$env:MSYS2_LOCATION/clang64/bin" >> $env:GITHUB_PATH'
 
-      - name: Qualify Windows process-tree cleanup
-        if: runner.os == 'Windows'
-        shell: bash
-        run: uv run --locked python -m pytest -p no:cacheprovider tests/py/test_processes.py
-
       - name: Build, relocate, and exercise native toolchain
         shell: bash
         run: |
           lean --version
           lean_prefix="$(python -c 'from pathlib import Path; import subprocess; print(Path(subprocess.check_output(["elan", "which", "lean"], text=True).strip()).parent.parent)')"
+          qualify=(uv run --locked python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf)
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             elan toolchain install leanprover/lean4:v4.34.1
             previous_prefix="$(elan run leanprover/lean4:v4.34.1 lean --print-prefix)"
-            python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf --previous-lean-prefix "$previous_prefix"
+            "${qualify[@]}" --previous-lean-prefix "$previous_prefix"
           elif [ "${{ runner.os }}" = "Windows" ]; then
             native_include="$(python -c 'from pathlib import Path; import shutil; print(Path(shutil.which("clang")).resolve().parent.parent / "include")')"
-            python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf --native-system-include-dir "$native_include"
+            "${qualify[@]}" --native-system-include-dir "$native_include"
           else
-            python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf
+            "${qualify[@]}"
           fi
 
       - name: Retain native qualification evidence
@@ -198,95 +215,3 @@ jobs:
             .native-test/**/postponed-owner.log
             .native-test/**/.beam/*.log
             .native-test/**/.beam/*.json
-
-  shell-lint:
-    name: shell-lint (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v6
-
-      # The locked dev dependencies provide ruff and ShellCheck.
-      - uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-
-      - name: Shell Lint
-        run: python3 scripts/beam-test.py lint --forbid-host-skips
-
-  beam-fast:
-    name: beam-fast (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/lean-ci-setup
-
-      - name: Beam Fast Test
-        run: python3 scripts/beam-test.py fast --forbid-host-skips
-
-      - name: Retain test failure evidence
-        if: always()
-        uses: ./.github/actions/test-evidence
-
-  beam-slow:
-    name: beam-slow (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/lean-ci-setup
-        with:
-          install-save-olean-toolchain: "true"
-
-      - name: Beam Slow Test
-        env:
-          BEAM_TEST_EVIDENCE_ROOT: ${{ github.workspace }}/.beam/test-failures
-        run: python3 scripts/beam-test.py slow --forbid-host-skips
-
-      - name: Retain test failure evidence
-        if: always()
-        uses: ./.github/actions/test-evidence
-
-  beam-install:
-    name: beam-install (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/lean-ci-setup
-
-      - name: Beam Install Test
-        run: bash tests/test-beam-install.sh
-
-  beam-toolchain-compat:
-    name: beam-toolchain-compat (${{ matrix.os }}, ${{ matrix.toolchain }})
-    needs: toolchains
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(vars.BEAM_FULL_MACOS_CI == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-        toolchain: ${{ fromJSON(needs.toolchains.outputs.toolchains) }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/lean-ci-setup
-
-      - name: Validate toolchain compatibility
-        run: bash tests/test-beam-toolchain-compat.sh '${{ matrix.toolchain }}'

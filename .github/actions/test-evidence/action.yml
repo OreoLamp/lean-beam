@@ -2,7 +2,9 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 
 name: Retain test failure evidence
-description: Upload retained fixture receipts and logs without SDK or build-output copies.
+description: >-
+  Upload the scratch a failed beam-test run kept under BEAM_TEST_TMP_ROOT: each failed test's own
+  scratch, without the rebuildable shared builds. A passing run keeps nothing there.
 runs:
   using: composite
   steps:
@@ -12,4 +14,4 @@ runs:
         include-hidden-files: true
         if-no-files-found: ignore
         retention-days: 14
-        path: .beam/test-failures/**
+        path: ${{ env.BEAM_TEST_TMP_ROOT }}

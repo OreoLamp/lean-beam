@@ -4,8 +4,10 @@
 """The one owner of starting, observing and ending test processes.
 
 `run` runs a command to completion under a deadline and returns bounded output; `Owned` starts a
-long-lived child the caller talks to. Both own the child's process tree: on POSIX the child leads
-its own process group, and no member may outlive it. Every start's PID is recorded in `started`,
+long-lived child the caller talks to. Both own the child's tree before any of its code runs: on
+POSIX the child leads its own process group, and on Windows it starts suspended until a Job Object
+holds it. No member of that tree may outlive the child. A POSIX descendant that starts its own
+session leaves the group; a Windows job keeps every descendant. Every start's PID is recorded in `started`,
 which the `guards` plugin reads to hold each case to its level. A `Process` names a PID together with
 its creation time, so a reused PID is never mistaken for, or signalled as, the process observed.
 
@@ -30,6 +32,10 @@ from typing import TextIO
 import psutil
 
 from .json_wire import decode_json
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
 
 # How long a process tree may take to exit once its owner is done with it: an installed owner's
 # daemon and backends after the owner exits, or a group after its leader.
@@ -112,8 +118,9 @@ class Process:
 
 # The PID of every process this module started, in order, including ones that already exited.
 started: list[int] = []
-# Trees `run` is waiting on, so an interrupted caller can kill them from another thread.
-_active: set[subprocess.Popen] = set()
+# Trees `run` is waiting on, each leader with its tree, so an interrupted caller can kill them from
+# another thread.
+_active: dict[subprocess.Popen, _Group | _Job] = {}
 
 
 def kill_active(grace=10.0):
@@ -124,18 +131,18 @@ def kill_active(grace=10.0):
     On POSIX each group gets SIGINT first, so pytest can tear down its fixtures, which stop the
     daemons tests started in their own sessions. Each such `run` then returns the exit status.
     """
-    waiting = list(_active)
+    waiting = list(_active.items())
     if os.name == "posix":
-        for proc in waiting:
+        for proc, _ in waiting:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGINT)
         deadline = time.monotonic() + grace
-        while any(proc.poll() is None for proc in waiting) and time.monotonic() < deadline:
+        while any(proc.poll() is None for proc, _ in waiting) and time.monotonic() < deadline:
             time.sleep(0.05)
-    for proc in waiting:
+    for proc, tree in waiting:
         if proc.poll() is None:
             with contextlib.suppress(OSError, RuntimeError, subprocess.TimeoutExpired):
-                _kill_tree(proc)
+                _kill_tree(proc, tree)
 
 
 def descendants(pid):
@@ -178,7 +185,7 @@ def still_running(processes, timeout=None):
 
 
 class UnsettledGroup(RuntimeError):
-    """A successful leader's process group was not shown to be empty; `result` keeps its receipt."""
+    """A successful leader's tree was not shown to be empty; `result` keeps its receipt."""
 
     def __init__(self, result, message):
         super().__init__(message)
@@ -186,65 +193,196 @@ class UnsettledGroup(RuntimeError):
 
 
 class LeakedProcesses(UnsettledGroup):
-    """A successful leader left same-group processes running; they were killed."""
+    """A successful leader left members of its tree running; they were killed."""
 
-    def __init__(self, result, survivors):
+    def __init__(self, result, kind, survivors):
         super().__init__(
             result,
-            f"{len(survivors)} same-group process(es) outlived the successful leader and were killed: "
+            f"{len(survivors)} {kind} process(es) outlived the successful leader and were killed: "
             + ", ".join(survivors),
         )
         self.survivors = survivors
 
 
-def _group_members(pgid):
-    """Live members of a POSIX process group, as `PID name` strings."""
+def _described(pids):
+    """Running processes among `pids`, as `PID name` strings."""
     members = []
-    for process in psutil.process_iter(["pid", "name", "status"]):
-        with contextlib.suppress(OSError, psutil.Error):
-            if process.info["status"] != psutil.STATUS_ZOMBIE and os.getpgid(process.info["pid"]) == pgid:
-                members.append(f"{process.info['pid']} {process.info['name'] or '?'}")
+    for pid in pids:
+        with contextlib.suppress(psutil.Error):
+            process = psutil.Process(pid)
+            if process.status() != psutil.STATUS_ZOMBIE:
+                members.append(f"{pid} {process.name() or '?'}")
     return members
 
 
-def _await_group_exit(pgid, deadline=5.0):
+class _Group:
+    """The POSIX process group the child leads. Its ID is the leader's PID, which stays reserved
+    while the leader is unreaped or any member lives, so signalling it cannot reach an unrelated
+    process."""
+
+    kind = "same-group"
+
+    def __init__(self, proc):
+        self.pgid = proc.pid
+
+    def members(self):
+        pids = []
+        for process in psutil.process_iter(["pid", "status"]):
+            with contextlib.suppress(OSError, psutil.Error):
+                if process.info["status"] != psutil.STATUS_ZOMBIE and os.getpgid(process.info["pid"]) == self.pgid:
+                    pids.append(process.info["pid"])
+        return _described(pids)
+
+    def kill(self):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.pgid, signal.SIGKILL)
+
+    def close(self):
+        pass
+
+
+if os.name == "nt":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel32.QueryInformationJobObject.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+    )
+    _kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _kernel32.TerminateJobObject.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = (
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        )
+
+    class _ExtendedLimits(ctypes.Structure):
+        _fields_ = (
+            ("BasicLimitInformation", _BasicLimits),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        )
+
+
+def _checked(succeeded):
+    if not succeeded:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return succeeded
+
+
+class _Job:
+    """The Windows Job Object that holds the child and every descendant, from before the child's
+    first instruction. Closing it kills what it still holds, so a test process that dies takes its
+    trees with it."""
+
+    kind = "same-job"
+    _CREATE_SUSPENDED = 0x00000004
+    _KILL_ON_JOB_CLOSE = 0x00002000
+    _BASIC_PROCESS_ID_LIST = 3
+    _EXTENDED_LIMIT_INFORMATION = 9
+    _ERROR_MORE_DATA = 234
+
+    def __init__(self, proc):
+        """Hold the suspended `proc`, then resume it; kill it if it cannot be held."""
+        self.handle = None
+        try:
+            self.handle = _checked(_kernel32.CreateJobObjectW(None, None))
+            limits = _ExtendedLimits()
+            limits.BasicLimitInformation.LimitFlags = self._KILL_ON_JOB_CLOSE
+            _checked(
+                _kernel32.SetInformationJobObject(
+                    self.handle, self._EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
+                )
+            )
+            # Popen keeps the process handle, which also keeps the PID from being reused.
+            _checked(_kernel32.AssignProcessToJobObject(self.handle, int(proc._handle)))
+            psutil.Process(proc.pid).resume()
+        except BaseException:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait(timeout=5)
+            self.close()
+            raise
+
+    def members(self):
+        capacity = 64
+        while True:
+
+            class _ProcessIds(ctypes.Structure):
+                _fields_ = (
+                    ("NumberOfAssignedProcesses", wintypes.DWORD),
+                    ("NumberOfProcessIdsInList", wintypes.DWORD),
+                    ("ProcessIdList", ctypes.c_size_t * capacity),
+                )
+
+            listing = _ProcessIds()
+            listed = _kernel32.QueryInformationJobObject(
+                self.handle, self._BASIC_PROCESS_ID_LIST, ctypes.byref(listing), ctypes.sizeof(listing), None
+            )
+            if listed and listing.NumberOfProcessIdsInList == listing.NumberOfAssignedProcesses:
+                return _described(listing.ProcessIdList[: listing.NumberOfProcessIdsInList])
+            if not listed and ctypes.get_last_error() != self._ERROR_MORE_DATA:
+                raise ctypes.WinError(ctypes.get_last_error())
+            capacity = max(capacity, listing.NumberOfAssignedProcesses) * 2
+
+    def kill(self):
+        _checked(_kernel32.TerminateJobObject(self.handle, 1))
+
+    def close(self):
+        if self.handle:
+            _kernel32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _own(proc):
+    """The tree of `proc`, started with `_popen_options`."""
+    return _Job(proc) if os.name == "nt" else _Group(proc)
+
+
+def _await_tree_exit(tree, deadline=5.0):
     end = time.monotonic() + deadline
-    while remaining := _group_members(pgid):
+    while remaining := tree.members():
         if time.monotonic() >= end:
-            raise RuntimeError(f"same-group processes survived SIGKILL: {', '.join(remaining)}")
+            raise RuntimeError(f"{tree.kind} processes survived being killed: {', '.join(remaining)}")
         time.sleep(0.02)
 
 
-def _settle_group(pgid):
-    """Kill same-group processes that outlived the reaped leader; return the survivors found.
-
-    A live member keeps the leader's PID reserved as its group ID, so signalling the group cannot
-    reach an unrelated process.
-    """
-    survivors = _group_members(pgid)
+def _settle(tree):
+    """Kill members of `tree` that outlived its leader; return the survivors found."""
+    survivors = tree.members()
     if survivors:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(pgid, signal.SIGKILL)
-        _await_group_exit(pgid)
+        tree.kill()
+        _await_tree_exit(tree)
     return survivors
 
 
-def _kill_tree(proc):
-    """Kill `proc` and everything below it, then reap `proc`."""
-    if os.name == "posix":
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=5)
-        _await_group_exit(proc.pid)
-        return
-    below = descendants(proc.pid)
-    if proc.poll() is None:
-        proc.kill()
+def _kill_tree(proc, tree):
+    """Kill `proc` and its tree, then reap `proc`."""
+    tree.kill()
     proc.wait(timeout=5)
-    for process in below:
-        process.kill()
-    if survivors := still_running(below, 5):
-        raise RuntimeError(f"processes survived kill: {[process.pid for process in survivors]}")
+    _await_tree_exit(tree)
 
 
 def _reset_signals():
@@ -253,8 +391,11 @@ def _reset_signals():
 
 
 def _popen_options(reset_signals):
-    options = {"start_new_session": os.name == "posix"}
-    if reset_signals and os.name == "posix":
+    if os.name == "nt":
+        # Suspended until `_own` has its job hold it.
+        return {"creationflags": _Job._CREATE_SUSPENDED}
+    options = {"start_new_session": True}
+    if reset_signals:
         # Only ignored dispositions survive `exec`; reset them so a signal can end the child.
         options["preexec_fn"] = _reset_signals
     return options
@@ -323,8 +464,8 @@ def run(
 
     Output goes to unnamed files under `scratch` (default: the system temporary directory), so a
     descendant holding stdout or stderr cannot block collection. On timeout or interruption the
-    tree is killed and the exception carries the tails as `output` and `stderr`. On POSIX no group
-    member may outlive the leader: survivors are killed, and if the leader succeeded,
+    tree is killed and the exception carries the tails as `output` and `stderr`. No member of the
+    tree may outlive the leader: survivors are killed, and if the leader succeeded,
     `LeakedProcesses` is raised. `observe` sees the complete captures before the tails are
     returned; it reads `stream.buffer` for exact bytes. `reset_signals` gives the child default
     `SIGINT`, `SIGTERM` and `SIGHUP` dispositions even when this process ignores them.
@@ -348,42 +489,49 @@ def run(
             command, cwd=cwd, env=env, stdin=source, stdout=out, stderr=err, **_popen_options(reset_signals)
         )
         started.append(proc.pid)
-        _active.add(proc)
+        tree = _own(proc)
         try:
-            proc.wait(timeout=timeout)
-        except BaseException as failure:
-            note = ""
-            try:
-                _kill_tree(proc)
-            except (OSError, RuntimeError, subprocess.TimeoutExpired) as cleanup:
-                note = f"\nprocess cleanup failed: {cleanup}\n"
-            if isinstance(failure, subprocess.TimeoutExpired):
-                try:
-                    _observe(observe, out, err)
-                except Exception as observation_error:
-                    note += f"\noutput observation failed: {observation_error}\n"
-            # Interrupted callers report the same bounded evidence as timed-out ones.
-            failure.output = _tail(out)
-            failure.stderr = _tail(err) + note
-            raise
+            return _complete(proc, tree, command, out, err, timeout, observe)
         finally:
-            _active.discard(proc)
-        note, survivors, settle_error = "", [], None
-        if os.name == "posix":
+            tree.close()
+
+
+def _complete(proc, tree, command, out, err, timeout, observe):
+    _active[proc] = tree
+    try:
+        proc.wait(timeout=timeout)
+    except BaseException as failure:
+        note = ""
+        try:
+            _kill_tree(proc, tree)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as cleanup:
+            note = f"\nprocess cleanup failed: {cleanup}\n"
+        if isinstance(failure, subprocess.TimeoutExpired):
             try:
-                survivors = _settle_group(proc.pid)
-            except (OSError, RuntimeError) as cleanup:
-                settle_error = cleanup
-                note = f"\nprocess cleanup failed: {cleanup}\n"
-        _observe(observe, out, err)
-        if survivors and proc.returncode != 0:
-            note += f"\nkilled surviving same-group process(es): {', '.join(survivors)}\n"
-        result = subprocess.CompletedProcess(command, proc.returncode, _tail(out), _tail(err) + note)
-        if survivors and proc.returncode == 0:
-            raise LeakedProcesses(result, survivors)
-        if settle_error is not None and proc.returncode == 0:
-            raise UnsettledGroup(result, f"could not settle the leader's process group: {settle_error}")
-        return result
+                _observe(observe, out, err)
+            except Exception as observation_error:
+                note += f"\noutput observation failed: {observation_error}\n"
+        # Interrupted callers report the same bounded evidence as timed-out ones.
+        failure.output = _tail(out)
+        failure.stderr = _tail(err) + note
+        raise
+    finally:
+        _active.pop(proc, None)
+    note, survivors, settle_error = "", [], None
+    try:
+        survivors = _settle(tree)
+    except (OSError, RuntimeError) as cleanup:
+        settle_error = cleanup
+        note = f"\nprocess cleanup failed: {cleanup}\n"
+    _observe(observe, out, err)
+    if survivors and proc.returncode != 0:
+        note += f"\nkilled surviving {tree.kind} process(es): {', '.join(survivors)}\n"
+    result = subprocess.CompletedProcess(command, proc.returncode, _tail(out), _tail(err) + note)
+    if survivors and proc.returncode == 0:
+        raise LeakedProcesses(result, tree.kind, survivors)
+    if settle_error is not None and proc.returncode == 0:
+        raise UnsettledGroup(result, f"could not settle the leader's {tree.kind} processes: {settle_error}")
+    return result
 
 
 class InvalidJsonOutput(ValueError):
@@ -412,21 +560,22 @@ def run_json(command, *, timeout, **options):
 class Owned(subprocess.Popen):
     """A started child whose tree this test owns: closing kills whatever of it still runs.
 
-    Takes `subprocess.Popen`'s arguments plus `reset_signals`; the child leads its own POSIX
-    process group. Use it as a context manager, or call `close`.
+    Takes `subprocess.Popen`'s arguments plus `reset_signals`; the child's tree is owned as `run`
+    owns it. Use it as a context manager, or call `close`.
     """
 
     def __init__(self, command, *, reset_signals=False, **options):
         command = [os.fspath(arg) for arg in command]
         super().__init__(command, **_popen_options(reset_signals), **options)
         started.append(self.pid)
+        self.tree = _own(self)
 
     def close(self):
-        """Kill the tree unless it already exited, reap the child and close its pipes."""
+        """Kill whatever of the tree still runs, reap the child and close its pipes."""
         try:
-            if self.poll() is None or os.name == "posix":
-                _kill_tree(self)
+            _kill_tree(self, self.tree)
         finally:
+            self.tree.close()
             for stream in (self.stdin, self.stdout, self.stderr):
                 if stream is not None:
                     with contextlib.suppress(OSError):

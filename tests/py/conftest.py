@@ -11,15 +11,9 @@ pytest.register_assert_rewrite("beam_test")
 from beam_test.env import require_unoptimized_python, startup_environment  # noqa: E402 - after rewrite registration
 from beam_test.mcp import Client  # noqa: E402
 
-# Levels, needs and records; process, leak and cleanliness guards; staged installations; evidence;
+# Levels, needs, records and scratch; process, leak and cleanliness guards; staged installations;
 # the CLI fixture binary.
-pytest_plugins = [
-    "beam_test.cases",
-    "beam_test.guards",
-    "beam_test.installation",
-    "beam_test.evidence",
-    "beam_test.cli_fixture",
-]
+pytest_plugins = ["beam_test.cases", "beam_test.guards", "beam_test.installation", "beam_test.cli_fixture"]
 
 
 def pytest_configure():

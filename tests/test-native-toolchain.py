@@ -205,11 +205,14 @@ def check_relative_native_sdk_paths(lake, scratch, env, includes):
 
 
 # Component modules over the providing SDK's ordinary build.
-NATIVE_COMPONENT_MODULES = (
-    "test_installation_manifest.py",
-    "test_installation_construction.py",
-    "test_installation_lookup_remedy.py",
-)
+# The pytest modules qualified against the native SDK, by the configuration they run under.
+NATIVE_COMPONENT_MODULES = {
+    "tests/fenced/pytest.ini": (
+        "tests/fenced/test_installation_manifest.py",
+        "tests/fenced/test_installation_construction.py",
+    ),
+    "pyproject.toml": ("tests/py/test_installation_lookup_remedy.py",),
+}
 
 
 def run_ordinary_source_checks(lean_prefix: Path, build_env: dict[str, str]) -> None:
@@ -273,23 +276,12 @@ def run_remaining_source_checks(lean_prefix: Path, build_env: dict[str, str]) ->
             "import sys; print(sys.executable)",
         ]
     ).stdout.strip()
-    run(
-        [
-            python,
-            "-X",
-            "utf8",
-            "-m",
-            "pytest",
-            "-c",
-            REPO / "pyproject.toml",
-            "-p",
-            "no:cacheprovider",
-            "-m",
-            "component",
-            *(REPO / "tests/py" / module for module in NATIVE_COMPONENT_MODULES),
-        ],
-        env={**build_env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
-    )
+    for config, modules in NATIVE_COMPONENT_MODULES.items():
+        run(
+            [python, "-X", "utf8", "-m", "pytest", "-c", REPO / config, "--rootdir", REPO, "-p", "no:cacheprovider"]
+            + [REPO / module for module in modules],
+            env={**build_env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        )
 
 
 def qualify(args, lean_prefix, scratch):

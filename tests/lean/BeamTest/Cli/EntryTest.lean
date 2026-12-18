@@ -62,6 +62,14 @@ def argumentField (label : String) (error : Json) : IO String := do
   let argument ← requireObjVal label "argument" (← requireObjVal label "data" error)
   IO.ofExcept <| (argument.getObjValAs? String "field").mapError (IO.userError s!"{label}: {·}")
 
+/-- A short relative path that must not exist. Messages name a path as given, so a path whose length
+the case controls keeps them verbatim; `cli.args.argument-errors` owns eliding long values. Relative paths
+resolve against the engine's working directory, the checkout, where the name must be absent. -/
+def absent (name : String) : IO System.FilePath := do
+  let path : System.FilePath := name
+  require s!"'{path}' exists in the engine's working directory" (!(← path.pathExists))
+  pure path
+
 def requireHumanError (label : String) (exit : Exit) (status : UInt32 := 2) : IO Unit :=
   require s!"{label}: expected a human error (exit {status}, no stdout)\nexit {exit.code}\nstdout: {exit.stdout}\nstderr: {exit.stderr}"
     (exit.code == status && exit.stdout.isEmpty && exit.stderr.startsWith "beam: ")
@@ -77,7 +85,7 @@ def help : IO Unit := withWorkspace fun workspace => do
 def humanCommandErrors : IO Unit := withWorkspace fun workspace => do
   for args in [["prune", "--unknown"], ["-h", "--unknown"], ["help", "--unknown"], ["version", "--unknown"]] do
     requireHumanError (" ".intercalate args) (← runIn workspace args)
-  let missing := workspace / "missing"
+  let missing ← absent "beam-test-missing-root"
   for command in ["-h", "--help", "--version"] do
     let exit ← runCli ["--root", missing.toString, command]
     requireHumanError command exit
@@ -141,8 +149,8 @@ def argumentsPrecedeProject : IO Unit := withWorkspace fun workspace => do
     require s!"{label}: usage on stderr" (exit.stderr.contains "usage:")
 
 @[beam_case inprocess "cli.entry.missing-root"]
-def missingRoot : IO Unit := withWorkspace fun workspace => do
-  let missing := workspace / "missing-workspace"
+def missingRoot : IO Unit := do
+  let missing ← absent "beam-test-missing-root"
   let exit ← runCli ["--root", missing.toString, "status"]
   let text ← message "missing root" (← requireCliFailure "missing root" exit "invalidParams" 2)
   requireEq "missing root message" text s!"workspace root does not exist: {missing}"
@@ -166,7 +174,7 @@ def namedInputDirectory : IO Unit := withWorkspace fun workspace =>
 
 @[beam_case inprocess "cli.entry.named-input-missing"]
 def namedInputMissing : IO Unit := withWorkspace fun workspace => do
-  let missing := workspace / "missing-named-input"
+  let missing ← absent "beam-test-missing-named-input"
   for (option, args) in namedInputCommands missing do
     let error ← requireCliFailure option (← runIn workspace args) "invalidParams" 2
     let text ← message option error

@@ -146,8 +146,18 @@ def _shared_root(tmp_path_factory, config):
     return base.parent if hasattr(config, "workerinput") else base
 
 
+def _done(root):
+    return root.parent / (root.name + ".done")
+
+
+def rebuildable(root):
+    """Mark `root`, a completed build in session or module scratch, as one a rerun makes again."""
+    _done(root).write_bytes(b"")
+    return root
+
+
 def discard_shared_builds(root):
-    """Delete the builds under the run's pytest scratch `root` that `_once` completed: a rerun makes
+    """Delete the builds under the run's pytest scratch `root` marked `rebuildable`: a rerun makes
     them again, so a failed run's kept scratch holds its tests' own evidence (and any build that
     failed), not copies of the installation."""
     for done in [*root.glob("*.done"), *root.glob("*/*.done")]:
@@ -158,13 +168,12 @@ def discard_shared_builds(root):
 def _once(root, build):
     """Run `build(root)` unless a worker already completed it; failures are not cached."""
     root.parent.mkdir(parents=True, exist_ok=True)
-    done = root.parent / (root.name + ".done")
     with exclusive(root.parent / (root.name + ".lock")):
-        if not done.exists():
+        if not _done(root).exists():
             if root.exists():
                 shutil.rmtree(root)
             build(root)
-            done.write_bytes(b"")
+            rebuildable(root)
     return root
 
 
@@ -209,8 +218,10 @@ def second_installation(installed_runtime, tmp_path_factory):
 
     Files are hard-linked where the filesystem allows; no test may modify them in place.
     """
-    root = tmp_path_factory.mktemp("second-installation") / "installation"
+    directory = tmp_path_factory.mktemp("second-installation")
+    root = directory / "installation"
     shutil.copytree(installed_runtime.root, root, symlinks=True, copy_function=link_or_copy)
+    rebuildable(directory)
     return StagedInstallation.admit(root, list(installed_runtime.lean_by_toolchain))
 
 

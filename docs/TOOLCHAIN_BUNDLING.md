@@ -264,10 +264,8 @@ Run the native build/install/relocation/runtime regression with:
 python3 tests/test-native-toolchain.py /path/to/selected/lean/stage
 ```
 
-The `native-toolchain` CI job exercises Linux x86_64/aarch64 and Windows layouts with the
-repository's supported compiler. The combined `macos-platform` job also runs this test on macOS.
-Setting `BEAM_FULL_MACOS_CI=true` enables separate macOS x86_64/aarch64 native jobs instead;
-see [the CI layout](TESTING.md#ci-map).
+The `native-toolchain` CI job exercises Linux x86_64/aarch64, macOS and Windows layouts with the
+repository's supported compiler; see [the CI layout](TESTING.md#ci-map).
 The [nightly workflow](../.github/workflows/nightly.yml) selects a dated nightly SDK and invokes this
 same command; see [native qualification evidence](TESTING.md#native-toolchain-qualification)
 for reports and retained diagnostics.

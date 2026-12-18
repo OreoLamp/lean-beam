@@ -1,0 +1,2 @@
+# Every tracked text file is LF on every OS; cases that test CRLF build those bytes in source.
+* text=auto eol=lf

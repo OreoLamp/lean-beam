@@ -201,7 +201,7 @@ run_target_membership_check() {
     return 1
   fi
   export BEAM_TEST_INSTALLATION="$installation"
-  beam_test_admit_installation "$PWD" --selector "$toolchain" bin/lean-beam || return
+  beam_test_admit_installation "$(pwd)" --selector "$toolchain" bin/lean-beam || return
   installation="$BEAM_TEST_INSTALLATION"
   stale_wrapper_command=("$installation/bin/lean-beam" --root "$stale_project_root")
   if ! target_lean="$(python3 - "$installation/manifest.json" <<'PYTHON'
@@ -251,35 +251,27 @@ prepare_stale_diagnostic_project() {
 }
 
 assert_stale_diagnostic_payload() {
-  python3 - "$stale_sync_stdout" <<'PY'
+  # Auto-refresh answers a stale importer's sync after refreshing it; Lean's stale-import wording
+  # still reaches the streamed diagnostics first.
+  python3 - "$stale_sync_stdout" "$stale_sync_stderr" <<'PY'
 import json
 import sys
 
 expected = 'Imports are out of date and should be rebuilt; use the "Restart File" command in your editor.'
-path = sys.argv[1]
+stdout, stderr = sys.argv[1:3]
 try:
-    with open(path) as f:
+    with open(stdout) as f:
         payload = json.load(f)
 except Exception as ex:
     raise SystemExit(f"expected stale sync stdout to be JSON, got {ex}")
 
-error = payload.get("error")
-if not isinstance(error, dict):
-    raise SystemExit(f"expected stale sync response to be an error, got {payload!r}")
-if error.get("code") != "syncBarrierIncomplete":
-    raise SystemExit(f"expected syncBarrierIncomplete, got {error.get('code')!r}")
-data = error.get("data")
-if not isinstance(data, dict):
-    raise SystemExit(f"expected error.data object, got {data!r}")
-diagnostics = data.get("completion_blocking_diagnostics")
-if not isinstance(diagnostics, list):
-    raise SystemExit(f"expected completion_blocking_diagnostics array, got {diagnostics!r}")
-messages = [diag.get("message") for diag in diagnostics if isinstance(diag, dict)]
-if expected not in messages:
-    raise SystemExit(
-        "expected Lean stale-import diagnostic wording in completion_blocking_diagnostics; "
-        f"messages were {messages!r}"
-    )
+result = payload.get("result")
+if payload.get("ok") is not True or not isinstance(result, dict) or result.get("refreshed") is not True:
+    raise SystemExit(f"expected the stale importer's sync to refresh, got {payload!r}")
+with open(stderr) as f:
+    streamed = f.read()
+if expected not in streamed:
+    raise SystemExit(f"expected Lean stale-import diagnostic wording in the streamed diagnostics; got {streamed!r}")
 PY
 }
 
@@ -371,10 +363,7 @@ EOF
     return "$rc"
   fi
 
-  rc=0
-  run_stale_wrapper sync SaveSmoke/A.lean > "$stale_sync_stdout" 2> "$stale_sync_stderr" || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    print_toolchain_context "stale diagnostic sync unexpectedly succeeded"
+  if ! run_stale_wrapper_checked "stale importer sync failed" sync SaveSmoke/A.lean; then
     return 1
   fi
   if ! assert_stale_diagnostic_payload; then

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from beam_test import REPO_ROOT, runner
+from beam_test.cases import PLATFORMS
 from beam_test.env import case_environment
 from beam_test.lint import CHECKS
 from beam_test.scratch import write_stub_command
@@ -30,11 +31,11 @@ def test_suite_selection_rejects_ambiguous_requests(arguments):
 
 
 def test_every_step_names_a_known_suite_once_and_its_retirement():
-    steps = [*runner.STEPS, *runner.FROZEN]
+    steps = runner.FROZEN
     assert len({step.name for step in steps}) == len(steps)
     for step in steps:
-        assert step.suite in runner.SUITES and step.retired_by, step
-    assert all(step.retired_by.startswith("T3-") for step in runner.FROZEN)
+        assert step.suite in runner.SUITES and step.retired_by.startswith("T3-"), step
+        assert set(step.on) <= set(PLATFORMS), step
     assert all(name in CHECKS for names in runner.LINT.values() for name in names)
 
 
@@ -110,6 +111,16 @@ def test_k_selects_steps_by_name_and_fails_when_it_selects_nothing(tmp_path, spa
     run.records = [record("pass")]
     assert runner.summarize(run) == 0
     assert runner.summarize(make_run(tmp_path)) == 0
+
+
+def test_a_step_for_another_platform_is_neither_run_nor_reported(tmp_path, monkeypatch):
+    elsewhere = "windows" if os.name == "posix" else "posix"
+    here = runner.Step("fast", "here", (sys.executable, "-c", ""), "T3-1")
+    monkeypatch.setattr(runner, "FROZEN", [here, runner.Step("fast", "there", ("absent",), "T3-1", on=(elsewhere,))])
+    run = make_run(tmp_path)
+    assert runner._suite_steps(run, "fast") == [here]
+    # Its name selects nothing under `-k`, as a case for another platform would not be collected.
+    assert runner._suite_steps(make_run(tmp_path, "-k", "there"), "fast") == []
 
 
 def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
@@ -191,7 +202,7 @@ def _phase_two(monkeypatch, run, *, unavailable):
     monkeypatch.setattr(runner, "_pytest_listed", lambda run, name, options: [])
     for lane in ("_lean", "_pytest", "_steps"):
         monkeypatch.setattr(runner, lane, lambda *args, lane=lane: ran.append(lane))
-    runner._engines(run, "fast", None, None)
+    runner._engines(run, "fast", None)
     return ran
 
 
@@ -264,7 +275,7 @@ def test_each_suite_in_a_run_contributes_its_records_and_evidence_once(tmp_path,
 
     monkeypatch.setattr(run, "command", command)
     for suite in ("unit", "fast", "slow"):
-        runner._pytest(run, suite, {}, None, 1, None)
+        runner._pytest(run, suite, {}, 1, None)
     assert len(run.records) == len(basetemps) == 3
 
 
@@ -318,7 +329,7 @@ def test_a_successful_engine_must_record_each_case_of_its_share_exactly_once(tmp
 def test_a_pytest_session_that_passes_without_its_report_fails(tmp_path, monkeypatch):
     run = make_run(tmp_path)
     monkeypatch.setattr(run, "command", lambda name, argv, **_options: True)
-    runner._pytest(run, "unit", {}, None, 1, None)
+    runner._pytest(run, "unit", {}, 1, None)
     assert run.failures == ["pytest: passed without writing its records"]
 
 
@@ -335,7 +346,7 @@ def test_a_pytest_session_must_record_each_test_its_inventory_listed(tmp_path, m
         return not stop
 
     monkeypatch.setattr(run, "command", command)
-    runner._pytest(run, "fast", {}, None, 1, ["t::a", "t::b"])
+    runner._pytest(run, "fast", {}, 1, ["t::a", "t::b"])
     reason = "did not run after -x stopped pytest" if stop else "never ran"
     assert run.failures == [f"pytest: 1 selected case(s) {reason}, from t::b"]
 

@@ -12,8 +12,8 @@ A suite is a selection over levels and needs; nothing here lists cases. A run ha
               concurrently
     summary   from both engines' records, plus each other step's exit status
 
-Steps that are not cases of either engine live in `STEPS`. Those whose subject awaits a Track 3
-decision live in `FROZEN`: entries are only removed, by the change that decides the named ID.
+Steps that are not cases of either engine live in `FROZEN`: each subject awaits a Track 3
+decision, and entries are only removed, by the change that decides the named ID.
 """
 
 from __future__ import annotations
@@ -35,16 +35,8 @@ import psutil
 from _pytest.mark.expression import Expression
 
 from . import REPO_ROOT, processes
-from .env import (
-    EVIDENCE_ROOT,
-    FORBID_HOST_SKIPS,
-    SCRATCH_ROOT,
-    build_environment,
-    case_environment,
-    host,
-    require_unoptimized_python,
-    setting,
-)
+from .cases import platform_matches
+from .env import FORBID_HOST_SKIPS, SCRATCH_ROOT, build_environment, case_environment, host, require_unoptimized_python
 from .guards import Cleanliness
 from .installation import discard_shared_builds
 from .lint import CHECKS
@@ -100,7 +92,7 @@ class Step:
     suite: str
     name: str
     command: tuple
-    # What retires the step: a Track 1 change or, in `FROZEN`, the Track 3 decision.
+    # The Track 3 decision that retires the step.
     retired_by: str
     construction: bool = False
     timeout: float = STEP_TIMEOUT
@@ -108,23 +100,38 @@ class Step:
     targets: tuple = ()
     # Run with the admitted SDK first on `PATH` and the checkout's built modules as `LEAN_PATH`.
     sdk_env: bool = False
+    # The platforms the step runs on, as a case's `on` (empty: all); elsewhere it is neither run nor reported.
+    on: tuple = ()
 
 
 _PYTHON = sys.executable
-STEPS = [
-    Step("maintainer", "maintainer.macos-profile", (_PYTHON, "tests/test-ci-macos.py"), "T1-5"),
-    Step("maintainer", "maintainer.macos-platform-driver", (_PYTHON, "tests/test-macos-platform-driver.py"), "T1-5"),
-]
 FROZEN = [
+    # Bash, and the pytest modules that test Bash, run on POSIX only.
     Step(
         "fast",
         "fenced.pytest",
         (_PYTHON, "-m", "pytest", "-c", "tests/fenced/pytest.ini", "--rootdir", ".", "-q", "tests/fenced"),
         "T3-1",
+        on=("posix",),
     ),
-    Step("slow", "install.publication", ("bash", "tests/test-install-publication.sh"), "T3-1", construction=True),
-    Step("slow", "install.lock", ("bash", "tests/test-install-lock.sh"), "T3-1", construction=True),
-    Step("install", "install", ("bash", "tests/test-beam-install.sh"), "T3-1", construction=True, timeout=3600),
+    Step(
+        "slow",
+        "install.publication",
+        ("bash", "tests/test-install-publication.sh"),
+        "T3-1",
+        construction=True,
+        on=("posix",),
+    ),
+    Step("slow", "install.lock", ("bash", "tests/test-install-lock.sh"), "T3-1", construction=True, on=("posix",)),
+    Step(
+        "install",
+        "install",
+        ("bash", "tests/test-beam-install.sh"),
+        "T3-1",
+        construction=True,
+        timeout=3600,
+        on=("posix",),
+    ),
     # The handle API and every test that mints handles: `T3-3` decides them (D5 F1).
     *(
         Step("fast", f"lsp.{name}", (f".lake/build/bin/{exe(target)}",), "T3-3", targets=(target,), sdk_env=True)
@@ -155,7 +162,7 @@ FROZEN = [
         sdk_env=True,
     ),
 ]
-SUITES = ("unit", "fast", "slow", "install", "maintainer", "lint", "list", "all")
+SUITES = ("unit", "fast", "slow", "install", "lint", "list", "all")
 
 
 def parse_args(argv):
@@ -444,7 +451,7 @@ def _pytest_listed(run, name, options):
     return [json.loads(line) for line in listing.read_text(encoding="utf-8").splitlines() if line]
 
 
-def _pytest(run, suite, missing, evidence, workers, ids):
+def _pytest(run, suite, missing, workers, ids):
     """One pytest session over `suite`. With `ids`, the tests its inventory listed, each must have
     exactly one record: the session collects again, and may select differently."""
     report = run.scratch / f"{suite}.pytest.jsonl"
@@ -464,8 +471,6 @@ def _pytest(run, suite, missing, evidence, workers, ids):
     if workers > 1:
         # Named, because plugin autoload is off.
         argv += ["-p", "xdist", "-n", str(workers), "--dist", "load"]
-    if evidence:
-        argv += ["--beam-evidence-root", evidence]
     # Under `-k`, pytest selecting none of its cases is the filter's answer, not a failure (exit 5);
     # `summarize` fails a run whose filter selects nothing at all.
     accepted = (0, 5) if run.args.k else (0,)
@@ -482,9 +487,13 @@ def _pytest(run, suite, missing, evidence, workers, ids):
 
 
 def _suite_steps(run, suite):
-    """The suite's steps; `-k` selects them by name, as it selects Lean cases by ID."""
+    """The suite's steps for this platform; `-k` selects them by name, as it selects Lean cases by ID."""
     return [
-        step for step in [*STEPS, *FROZEN] if step.suite == suite and (not run.args.k or selects(run.args.k, step.name))
+        step
+        for step in FROZEN
+        if step.suite == suite
+        and (not step.on or any(platform_matches(platform) for platform in step.on))
+        and (not run.args.k or selects(run.args.k, step.name))
     ]
 
 
@@ -504,7 +513,7 @@ def _steps(run, suite, sdk):
         run.command(step.name, list(step.command), construction=step.construction, timeout=step.timeout, owned=owned)
 
 
-def _engines(run, suite, sdk, evidence):
+def _engines(run, suite, sdk):
     """Lint alongside phase 1, then the engines and the suite's other steps concurrently."""
     selection = SELECTIONS[suite]
     targets = [ENGINE_TARGET, PEER_TARGET, MODEL_TARGET]
@@ -524,7 +533,7 @@ def _engines(run, suite, sdk, evidence):
             )
             lanes = [
                 pool.submit(_lean, run, suite, chosen, ids, engines, missing, sdk),
-                pool.submit(_pytest, run, suite, missing, evidence, workers, tests),
+                pool.submit(_pytest, run, suite, missing, workers, tests),
                 pool.submit(_steps, run, suite, sdk),
             ]
             for lane in lanes:
@@ -615,7 +624,7 @@ def _execute(run, suites):
         return list_cases(run, sdk)
     for suite in suites:
         if suite in SELECTIONS:
-            _engines(run, suite, sdk, setting(EVIDENCE_ROOT))
+            _engines(run, suite, sdk)
         elif suite == "lint":
             _lint(run, tuple(CHECKS))
         else:

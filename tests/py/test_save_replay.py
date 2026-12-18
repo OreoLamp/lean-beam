@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import pytest
 from beam_test import REPO_ROOT
+from beam_test.installation import rebuildable
 from beam_test.scratch import sha256_file
 from beam_test.sdk import FIXTURE_TOOLCHAIN_MARKER, REPO_TOOLCHAIN_MARKER, read_selector
 
@@ -116,8 +117,10 @@ def toolchain(request):
 
 @pytest.fixture(scope="module")
 def built_template(toolchains, tmp_path_factory, toolchain):
-    template = toolchains.project(tmp_path_factory.mktemp("replay-template"), toolchain=toolchain)
+    directory = tmp_path_factory.mktemp("replay-template")
+    template = toolchains.project(directory, toolchain=toolchain)
     template.project(TEMPLATE, lakefile=LAKEFILE)
+    rebuildable(directory)
     return template.root
 
 
@@ -189,10 +192,9 @@ def record_outputs(project, case, destination):
 
 
 @pytest.mark.parametrize("kind", CASES)
-def test_lake_replays_a_beam_save_instead_of_rebuilding(
-    toolchains, toolchain_context, copy, failure_evidence, loopback, kind
-):
-    case, packet = CASES[kind], failure_evidence
+def test_lake_replays_a_beam_save_instead_of_rebuilding(tmp_path, toolchains, toolchain_context, copy, loopback, kind):
+    case, packet = CASES[kind], tmp_path / "evidence"
+    packet.mkdir()
 
     control = copy("control")
     record_context(toolchain_context, toolchains.root, packet)

@@ -278,6 +278,8 @@ def test_a_paused_daemon_is_not_treated_as_dead(case):
 F4 = pytest.mark.known_bug("T1-4 F4", "descriptor removed while these still ran")
 
 
+# The owner-kill counterpart is `test_owner_loss_stops_the_daemon_and_cancels_its_request`.
+@pytest.mark.on("posix")
 @pytest.mark.parametrize("daemon_fate", ["killed", pytest.param("paused", marks=F4)])
 def test_owner_cleanup_after_drain_began_reaps_the_daemon_and_backends(case, held, daemon_fate):
     """Killed: the daemon's abnormal exit leaves the exact `draining` fence for explicit recovery.
@@ -354,6 +356,7 @@ def test_removing_the_project_root_stops_the_session_without_recreating_it(case)
         assert not case.root.exists()
 
 
+@pytest.mark.on("posix")
 def test_an_interrupted_request_leaves_the_daemon_serving(case, held):
     with case.owner() as owner:
         daemon = daemon_of(owner)

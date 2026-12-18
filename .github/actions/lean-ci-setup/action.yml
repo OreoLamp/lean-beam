@@ -21,6 +21,11 @@ runs:
         sudo apt-get update
         sudo apt-get install -y clang lld curl bubblewrap
 
+    # `python` starts `scripts/beam-test.py` on every OS.
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
     # `uv run` installs the Python version from `.python-version` and the locked test dependencies.
     - name: Install uv
       uses: astral-sh/setup-uv@v7
@@ -28,10 +33,37 @@ runs:
         enable-cache: true
 
     - name: Install elan
+      if: runner.os != 'Windows'
       shell: bash
       run: |
         curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y
         echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+    - name: Install Windows elan
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        Invoke-WebRequest https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip -OutFile "$env:RUNNER_TEMP/elan.zip"
+        Expand-Archive "$env:RUNNER_TEMP/elan.zip" "$env:RUNNER_TEMP/elan"
+        & "$env:RUNNER_TEMP/elan/elan-init.exe" -y
+        "$env:USERPROFILE/.elan/bin" >> $env:GITHUB_PATH
+
+    # The suites' scratch root, outside the checkout; a failed run keeps its scratch there for
+    # `test-evidence`. POSIX keeps it under `/tmp`, where socket paths stay short.
+    - name: Create the test scratch root
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        mkdir -p /tmp/beam-ci
+        echo "BEAM_TEST_TMP_ROOT=/tmp/beam-ci" >> "$GITHUB_ENV"
+
+    - name: Create the Windows test scratch root
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $root = Join-Path $env:RUNNER_TEMP "beam-ci"
+        New-Item -ItemType Directory -Force $root | Out-Null
+        "BEAM_TEST_TMP_ROOT=$root" >> $env:GITHUB_ENV
 
     - name: Restore Lean Toolchain Cache
       uses: actions/cache@v5

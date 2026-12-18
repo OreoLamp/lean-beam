@@ -103,7 +103,7 @@ jobs:
             echo "nightly toolchain name/version mismatch: $NIGHTLY_TOOLCHAIN: $lean_version" >&2
             exit 1
           fi
-          python3 tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf
+          uv run --locked python tests/test-native-toolchain.py "$lean_prefix" --scratch .native-test --crlf
       - name: Retain native qualification evidence
         if: always()
         uses: actions/upload-artifact@v7

@@ -1,76 +1,62 @@
 # Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-"""A failed case's packet is copied to a new directory under the evidence root, never over existing files."""
-
-from beam_test.scratch import sha256_file
+"""A test keeps its scratch only if one of its phases failed: a failed run's kept scratch is its
+failures' evidence, not every test's workspace."""
 
 pytest_plugins = ["pytester"]
 
-CASE = """
+TESTS = """
 import pytest
-from beam_test.scratch import sha256_file
 
 @pytest.fixture
-def owner():
-    yield
-    assert {settles}, "owner did not settle"
+def written(tmp_path):
+    (tmp_path / "scenario.log").write_bytes(b"scenario")
+    return tmp_path
 
-def test_case(owner, failure_evidence):
-    (failure_evidence / "scenario.log").write_bytes(b"scenario\\x00bytes")
-    assert {passes}
+@pytest.fixture
+def broken_setup(written):
+    raise RuntimeError("setup failed")
+
+@pytest.fixture
+def unsettled(written):
+    yield
+    assert False, "owner did not settle"
+
+def test_passes(written):
+    pass
+
+def test_fails(written):
+    assert False
+
+def test_setup_fails(broken_setup):
+    pass
+
+def test_teardown_fails(unsettled):
+    pass
+
+@pytest.mark.known_bug("R25", "stale")
+def test_known_bug(written):
+    raise AssertionError("stale result")
+
+def test_host_skip(written, zip):
+    pass
 """
 
 
-def run_case(pytester, monkeypatch, root, *, passes, settles=True):
-    options = ["--beam-evidence-root", str(root)]
-    pytester.makeini("[pytest]\n")
-    pytester.makepyfile(CASE.format(passes=passes, settles=settles))
-    return pytester.runpytest_inprocess("-p", "beam_test.evidence", "-p", "no:cacheprovider", *options)
-
-
-def snapshot(root):
-    return {path.relative_to(root): sha256_file(path) if path.is_file() else None for path in sorted(root.rglob("*"))}
-
-
-def test_a_failed_case_adds_one_new_packet_beside_existing_content(pytester, monkeypatch, tmp_path):
-    root = tmp_path / "home"
-    (root / "test_case-existing").mkdir(parents=True)
-    (root / "test_case-existing/scenario.log").write_bytes(b"older packet")
-    (root / "notes.txt").write_bytes(b"unrelated\x00bytes")
-    entries, before = set(root.iterdir()), snapshot(root)
-    result = run_case(pytester, monkeypatch, root, passes=False)
-    result.assert_outcomes(failed=1)
-    (packet,) = set(root.iterdir()) - entries
-    assert packet.name.startswith("test_case-") and packet.name != "test_case-existing", packet
-    assert (packet / "scenario.log").read_bytes() == b"scenario\x00bytes"
-    assert f"failure evidence copied to {packet}" in result.stderr.str()
-    assert {path: digest for path, digest in snapshot(root).items() if path.parts[0] != packet.name} == before
-
-
-def test_a_copy_failure_keeps_the_case_failure_and_its_packet(pytester, monkeypatch, tmp_path):
-    root = tmp_path / "not-a-directory"
-    root.write_bytes(b"existing file")
-    result = run_case(pytester, monkeypatch, root, passes=False)
-    result.assert_outcomes(failed=1)
-    stderr = result.stderr.str()
-    assert f"could not copy failure evidence to {root}" in stderr, stderr
-    packet = stderr.rsplit("; it remains at ", 1)[1].split()[0]
-    assert (pytester.path / packet / "scenario.log").read_bytes() == b"scenario\x00bytes"
-    assert root.read_bytes() == b"existing file"
-
-
-def test_a_passing_case_exports_nothing(pytester, monkeypatch, tmp_path):
-    root = tmp_path / "evidence-root"
-    result = run_case(pytester, monkeypatch, root, passes=True)
-    result.assert_outcomes(passed=1)
-    assert not root.exists()
-
-
-def test_a_failed_teardown_exports_the_packet(pytester, monkeypatch, tmp_path):
-    """Another fixture's cleanup fails after the call passed, as an unsettled owner would."""
-    root = tmp_path / "evidence-root"
-    result = run_case(pytester, monkeypatch, root, passes=True, settles=False)
-    result.assert_outcomes(passed=1, errors=1)
-    (packet,) = root.iterdir()
-    assert (packet / "scenario.log").read_bytes() == b"scenario\x00bytes"
+def test_only_a_test_with_a_failed_phase_keeps_its_scratch(pytester):
+    pytester.makepyfile(test_subject=TESTS)
+    base = pytester.path / "base"
+    result = pytester.runpytest_inprocess(
+        "-p",
+        "beam_test.cases",
+        "-p",
+        "no:cacheprovider",
+        "--basetemp",
+        str(base),
+        "--beam-unavailable",
+        '{"zip": "absent"}',
+    )
+    result.assert_outcomes(passed=2, failed=1, errors=2, skipped=2)
+    kept = {path.name for path in base.iterdir() if not path.is_symlink() and (path / "scenario.log").is_file()}
+    assert kept == {"test_fails0", "test_setup_fails0", "test_teardown_fails0"}

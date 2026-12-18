@@ -185,7 +185,7 @@ def test_cold_serve_streams_lake_output_and_stops_its_helpers(installed_runtime,
         assert not any(line.startswith("trace:") for line in lines), lines
 
 
-@pytest.mark.parametrize("loss", ["interrupt", "owner-kill"])
+@pytest.mark.parametrize("loss", [pytest.param("interrupt", marks=pytest.mark.on("posix")), "owner-kill"])
 def test_a_lost_cold_serve_stops_its_helpers(installed_runtime, tmp_path, repo_selector, loopback, loss):
     """*Catches* an interrupt that leaves the load running or the session needing recovery, and an
     owner loss that orphans the helper or its descendant."""

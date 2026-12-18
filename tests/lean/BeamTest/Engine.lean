@@ -17,7 +17,7 @@ beam-test-engine [--level L,...] [--needs NEED,...] [--cases FILE | --filter SUB
 
 `--cases` selects exactly the IDs FILE lists, one per line; an ID no case has is an error. `beam-test`
 passes it after evaluating its `-k` expression. `--filter` selects IDs containing SUBSTRING, for direct
-use (and the legacy maintainer drivers until T1-5).
+use (and the frozen native qualification until T3-1).
 
 `--needs` selects only cases whose needs are among those given (`--needs ''`: cases without needs).
 `--unavailable` maps each unavailable need to why, as a JSON object; a case that needs one is a

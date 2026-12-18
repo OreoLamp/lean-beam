@@ -29,7 +29,6 @@ A suite is a selection over [case levels and needs](#cases-levels-and-needs), no
 | `fast` | `pure` through `installed` cases with their needs (including the `lsp.` cases on a real Lean server), the Markdown check, and the frozen `tests/fenced` modules and handle executables. |
 | `slow` | `multitoolchain` cases and the frozen installer publication and lock scripts. |
 | `install` | Installer and runtime layout qualification (frozen). |
-| `maintainer` | macOS workflow drivers. |
 | `lint` | Every `uv run lint` check, read-only. |
 | `all` | `fast` and `slow`; `fast` selects every `unit` case. |
 | `list` | Every case of both engines that runs on this platform, as JSON lines on stdout (progress goes to stderr): engine, ID, level, needs and any known bug. |
@@ -54,7 +53,7 @@ one checkout take that build one at a time, behind `.lake/beam-test.lock`, since
 its configuration; a run that has to wait for it says so. The lock covers builds, not phase 2: after
 a source edit, another run's phase 1, like a build you start outside `beam-test`, can replace
 `.olean` files and the plugin under a run still in phase 2. Phase 2 runs `beam-test-engine`, pytest and the suite's other steps concurrently. Each
-command runs in its own process group under a deadline (15 minutes; one hour for builds and the
+command runs as its own process tree (a POSIX process group, a Windows Job Object) under a deadline (15 minutes; one hour for builds and the
 installer suite); a hang ends as a labelled failure with its output tail. The summary is built
 from both engines' per-case records: counts by engine and level, then each failure, host skip and
 known bug. Around the whole run the runner snapshots the checkout's Git status and `.beam/`, the
@@ -81,7 +80,6 @@ finished, and exits 130.
 | Installer or runtime layout | `python3 scripts/beam-test.py install` | `python3 scripts/beam-test.py all install` |
 | A bundled distribution for any release or nightly SDK | — | `python3 tests/test-native-toolchain.py /path/to/SDK` |
 | Standalone admission for a particular Lean version | — | `bash tests/test-beam-toolchain-compat.sh TOOLCHAIN` |
-| Maintainer workflow helpers | `python3 scripts/beam-test.py maintainer` | `python3 scripts/beam-test.py all maintainer` |
 | Shell scripts | `uv run lint --check shell` | `uv run beam-test lint` |
 | Test structure and harness ownership | `uv run lint --check lean-tests python-tests` | `uv run beam-test lint` |
 
@@ -182,7 +180,7 @@ owns. Fixtures come from the harness plugins: `spawn` (the process launcher), `p
 (checkout build products), `installation` (the checkout build staged once per run, behind a lock so
 parallel pytest-xdist workers share it), `toolchains` (the two-toolchain installation and its private SDK
 store), `installed_runtime` / `w_project` / `second_installation` (projects and copies on the staged
-installation), `execution_env` (an owned child environment), `failure_evidence`, and one fixture per
+installation), `execution_env` (an owned child environment), and one fixture per
 need. Installed modules start real owners, daemons and backends and assert process facts only:
 liveness, exit statuses, and descriptor bytes. When its share of `--jobs` is above 1, the runner
 starts pytest with that many xdist workers (`--dist load`). Each worker keeps its own leak and descriptor checks, and
@@ -232,9 +230,6 @@ These run outside the runner's steps, under system `python3` or `bash`:
   [Native Toolchain Qualification](#native-toolchain-qualification).
 - **Stage0 qualification:** [tests/test-stage0-toolchain.sh](../tests/test-stage0-toolchain.sh); see
   [CUSTOM_TOOLCHAINS.md](CUSTOM_TOOLCHAINS.md).
-- **Platform tooling:** [tests/test-macos-platform.sh](../tests/test-macos-platform.sh) (combined
-  macOS job).
-- **Maintainer:** see [Maintainer Surface](#maintainer-surface).
 
 The shell helpers under [tests/lib](../tests/lib) serve only these standalone suites. They and the
 retiring Python scripts reach the harness only through
@@ -264,10 +259,12 @@ An MCP `Client` takes the complete child environment; build it with `case_enviro
 The launcher drops shell, Python and uv startup injection before uv starts, and the harness
 rejects optimized Python, which removes test assertions. [processes.py](../tests/beam_test/processes.py)
 is the only module that starts processes: `run` captures output in files and returns bounded tails,
-kills the whole tree on timeout or interruption, and on POSIX fails a successful leader whose
-process group outlives it (`reset_signals` gives a child default `SIGINT`/`SIGTERM`/`SIGHUP`); `Owned`
-is a started child whose tree closing kills. A descendant in its own session, as Beam daemons
-start, is outside the group and belongs to the case.
+kills the whole tree on timeout or interruption, and fails a successful leader whose tree outlives
+it (`reset_signals` gives a POSIX child default `SIGINT`/`SIGTERM`/`SIGHUP`); `Owned` is a started
+child whose tree closing kills. The tree is owned before the child runs: on POSIX it is the child's
+process group, and on Windows the child starts suspended until a kill-on-close Job Object holds it.
+A POSIX descendant in its own session, as Beam daemons start, is outside the group and belongs to
+the case; a Windows job holds every descendant.
 
 The installer suite and its publication and lock scripts create their temporary trees under
 `/tmp`. Where `/tmp` is a small tmpfs, set `BEAM_TEST_TMP_ROOT` to an existing absolute directory
@@ -406,12 +403,9 @@ the SDK used to build Beam cannot choose the oracle.
 `legacy.py`). It decodes the complete stdout bytes strictly, before the bounded tails, and rejects
 anything other than one JSON value. `run` captures stdout/stderr in files and reads at most the
 final 1 MiB of each, so inherited writers cannot keep output collection waiting for EOF. This
-bounds the returned strings, not disk usage. On timeout it kills its owned POSIX process group or
-its Windows process tree through
-[`taskkill /PID ... /T /F`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill)
-and raises with the partial output; [tests/lib/process_watchdog.py](../tests/lib/process_watchdog.py)
-exposes the same run to shell callers and exits 124. A descendant in its own session stays outside
-it.
+bounds the returned strings, not disk usage. On timeout it kills its owned tree and raises with the
+partial output; [tests/lib/process_watchdog.py](../tests/lib/process_watchdog.py) exposes the same
+run to shell callers and exits 124.
 
 **MCP client.** [mcp.py](../tests/beam_test/mcp.py) is a small stdio JSON-RPC client for the
 process and installed cases. Use `Client` as a context manager, which kills whatever still runs, and
@@ -423,16 +417,13 @@ Responses are matched on their exact wire ID, read through
 header value, `[section]` or version line with `field`, `section` and `version`; the text
 envelope's grammar is owned by the Lean `mcp.render.*` cases.
 
-**Failure evidence.** A case that keeps failure evidence requests `failure_evidence` from
-[evidence.py](../tests/beam_test/evidence.py) and writes its packet into its own workspace. A failed
-case keeps that workspace. With `--beam-evidence-root DIR` (the runner passes its
-`BEAM_TEST_EVIDENCE_ROOT`, which CI sets), the packet is also copied into a new directory under it; nothing already there is
-changed. A copy failure is printed and the case's
-own failure stays its result.
-
-Fast, Slow, and the combined macOS job upload `.beam/test-failures/` through the shared
-[test-evidence action](../.github/actions/test-evidence/action.yml). Packets contain diagnostic data,
-not SDK or compiled-artifact copies, and are retained for 14 days.
+**Failure evidence.** A case's evidence is what it writes into its own scratch (`tmp_path` in
+pytest). A test keeps that scratch only if one of its phases failed, setup and fixture teardown
+included ([cases.py](../tests/beam_test/cases.py)); a test that passed, was a host skip or reproduced
+its known bug leaves none. A failed run keeps its scratch root without the builds marked
+`rebuildable` in [installation.py](../tests/beam_test/installation.py) (the staged installations,
+their module-scoped copies and templates), which a rerun makes again, and prints its path and size.
+That kept root is the one evidence location; CI uploads it from failed jobs.
 
 ## Local Artifact Cache and CI Caching
 
@@ -501,7 +492,7 @@ the command. Failure-report I/O preserves the original test error.
 Failed SDK probes retain earlier observations. Failure reports include the traceback and captured
 subprocess timeout output; commands are printed as they run, and command failures include captured
 stdout/stderr. Failed runs retain their scratch for diagnosis, and reruns create new directories.
-Native CI jobs, including the combined macOS job, retain reports and owner/runtime logs on success
+Native CI jobs retain reports and owner/runtime logs on success
 or failure, including `.beam` JSON records, without uploading SDK copies or build outputs.
 [test-native-provenance.py](../tests/test-native-provenance.py) covers report failure paths alongside
 construction provenance without downloading or building Lean; it requires CMake 3.21 or later.
@@ -540,124 +531,40 @@ its checks live in `tests/beam_test/installed_mcp_smoke.py`) bounds each request
 `tests/lib/process_watchdog.py`, with `BEAM_MCP_SMOKE_WATCHDOG_SECONDS` defaulting to 600 seconds;
 this external watchdog covers stalls beyond those individual waits, including blocked I/O.
 
-## Maintainer Surface
-
-Run `python3 scripts/beam-test.py maintainer` for local workflow helpers:
-[tests/test-ci-macos.py](../tests/test-ci-macos.py) and
-[tests/test-macos-platform-driver.py](../tests/test-macos-platform-driver.py) check the macOS
-workflow. Run it when the change touches the macOS workflow scripts.
-
 ## CI Map
 
-This section describes the fork's current workflow.
+[ci.yml](../.github/workflows/ci.yml) says which suite runs on which OS and nothing more; the
+runner owns what each suite selects. Every job passes `--forbid-host-skips`, so whatever does not run
+on an OS is declared with `on`, for cases and steps alike.
 
-The GitHub Actions repository variable `BEAM_FULL_MACOS_CI` selects the macOS layout for pull
-requests, `main` pushes, and manual runs:
+| Job | Ubuntu | macOS | Windows |
+| --- | --- | --- | --- |
+| `lint` | yes | — | — |
+| `fast` | yes | yes | yes |
+| `slow` | yes | yes | yes |
+| `install` (frozen) | yes | yes | — (Bash) |
+| `toolchain-compat` (frozen) | each toolchain `scripts/ci-toolchains.py` exports | the pinned toolchain | — (Bash) |
+| `native-toolchain` (frozen) | x86_64 and aarch64 | yes | yes |
 
-- Unset or `false`: one combined `macos-platform` job, alongside the parallel Linux jobs.
-- `true`: the full Linux and macOS job matrices; the combined macOS job is skipped.
+The frozen jobs belong to T3-1 and are scheduled, never extended: `install` is `beam-test install`,
+`toolchain-compat` runs [tests/test-beam-toolchain-compat.sh](../tests/test-beam-toolchain-compat.sh)
+`<toolchain>`, and `native-toolchain` runs [tests/test-native-toolchain.py](../tests/test-native-toolchain.py),
+both in the locked dev environment. CI sets `BEAM_TEST_TMP_ROOT` (`/tmp/beam-ci` on POSIX, under the
+runner's temporary directory on Windows), and a failed `fast` or `slow` job uploads it through the
+[test-evidence action](../.github/actions/test-evidence/action.yml): the kept scratch described in
+[Failure evidence](#test-fixture-infrastructure). The workflow runs on `main` pushes, pull requests and manual
+dispatch (`gh workflow run ci.yml --ref BRANCH`).
 
-Use the default combined mode in `leanprover/lean-beam`. Enable full mode in forks where the full
-macOS matrix is desired. Repository names and actors do not select the policy.
-
-In combined mode, macOS is skipped only when a pull request's checked-out merge has the exact
-base and head parents from its event, and every changed path is a regular, non-executable Markdown
-file in `docs/`, `skills/lean-beam/`, or the root `README.md`, `CHANGELOG.md`, and `AGENTS.md`.
-Additions and deletions are checked too; renaming source to Markdown still runs macOS. Unknown
-paths, symlinks, mode changes, an empty change list, unavailable Git history, and invalid event
-metadata retain exhaustive macOS coverage. Main pushes, manual runs, and full matrix mode always
-retain their existing macOS coverage. All Linux checks, including fast-suite Markdown link and
-skill-budget checks, still run for documentation changes.
-
-The `toolchains` job exports this decision through [scripts/ci-macos.py](../scripts/ci-macos.py).
-A failed job or missing decision also retains exhaustive combined macOS coverage. Its checkout uses
-`fetch-depth: 2` to include both PR merge parents. Run
-`python3 tests/test-ci-macos.py` for the Git history, path, rename, file-kind, and fallback cases.
-
-The combined `macos-platform` job has two profiles. Verified product source PRs use the
-representative `platform` profile. Main pushes, manual runs, CI/test-orchestration changes, build or
-toolchain configuration changes, and uncertain classifications use the exhaustive `full` profile.
-Ordinary Lean regression modules and LSP fixtures can accompany product changes without forcing
-`full`. So can the fixed `PLATFORM_TEST_LEAVES` allowlist in `scripts/ci-macos.py`: these leaves
-are already executed completely by the platform driver, Slow, or native qualification. Suite
-scripts, test runners, build files, coverage configuration, and unknown tests still select `full`.
-The helper-lifetime test also stays `full`: its native variant omits the source-only Git-dependency
-cases. Full matrix mode remains exhaustive for PRs too.
-
-| Family | macOS product PR (`platform`) | macOS `full` profile |
-| --- | --- | --- |
-| Native processes and filesystems | Native qualification owns portable filesystem/privacy, backend, transport, transaction/publication, prune-lock, manifest, staging, and lookup checks. [test-macos-platform.sh](../tests/test-macos-platform.sh) adds standalone CLI session lifecycle, installed entrypoints, and prune planning and refusal cases | Complete fast suite and native qualification |
-| Lean plugin | The fast suite's `lsp.` cases and frozen handle steps | Complete fast suite |
-| Wrapper and MCP lifecycle | All slow-suite scenarios | All slow-suite scenarios |
-| Installation | The slow suite's pinned/saved-project two-toolchain staging and loading, focused shell publication checks, native staging and prune planning | Complete installer suite, including all validated SDKs, agent/configuration cases, independent cold rebuilds, construction/qualification failures, and one real prune |
-| Native distribution and save | Complete pinned native installation/relocation qualification, including save/replay and installed CLI/MCP; slow save/checkpoint cases also run | Same qualification plus full fast and installer coverage |
-
-Pure Lean unit/model matrices and the exhaustive installer permutations stay in every Linux PR
-run and in macOS `full` runs. The representative profile reduces repeated cross-platform work;
-it does not replace exhaustive macOS qualification for release preparation. Use a main/manual
-run or the full fork matrix when that qualification is required.
-
-The job shares Lean setup and incremental build outputs; each suite keeps its own temporary
-projects and homes. Independent test steps continue after another test fails, while a failed step
-still fails the job. The job has a 120-minute timeout.
-In the representative profile, portable source checks run once through native qualification;
-the supplemental driver keeps its three distinct standalone checks. Native qualification still
-warms the ordinary build and verifies native/standalone isolation before installing and relocating
-the SDK. Standalone Fast and native qualification remain self-contained, so the full profile
-retains their overlapping checks.
-
-Each layout runs shell lint once per operating system, separately from the slow suite. The `all`
-suite also runs shell lint once alongside its product suites.
+The `toolchains` job runs [scripts/ci-toolchains.py](../scripts/ci-toolchains.py) to validate the
+registries and publish the JSON array `toolchain-compat` consumes. Invalid, empty, duplicate, or
+policy-inconsistent registries fail that job before a matrix is published. The helper uses only
+Python's standard library and can be run locally with `python3 scripts/ci-toolchains.py`. Release
+selection remains a maintainer decision; this offline helper checks the committed policy.
 
 The runner reports elapsed time by step, with captured output for failed commands. The installer
-leaf also prints its own phase timings. Treat these as phase-level observations.
-
-The installer also labels each real two-target installation attempt: two independent cache-disabled
-constructions, fixture-cache population, and the later build/qualification failure cases. These
-times cover the installer invocation, including source builds and qualification. They are nested
-inside the outer construction-test timing, so do not add both levels when calculating suite totals.
-Use these phase boundaries to investigate repeated setup before changing cache or isolation policy.
-
-Linux retains the separate parallel jobs and the exact toolchain compatibility matrix in both
-modes. The combined macOS job runs toolchain qualification once at the repository-pinned Lean
-version. Full mode runs the complete per-version macOS compatibility matrix.
-The exhaustive installer suite still prebuilds every toolchain in `validated-lean-toolchains`.
-Native toolchain jobs retain Linux x86_64/aarch64 and Windows coverage in both modes. Full mode
-also runs native macOS x86_64/aarch64 jobs.
-
-The Linux `toolchains` job runs [scripts/ci-toolchains.py](../scripts/ci-toolchains.py) to validate
-the registries and publish the JSON array consumed by `beam-toolchain-compat`. Invalid, empty,
-duplicate, or policy-inconsistent registries fail that job before a matrix is published. The helper
-uses only Python's standard library and can be run locally with `python3 scripts/ci-toolchains.py`.
-It writes one compact JSON array to stdout on success, or diagnostics to stderr with a nonzero exit
-status on failure. Release selection remains a maintainer decision; this offline helper checks the
-committed policy.
-
-The variable belongs to the repository running the workflow. A fork-originated PR running in
-`leanprover/lean-beam` therefore uses the upstream repository's setting. To enable full mode in a
-fork and request a run for a branch, replace `OWNER/REPO` with that fork's repository:
-
-```bash
-gh variable set BEAM_FULL_MACOS_CI --repo OWNER/REPO --body true
-gh workflow run ci.yml --repo OWNER/REPO --ref BRANCH
-```
-
-The current GitHub Actions workflow maps to the testing surfaces like this:
-
-- `toolchains`: registry validation and compatibility-matrix generation as described above
-- `macos-platform`: the combined macOS job described above
-- `native-toolchain`: [tests/test-native-toolchain.py](../tests/test-native-toolchain.py), including
-  the portable `broker.backend-process.`, `broker.workspace-output.`, and `broker.transport.`
-  selections from `beam-test-engine` under a 30-second watchdog per group.
-- `beam-fast`: `python3 scripts/beam-test.py fast`
-- `beam-slow`: `python3 scripts/beam-test.py slow`
-- `beam-install`: [tests/test-beam-install.sh](../tests/test-beam-install.sh)
-- `beam-toolchain-compat`: [tests/test-beam-toolchain-compat.sh](../tests/test-beam-toolchain-compat.sh)
-  `<toolchain>` for the latest stable point of each supported stable line plus the pinned RC before
-  its stable release, on Linux and in full
-  macOS mode. Combined macOS mode qualifies the repository-pinned version.
-  Other RCs and superseded stable points qualify locally instead of receiving dedicated CI jobs.
-- `shell-lint`: `python3 scripts/beam-test.py lint`, with uv-only setup
+leaf also prints its own phase timings, and labels each real two-target installation attempt; these
+are nested inside the outer construction-test timing, so do not add both levels when calculating
+suite totals.
 
 ## Coverage Gaps
 

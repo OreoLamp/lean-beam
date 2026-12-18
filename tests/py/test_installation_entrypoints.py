@@ -27,11 +27,11 @@ from pathlib import Path
 import pytest
 from beam_test import processes
 from beam_test.env import apply_overrides, host
-from beam_test.installation import stage
+from beam_test.installation import rebuildable, stage
 from beam_test.installed_project import foreground_owner
 from beam_test.json_wire import decode_json
 from beam_test.mcp import Client, call_tool, expect_error, field, initialize, version
-from beam_test.scratch import link_or_copy, write_stub_command
+from beam_test.scratch import link_directory, link_or_copy, write_stub_command
 from beam_test.sdk import exe
 
 # The only search path Beam links into its executables (lakefile.lean beamSharedRuntimeLinkArgs).
@@ -143,6 +143,7 @@ def installations(tmp_path_factory, products, repo_selector, repo_sdk):
     record = decode_json((g / "manifest.json").read_bytes())
     assert decode_json((h / "manifest.json").read_bytes()) == record
     target, _ = record["components"]["targets"]
+    rebuildable(directory)
     return Installations(g, h, record, target, repo_sdk, unrelated_sdk, unrelated_lean, marker, reselected)
 
 
@@ -196,24 +197,26 @@ def project(tmp_path, installations):
 
 @pytest.fixture(params=["missing", "dangling"])
 def unavailable_sdk(request, installations):
-    """Make the unrelated SDK recorded as G's second target unavailable, then restore it."""
+    """Make the unrelated SDK recorded as G's second target unavailable, then restore whatever state
+    was reached: the module's other cases share that SDK."""
     sdk, lean = installations.unrelated_sdk, installations.unrelated_lean
     contents = lean.read_bytes()
     parked = sdk.with_name(sdk.name + "-parked")
-    if request.param == "missing":
-        lean.unlink()
-    else:
-        sdk.rename(parked)
-        sdk.symlink_to(sdk.parent / "absent-sdk", target_is_directory=True)
     try:
+        if request.param == "missing":
+            lean.unlink()
+        else:
+            sdk.rename(parked)
+            link_directory(sdk.parent / "absent-sdk", sdk)
         yield sdk
     finally:
-        if request.param == "missing":
+        if parked.exists():
+            if os.path.lexists(sdk):
+                sdk.unlink()
+            parked.rename(sdk)
+        elif not lean.exists():
             lean.write_bytes(contents)
             lean.chmod(0o755)
-        else:
-            sdk.unlink()
-            parked.rename(sdk)
 
 
 @pytest.fixture

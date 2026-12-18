@@ -194,12 +194,11 @@ sys.exit(int(sys.argv[2]))
     assert os.waitstatus_to_exitcode(reap()) == -signal.SIGKILL
 
 
-@pytest.mark.on("posix")
 @pytest.mark.parametrize("status", [0, 9], ids=["successful-leader", "failed-leader"])
 def test_unproven_settlement_never_passes_a_successful_leader(run_child, status):
-    """A successful leader whose group could not be shown empty fails; a failed one keeps its status."""
+    """A successful leader whose tree could not be shown empty fails; a failed one keeps its status."""
     command = [sys.executable, "-c", f"import sys; print('leader finished'); sys.exit({status})"]
-    with patch.object(processes, "_settle_group", side_effect=RuntimeError("ps unavailable")):
+    with patch.object(processes, "_settle", side_effect=RuntimeError("ps unavailable")):
         if status == 0:
             with pytest.raises(processes.UnsettledGroup, match=r"could not settle.*ps unavailable") as raised:
                 run_child(command, timeout=5)
@@ -323,19 +322,31 @@ def _reap_recorded(pid_file):
 
 
 @pytest.mark.on("windows")
-def test_success_does_not_wait_for_an_inherited_output_handle(run_child, tmp_path):
-    """*Catches* collection that waits for EOF on output a surviving descendant still holds."""
+@pytest.mark.parametrize("status", [0, 9], ids=["successful-leader", "failed-leader"])
+def test_settlement_kills_job_survivors_and_preserves_leader_evidence(run_child, tmp_path, status):
+    """The job counterpart of group settlement. *Catches* a descendant that runs outside the job (it
+    holds the leader's output, so collection would also wait for it) and a successful leader that
+    passes with a live descendant."""
     pid_file = tmp_path / "holder.pid"
-    code = f"""
-import subprocess, sys
-from pathlib import Path
+    leader = """
+import pathlib, subprocess, sys
 holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
-Path({str(pid_file)!r}).write_text(str(holder.pid))
-print('completed with inherited output')
+pathlib.Path(sys.argv[1]).write_text(str(holder.pid))
+print('leader finished', flush=True)
+sys.exit(int(sys.argv[2]))
 """
+    command = [sys.executable, "-c", leader, str(pid_file), str(status)]
     try:
-        result = run_child([sys.executable, "-c", code], timeout=5)
-        assert (result.returncode, result.stdout) == (0, "completed with inherited output\n")
+        if status == 0:
+            with pytest.raises(processes.LeakedProcesses) as raised:
+                run_child(command, timeout=5)
+            result = raised.value.result
+            assert raised.value.survivors[0].startswith(pid_file.read_text() + " ")
+        else:
+            result = run_child(command, timeout=5)
+            assert f"killed surviving same-job process(es): {pid_file.read_text()} " in result.stderr
+        assert (result.returncode, result.stdout) == (status, "leader finished\n")
+        assert not psutil.pid_exists(int(pid_file.read_text())), "settlement left the holder running"
     finally:
         _reap_recorded(pid_file)
 
@@ -361,6 +372,8 @@ time.sleep(60)
         _reap_recorded(pid_file)
 
 
+# A Windows child stays suspended until its job holds it, so it cannot exit first.
+@pytest.mark.on("posix")
 def test_a_child_that_exits_before_it_is_identified_is_still_recorded(run_child, monkeypatch):
     """*Catches* recording only children still running, which lets `inprocess` tests pass by timing."""
     popen = subprocess.Popen

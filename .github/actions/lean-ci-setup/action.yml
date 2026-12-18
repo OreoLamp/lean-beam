@@ -48,6 +48,29 @@ runs:
         & "$env:RUNNER_TEMP/elan/elan-init.exe" -y
         "$env:USERPROFILE/.elan/bin" >> $env:GITHUB_PATH
 
+    # Lean's Windows package has no C runtime, OS or clang intrinsic headers, and `lakefile.lean`
+    # requires them to build Beam's native helpers; see docs/TOOLCHAIN_BUNDLING.md.
+    - uses: msys2/setup-msys2@v2
+      id: msys2
+      if: runner.os == 'Windows'
+      with:
+        msystem: CLANG64
+        update: false
+        install: mingw-w64-clang-x86_64-clang
+
+    - name: Select the Windows native headers
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+      run: |
+        $clang64 = Join-Path $env:MSYS2_LOCATION "clang64"
+        $resource = & (Join-Path $clang64 "bin/clang.exe") --print-resource-dir
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        $includes = ConvertTo-Json -Compress -InputObject @((Join-Path $clang64 "include"))
+        "BEAM_NATIVE_CLANG_RESOURCE_DIR=$resource" >> $env:GITHUB_ENV
+        "BEAM_NATIVE_SYSTEM_INCLUDE_DIRS=$includes" >> $env:GITHUB_ENV
+
     # The suites' scratch root, outside the checkout; a failed run keeps its scratch there for
     # `test-evidence`. POSIX keeps it under `/tmp`, where socket paths stay short.
     - name: Create the test scratch root

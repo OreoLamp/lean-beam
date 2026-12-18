@@ -50,6 +50,9 @@ _HOST = frozenset(
         "USERNAME",
         "USERDOMAIN",
         "COMPUTERNAME",
+        # The MinGW-w64 headers `lakefile.lean` requires to build Beam on Windows, which cases do too.
+        "BEAM_NATIVE_CLANG_RESOURCE_DIR",
+        "BEAM_NATIVE_SYSTEM_INCLUDE_DIRS",
     }
 )
 # Construction also keeps the host's compiler, linker and platform SDK selection.

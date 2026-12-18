@@ -98,29 +98,29 @@ private def buildNativeObject (pkg : Package) (name : String) (dir : FilePath :=
     unless sdk.exitCode == 0 do error s!"cannot locate the native Apple SDK: {sdk.stderr}"
     pure #["-isysroot", sdk.stdout.trimAscii.toString]
   else if System.Platform.isWindows then do
-    -- The packaged compiler omits intrinsics used by the full Windows SDK. Borrow native SDK
-    -- headers while still compiling with the selected Lean compiler and linking its libraries.
-    let resourceDir ← match ← IO.getEnv "BEAM_NATIVE_CLANG_RESOURCE_DIR" with
-      | some dir => pure dir
-      | none => do
-        let sdk ← IO.Process.output { cmd := "clang", args := #["--print-resource-dir"] }
-        unless sdk.exitCode == 0 do error "cannot locate native clang SDK headers"
-        pure sdk.stdout.trimAscii.toString
+    -- Lean's Windows package ships neither clang's intrinsic headers nor C runtime and OS headers.
+    -- Both come from a full MinGW-w64 clang install, named by the caller: Lake puts the packaged
+    -- compiler first on PATH, so a `clang` lookup here would only find that compiler.
+    let required := "native Windows builds need a full MinGW-w64 clang install, for example \
+      MSYS2 clang64: set BEAM_NATIVE_CLANG_RESOURCE_DIR to its `clang --print-resource-dir` and \
+      BEAM_NATIVE_SYSTEM_INCLUDE_DIRS to a JSON array of its include directories, \
+      for example [\"C:/msys64/clang64/include\"]"
+    let some resourceDir ← IO.getEnv "BEAM_NATIVE_CLANG_RESOURCE_DIR" | error required
     let resourceDir ← IO.FS.realPath (FilePath.mk resourceDir)
     unless ← (resourceDir / "include" / "x86intrin.h").pathExists do
-      error "native Windows builds require a full clang SDK on PATH (for example MSYS2 clang64)"
+      error s!"BEAM_NATIVE_CLANG_RESOURCE_DIR has no include/x86intrin.h: {resourceDir}; {required}"
     let systemIncludes : Array String ← match ← IO.getEnv "BEAM_NATIVE_SYSTEM_INCLUDE_DIRS" with
-      | none => pure #[]
+      | none => error required
       | some value => match Lean.Json.parse value >>= Lean.fromJson? with
         | .ok directories => pure directories
         | .error message => error s!"invalid BEAM_NATIVE_SYSTEM_INCLUDE_DIRS: {message}"
+    if systemIncludes.isEmpty then error required
     -- Resolve caller-relative SDK paths before both compilation and buildO's argument trace.
     let systemIncludes ← systemIncludes.mapM fun directory => do
       unless ← (FilePath.mk directory).isDir do
         error s!"native Windows system include directory does not exist: {directory}"
       return (← IO.FS.realPath (FilePath.mk directory)).toString
-    pure (#["-resource-dir", resourceDir.toString] ++
-      (if systemIncludes.isEmpty then #[] else #["-nostdlibinc"]) ++
+    pure (#["-resource-dir", resourceDir.toString, "-nostdlibinc"] ++
       systemIncludes.flatMap fun directory => #["-idirafter", directory])
   else pure #[]
   buildO oFile srcTarget #[] (nativeFlags ++ sdkFlags ++ #["-I", includeDir.toString, "-fPIC"]) compiler

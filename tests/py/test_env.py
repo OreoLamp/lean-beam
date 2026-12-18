@@ -14,6 +14,7 @@ HOST = {
     "LANG": "en_US.UTF-8",
     "HOME": "/home/developer",
     "CC": "host-cc",
+    "BEAM_NATIVE_SYSTEM_INCLUDE_DIRS": '["C:/sdk/include"]',
     "BEAM_SESSION_ROOT": "/home/developer/sessions",
     "LEAN_PATH": "/elsewhere",
     "LEAN_BEAM_MCP_TRACE": "1",
@@ -28,6 +29,8 @@ def test_children_get_only_allowlisted_host_variables(tmp_path):
     env = case_environment(tmp_path, source=HOST)
     assert env["PATH"] == "/usr/bin" and env["LANG"] == "en_US.UTF-8"
     assert env["BEAM_TEST_CASE_MARKER"] == "case-1"
+    # Cases build Beam too, which needs the Windows header selection.
+    assert env["BEAM_NATIVE_SYSTEM_INCLUDE_DIRS"] == '["C:/sdk/include"]'
     for leaked in (
         "CC",
         "BEAM_SESSION_ROOT",

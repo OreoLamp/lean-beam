@@ -248,10 +248,11 @@ qualification of each target belong to the `install` suite.
 
 [env.py](../tests/beam_test/env.py) is the only harness module that reads the host environment. A
 child never inherits it wholesale: `case_environment(root, owned)` keeps an allowlist of host
-variables (OS essentials and tool discovery), adds a home, temporary, client and Lake cache
-directories under the case's root and the selected SDK store, then applies the case's explicit
-settings, where `None` removes a variable. `build_environment` also keeps the host's compiler,
-linker and platform SDK selection and `LEAN_NUM_THREADS`. Anything else a developer has set, such
+variables (OS essentials, tool discovery and the Windows header selection Beam's build needs), adds
+a home, temporary, client and Lake cache directories under the case's root and the selected SDK
+store, then applies the case's explicit settings, where `None` removes a variable.
+`build_environment` also keeps the host's compiler, linker and platform SDK selection and
+`LEAN_NUM_THREADS`. Anything else a developer has set, such
 as `BEAM_SESSION_ROOT`, `LEAN_PATH` or a client home, cannot reach a child unless the case passes
 it. Git fixture processes clear inherited repository selectors, user config, templates and hooks.
 An MCP `Client` takes the complete child environment; build it with `case_environment`.

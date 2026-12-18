@@ -41,12 +41,21 @@ if os.name == "nt":
 # How long a process tree may take to exit once its owner is done with it: an installed owner's
 # daemon and backends after the owner exits, or a group after its leader.
 SETTLE_SECONDS = 15.0
+# How long a killed tree may take to end.
+_KILL_SECONDS = 5.0
 _SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP")
 
 
 def _live(pid, start=None):
-    """The running `psutil.Process` for `pid` (created at `start`, if given), else None."""
+    """The running `psutil.Process` for `pid` (created at `start`, if given), else None.
+
+    On Windows psutil still counts a terminated process whose PID the system lists, so the process's
+    own handle decides first: it is signalled once the process has terminated. Holding it also keeps
+    the PID from being reused while psutil reads it."""
+    handle = _open_process(pid) if os.name == "nt" else None
     try:
+        if handle is not None and _kernel32.WaitForSingleObject(handle, 0) == _WAIT_OBJECT_0:
+            return None
         process = psutil.Process(pid)
         if start is not None and process.create_time() != start:
             return None
@@ -55,6 +64,9 @@ def _live(pid, start=None):
         return process
     except (psutil.NoSuchProcess, psutil.ZombieProcess):
         return None
+    finally:
+        if handle is not None:
+            _kernel32.CloseHandle(handle)
 
 
 @dataclass(frozen=True)
@@ -179,7 +191,7 @@ def marked_processes(marker, name):
 
 def running(pid):
     """Whether `pid` is a running process. `psutil.pid_exists` is not: it also counts a POSIX zombie
-    and, on Windows, an exited process whose object an open handle keeps."""
+    and, on Windows, a terminated process whose object an open handle keeps (see `_live`)."""
     return _live(pid) is not None
 
 
@@ -219,8 +231,7 @@ def _described(pids):
     members = []
     for pid in pids:
         with contextlib.suppress(psutil.Error):
-            process = psutil.Process(pid)
-            if process.status() != psutil.STATUS_ZOMBIE:
+            if (process := _live(pid)) is not None:
                 members.append(f"{pid} {process.name() or '?'} ({_details(process)})")
     return members
 
@@ -281,6 +292,10 @@ if os.name == "nt":
     _kernel32.TerminateJobObject.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     _kernel32.CloseHandle.restype = wintypes.BOOL
+    _kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    _kernel32.WaitForSingleObject.restype = wintypes.DWORD
 
     class _BasicLimits(ctypes.Structure):
         _fields_ = (
@@ -310,6 +325,16 @@ def _checked(succeeded):
     if not succeeded:
         raise ctypes.WinError(ctypes.get_last_error())
     return succeeded
+
+
+_SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_WAIT_OBJECT_0 = 0
+
+
+def _open_process(pid):
+    """A handle to Windows process `pid`, or None if it cannot be opened (then psutil decides)."""
+    return _kernel32.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid) or None
 
 
 class _Job:
@@ -347,6 +372,9 @@ class _Job:
             raise
 
     def members(self):
+        return _described(self._pids())
+
+    def _pids(self):
         capacity = 64
         while True:
 
@@ -362,13 +390,25 @@ class _Job:
                 self.handle, self._BASIC_PROCESS_ID_LIST, ctypes.byref(listing), ctypes.sizeof(listing), None
             )
             if listed and listing.NumberOfProcessIdsInList == listing.NumberOfAssignedProcesses:
-                return _described(listing.ProcessIdList[: listing.NumberOfProcessIdsInList])
+                return listing.ProcessIdList[: listing.NumberOfProcessIdsInList]
             if not listed and ctypes.get_last_error() != self._ERROR_MORE_DATA:
                 raise ctypes.WinError(ctypes.get_last_error())
             capacity = max(capacity, listing.NumberOfAssignedProcesses) * 2
 
     def kill(self):
-        _checked(_kernel32.TerminateJobObject(self.handle, 1))
+        """Terminate every member, then wait until each one listed beforehand has ended: termination is
+        asynchronous, and only a process's own handle says when it is over."""
+        handles = [(pid, handle) for pid in self._pids() if (handle := _open_process(pid)) is not None]
+        try:
+            _checked(_kernel32.TerminateJobObject(self.handle, 1))
+            end = time.monotonic() + _KILL_SECONDS
+            for pid, handle in handles:
+                remaining = max(0, round((end - time.monotonic()) * 1000))
+                if _kernel32.WaitForSingleObject(handle, remaining) != _WAIT_OBJECT_0:
+                    raise RuntimeError(f"{self.kind} process {pid} survived being killed")
+        finally:
+            for _, handle in handles:
+                _kernel32.CloseHandle(handle)
 
     def close(self):
         if self.handle:
@@ -381,8 +421,8 @@ def _own(proc):
     return _Job(proc) if os.name == "nt" else _Group(proc)
 
 
-def _await_tree_exit(tree, deadline=5.0):
-    end = time.monotonic() + deadline
+def _await_tree_exit(tree):
+    end = time.monotonic() + _KILL_SECONDS
     while remaining := tree.members():
         if time.monotonic() >= end:
             raise RuntimeError(f"{tree.kind} processes survived being killed: {', '.join(remaining)}")

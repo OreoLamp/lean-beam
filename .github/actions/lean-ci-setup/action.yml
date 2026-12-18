@@ -3,7 +3,7 @@
 # Author: Emilio J. Gallego Arias
 
 name: Lean CI Setup
-description: Install system dependencies, elan, and restore Lean toolchain and package caches for CI jobs.
+description: Install system dependencies, elan, and restore the Lean toolchain and Beam build caches for CI jobs.
 
 inputs:
   toolchain-list:
@@ -123,12 +123,6 @@ runs:
         path: .lake/build
         key: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
         restore-keys: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-
-
-    - name: Restore Lake Package Cache
-      uses: actions/cache@v5
-      with:
-        path: .lake/packages
-        key: ${{ runner.os }}-lake-packages-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
 
     - name: Show Tool Versions
       shell: bash

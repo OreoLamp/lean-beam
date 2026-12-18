@@ -138,6 +138,7 @@ def test_cleanliness_reports_checkout_and_real_location_changes(tmp_path, spawn,
     (repo / ".beam/session/state").write_text("rewritten", encoding="utf-8")
     for path in [
         ".pytest_cache/v/cache/lastfailed",
+        ".ruff_cache/0.17.6/cache",
         "pkg/__pycache__/m.pyc",
         ".lake/build/out",
         "fixture/.lake/build/out",

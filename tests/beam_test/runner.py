@@ -474,10 +474,10 @@ def _pytest(run, suite, missing, workers, ids):
     # Under `-k`, pytest selecting none of its cases is the filter's answer, not a failure (exit 5);
     # `summarize` fails a run whose filter selects nothing at all.
     accepted = (0, 5) if run.args.k else (0,)
-    if (
-        run.command("pytest", argv, owned={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, accepted=accepted)
-        and not report.exists()
-    ):
+    # The run's scratch root, which a case environment does not inherit: the `toolchains` fixture keeps
+    # its incremental build there, beside the runs.
+    owned = {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", SCRATCH_ROOT: str(run.scratch.parent)}
+    if run.command("pytest", argv, owned=owned, accepted=accepted) and not report.exists():
         # The records plugin writes the report, even an empty one, whenever its session ends.
         run.failures.append("pytest: passed without writing its records")
     records = run.records_from(report)

@@ -348,6 +348,24 @@ def test_a_pytest_session_that_passes_without_its_report_fails(tmp_path, monkeyp
     assert run.failures == ["pytest: passed without writing its records"]
 
 
+def test_a_pytest_session_keeps_the_runs_scratch_root(tmp_path, monkeypatch):
+    """*Catches* the session losing `BEAM_TEST_TMP_ROOT`, which a case environment drops: the
+    `toolchains` fixture would then keep its incremental build under the platform default instead."""
+    scratch = tmp_path / "root" / "beam-test-run"
+    scratch.mkdir(parents=True)
+    run = runner.Run(scratch, runner.parse_args(["slow"]))
+    seen = {}
+
+    def command(name, argv, *, owned, **_options):
+        seen.update(case_environment(tmp_path / "env", owned, source={runner.SCRATCH_ROOT: "/elsewhere"}))
+        Path(argv[argv.index("--beam-report") + 1]).write_text("", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(run, "command", command)
+    runner._pytest(run, "slow", {}, 1, None)
+    assert seen[runner.SCRATCH_ROOT] == str(tmp_path / "root")
+
+
 @pytest.mark.parametrize("stop", [False, True])
 def test_a_pytest_session_must_record_each_test_its_inventory_listed(tmp_path, monkeypatch, stop):
     """*Catches* a session that collects differently from the inventory that chose the run's needs

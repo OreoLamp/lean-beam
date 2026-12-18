@@ -7,7 +7,6 @@ Refusals before writing are engine cases (`broker.save-trace.*`).
 """
 
 import json
-import resource
 import signal
 import subprocess
 
@@ -39,6 +38,8 @@ def test_failed_trace_write_is_reported_before_publication(products, execution_e
     (root / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
 
     def limit_file_size():
+        import resource  # POSIX only, like this case
+
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
 

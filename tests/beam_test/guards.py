@@ -157,8 +157,8 @@ def settled_resources(request, tmp_path_factory, monkeypatch):
         pytest.fail("\n".join(problems), pytrace=False)
 
 
-# Paths a run may add that belong to the interpreter or to pytest itself, not to any test.
-_TOOL_STATE = frozenset({"__pycache__", ".pytest_cache"})
+# Paths a run may add that belong to the interpreter, pytest or ruff, not to any test.
+_TOOL_STATE = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache"})
 # The checkout's own Lake output, which the run's build creates in a fresh checkout. A nested
 # `.lake/`, such as a fixture project's, is still a test's write.
 _RUN_BUILD = ".lake/"

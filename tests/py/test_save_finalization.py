@@ -103,7 +103,8 @@ def write_project(project, tools, *, worker_gate, source, toolchain):
     plugin_args = f"moreGlobalServerArgs = {json.dumps([f'--plugin={tools.plugin}'])}\n" if worker_gate else ""
     (project / "lakefile.toml").write_text('name = "Main"\n' + plugin_args + '[[lean_lib]]\nname = "Main"\n')
     (project / "lean-toolchain").write_text(toolchain)
-    (project / "Main.lean").write_text(source)
+    # Exact bytes: text mode would write CRLF on Windows, a different source from every other OS.
+    (project / "Main.lean").write_bytes(source.encode())
 
 
 def gate_arguments(base, *, operation, worker_gate, phase="after-serialization", fake_prepare=False):
@@ -332,7 +333,7 @@ def test_closing_save_reserves_its_document_and_finalizes_exactly(save_tools, tm
                 assert response["error"]["data"]["reason"] == "documentClosing", (op, response)
             assert broker.tracked()["version"] == version
             # The reservation is per canonical document, not per workspace or save mutex.
-            (broker.project / "Other.lean").write_text("def other : Nat := 42\n")
+            (broker.project / "Other.lean").write_bytes(b"def other : Nat := 42\n")
             ok(broker.call("sync_file", path="Other.lean", wait_seconds=10))
             response = held.finish()
         result = ok(response)
@@ -424,7 +425,7 @@ def test_replaced_document_refuses_the_old_save_and_keeps_its_state(save_tools, 
             if case.close_first:
                 ok(broker.call("close", path="Main.lean"))
             if case.rewrite:
-                broker.source.write_text(SOURCE.replace("11", "22"))
+                broker.source.write_bytes(SOURCE.replace("11", "22").encode())
             update = ok(broker.call("update_file", path="Main.lean"))
             assert update["version"] == case.version, update
             # A fresh replacement context must survive refused old finalization.
@@ -444,7 +445,7 @@ def test_replaced_document_refuses_the_old_save_and_keeps_its_state(save_tools, 
         current = broker.tracked()
         assert current and current["version"] == case.version and not current["checkpointed"], current
         assert ok(broker.call("run_with", path="Main.lean", handle=handle, text="trivial"))["success"]
-        assert broker.source.read_text() == (SOURCE.replace("11", "22") if case.rewrite else SOURCE)
+        assert broker.source.read_bytes() == (SOURCE.replace("11", "22") if case.rewrite else SOURCE).encode()
 
 
 def test_workspace_drop_refuses_the_held_closing_save(save_tools, tmp_path, loopback):

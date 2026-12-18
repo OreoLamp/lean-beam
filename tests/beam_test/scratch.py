@@ -81,11 +81,14 @@ def write_stub_command(directory, name, python_body):
 def write_stand_in(directory, name, command):
     """Write an executable `directory/name` (`name.exe` on Windows) that runs `command` followed by
     its own arguments, with its stdio, and exits with that command's status. It is the peer under
-    another name, reading `command` from `name.argv` beside it (see `BeamTest.Peer`)."""
+    another name, reading `command` from `name.argv` beside it (see `BeamTest.Peer`).
+
+    It is a copy, never a link: Windows refuses to delete or replace any link to an image a process
+    is running, and peers run throughout a test run."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / f"{name}.argv").write_text("\0".join(map(str, command)), encoding="utf-8")
-    return link_or_copy(_PEER, directory / exe(name))
+    return Path(shutil.copy2(_PEER, directory / exe(name)))
 
 
 def link_directory(target, link):
@@ -102,8 +105,8 @@ def link_directory(target, link):
 
 
 def private_directory(path):
-    """Create `path` as a directory only the current user can reach: mode 0700, or on Windows a
-    DACL with one full-access entry for that user and nothing inherited."""
+    """Create `path` as a directory only the current user can reach: mode 0700, or on Windows owned
+    by that user, with a DACL of one full-access entry for them and nothing inherited."""
     path = Path(path)
     path.mkdir(mode=0o700)
     if os.name == "nt":
@@ -112,9 +115,11 @@ def private_directory(path):
 
         account = host()
         user = f"{account['USERDOMAIN']}\\{account['USERNAME']}"
-        command = ["icacls", path, "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F"]
-        restricted = processes.run(command, timeout=30)
-        assert restricted.returncode == 0, f"icacls made {path} private: {restricted}"
+        # An elevated administrator's new directories belong to the Administrators group; Beam
+        # requires the user as owner.
+        for change in (["/setowner", user], ["/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F"]):
+            restricted = processes.run(["icacls", path, *change], timeout=30)
+            assert restricted.returncode == 0, f"icacls {change[0]} on {path}: {restricted}"
     return path
 
 

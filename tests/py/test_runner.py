@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import shlex
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -220,7 +221,11 @@ def test_launcher_selects_its_checkout_and_sanitizes_before_uv(tmp_path, spawn):
     launch = spawn.run(
         [sys.executable, REPO_ROOT / "scripts/beam-test.py", "unit", "-q"], cwd=tmp_path, env=env, timeout=15
     )
-    assert launch.returncode == 0, f"{launch.stdout}\n{launch.stderr}"
+    found = shutil.which("uv", path=env["PATH"])
+    assert launch.returncode == 0, (
+        f"the launcher ran the fake uv ({found}; beside it: {sorted(p.name for p in tmp_path.iterdir())})\n"
+        f"{launch.stdout}\n{launch.stderr}"
+    )
     assert launch.stdout.splitlines() == [
         str(REPO_ROOT),
         str(tmp_path / "declared-cache"),

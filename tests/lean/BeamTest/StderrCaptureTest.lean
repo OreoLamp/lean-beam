@@ -86,7 +86,9 @@ private def checkStderrSinkDisableIsSynchronized : IO Unit := withScratchDir fun
     if ← path.pathExists then
       IO.FS.removeFile path
 
-@[beam_case inprocess "system.stderr-capture.inherited-pipe"]
+/-- Capture does not wait for a stderr pipe that an exited process's descendant still holds. A descendant outlives its leader here only on POSIX: on Windows, Lean's process runtime ends a
+process's children with it, and `setsid` has no effect. -/
+@[beam_case inprocess "system.stderr-capture.inherited-pipe" on posix]
 private def checkStderrCaptureDoesNotJoinInheritedPipe : IO Unit := withScratchDir fun scratch => do
   let release := scratch / "release"
   -- The descendant leaves this case's session, so it bounds its own life: it exits on release,

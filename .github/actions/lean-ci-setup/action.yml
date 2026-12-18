@@ -74,7 +74,7 @@ runs:
       with:
         msystem: CLANG64
         update: false
-        install: mingw-w64-clang-x86_64-clang
+        install: mingw-w64-clang-x86_64-clang curl zstd
 
     - name: Select the Windows native headers
       if: runner.os == 'Windows'
@@ -138,4 +138,30 @@ runs:
       run: |
         sed -e 's/#.*//' -e 's/[[:space:]]//g' "$TOOLCHAIN_LIST" | while read -r selector; do
           if [ -n "$selector" ]; then elan toolchain install "$selector"; fi
+        done
+
+    # Clang's resource headers work only with their own clang major, and Lake compiles with each
+    # toolchain's packaged clang, taking its headers from beside MSYS2's (see `lakefile.lean`). MSYS2
+    # installs only its current major, so older ones come from its package archive, pinned here.
+    - name: Install the Windows native headers for each toolchain
+      if: runner.os == 'Windows'
+      shell: msys2 {0}
+      run: |
+        set -euo pipefail
+        declare -A archived=(
+          [22]="mingw-w64-clang-x86_64-clang-22.1.8-3-any.pkg.tar.zst 54ea04cf85a76ee294019ed691ce51091088a3669d820751fa1caeddeb09ba4d"
+        )
+        toolchains="$(cygpath -u "$USERPROFILE")/.elan/toolchains"
+        for clang in "$toolchains"/*/bin/clang.exe; do
+          resource="$(cygpath -u "$("$clang" -print-resource-dir | tr -d '\r')")"
+          major="$(basename "$resource")"
+          if [ -f "/clang64/lib/clang/$major/include/x86intrin.h" ]; then continue; fi
+          read -r package sha256 <<< "${archived[$major]:-}"
+          if [ -z "${package:-}" ]; then
+            echo "::error::$clang is clang $major: pin MSYS2's clang $major package in this step"
+            exit 1
+          fi
+          curl -sSfLo "/tmp/$package" "https://repo.msys2.org/mingw/clang64/$package"
+          echo "$sha256  /tmp/$package" | sha256sum -c -
+          tar --zstd -xf "/tmp/$package" -C / "clang64/lib/clang/$major/include"
         done

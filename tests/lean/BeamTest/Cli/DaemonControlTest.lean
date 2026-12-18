@@ -368,10 +368,11 @@ private def checkSessionDecisions : Except String Unit := do
     (invalid.failure.error.code == "sessionRecoveryRequired" && invalid.remedyCommand?.isNone)
   let some data := invalid.failure.error.data? | throw "an unusable descriptor lost its data"
   for (field, value) in [("root", "/beam-fixture/root"), ("sessionDir", "/beam-fixture/session"),
-      ("descriptorPath", "/beam-fixture/session/beam-daemon.json"),
+      ("descriptorPath", (dir / "beam-daemon.json").toString),
       ("recoveryPrecondition",
         "Independently establish that the original owner, daemon, and all other producers have stopped.")] do
-    BeamTest.Assert.Pure.require s!"an unusable descriptor keeps {field}" ((data.getObjValAs? String field).toOption == some value)
+    BeamTest.Assert.Pure.require s!"an unusable descriptor keeps {field}: {data.getObjValD field}"
+      ((data.getObjValAs? String field).toOption == some value)
   BeamTest.Assert.Pure.require "an unusable descriptor has no generation" (data.getObjVal? "generation").toOption.isNone
   requireSubstringPure "an unusable descriptor is archived only by the operator"
     "Only then archive this exact descriptor to a distinct, unused path; otherwise leave it in place."
@@ -507,11 +508,12 @@ private def checkDescriptorRemedies : IO Unit := withScratchDir fun scratch => d
   -- Attachment and doctor refuse another configuration without touching the recorded session.
   let before ← prepare (IO.FS.writeFile registry ((toJson entry).pretty ++ "\n"))
   let stopOwner : Beam.CommandInvocation := {
-    executable := (root / "bin" / "lean-beam").toString
+    executable := (root / "bin" / Beam.executableName "lean-beam").toString
     arguments := #["--root", root.toString, "--session-dir", control.toString, "stop"] }
   for (command, action) in [("attach", attach), ("doctor", doctor)] do
     let failure ← expect s!"{command} with another configuration" "setupError" before action
-    require s!"{command} with another configuration stops the recorded owner"
+    require s!"{command} with another configuration stops the recorded owner: \
+        {failure.remedyCommand?.map (·.executable)}"
       (failure.remedyCommand? == some stopOwner)
   -- Recovery validates the generation before ownership admission, then admits before acting.
   let failure ← expect "recovery of another generation" "invalidParams" before (recover "other-generation")

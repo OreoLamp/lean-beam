@@ -162,8 +162,6 @@ private def portableInputs : Array RejectedInput := #[
   { label := "a missing source", path := "Missing.lean", reason := (missing · "Missing.lean") },
   { label := "a missing ancestor", path := "Absent/Child.lean",
     reason := (missing · "Absent/Child.lean") },
-  { label := "a file used as a directory", path := "Main.lean/x",
-    reason := (notRegular · "Main.lean/x") },
   { label := "an empty path", path := "", reason := fun _ => "document path must not be empty" },
   { label := "a directory", path := "Directory.lean",
     create := fun root => IO.FS.createDirAll (root / "Directory.lean"),
@@ -196,6 +194,13 @@ private def linkInputs : Array RejectedInput := #[
 private def dotDotThroughMissing : Array RejectedInput := #[
   { label := "`..` through a missing directory", path := "Absent/../Main.lean",
     reason := (missing · "Absent/../Main.lean") }
+]
+
+/-- POSIX reports a file used as a directory as not a directory; Windows reports the path as not
+found. -/
+private def fileAsDirectory : Array RejectedInput := #[
+  { label := "a file used as a directory", path := "Main.lean/x",
+    reason := (notRegular · "Main.lean/x") }
 ]
 
 /-- POSIX reports a loop while resolving the path; Windows reports the path as not found. -/
@@ -244,6 +249,9 @@ private def checkLinkRejectedInputs : IO Unit := checkRejectedInputs linkInputs
 
 @[beam_case inprocess "broker.document-admission.rejected-dot-dot-through-missing" on posix]
 private def checkDotDotThroughMissing : IO Unit := checkRejectedInputs dotDotThroughMissing
+
+@[beam_case inprocess "broker.document-admission.rejected-file-as-directory" on posix]
+private def checkFileAsDirectory : IO Unit := checkRejectedInputs fileAsDirectory
 
 @[beam_case inprocess "broker.document-admission.rejected-path-through-link-loop" needs "symlinks"
     on posix]

@@ -208,19 +208,25 @@ class LeakedProcesses(UnsettledGroup):
 
 
 def _described(pids):
-    """Running processes among `pids`, as `PID name` strings, with the command line when readable:
-    a survivor's name alone rarely says which of a tool's processes it is."""
+    """Running processes among `pids`, as `PID name` strings with the parent and the command line, or
+    why it was unreadable: a survivor's name alone rarely says which of a tool's processes it is."""
     members = []
     for pid in pids:
         with contextlib.suppress(psutil.Error):
             process = psutil.Process(pid)
             if process.status() != psutil.STATUS_ZOMBIE:
-                description = f"{pid} {process.name() or '?'}"
-                with contextlib.suppress(psutil.Error):
-                    if command := process.cmdline():
-                        description += f" ({shlex.join(command)})"
-                members.append(description)
+                members.append(f"{pid} {process.name() or '?'} ({_details(process)})")
     return members
+
+
+def _details(process):
+    details = []
+    for label, read in (("parent", process.ppid), ("command", lambda: shlex.join(process.cmdline()))):
+        try:
+            details.append(f"{label} {read()}")
+        except psutil.Error as error:
+            details.append(f"{label} unreadable: {type(error).__name__}")
+    return "; ".join(details)
 
 
 class _Group:

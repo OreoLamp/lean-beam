@@ -341,6 +341,7 @@ def test_unavailable_target_is_denied_per_request_over_mcp_while_a_healthy_runti
 
 # Selection outcomes are owned by `installation.lookup.*`; this is the CLI `serve` wiring: the refusal
 # precedes session state, which is neither created nor changed.
+@pytest.mark.known_bug("T1-5 N2", "the refusal names the selector file", on="windows")
 @pytest.mark.parametrize(
     ("existing", "explicit"), [(False, False), (True, True)], ids=["fresh-project-session", "existing-explicit-session"]
 )
@@ -361,7 +362,9 @@ def test_serve_for_a_target_outside_the_installation_is_refused_before_session_s
     assert "has no runtime for" in refused.stderr, refused.stderr
     error = decode_json(refused.stdout.encode())["error"]
     assert error["code"] == "setupError", error
-    assert error["data"]["selector_path"] == str(project / "lean-toolchain"), error
+    assert error["data"]["selector_path"] == str(project / "lean-toolchain"), (
+        f"the refusal names the selector file {project / 'lean-toolchain'}: {error}"
+    )
     assert error["data"]["selector_text"] == str(foreign.root), error
     assert "remedy_command" not in error["data"], error
     if existing:

@@ -76,7 +76,8 @@ A runtime's in-memory backends. Each launch answers with the product's own reply
   answers `initialize`; `exit`, or a kill, ends it;
 - a diagnostics barrier sends a file-progress notification that line 1 is processing, waits for
   `barrierHold` when given, then reports, after a finished file-progress notification, the hash of
-  the text the broker last sent for the document and `diagnostics` as its current diagnostics;
+  the text the broker last sent for the document, with CRLF line endings normalized to LF as Lean's
+  worker stores it, and `diagnostics` as its current diagnostics;
 - an import-basis check reports a current basis; the capture is never answered, as the broker never
   awaits it;
 - `runAt` succeeds, minting a handle only when asked to store one;
@@ -194,13 +195,13 @@ def Backend.launch (backend : Backend) : BackendLauncher := fun config _control 
       let td ← IO.ofExcept <| params.getObjVal? "textDocument"
       let uri ← IO.ofExcept <| td.getObjValAs? String "uri"
       let text ← IO.ofExcept <| td.getObjValAs? String "text"
-      texts.modify (·.insert uri text)
+      texts.modify (·.insert uri text.crlfToLf)
       liveHandles.modify (·.insert uri {})
     else if method == "textDocument/didChange" then
       let uri ← IO.ofExcept <| documentUri params
       let changes ← IO.ofExcept <| params.getObjValAs? (Array Json) "contentChanges"
       if let some text := changes[0]?.bind (·.getObjValAs? String "text" |>.toOption) then
-        texts.modify (·.insert uri text)
+        texts.modify (·.insert uri text.crlfToLf)
     else if method == "textDocument/didClose" then
       let uri ← IO.ofExcept <| documentUri params
       texts.modify (·.erase uri)

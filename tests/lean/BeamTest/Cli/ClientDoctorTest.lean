@@ -124,8 +124,10 @@ private def omits (text needle : String) : IO Unit :=
 /-- Compact output omits paths that `--verbose` lists. -/
 private def pathsOnlyVerbose (report : Report) : IO Unit := do
   for source in (← single report).sources do
-    includes (renderVerbose report) source.path
-    omits (renderText report) source.path
+    -- Reports quote paths as JSON strings, which doubles a Windows separator.
+    let quoted := (toJson source.path).compress
+    includes (renderVerbose report) quoted
+    omits (renderText report) quoted
 
 private def codexText (command : FilePath) (extra := "") : String :=
   s!"[mcp_servers.'lean-beam']\ncommand = {q command}\nsupports_parallel_tool_calls = true\n{extra}"

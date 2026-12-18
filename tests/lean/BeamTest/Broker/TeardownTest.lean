@@ -778,7 +778,9 @@ private def checkRuntimeCloseDetachesAllSessions : IO Unit := withScratchDir fun
             require s!"runtime close advances {workspaceId}'s epoch exactly once"
               (workspace.lean.nextEpoch == expectedEpoch)
 
-@[beam_case inprocess "broker.teardown.dead-session-cleanup-releases-state-mutex"]
+/-- Cleanup of a session whose backend exited while a descendant still holds its pipes. A descendant outlives its leader here only on POSIX: on Windows, Lean's process runtime ends a
+process's children with it, and `setsid` has no effect. -/
+@[beam_case inprocess "broker.teardown.dead-session-cleanup-releases-state-mutex" on posix]
 private def checkDeadSessionCleanupReleasesStateMutex : IO Unit := withScratchDir fun scratch => do
   let nonce ← IO.monoNanosNow
   let targetId := "dead-session-target"

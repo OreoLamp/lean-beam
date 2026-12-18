@@ -77,6 +77,26 @@ script beamSharedRuntimeFiles do
     directory ++ "/" ++ nameToSharedLib lib.name true).compress
   return 0
 
+/-- The clang resource directory for `compiler` from the SDK's `named` one. Resource headers work
+only with their own clang major, so a directory named for a major, in clang's own `lib/clang/<major>`
+layout, stands for the SDK's `lib/clang`: the compiler's major comes from beside it. Any other
+directory is used as named. -/
+private def resourceDirFor (compiler named : FilePath) : FetchM FilePath := do
+  let some major := named.fileName | return named
+  unless major.isNat do return named
+  let own ← IO.Process.output { cmd := compiler.toString, args := #["-print-resource-dir"] }
+  unless own.exitCode == 0 do
+    error s!"cannot read the clang version of {compiler}: {own.stderr}"
+  let some packaged := (FilePath.mk own.stdout.trimAscii.toString).fileName
+    | error s!"{compiler} printed no resource directory"
+  if packaged == major then return named
+  let sibling := named.withFileName packaged
+  unless ← (sibling / "include" / "x86intrin.h").pathExists do
+    error s!"Lean's packaged clang is clang {packaged}, but BEAM_NATIVE_CLANG_RESOURCE_DIR names \
+      clang {major}'s resource headers ({named}) and {sibling} has no include/x86intrin.h: \
+      install clang {packaged}'s resource headers there"
+  return sibling
+
 /-- Compile native helpers with the selected Lean compiler and native SDK headers. -/
 private def buildNativeObject (pkg : Package) (name : String) (dir : FilePath := "Beam" / "Native") :
     FetchM (Job FilePath) := do
@@ -110,7 +130,7 @@ private def buildNativeObject (pkg : Package) (name : String) (dir : FilePath :=
       BEAM_NATIVE_SYSTEM_INCLUDE_DIRS to a JSON array of its include directories, \
       for example [\"C:/msys64/clang64/include\"]"
     let some resourceDir ← IO.getEnv "BEAM_NATIVE_CLANG_RESOURCE_DIR" | error required
-    let resourceDir ← IO.FS.realPath (FilePath.mk resourceDir)
+    let resourceDir ← resourceDirFor compiler (← IO.FS.realPath (FilePath.mk resourceDir))
     unless ← (resourceDir / "include" / "x86intrin.h").pathExists do
       error s!"BEAM_NATIVE_CLANG_RESOURCE_DIR has no include/x86intrin.h: {resourceDir}; {required}"
     let systemIncludes : Array String ← match ← IO.getEnv "BEAM_NATIVE_SYSTEM_INCLUDE_DIRS" with

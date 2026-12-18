@@ -43,10 +43,13 @@ private def publishDiagnostics (uri : String) (diagnostics : Array Json) : Json 
 
 private def settlementTimeoutMs : Nat := 3000
 
+/-- End the peer after a failed check. A peer that already exited reports its own status; once
+this kills it, the status is the kill's (Windows reports 1), so only an unconfirmed exit counts. -/
 private def terminationIssues (proc : BackendProcess) : IO (Array String) := do
+  if let some (.exited code) ← proc.observe then
+    return if code == 0 then #[] else #[s!"fixture peer exited with status {code} before cleanup"]
   match ← proc.terminate settlementTimeoutMs with
-  | .exited 0 => pure #[]
-  | .exited code => pure #[s!"fixture peer exited with status {code} during cleanup"]
+  | .exited _ => pure #[]
   | .unconfirmed waitError? signalError? =>
       let wait := (waitError?.map IO.Error.toString).getD "no exit observed"
       let signal := (signalError?.map IO.Error.toString).getD "no signal error"

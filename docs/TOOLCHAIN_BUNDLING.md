@@ -51,6 +51,11 @@ always both of its inputs:
 - its C runtime and operating-system header directories, as a CMake list:
   `-DNATIVE_SYSTEM_INCLUDE_DIRS="/sdk/clang64/include;/sdk/other/include"`.
 
+Resource headers work only with their own clang major. When the resource directory is named for one,
+as in clang's own `lib/clang/<major>` layout, the build uses the directory beside it for the major of
+Lean's packaged compiler, and fails if that has no `include/x86intrin.h`. So one SDK can serve Lean
+releases on different clang majors once each major's resource headers are installed beside its own.
+
 Visual Studio's clang and Windows SDK headers do not qualify: they target MSVC, while Lean compiles
 for MinGW-w64 and links its MinGW-w64 runtime. Native helper compilation disables Clang's default system
 include directories and searches the explicit directories after the selected resource headers.

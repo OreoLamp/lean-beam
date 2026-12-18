@@ -459,6 +459,12 @@ private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
     withBrokerFailureEvidence spawn fun broker => do
       let endpoint ← waitForBoundBroker portFile broker
       check root identity endpoint broker
+      -- A daemon the case left running stops through its own shutdown, which settles its Lean
+      -- processes. Killed instead, on Windows they end after it, still holding the scratch.
+      if (← broker.observe).isNone then
+        discard <| requireResponseResult "shutdown after the case"
+          (← runClient endpoint Beam.Broker.Request.shutdown)
+        requireGracefulExit "shutdown after the case" broker
 
 @[beam_case process "broker.daemon.request-rejection" needs "loopback"]
 def checkRequestRejection : IO Unit :=

@@ -3,6 +3,7 @@
 
 """`beam-test`: suite arguments, bounded steps, the summary from records, and the launch script."""
 
+import itertools
 import json
 import os
 import shlex
@@ -23,11 +24,31 @@ def make_run(tmp_path, *argv):
 
 
 @pytest.mark.parametrize(
-    "arguments", [["unit", "unit"], ["all", "unit"], ["list", "fast"], ["unknown"], ["unit", "--durations", "-1"]]
+    "arguments",
+    [
+        ["unit", "unit"],
+        ["unit", "fast"],
+        ["fast", "slow"],
+        ["list", "fast"],
+        ["unknown"],
+        ["unit", "--durations", "-1"],
+    ],
 )
 def test_suite_selection_rejects_ambiguous_requests(arguments):
     with pytest.raises(SystemExit):
         runner.parse_args(arguments)
+
+
+def test_each_ladder_rung_runs_everything_the_one_before_it_does(tmp_path):
+    """*Catches* a rung that drops a level, step or lint check of a cheaper one, so that `slow`
+    passing would no longer mean `fast` passes."""
+    run = make_run(tmp_path)
+    for lower, upper in itertools.pairwise(runner.LADDER):
+        assert set(runner.SELECTIONS[lower].levels) < set(runner.SELECTIONS[upper].levels)
+        assert runner.SELECTIONS[lower].with_needs <= runner.SELECTIONS[upper].with_needs
+        assert set(runner.rungs(lower)) < set(runner.rungs(upper))
+        assert set(runner._suite_steps(run, lower)) <= set(runner._suite_steps(run, upper))
+    assert runner.rungs("install") == ("install",)
 
 
 def test_lint_alone_needs_no_sdk(tmp_path, monkeypatch):

@@ -19,18 +19,20 @@ Run `python3 scripts/beam-test.py <suite>`. The stdlib-only launcher selects its
 clears inherited uv project selectors and shell and Python startup hooks before it invokes
 `uv run beam-test`. With ordinary project settings, `uv run beam-test <suite>` from the checkout also
 works. Name several suites to run them in one invocation, such as
-`python3 scripts/beam-test.py unit fast`.
+`python3 scripts/beam-test.py fast install`.
+
+`unit`, `fast` and `slow` form a ladder, cheapest first: each runs everything the one before it does,
+and more, so name at most one of them.
 
 A suite is a selection over [case levels and needs](#cases-levels-and-needs), not a list of cases:
 
 | Suite | Coverage |
 | --- | --- |
 | `unit` | `pure` and `inprocess` cases of both engines that declare no needs, plus the cheap static lint checks. |
-| `fast` | `pure` through `installed` cases with their needs (including the `lsp.` cases on a real Lean server), the Markdown check, and the frozen `tests/fenced` modules and handle executables. |
-| `slow` | `multitoolchain` cases and the frozen installer publication and lock scripts. |
+| `fast` | `unit`, and `pure` through `installed` cases with their needs (including the `lsp.` cases on a real Lean server), the Markdown check, and the frozen `tests/fenced` modules and handle executables. |
+| `slow` | `fast`, and `multitoolchain` cases and the frozen installer publication and lock scripts. |
 | `install` | Installer and runtime layout qualification (frozen). |
 | `lint` | Every `uv run lint` check, read-only. |
-| `all` | `fast` and `slow`; `fast` selects every `unit` case. |
 | `list` | Every case of both engines that runs on this platform, as JSON lines on stdout (progress goes to stderr): engine, ID, level, needs and any known bug. |
 
 `-k EXPRESSION` narrows both engines with one pytest `-k` expression, matched against pytest test
@@ -72,12 +74,12 @@ finished, and exits 130.
 
 | Change | While iterating | Qualification command |
 | --- | --- | --- |
-| Plugin requests, positions, cancellation, or handles | `python3 scripts/beam-test.py fast -k lsp.` | `python3 scripts/beam-test.py all` |
-| Broker protocol, streams, barriers, or MCP projection | `python3 scripts/beam-test.py fast -k broker.` | `python3 scripts/beam-test.py all` |
-| MCP framing, dispatch or workspace routing | `python3 scripts/beam-test.py unit fast -k mcp` | `python3 scripts/beam-test.py all` |
-| Save replay | `python3 scripts/beam-test.py slow -k save_replay` | `python3 scripts/beam-test.py all` |
-| Wrapper or installation lookup | `python3 scripts/beam-test.py fast slow` | `python3 scripts/beam-test.py all` |
-| Installer or runtime layout | `python3 scripts/beam-test.py install` | `python3 scripts/beam-test.py all install` |
+| Plugin requests, positions, cancellation, or handles | `python3 scripts/beam-test.py fast -k lsp.` | `python3 scripts/beam-test.py slow` |
+| Broker protocol, streams, barriers, or MCP projection | `python3 scripts/beam-test.py fast -k broker.` | `python3 scripts/beam-test.py slow` |
+| MCP framing, dispatch or workspace routing | `python3 scripts/beam-test.py fast -k mcp` | `python3 scripts/beam-test.py slow` |
+| Save replay | `python3 scripts/beam-test.py slow -k save_replay` | `python3 scripts/beam-test.py slow` |
+| Wrapper or installation lookup | `python3 scripts/beam-test.py slow` | `python3 scripts/beam-test.py slow` |
+| Installer or runtime layout | `python3 scripts/beam-test.py install` | `python3 scripts/beam-test.py slow install` |
 | A bundled distribution for any release or nightly SDK | — | `python3 tests/test-native-toolchain.py /path/to/SDK` |
 | Standalone admission for a particular Lean version | — | `bash tests/test-beam-toolchain-compat.sh TOOLCHAIN` |
 | Shell scripts | `uv run lint --check shell` | `uv run beam-test lint` |
@@ -535,13 +537,13 @@ this external watchdog covers stalls beyond those individual waits, including bl
 ## CI Map
 
 [ci.yml](../.github/workflows/ci.yml) says which suite runs on which OS and nothing more; the
-runner owns what each suite selects. Every job passes `--forbid-host-skips`, so whatever does not run
+runner owns what each suite selects. CI runs the top of the ladder, `slow`, which includes `unit` and
+`fast`. Every job passes `--forbid-host-skips`, so whatever does not run
 on an OS is declared with `on`, for cases and steps alike.
 
 | Job | Ubuntu | macOS | Windows |
 | --- | --- | --- | --- |
 | `lint` | yes | — | — |
-| `fast` | yes | yes | yes |
 | `slow` | yes | yes | yes |
 | `install` (frozen) | yes | yes | — (Bash) |
 | `toolchain-compat` (frozen) | each toolchain `scripts/ci-toolchains.py` exports | the pinned toolchain | — (Bash) |
@@ -553,15 +555,15 @@ The frozen jobs belong to T3-1 and are scheduled, never extended: `install` is `
 both in the locked dev environment. The harness never installs a toolchain, so each job names the
 toolchains it needs to [lean-ci-setup](../.github/actions/lean-ci-setup/action.yml) as a file
 (`toolchain-list`), which also keys their cache. CI sets `BEAM_TEST_TMP_ROOT` (`/tmp/beam-ci` on POSIX,
-under the runner's temporary directory on Windows), and a failed `fast` or `slow` job uploads one
+under the runner's temporary directory on Windows), and a failed `slow` job uploads one
 archive of that run's kept scratch through the
 [test-evidence action](../.github/actions/test-evidence/action.yml): the kept scratch described in
 [Failure evidence](#test-fixture-infrastructure). The workflow runs on `main` pushes, pull requests and
 manual dispatch (`gh workflow run ci.yml --ref BRANCH`).
 
-`fast`, `slow` and `install` restore `.lake/build` from the newest build of the pinned toolchain on
-their OS; Lake trusts restored output by content hash, so only what changed rebuilds. `fast` builds
-everything the others restore and saves it per commit, also after a failed test. `slow` restores and
+`slow` and `install` restore `.lake/build` from the newest build of the pinned toolchain on their
+OS; Lake trusts restored output by content hash, so only what changed rebuilds. `slow` builds
+everything `install` restores and saves it per commit, also after a failed test, and restores and
 saves its save-project toolchain build (`beam-test-toolchain-cache`) the same way.
 
 The `toolchains` job runs [scripts/ci-toolchains.py](../scripts/ci-toolchains.py) to validate the

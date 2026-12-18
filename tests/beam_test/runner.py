@@ -3,7 +3,8 @@
 
 """`beam-test`: select a suite, build what it needs, run both engines, and summarize their records.
 
-A suite is a selection over levels and needs; nothing here lists cases. A run has fixed phases:
+A suite is a selection over levels and needs; nothing here lists cases. `unit`, `fast` and `slow`
+form a ladder: each runs everything the one before it does, and more. A run has fixed phases:
 
     lint      the suite's lint checks, alongside phase 1
     phase 1   SDK admission -> `lake build` for the selected levels and needs -> both engines'
@@ -60,16 +61,23 @@ class Selection:
     with_needs: bool
 
 
+# The local ladder, cheapest first: each rung runs the levels, steps and lint checks of the rungs
+# before it, plus its own.
+LADDER = ("unit", "fast", "slow")
 SELECTIONS = {
     "unit": Selection(("pure", "inprocess"), with_needs=False),
     "fast": Selection(("pure", "inprocess", "process", "installed"), with_needs=True),
-    "slow": Selection(("multitoolchain",), with_needs=True),
+    "slow": Selection(("pure", "inprocess", "process", "installed", "multitoolchain"), with_needs=True),
 }
-# Lint checks each suite runs besides `lint` itself, which runs them all.
-LINT = {
-    "unit": ("daemon-safety", "task-priority", "lean-tests"),
-    "fast": ("daemon-safety", "task-priority", "lean-tests", "markdown"),
-}
+# The lint checks each rung adds to the ones before it; `lint` itself runs them all.
+LINT = {"unit": ("daemon-safety", "task-priority", "lean-tests"), "fast": ("markdown",)}
+
+
+def rungs(suite):
+    """`suite` and the ladder rungs it includes; a suite off the ladder is only itself."""
+    return LADDER[: LADDER.index(suite) + 1] if suite in LADDER else (suite,)
+
+
 # What a selection builds: the engine and the peer cases start as a stand-in at any level, always;
 # real Lean workers and anything above `inprocess` need the products, fixtures and plugins that
 # `beamTestProducts` groups.
@@ -162,7 +170,7 @@ FROZEN = [
         sdk_env=True,
     ),
 ]
-SUITES = ("unit", "fast", "slow", "install", "lint", "list", "all")
+SUITES = (*LADDER, "install", "lint", "list")
 
 
 def parse_args(argv):
@@ -189,8 +197,10 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if len(set(args.suites)) != len(args.suites):
         parser.error("name each suite once")
-    if ("all" in args.suites or "list" in args.suites) and len(args.suites) > 1:
-        parser.error("`all` and `list` run alone")
+    if "list" in args.suites and len(args.suites) > 1:
+        parser.error("`list` runs alone")
+    if len(set(args.suites) & set(LADDER)) > 1:
+        parser.error(f"name one of {', '.join(LADDER)}: each runs the ones before it")
     if args.durations < 0:
         parser.error("--durations must be nonnegative")
     if args.jobs is not None and args.jobs < 1:
@@ -491,7 +501,7 @@ def _suite_steps(run, suite):
     return [
         step
         for step in FROZEN
-        if step.suite == suite
+        if step.suite in rungs(suite)
         and (not step.on or any(platform_matches(platform) for platform in step.on))
         and (not run.args.k or selects(run.args.k, step.name))
     ]
@@ -521,7 +531,7 @@ def _engines(run, suite, sdk):
         targets += [PRODUCTS_TARGET, *WORKER_DOCUMENT_TARGETS]
     targets += [target for step in _suite_steps(run, suite) for target in step.targets]
     with _lanes(run) as pool:
-        linted = pool.submit(_lint, run, LINT.get(suite, ()))
+        linted = pool.submit(_lint, run, [name for rung in rungs(suite) for name in LINT.get(rung, ())])
         # Phase 2 is judged by this suite's own phase 1, not by failures elsewhere in the run.
         if _build(run, targets, sdk) and (selected := _selected(run, suite)) is not None:
             chosen, cases, missing, tests = selected
@@ -642,9 +652,7 @@ def main(argv=None):
     except ValueError as error:
         print(f"beam-test: {SCRATCH_ROOT}: {error}", file=sys.stderr)
         return 2
-    # `unit`'s cases are part of `fast`'s selection.
-    suites = ["fast", "slow"] if args.suites == ["all"] else args.suites
-    listing = suites == ["list"]
+    listing = args.suites == ["list"]
     scratch = Path(tempfile.mkdtemp(prefix="beam-test-", dir=root)).resolve()
     run = Run(scratch, args)
     cleanliness = Cleanliness()
@@ -652,7 +660,7 @@ def main(argv=None):
     try:
         # A listing's stdout is its JSON lines only; its progress goes to stderr.
         with contextlib.redirect_stdout(sys.stderr) if listing else contextlib.nullcontext():
-            listed = _execute(run, suites)
+            listed = _execute(run, args.suites)
     except SystemExit as error:
         run.failures.append(str(error))
     except KeyboardInterrupt:

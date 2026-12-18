@@ -58,7 +58,9 @@ target beamSharedRuntime (pkg) : Dynlib := do
       stageBeamSharedLibrary source dst
   return (Job.collectArray copies).map fun _ => lake
 
-/-- Executables use a sibling lib/lean directory; standalone targets retain that layout privately. -/
+/-- Executables use a sibling lib/lean directory; standalone targets retain that layout privately.
+Test executables link the same shared runtime: each would otherwise carry its own static copy of
+Lean and Lake, about 120 MB. -/
 def beamSharedRuntimeLinkArgs : Array String :=
   if System.Platform.isWindows then #[]
   else if System.Platform.isOSX then #["-Wl,-rpath,@loader_path/../lib/lean"]
@@ -138,14 +140,6 @@ target beamTestFixtureObj (pkg) : FilePath :=
 target beamTestPeerObj (pkg) : FilePath :=
   buildNativeObject pkg "peer" ("tests" / "lean" / "BeamTest" / "Native")
 
-lean_lib Beam.LSP where
-  globs := #[.andSubmodules `Beam.LSP]
-  defaultFacets := #[`shared]
-  -- Darwin otherwise records the absolute build path as the dylib install name, so identical
-  -- sources built in different directories would differ. The plugin is only loaded by path.
-  moreLinkArgs := if System.Platform.isOSX then
-    #["-Wl,-install_name,@rpath/" ++ nameToSharedLib "beam_Beam_LSP"] else #[]
-
 /-- Policy included in diagnostics is a real build input, including for incremental builds. -/
 target beamInstallerPolicy (pkg) : Unit := do
   let inputs ← (#[("validated-lean-toolchains" : FilePath), "compatible-lean-release-lines"]).mapM fun file =>
@@ -156,6 +150,17 @@ lean_lib Beam where
   defaultFacets := #[`shared]
   extraDepTargets := #[`beamInstallerPolicy]
   moreLinkObjs := #[beamControlDirObj, beamProcessJobObj]
+
+/-- Declared after `Beam`, whose root also covers these modules: Lake assigns a module to the last
+declared library that builds it. Owning them here makes a library that imports the plugin, such as
+`BeamPrivateSaveGate`, link `beam_Beam_LSP` on Windows, where a DLL resolves every symbol when linked. -/
+lean_lib Beam.LSP where
+  globs := #[.andSubmodules `Beam.LSP]
+  defaultFacets := #[`shared]
+  -- Darwin otherwise records the absolute build path as the dylib install name, so identical
+  -- sources built in different directories would differ. The plugin is only loaded by path.
+  moreLinkArgs := if System.Platform.isOSX then
+    #["-Wl,-install_name,@rpath/" ++ nameToSharedLib "beam_Beam_LSP"] else #[]
 
 lean_lib BeamTest where
   srcDir := "tests/lean"
@@ -173,6 +178,8 @@ lean_lib BeamModel where
 lean_exe "beam-test-engine" where
   srcDir := "tests/lean"
   root := `BeamTest.Engine
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 /-- The scripted stand-in process cases start (see `BeamTest.Peer`). -/
 lean_exe "beam-test-peer" where
@@ -200,27 +207,39 @@ target beamTestProducts : Unit := do
 lean_exe "beam-lsp-scenario-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.ScenarioRunner
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-lsp-handle-api-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Handle.ApiTest
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-lsp-handle-restart-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Handle.RestartTest
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-lsp-handle-lifecycle-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Handle.LifecycleTest
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-lsp-nested-handle-failure-test" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Handle.NestedHandleFailureTest
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 /-- Workload measurements outside every suite (see `BeamTest.LSP.Bench`). -/
 lean_exe "beam-lsp-bench" where
   srcDir := "tests/lean"
   root := `BeamTest.LSP.Bench
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-daemon" where
   root := `Beam.Broker.ServerMain
@@ -247,20 +266,30 @@ lean_exe "beam-install-runtime" where
 lean_exe "beam-installation-construction-fixture" where
   srcDir := "tests/lean"
   root := `BeamTest.Installation.ConstructionFixture
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-cli-fixture" where
   srcDir := "tests/lean"
   root := `BeamTest.Broker.CliFixture
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-daemon-fixture" where
   srcDir := "tests/lean"
   root := `BeamTest.Broker.DaemonFixture
   supportInterpreter := true
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-lake-helper-client-fixture" where
   srcDir := "tests/lean"
   root := `BeamTest.Broker.LakeHelperClientFixture
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs
 
 lean_exe "beam-installation-stage-fixture" where
   srcDir := "tests/lean"
   root := `BeamTest.Installation.StageFixture
+  moreLinkLibs := #[beamSharedRuntime]
+  moreLinkArgs := beamSharedRuntimeLinkArgs

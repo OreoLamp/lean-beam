@@ -550,11 +550,19 @@ on an OS is declared with `on`, for cases and steps alike.
 The frozen jobs belong to T3-1 and are scheduled, never extended: `install` is `beam-test install`,
 `toolchain-compat` runs [tests/test-beam-toolchain-compat.sh](../tests/test-beam-toolchain-compat.sh)
 `<toolchain>`, and `native-toolchain` runs [tests/test-native-toolchain.py](../tests/test-native-toolchain.py),
-both in the locked dev environment. CI sets `BEAM_TEST_TMP_ROOT` (`/tmp/beam-ci` on POSIX, under the
-runner's temporary directory on Windows), and a failed `fast` or `slow` job uploads it through the
+both in the locked dev environment. The harness never installs a toolchain, so each job names the
+toolchains it needs to [lean-ci-setup](../.github/actions/lean-ci-setup/action.yml) as a file
+(`toolchain-list`), which also keys their cache. CI sets `BEAM_TEST_TMP_ROOT` (`/tmp/beam-ci` on POSIX,
+under the runner's temporary directory on Windows), and a failed `fast` or `slow` job uploads one
+archive of that run's kept scratch through the
 [test-evidence action](../.github/actions/test-evidence/action.yml): the kept scratch described in
-[Failure evidence](#test-fixture-infrastructure). The workflow runs on `main` pushes, pull requests and manual
-dispatch (`gh workflow run ci.yml --ref BRANCH`).
+[Failure evidence](#test-fixture-infrastructure). The workflow runs on `main` pushes, pull requests and
+manual dispatch (`gh workflow run ci.yml --ref BRANCH`).
+
+`fast`, `slow` and `install` restore `.lake/build` from the newest build of the pinned toolchain on
+their OS; Lake trusts restored output by content hash, so only what changed rebuilds. `fast` builds
+everything the others restore and saves it per commit, also after a failed test. `slow` restores and
+saves its save-project toolchain build (`beam-test-toolchain-cache`) the same way.
 
 The `toolchains` job runs [scripts/ci-toolchains.py](../scripts/ci-toolchains.py) to validate the
 registries and publish the JSON array `toolchain-compat` consumes. Invalid, empty, duplicate, or

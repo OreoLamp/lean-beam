@@ -159,6 +159,9 @@ def settled_resources(request, tmp_path_factory, monkeypatch):
 
 # Paths a run may add that belong to the interpreter or to pytest itself, not to any test.
 _TOOL_STATE = frozenset({"__pycache__", ".pytest_cache"})
+# The checkout's own Lake output, which the run's build creates in a fresh checkout. A nested
+# `.lake/`, such as a fixture project's, is still a test's write.
+_RUN_BUILD = ".lake/"
 
 
 def _real_locations(source):
@@ -197,12 +200,21 @@ def _tree(path):
     return entries
 
 
-def _names(path):
-    """The names directly under `path`: installed toolchains, without walking their contents."""
+def _toolchains(path):
+    """The toolchains installed directly under `path`, without walking their contents. An entry that
+    holds only Lake's default cache (`lake/`) is not one: Lake 4.34 keeps that cache under its own
+    version's name, `leanprover--lean4---4.34.1`, beside the installed `leanprover--lean4---v4.34.1`."""
     try:
-        return {entry.name for entry in path.iterdir()}
+        return {entry.name for entry in path.iterdir() if not _only_lake_cache(entry)}
     except (FileNotFoundError, NotADirectoryError):
         return set()
+
+
+def _only_lake_cache(entry):
+    try:
+        return {child.name for child in entry.iterdir()} == {"lake"}
+    except OSError:
+        return False
 
 
 class Cleanliness:
@@ -245,10 +257,12 @@ class Cleanliness:
                 # A rename or copy names its source in the next record.
                 if any(code in "RC" for code in record[:2]):
                     next(records, None)
-        return {entry for entry in entries if _TOOL_STATE.isdisjoint(entry.rstrip("/").split("/"))}
+        return {
+            entry for entry in entries if entry != _RUN_BUILD and _TOOL_STATE.isdisjoint(entry.rstrip("/").split("/"))
+        }
 
     def _take(self):
-        toolchains = _names(self.toolchains) if self.toolchains else set()
+        toolchains = _toolchains(self.toolchains) if self.toolchains else set()
         return self._checkout(), {str(location): _tree(location) for location in self.locations}, toolchains
 
     def changes(self):

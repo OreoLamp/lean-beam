@@ -6,10 +6,28 @@ name: Lean CI Setup
 description: Install system dependencies, elan, and restore Lean toolchain and package caches for CI jobs.
 
 inputs:
-  install-save-olean-toolchain:
-    description: Install the pinned fixture SDK used by the Slow suite.
+  toolchain-list:
+    description: >-
+      A file naming further toolchains the job needs, one selector per line (`#` starts a comment).
+      The harness never installs a toolchain, so the job installs them here; the file is part of the
+      toolchain cache key.
+    required: false
+    default: lean-toolchain
+  build-cache:
+    description: >-
+      Restore the checkout's `.lake/build` from the newest build of this toolchain on this OS. Lake
+      trusts it by content hash, so a restored build only rebuilds what changed. A job that builds
+      everything others need saves it with `build-cache-key`.
     required: false
     default: "false"
+
+outputs:
+  build-cache-key:
+    description: The key to save `.lake/build` under after the build, for this commit.
+    value: ${{ steps.build-cache.outputs.cache-primary-key }}
+  build-cache-hit:
+    description: Whether this commit's build was restored exactly, so there is nothing to save.
+    value: ${{ steps.build-cache.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -95,7 +113,16 @@ runs:
           ~/.elan/toolchains
           ~/.elan/settings.toml
           !~/.elan/toolchains/*/lake/cache
-        key: ${{ runner.os }}-${{ runner.arch }}-elan-${{ inputs.install-save-olean-toolchain }}-${{ hashFiles('lean-toolchain', 'tests/save_olean_project/lean-toolchain') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-elan-${{ inputs.toolchain-list }}-${{ hashFiles('lean-toolchain', inputs.toolchain-list) }}
+
+    - name: Restore the Beam build
+      id: build-cache
+      if: inputs.build-cache == 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: .lake/build
+        key: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+        restore-keys: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-
 
     - name: Restore Lake Package Cache
       uses: actions/cache@v5
@@ -110,9 +137,11 @@ runs:
         lean --version
         lake --version
 
-    - name: Install Slow fixture toolchain
-      if: inputs.install-save-olean-toolchain == 'true'
+    - name: Install the listed toolchains
       shell: bash
+      env:
+        TOOLCHAIN_LIST: ${{ inputs.toolchain-list }}
       run: |
-        selector="$(cat tests/save_olean_project/lean-toolchain)"
-        elan toolchain install "$selector"
+        sed -e 's/#.*//' -e 's/[[:space:]]//g' "$TOOLCHAIN_LIST" | while read -r selector; do
+          if [ -n "$selector" ]; then elan toolchain install "$selector"; fi
+        done

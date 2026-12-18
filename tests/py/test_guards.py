@@ -106,9 +106,10 @@ def test_settled_resources_fails_and_kills_what_a_test_leaves_behind(pytester, m
 
 
 def test_cleanliness_reports_checkout_and_real_location_changes(tmp_path, spawn, monkeypatch):
-    """*Catches* mangled rename records, an ambient `GIT_DIR` redirect, tool caches counted as writes,
-    a removed untracked file, and a write to a real Beam location, a rewrite in the checkout's
-    `.beam/`, or a new toolchain in the Elan store that cases reach going unseen."""
+    """*Catches* mangled rename records, an ambient `GIT_DIR` redirect, tool caches, the run's own
+    build output or Lake's cache counted as writes, and a nested Lake output, a removed untracked
+    file, a write to a real Beam location, a rewrite in the checkout's `.beam/`, or a new toolchain in
+    the Elan store that cases reach going unseen."""
     repo, home = tmp_path / "repo", tmp_path / "home"
     repo.mkdir()
     env = case_environment(tmp_path / "env")
@@ -119,7 +120,7 @@ def test_cleanliness_reports_checkout_and_real_location_changes(tmp_path, spawn,
         assert result.returncode == 0, result.stderr
 
     git("init", "-q")
-    (repo / ".gitignore").write_text(".pytest_cache/\n__pycache__/\n.beam/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".pytest_cache/\n__pycache__/\n.beam/\n.lake/\n", encoding="utf-8")
     (repo / "old name.txt").write_text("tracked\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-q", "-m", "base")
@@ -132,9 +133,17 @@ def test_cleanliness_reports_checkout_and_real_location_changes(tmp_path, spawn,
     snapshot = Cleanliness(repo, source={"HOME": str(home), "USERPROFILE": str(home)})
     (repo / "untracked.txt").unlink()
     (elan / "auto-installed").mkdir()
+    (elan / "leanprover--lean4---4.34.1/lake/cache").mkdir(parents=True)
     git("mv", "old name.txt", "new name.txt")
     (repo / ".beam/session/state").write_text("rewritten", encoding="utf-8")
-    for path in [".pytest_cache/v/cache/lastfailed", "pkg/__pycache__/m.pyc", ".beam/new", "added.txt"]:
+    for path in [
+        ".pytest_cache/v/cache/lastfailed",
+        "pkg/__pycache__/m.pyc",
+        ".lake/build/out",
+        "fixture/.lake/build/out",
+        ".beam/new",
+        "added.txt",
+    ]:
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_text("", encoding="utf-8")
     (home / ".local/bin").mkdir(parents=True)
@@ -142,6 +151,7 @@ def test_cleanliness_reports_checkout_and_real_location_changes(tmp_path, spawn,
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
     assert snapshot.changes() == [
         "checkout: added.txt",
+        "checkout: fixture/.lake/",
         "checkout: new name.txt",
         "checkout: untracked.txt (no longer in git status)",
         f"{elan}: auto-installed",

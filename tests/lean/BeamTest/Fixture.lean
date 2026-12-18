@@ -73,13 +73,26 @@ def withTemporaryScratchRoot (act : IO α) : IO α :=
     scratchRoot.set (some (← IO.FS.realPath dir))
     act
 
+/-- Remove the tree at `path` without following links. Lean's `IO.FS.removeDirAll` stops at a
+Windows junction whose target is gone, which exact-leaf fixtures create; a junction is removed here
+as the directory entry it is. -/
+partial def removeTree (path : System.FilePath) : IO Unit := do
+  match ← Beam.observeEntry path with
+  | .absent => pure ()
+  | .directory =>
+      for entry in ← path.readDir do
+        removeTree entry.path
+      IO.FS.removeDir path
+  | .junction => IO.FS.removeDir path
+  | _ => IO.FS.removeFile path
+
 /-- Run `check` in a fresh `createScratchDir` directory, then remove it. A cleanup failure is
 reported with the check's failure, never instead of it. `check` must settle every process it
 started before it returns. -/
 def withScratchDir (check : System.FilePath → IO α) : IO α := do
   let allocated ← createScratchDir
   let outcome ← (check allocated).toBaseIO
-  let issues ← match ← (IO.FS.removeDirAll allocated).toBaseIO with
+  let issues ← match ← (removeTree allocated).toBaseIO with
     | .ok () => pure #[]
     | .error err => pure #[s!"scratch cleanup failed at {allocated}: {err}"]
   finishWithIssues outcome issues

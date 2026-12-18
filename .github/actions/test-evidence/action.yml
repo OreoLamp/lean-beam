@@ -8,10 +8,43 @@ description: >-
 runs:
   using: composite
   steps:
+    # One archive of the runs' scratch only: the scratch root also holds the persistent toolchain
+    # build cache (`beam-test-toolchain-cache`), and kept fixtures hold names, links and junctions
+    # that an artifact upload would refuse or follow.
+    - name: Archive the kept scratch
+      shell: python
+      run: |
+        import os
+        import tarfile
+        from pathlib import Path
+
+        root = Path(os.environ["BEAM_TEST_TMP_ROOT"])
+        runs = sorted(p for p in root.glob("beam-test-*") if p.name != "beam-test-toolchain-cache")
+        if runs:
+            out = Path(os.environ["RUNNER_TEMP"]) / "test-failures.tar.gz"
+            with tarfile.open(out, "w:gz") as archive:
+                for run in runs:
+                    for directory, dirs, files in os.walk(run):
+                        # Never descend into a link; record it as an entry instead.
+                        links = [name for name in dirs if os.path.islink(os.path.join(directory, name))
+                                 or os.path.isjunction(os.path.join(directory, name))]
+                        for name in links:
+                            dirs.remove(name)
+                            files.append(name)
+                        for name in files:
+                            path = os.path.join(directory, name)
+                            if os.path.isjunction(path):
+                                print(f"not archived (a junction): {path}")
+                                continue
+                            try:
+                                archive.add(path, arcname=os.path.relpath(path, root), recursive=False)
+                            except OSError as error:
+                                print(f"not archived: {path}: {error}")
+            print(f"archived {', '.join(p.name for p in runs)}: {out.stat().st_size >> 20} MiB")
+
     - uses: actions/upload-artifact@v7
       with:
         name: test-failures-${{ github.job }}-${{ runner.os }}
-        include-hidden-files: true
         if-no-files-found: ignore
         retention-days: 14
-        path: ${{ env.BEAM_TEST_TMP_ROOT }}
+        path: ${{ runner.temp }}/test-failures.tar.gz

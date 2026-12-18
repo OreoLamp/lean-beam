@@ -30,6 +30,21 @@ def test_suite_selection_rejects_ambiguous_requests(arguments):
         runner.parse_args(arguments)
 
 
+def test_lint_alone_needs_no_sdk(tmp_path, monkeypatch):
+    """*Catches* a lint-only run that requires the pinned SDK, which CI's lint job does not install."""
+
+    def no_sdk(*_args):
+        raise SystemExit("admitted an SDK")
+
+    monkeypatch.setattr(runner, "admit", no_sdk)
+    monkeypatch.setattr(runner, "CHECKS", {"stub": lambda **_options: SimpleNamespace(ok=True, output="")})
+    run = make_run(tmp_path)
+    assert runner._execute(run, ["lint"]) is None
+    assert run.failures == [] and [step[0] for step in run.steps] == ["lint.stub"]
+    with pytest.raises(SystemExit, match="admitted an SDK"):
+        runner._execute(run, ["unit"])
+
+
 def test_every_step_names_a_known_suite_once_and_its_retirement():
     steps = runner.FROZEN
     assert len({step.name for step in steps}) == len(steps)

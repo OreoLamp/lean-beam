@@ -617,9 +617,11 @@ def summarize(run):
 
 
 def _execute(run, suites):
-    """Run `suites`; for `list`, return the listing."""
-    selector, sdk = admit(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
-    print(f"[beam-test] SDK {selector}: {sdk}", flush=True)
+    """Run `suites`; for `list`, return the listing. `lint` alone needs no SDK."""
+    sdk = None
+    if suites != ["lint"]:
+        selector, sdk = admit(REPO_ROOT, REPO_TOOLCHAIN_MARKER)
+        print(f"[beam-test] SDK {selector}: {sdk}", flush=True)
     if suites == ["list"]:
         return list_cases(run, sdk)
     for suite in suites:

@@ -45,9 +45,21 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/lean-ci-setup
+        id: setup
+        with:
+          build-cache: "true"
 
       - name: Fast
         run: python scripts/beam-test.py fast --forbid-host-skips
+
+      # `fast` builds everything `slow` and `install` restore. Saved even when a test failed: the
+      # build itself is sound, and a red run should not leave the next one cold.
+      - name: Save the Beam build
+        if: ${{ !cancelled() && steps.setup.outputs.build-cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: .lake/build
+          key: ${{ steps.setup.outputs.build-cache-key }}
 
       - name: Retain test failure evidence
         if: ${{ !success() }}
@@ -65,10 +77,28 @@ jobs:
 
       - uses: ./.github/actions/lean-ci-setup
         with:
-          install-save-olean-toolchain: "true"
+          toolchain-list: tests/save_olean_project/lean-toolchain
+          build-cache: "true"
+
+      # The checkout built with the save project's toolchain, kept incrementally under the scratch
+      # root (docs/TESTING.md, "Persistent test installations").
+      - name: Restore the toolchain build cache
+        id: toolchain-build
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.BEAM_TEST_TMP_ROOT }}/beam-test-toolchain-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-toolchain-build-${{ hashFiles('tests/save_olean_project/lean-toolchain') }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-toolchain-build-${{ hashFiles('tests/save_olean_project/lean-toolchain') }}-
 
       - name: Slow
         run: python scripts/beam-test.py slow --forbid-host-skips
+
+      - name: Save the toolchain build cache
+        if: ${{ !cancelled() && steps.toolchain-build.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.BEAM_TEST_TMP_ROOT }}/beam-test-toolchain-cache
+          key: ${{ steps.toolchain-build.outputs.cache-primary-key }}
 
       - name: Retain test failure evidence
         if: ${{ !success() }}
@@ -106,6 +136,9 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/lean-ci-setup
+        with:
+          toolchain-list: validated-lean-toolchains
+          build-cache: "true"
 
       - name: Install
         run: python scripts/beam-test.py install --forbid-host-skips
@@ -125,7 +158,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # The matrix toolchain is one of these; sharing `install`'s list shares its toolchain cache.
       - uses: ./.github/actions/lean-ci-setup
+        with:
+          toolchain-list: validated-lean-toolchains
 
       # Its Python helpers need the locked dev environment, which `uv run` puts first on `PATH`.
       - name: Validate toolchain compatibility

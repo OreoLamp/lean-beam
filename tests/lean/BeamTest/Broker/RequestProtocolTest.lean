@@ -220,26 +220,27 @@ def profileCodec : Except String Unit := do
 /-- These expected policies are authored here rather than computed from the policy under test. -/
 @[beam_case pure "broker.operation-routing"]
 def workspaceRouting : Except String Unit := do
-  let rows : Array (Op × WorkspaceScope × Bool × Bool) := #[
-    (.ensure, .required, true, true), (.openDocs, .optional, true, false),
-    (.cancel, .required, false, false), (.updateFile, .required, true, true),
-    (.syncFile, .required, true, true), (.refreshFile, .required, true, true),
-    (.close, .required, true, true), (.runAt, .required, true, true),
-    (.hover, .required, true, true), (.signatureHelp, .required, true, true),
-    (.definition, .required, true, true), (.references, .required, true, true),
-    (.documentSymbols, .required, true, true), (.workspaceSymbols, .required, true, true),
-    (.codeActionResolve, .required, true, true), (.saveOlean, .required, true, true),
-    (.goals, .required, true, true), (.todo, .required, true, true),
-    (.search, .required, true, true), (.runWith, .required, true, true),
-    (.release, .required, true, true), (.initWorkspace, .required, true, false),
-    (.listWorkspaces, .none, true, false), (.dropWorkspace, .required, true, false),
-    (.stats, .optional, true, false), (.shutdown, .none, false, false)
+  let rows : Array (Op × WorkspaceScope × Bool × Bool × Bool) := #[
+    (.ensure, .required, true, true, false), (.openDocs, .optional, true, false, false),
+    (.cancel, .required, false, false, false), (.updateFile, .required, true, true, false),
+    (.syncFile, .required, true, true, false), (.refreshFile, .required, true, true, false),
+    (.close, .required, true, true, true), (.runAt, .required, true, true, false),
+    (.hover, .required, true, true, false), (.signatureHelp, .required, true, true, false),
+    (.definition, .required, true, true, false), (.references, .required, true, true, false),
+    (.documentSymbols, .required, true, true, false), (.workspaceSymbols, .required, true, true, false),
+    (.codeActionResolve, .required, true, true, false), (.saveOlean, .required, true, true, true),
+    (.goals, .required, true, true, false), (.todo, .required, true, true, false),
+    (.search, .required, true, true, false), (.runWith, .required, true, true, false),
+    (.release, .required, true, true, false), (.initWorkspace, .required, true, false, true),
+    (.listWorkspaces, .none, true, false, false), (.dropWorkspace, .required, true, false, true),
+    (.stats, .optional, true, false, false), (.shutdown, .none, false, false, false)
   ]
   require "routing table covers every broker operation" (rows.size == Op.all.size && Op.all.all (fun op => rows.any (fun row => row.1 == op)))
-  for (op, scope, tracks, session) in rows do
+  for (op, scope, tracks, session, commits) in rows do
     require s!"{op.key} workspace scope" (op.workspaceScope == scope)
     require s!"{op.key} active-request tracking" (op.tracksActiveRequest == tracks)
     require s!"{op.key} session policy" (op.usesSession == session)
+    require s!"{op.key} outcome after a cancel" (op.commitsChange == commits)
 
 @[beam_case pure "broker.runtime-config-binding"]
 def brokerConfigBoundary : Except String Unit := do

@@ -761,10 +761,8 @@ partial def startIdleWorkspaceSweeper
   pure { stopRequested, timer? := some timer, task }
 
 /--
-Stop the sweeper and join its thread. The Lean runtime joins every dedicated thread at process exit,
-but runs no pool task once exit has begun, so a sweeper first scheduled after `main` returned would
-wait forever for the continuation that observes the stop. Joining here keeps that wake-up inside the
-server's lifetime. A sweep already in progress finishes first.
+Stop the sweeper and join its thread: it waits on mapped promises, so it must settle before `main`
+returns (see `Beam.dedicatedTask`). A sweep already in progress finishes first.
 -/
 def IdleSweeper.stop (sweeper : IdleSweeper) : IO Unit := do
   sweeper.stopRequested.resolve ()

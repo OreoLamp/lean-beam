@@ -54,11 +54,12 @@ def adopt_fixture_descendants():
 
 
 def _case_processes(marker):
-    """This process's descendants (on Linux including adopted orphans) and, where no subreaper
-    adopts orphans, every process that inherited the case marker."""
+    """This process's descendants (on Linux including adopted orphans), exited ones included, and,
+    where no subreaper adopts orphans, every process that inherited the case marker."""
     found = set()
-    with contextlib.suppress(psutil.NoSuchProcess):
-        found.update(psutil.Process().children(recursive=True))
+    for process in psutil.Process().children(recursive=True):
+        with contextlib.suppress(psutil.Error):
+            found.add(processes.Process(process.pid, process.create_time()))
     if sys.platform != "linux":
         found.update(processes.marked_processes(marker, CASE_MARKER))
     return found
@@ -66,11 +67,8 @@ def _case_processes(marker):
 
 def _settled(process):
     """Whether `process` has exited. Reap it if it is an exited child of this process."""
-    try:
-        if process.is_running() and process.status() != psutil.STATUS_ZOMBIE:
-            return False
-    except psutil.NoSuchProcess:
-        return True
+    if process.running():
+        return False
     if os.name == "posix":
         with contextlib.suppress(ChildProcessError):
             os.waitpid(process.pid, os.WNOHANG)
@@ -90,10 +88,9 @@ def _leaked(before, marker):
 def _kill(found):
     """Kill and reap `found`; return those still running afterwards."""
     for process in found:
-        with contextlib.suppress(psutil.NoSuchProcess):
+        with contextlib.suppress(psutil.Error):
             process.kill()
-    psutil.wait_procs(found, timeout=5)
-    return [process for process in found if not _settled(process)]
+    return processes.still_running(found, timeout=5)
 
 
 def _open_descriptors():
@@ -291,7 +288,7 @@ def pytest_sessionfinish(session):
     snapshot = session.stash.get(_CLEANLINESS, None)
     if snapshot is None or not (changes := snapshot.changes()):
         return
-    message = "cleanliness guard: tests must write only under their own roots; the run changed:\n  "
+    message = "cleanliness guard: places tests must not write changed during the run, by a test or by you:\n  "
     message += "\n  ".join(changes)
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is None:

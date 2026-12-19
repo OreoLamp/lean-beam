@@ -341,7 +341,7 @@ def lockTimeout : IO Unit := withInstall fun install => do
   require "refused prune changed the installation" ((← snapshot install.root) == before)
 
 /-- Failing to create the install lock is reported as that failure, not as contention. -/
-@[beam_case inprocess "installation.prune.lock-creation-error" needs "unprivileged"]
+@[beam_case inprocess "installation.prune.lock-creation-error" needs "unprivileged" on posix]
 def lockCreationError : IO Unit := withInstall fun install => do
   IO.setAccessRights install.root ⟨{ read := true, execution := true }, {}, {}⟩
   try

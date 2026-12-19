@@ -362,6 +362,8 @@ private def checkWorkspaceTransitionReleasesStateMutex : IO Unit := withScratchD
   let observerConfig : BrokerConfig := { root := observerRoot }
   let runtime ← ServerRuntime.create targetConfig targetId
   withShutdownObservedSession targetId targetRoot sentinel .stall (shutdownTimeoutMs := 30000) fun session => do
+    -- The reader settles the pending shutdown reply once the backend is gone.
+    let readerTask ← Beam.dedicatedTask <| sessionReaderLoop session
     runtime.state.atomically do
       let state ← get
       let targetWorkspace : WorkspaceState := {
@@ -389,6 +391,7 @@ private def checkWorkspaceTransitionReleasesStateMutex : IO Unit := withScratchD
     match ← IO.ofExcept (← IO.wait teardownTask) with
     | .error failure => throw <| IO.userError s!"reset failed: {failure.error.message}"
     | .ok result => require "reset should invalidate handles" result.invalidatedHandles
+    discard <| IO.wait readerTask
 
 private def failedStderrCapture
     (path : System.FilePath)

@@ -189,7 +189,7 @@ def parse_args(argv):
         type=int,
         metavar="N",
         help="processes for the Lean cases and pytest, split between them, at least one each "
-        "(default: one per CPU, at most one per GiB of available memory, for suites without needs; 1 otherwise)",
+        "(default: one per CPU, at most one per GiB of available memory)",
     )
     args = parser.parse_args(argv)
     if len(set(args.suites)) != len(args.suites):
@@ -210,12 +210,9 @@ def parse_args(argv):
     return args
 
 
-def default_jobs(selection):
-    """`--jobs` when not given. With needs, 1: a known product race (a cancelled request that still
-    gets its result) fails some parallel runs. Without, one process per CPU, each with a GiB of
-    available memory, since measured runs need about 0.3 GB per process besides what they share."""
-    if selection.with_needs:
-        return 1
+def default_jobs():
+    """`--jobs` when not given: one process per CPU, each with a GiB of available memory, since
+    measured runs need about 0.3 GB per process besides what they share."""
     return max(1, min(os.process_cpu_count() or 1, psutil.virtual_memory().available // (1 << 30)))
 
 
@@ -533,7 +530,7 @@ def _engines(run, suite, sdk):
         if _build(run, targets, sdk) and (selected := _selected(run, suite)) is not None:
             chosen, cases, missing, tests = selected
             ids = [case["id"] for case in cases]
-            jobs = run.args.jobs or default_jobs(selection)
+            jobs = run.args.jobs or default_jobs()
             engines, workers = shares(jobs, len(ids))
             print(
                 f"[beam-test] {suite}: --jobs {jobs}: {engines} Lean engine(s), {workers} pytest worker(s)", flush=True
@@ -667,14 +664,14 @@ def main(argv=None):
         print(f"[beam-test] kept scratch after a harness error: {scratch}", file=sys.stderr)
         raise
     if changes := cleanliness.changes():
-        run.failures.append("cleanliness: the run changed places tests must not write:\n    " + "\n    ".join(changes))
+        run.failures.append(
+            "cleanliness: places tests must not write changed during the run. If you edited the checkout or "
+            "installed something meanwhile, rerun; otherwise a test wrote there:\n    " + "\n    ".join(changes)
+        )
     if listing:
         for failure in run.failures:
             print(f"  failed {failure}", file=sys.stderr)
         status = int(bool(run.failures) or listed is None)
-        if not status:
-            for record in listed:
-                print(json.dumps(record, sort_keys=True))
     else:
         status = summarize(run)
     # Decided after the summary, which can fail a run whose commands all passed.
@@ -691,4 +688,17 @@ def main(argv=None):
         except OSError as error:
             print(f"[beam-test] failed: the run's scratch could not be removed: {error}", file=sys.stderr)
             status = 1
+    if listing and not status:
+        _print_listing(listed)
     return 130 if run.interrupted else status
+
+
+def _print_listing(records):
+    try:
+        for record in records:
+            print(json.dumps(record, sort_keys=True))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader, such as `head`, has enough. Python flushes stdout again at exit, so give it an open one.
+        with open(os.devnull, "w", encoding="utf-8") as devnull:
+            os.dup2(devnull.fileno(), sys.stdout.fileno())

@@ -5,7 +5,6 @@
 
 import sys
 
-import psutil
 import pytest
 from beam_test import processes
 from beam_test.env import CASE_MARKER, case_environment, setting
@@ -27,15 +26,14 @@ def test_an_orphan_in_its_own_session_is_found_by_the_case_marker(tmp_path, spaw
     # The allowlist keeps the marker, as it does for every child.
     env = case_environment(tmp_path / "env")
     assert spawn.run([sys.executable, "-c", detach], env=env, timeout=10).returncode == 0
-    orphan = psutil.Process(int(pid_file.read_text()))
+    orphan = spawn.Process.of(int(pid_file.read_text()))
     try:
         marked = lambda: spawn.marked_processes(setting(CASE_MARKER), CASE_MARKER)  # noqa: E731
         wait_until(lambda: orphan in marked(), "the orphan to carry this test's marker", timeout=5, evidence=marked)
         assert orphan not in spawn.marked_processes("another-test", CASE_MARKER)
     finally:
-        # On Linux the session subreaper adopted the orphan; psutil reaps it as this process's child.
+        # On Linux the session subreaper adopted the orphan, so this also reaps it.
         orphan.kill()
-        psutil.wait_procs([orphan], timeout=5)
 
 
 LEAKING_TESTS = """

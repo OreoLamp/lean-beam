@@ -169,9 +169,9 @@ def descendants(pid):
         return []
     identified = []
     for process in found:
-        with contextlib.suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
-            if process.status() != psutil.STATUS_ZOMBIE:
-                identified.append(Process(process.pid, process.create_time()))
+        # One that exited meanwhile is not a running process.
+        with contextlib.suppress(ProcessLookupError, psutil.NoSuchProcess):
+            identified.append(Process.of(process.pid))
     return identified
 
 
@@ -183,9 +183,9 @@ def marked_processes(marker, name):
             continue
         # A process this one may not read is not one it started. On macOS psutil can report that as
         # a `SystemError` rather than `AccessDenied`.
-        with contextlib.suppress(psutil.Error, SystemError):
-            if process.environ().get(name) == marker and process.status() != psutil.STATUS_ZOMBIE:
-                found.add(process)
+        with contextlib.suppress(ProcessLookupError, psutil.Error, SystemError):
+            if process.environ().get(name) == marker:
+                found.add(Process.of(process.pid))
     return found
 
 

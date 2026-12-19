@@ -6,13 +6,14 @@ Author: Emilio J. Gallego Arias
 
 import Beam.LSP.ImportBasis
 import BeamTest.Case
+import BeamTest.Fixture
 
 open Lean
 open Beam.LSP.ImportBasis
 
 /-!
 Worker-local import basis transitions that a live worker cannot be made to hit on demand: a
-capture whose collection throws must still decide its environment's basis.
+capture that fails, or misses a module's trace, must still decide its environment's basis.
 -/
 
 namespace BeamTest.LSP.ImportBasisStateTest
@@ -35,5 +36,30 @@ def checkFailedCaptureKeepsEnvironmentUnknown : IO Unit := do
   Internal.capture reloaded 11
   requireStatus "capture of a new environment" .current (← Internal.check reloaded #[])
   requireStatus "check of the replaced environment" .unknown (← Internal.check env #[])
+
+/-- A module whose trace is missing at capture stays unresolved for that environment, even once the
+trace is back; loading the module again resolves it. POSIX only because the
+loaded `.olean` stays mapped, and Windows may not let the case remove a mapped file. -/
+@[beam_case inprocess "lsp.import-basis.missing-trace-stays-unresolved" on posix]
+def checkMissingTraceStaysUnresolved : IO Unit := BeamTest.Fixture.withScratchDir fun root => do
+  let searchPath ← searchPathRef.get
+  try
+    searchPathRef.set (root :: searchPath)
+    -- The module imports nothing, not even `Init`, so it is the only one the capture looks up.
+    writeModule ((← mkEmptyEnvironment).setMainModule `TracedDep) (root / "TracedDep.olean")
+    let load := importModules #[{ module := `TracedDep }] {}
+    let env ← load
+    Internal.capture env 5
+    IO.FS.writeFile (root / "TracedDep.trace") "{}"
+    Internal.capture env 9
+    let result ← Internal.check env #[]
+    requireStatus "recapture once the trace is back" .unknown result
+    unless result.unresolvedImports == #["TracedDep"] do
+      throw <| IO.userError s!"expected TracedDep unresolved, got {(toJson result).compress}"
+    let reloaded ← load
+    Internal.capture reloaded 11
+    requireStatus "capture of the reloaded module" .current (← Internal.check reloaded #[])
+  finally
+    searchPathRef.set searchPath
 
 end BeamTest.LSP.ImportBasisStateTest

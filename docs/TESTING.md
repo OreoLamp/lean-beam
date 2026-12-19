@@ -42,9 +42,8 @@ names, Lean case IDs and step names alike (identifiers are case-insensitive subs
 more engines than selected Lean cases, and at least one pytest process (each suite prints its
 split), and
 `--forbid-host-skips` (CI) fails the run for any host skip, including those the frozen and retiring
-scripts would otherwise only print. Without `--jobs`, a suite without needs (`unit`) runs one
-process per CPU, at most one per GiB of available memory; a suite with needs runs one, because a
-known product race (a cancelled request that still gets its result) fails some parallel runs.
+scripts would otherwise only print. Without `--jobs`, a suite runs one
+process per CPU, at most one per GiB of available memory.
 
 A run has fixed phases. The suite's lint checks run alongside phase 1: SDK admission, one
 `lake build` of what the selected levels and needs require (`beam-test-engine` and `beam-test-peer`;
@@ -61,7 +60,7 @@ from both engines' per-case records: counts by engine and level, then each failu
 known bug. Around the whole run the runner snapshots the checkout's Git status and `.beam/`, the
 host's real Beam locations (install root, command wrappers, home `.beam/`, installed client skills)
 and the toolchain names in the Elan store that cases reach, and fails the run if any changed, including an entry
-that left `git status`. It is a backstop, not a sandbox: it does not see writes inside ignored
+that left `git status`. It cannot tell a test's write from yours, so do not edit the checkout during a run. It is a backstop, not a sandbox: it does not see writes inside ignored
 directories such as `.lake/`, further edits to a file that
 was already dirty, changes inside an Elan toolchain, or the Lake cache. Each suite's pytest session
 has its own scratch, since pytest clears it first. A failed run, including one that only its

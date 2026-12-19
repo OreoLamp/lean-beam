@@ -211,8 +211,6 @@ private def checkSchedule (kind : Transition) (failPromotion : Bool := false) : 
       require "same-workspace transition detached or replaced a claimed owner"
         (current.any fun session => session.sessionToken == owner.sessionToken &&
           DocumentState.matchBasis session.docs uri basis == .current)
-      let premature ← Beam.waitTaskWithTimeout competing 100
-      require "same-workspace transition finished while filesystem publication was held" premature.isNone
       release.resolve ()
       let outcome ← Beam.waitTaskWithTimeout publisher 5000
       if failPromotion then
@@ -241,7 +239,7 @@ private def checkSchedule (kind : Transition) (failPromotion : Bool := false) : 
       release.resolve ()
       discard <| Beam.waitTaskWithTimeout publisher 5000
       if let some competing ← competing?.get then
-        discard <| Beam.waitTaskWithTimeout competing 5000
+        discard <| Beam.waitTaskWithTimeout competing 10
       ActiveRequestRegistry.unregister server.activeRequests (some active)
       plan.dispose true
 

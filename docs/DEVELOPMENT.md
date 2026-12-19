@@ -69,7 +69,8 @@ unfilled-placeholder lookup, diagnostics compatibility).
 - **Task priority:** Blocking or long-lived I/O tasks (pipe readers, client handlers, signal watchers,
   streaming loops) must not hold Lean's bounded worker pool, so every task starts through
   `Beam.dedicatedTask` in [Task.lean](../Beam/Task.lean). Guarded by the `task-priority` check in
-  [tests/beam_test/lint.py](../tests/beam_test/lint.py).
+  [tests/beam_test/lint.py](../tests/beam_test/lint.py). A task that waits on pool work must settle
+  before `main` returns; the daemon joins its connection handlers for this reason.
 - **Locking and teardown:** Never hold `ServerRuntime.state` across backend shutdown — detach
   sessions under the lock and terminate them afterward. Note that cold Lake configuration loading and
   backend initialization still currently hold the broker state lock, and `ServerRuntime.saveMutex`

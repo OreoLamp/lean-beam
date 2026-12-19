@@ -422,12 +422,14 @@ def test_jobs_split_evenly_but_never_to_engines_without_cases():
     assert split == [(1, 1), (1, 1), (3, 2), (6, 6), (2, 10), (0, 12)]
 
 
-def test_jobs_default_to_parallel_only_without_needs(monkeypatch):
-    """*Catches* a parallel default for suites whose cases include a known race under parallel runs,
-    or a default that ignores memory."""
+def test_jobs_default_to_the_cpus_that_memory_allows(monkeypatch):
+    """*Catches* a default that ignores memory."""
     monkeypatch.setattr(runner.os, "process_cpu_count", lambda: 12)
-    monkeypatch.setattr(runner.psutil, "virtual_memory", lambda: SimpleNamespace(available=5 << 30))
-    assert [runner.default_jobs(runner.SELECTIONS[suite]) for suite in ("unit", "fast", "slow")] == [5, 1, 1]
+    defaults = []
+    for gib in (64, 5, 0):
+        monkeypatch.setattr(runner.psutil, "virtual_memory", lambda gib=gib: SimpleNamespace(available=gib << 30))
+        defaults.append(runner.default_jobs())
+    assert defaults == [12, 5, 1]
 
 
 def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monkeypatch):
@@ -485,3 +487,16 @@ def test_a_passing_run_whose_scratch_resists_removal_fails(tmp_path, monkeypatch
     finally:
         locked[0].chmod(0o700)
     assert "the run's scratch could not be removed" in capsys.readouterr().err
+
+
+def test_a_listing_cut_short_by_its_reader_ends_quietly_and_keeps_no_scratch(tmp_path, monkeypatch):
+    """*Catches* `beam-test list | head` ending in a traceback with its scratch left behind."""
+    monkeypatch.setenv(runner.SCRATCH_ROOT, str(tmp_path))
+    monkeypatch.setattr(runner, "_execute", lambda _run, _suites: [{"id": "case"}])
+    monkeypatch.setattr(runner, "Cleanliness", lambda: SimpleNamespace(changes=list))
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "w", encoding="utf-8") as closed:
+        monkeypatch.setattr(sys, "stdout", closed)
+        assert runner.main(["list"]) == 0
+    assert list(tmp_path.iterdir()) == []

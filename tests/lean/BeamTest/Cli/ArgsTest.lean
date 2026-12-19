@@ -204,22 +204,9 @@ private def checkSessionDirExactLeaf : IO Unit := withScratchDir fun root => do
           (failure.failure.error.code == "invalidParams")
     | .ok _ => throw <| IO.userError s!"session selection followed a link: {name}"
 
-/-- Explicit roots and session directories resolve to distinct, typed errors. -/
-@[beam_case inprocess "cli.args.root-parsing" needs "unprivileged"]
-private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
-  let missing := scratch / "missing-root"
-  require "a missing root has concise wording"
-    ((← expectCliErrorMessage "missing root" (Beam.Cli.parseCliOptions ["--root", missing.toString, "serve"])) ==
-      echoed "--root" missing (s!"workspace root does not exist: {·}"))
-  let file := scratch / "root-file"
-  IO.FS.writeFile file "not a workspace"
-  expectUsageContains "a file root" (echoed "--root" file (s!"workspace root is not a directory: {·}"))
-    (Beam.Cli.parseCliOptions ["--root", file.toString, "status"])
-  let loop := scratch / "root-loop"
-  BeamTest.Fixture.symlink loop loop .dir
-  require "a root loop is not reported as missing"
-    ((← expectCliErrorMessage "root loop" (Beam.Cli.parseCliOptions ["--root", loop.toString, "status"])) ==
-      echoed "--root" loop (s!"workspace root cannot be resolved: {·}"))
+/-- A root behind an unreadable ancestor is a permission failure, not a missing root. -/
+@[beam_case inprocess "cli.args.root-unreadable-ancestor" needs "unprivileged" on posix]
+private def checkCliRootUnreadableAncestor : IO Unit := withScratchDir fun scratch => do
   let ancestor := scratch / "unreadable-root-ancestor"
   let requested := ancestor / "workspace"
   IO.FS.createDirAll requested
@@ -234,6 +221,23 @@ private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
           echoed "--root" requested (s!"permission denied while resolving workspace root: {·}"))
   finally
     IO.setAccessRights ancestor { user := { read := true, write := true, execution := true } }
+
+/-- Explicit roots and session directories resolve to distinct, typed errors. -/
+@[beam_case inprocess "cli.args.root-parsing"]
+private def checkCliRootParsing : IO Unit := withScratchDir fun scratch => do
+  let missing := scratch / "missing-root"
+  require "a missing root has concise wording"
+    ((← expectCliErrorMessage "missing root" (Beam.Cli.parseCliOptions ["--root", missing.toString, "serve"])) ==
+      echoed "--root" missing (s!"workspace root does not exist: {·}"))
+  let file := scratch / "root-file"
+  IO.FS.writeFile file "not a workspace"
+  expectUsageContains "a file root" (echoed "--root" file (s!"workspace root is not a directory: {·}"))
+    (Beam.Cli.parseCliOptions ["--root", file.toString, "status"])
+  let loop := scratch / "root-loop"
+  BeamTest.Fixture.symlink loop loop .dir
+  require "a root loop is not reported as missing"
+    ((← expectCliErrorMessage "root loop" (Beam.Cli.parseCliOptions ["--root", loop.toString, "status"])) ==
+      echoed "--root" loop (s!"workspace root cannot be resolved: {·}"))
   match ← (Beam.Cli.parseCliOptions ["--pretty", "--root", missing.toString, "status"]).run with
   | .ok _ => throw <| IO.userError "a missing root resolved"
   | .error failure => require "a resolution failure keeps the selected format" (failure.jsonOutputFormat == .pretty)

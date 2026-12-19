@@ -507,6 +507,29 @@ def checkShutdownAcknowledgement : IO Unit :=
     discard <| requireResponseResult "runClient" (← runClient endpoint Beam.Broker.Request.shutdown)
     requireGracefulExit "shutdown after its acknowledgement" broker
 
+/-- A connection accepted before the shutdown is still served while the daemon exits: the Lean
+runtime starts no pool task after `main` returns, so nothing may be left to run then. -/
+@[beam_case process "broker.daemon.accepted-request-at-exit" needs "loopback"]
+def checkAcceptedRequestAtExit : IO Unit :=
+  withStandaloneDaemon "daemon-accepted-at-exit" false fun _ _ endpoint broker => do
+    let accepted ← Beam.Broker.Transport.connect endpoint
+    try
+      let stopped ← runStandaloneExchangeToEof endpoint Beam.Broker.Request.shutdown
+      discard <| requireResponseResult "shutdown" stopped.response
+      -- A `main` that does not wait for `accepted` returns after the root watcher's last 250 ms poll.
+      -- Nothing announces that, so a short wait can only miss the defect, never fail a good daemon.
+      IO.sleep 500
+      Beam.Broker.Transport.sendMsg accepted (toJson Beam.Broker.Request.shutdown).compress
+      let some text ← Beam.Broker.Transport.recvMsgUntil accepted ((← IO.monoNanosNow) + 10000 * 1000000)
+        | throw <| IO.userError "daemon never answered a connection it had accepted before its shutdown"
+      let Beam.Broker.StreamMessage.response _ response ← IO.ofExcept <| Json.parse text >>= fromJson?
+        | throw <| IO.userError s!"expected one response, got {text}"
+      discard <| requireResponseResult "accepted request" response
+      requirePeerEof accepted
+    finally
+      Beam.Broker.Transport.abandonConnection accepted
+    requireGracefulExit "shutdown with an accepted connection" broker
+
 /-- A shutdown whose acknowledgement meets a reset connection still stops the daemon. The client
 resets right after sending; POSIX keeps received data readable after a reset, while Windows discards
 what the daemon has not yet read, so there the shutdown itself can be lost. -/

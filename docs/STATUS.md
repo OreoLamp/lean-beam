@@ -102,8 +102,9 @@ time. Lean must poll for interruption, and active serialization, helper work, or
 need to finish before the operation can release its resources. A client may stop waiting before
 backend work has settled; cancellation alone is not evidence that its files are safe to remove.
 
-An operation that has crossed its commit boundary may still complete successfully. Cancellation
-does not undo a committed checkpoint. Close-save can retain its document reservation while private
+A cancelled request answers `requestCancelled`, even if Lean had already finished it. The exceptions
+are saves, closes, and workspace changes that crossed their commit boundary: they report what was
+committed, which cancellation does not undo. Close-save can retain its document reservation while private
 preparation settles; coordinate with its caller rather than repeatedly retrying conflicting work.
 See the [save contract](SYNC_AND_DIAGNOSTICS.md#command-model) and
 [MCP cancellation and shutdown rules](MCP.md#concurrency-cancellation-and-shutdown) for exact outcomes.

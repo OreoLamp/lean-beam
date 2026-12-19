@@ -1611,11 +1611,16 @@ private def propagatePendingCancellation
     (pending : PendingRequest) : IO Unit := do
   PendingRequestStore.propagateCancellation session.pending session.stdin pending.cancelRef?
 
+private def maxDaemonClients : Nat :=
+  64
+
+/-- One permit per connection being served. -/
 private structure ClientPermits where
   available : Std.Mutex Nat
+  released : Std.Condvar
 
-private def ClientPermits.create (count : Nat) : BaseIO ClientPermits := do
-  pure { available := ← Std.Mutex.new count }
+private def ClientPermits.create : BaseIO ClientPermits := do
+  pure { available := ← Std.Mutex.new maxDaemonClients, released := ← Std.Condvar.new }
 
 private def ClientPermits.tryAcquire (permits : ClientPermits) : BaseIO Bool := do
   permits.available.atomically do
@@ -1629,6 +1634,12 @@ private def ClientPermits.tryAcquire (permits : ClientPermits) : BaseIO Bool := 
 private def ClientPermits.release (permits : ClientPermits) : BaseIO Unit := do
   permits.available.atomically do
     modify (· + 1)
+  permits.released.notifyAll
+
+/-- Wait until no connection is being served. -/
+private def ClientPermits.awaitReleased (permits : ClientPermits) : BaseIO Unit :=
+  permits.available.atomicallyOnce permits.released
+    (do return (← get) == maxDaemonClients) (pure ())
 
 private structure DaemonTransport where
   endpoint : Transport.Endpoint
@@ -1636,15 +1647,12 @@ private structure DaemonTransport where
   stop : IO.Ref Bool
   clientPermits : ClientPermits
 
-private def maxDaemonClients : Nat :=
-  64
-
 private def DaemonTransport.create (endpoint : Transport.Endpoint) : IO DaemonTransport := do
   let stop ← IO.mkRef false
   let listener ← Transport.bindAndListen endpoint 16
   try
     let endpoint ← Transport.listenerEndpoint listener
-    let clientPermits ← ClientPermits.create maxDaemonClients
+    let clientPermits ← ClientPermits.create
     pure { endpoint, listener, stop, clientPermits }
   catch err =>
     Transport.closeListener listener
@@ -3223,6 +3231,17 @@ private def handleRequestIO
             | .cancel _ | .initWorkspace _ | .listWorkspaces | .dropWorkspace =>
                 unreachable!
 
+/-- The answer to a request that has left the active-request registry, so no further cancel can be
+accepted. An accepted cancel decides it, however the work ended: Lean may have finished just before
+the cancel reached it, and that must not show in the answer. -/
+private def answerAfterCancel (req : Request) (active? : Option ActiveRequest) (resp : Response) :
+    IO Response := do
+  if req.op.commitsChange || resp.error?.any (·.code == errorCodeName .requestCancelled) then
+    return resp
+  match ← ensureRequestNotCancelled (active?.map (·.cancelRef)) with
+  | .ok () => return resp
+  | .error cancelled => return (cancelled.withOptionalFileProgress resp.fileProgress?).toResponse
+
 private def ServerRuntime.withRequestAdmission
     (server : ServerRuntime)
     (req : Request)
@@ -3271,15 +3290,16 @@ private def ServerRuntime.withRequestAdmission
             return resp
       else
         pure none
-    try
-      let handle : RequestHandle := { runtime := server, active? }
-      let resp ← act handle
-      traceBroker
-        s!"dispatch complete op={req.op.key} clientRequestId={optionLabel req.clientRequestId?} ok={resp.ok}"
-      recordMetrics resp
-      pure resp
-    finally
-      ActiveRequestRegistry.unregister server.activeRequests active?
+    let resp ←
+      try
+        act { runtime := server, active? }
+      finally
+        ActiveRequestRegistry.unregister server.activeRequests active?
+    let resp ← answerAfterCancel req active? resp
+    traceBroker
+      s!"dispatch complete op={req.op.key} clientRequestId={optionLabel req.clientRequestId?} ok={resp.ok}"
+    recordMetrics resp
+    pure resp
   catch e =>
     let resp := errorResponseFor .internalError e.toString
     traceBroker
@@ -3574,6 +3594,8 @@ private def closeDaemonParts
         recordFirstCleanupError firstError? do
           discard <| IO.wait rootWatcher
   let firstError? ← recordFirstCleanupError firstError? runtime.close
+  -- A handler still replying when `main` returns could wait forever (see `Beam.dedicatedTask`).
+  transport.clientPermits.awaitReleased
   if let some err := firstError? then
     throw err
 

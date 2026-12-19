@@ -29,10 +29,12 @@ exposes one opaque `RequestHandle`, and unregisters it on exit. A handle uses a 
 and becomes inert after its lexical scope, even if a later request reuses the same client request ID.
 Ordinary daemon/CLI dispatch uses `ServerRuntime.dispatchRequest`.
 
-Pending LSP requests retain the same per-admission cancellation identity. Once marked cancelled,
-cancellation takes precedence over a concurrent backend failure; an already-completed backend success
-remains successful. `RequestCancellation.backendFailure` interprets both failed pending outcomes and
-retained channel rejections while preserving file progress.
+An accepted cancel decides the answer. Marking and unregistering share the registry's lock, so after a
+request unregisters `answerAfterCancel` sees every cancel that was accepted and answers
+`requestCancelled`, even if Lean had already finished. `Op.commitsChange` lists the exceptions: saves,
+closes, and workspace changes check the flag themselves up to their commit and then report it.
+Pending LSP requests retain the same identity, and `RequestCancellation.backendFailure` gives a
+cancelled save or close `requestCancelled` over a concurrent backend failure. File progress is kept.
 
 After initialization, `sessionReaderLoop` is the backend session's only stdout reader. Shutdown replies
 use the same pending-request store and reader loop; do not add a second direct stdout read.

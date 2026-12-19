@@ -89,7 +89,9 @@ private def checkRequestDeliveryEvidence : IO Unit := do
       try
         let outcome ← Beam.Broker.sendRequestWithStreamTimeoutResult endpoint
           { payload := .saveOlean { path := "Main.lean" } }
-          100
+          -- One deadline covers connecting, the greeting and sending too, so a short one can expire
+          -- before the request is sent. Only `timeout` waits it out.
+          (if mode == "timeout" then 1000 else 10000)
           (fun _ => if mode == "callback" then throw <| IO.userError "controlled terminal callback" else pure ())
           (.wrapper identity)
         let .error failure := outcome

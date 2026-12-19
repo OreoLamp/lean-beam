@@ -191,10 +191,13 @@ def checkRunAtResourceLimits : ScenarioM Unit := do
       text.endsWith " -- probe")
     | throw <| IO.userError "missing resource-limit probe position"
   let position : Lean.Lsp.Position := { line, character := 2 }
-  for (text, needle) in [
-      ("constructor\nset_option maxRecDepth 32 in iterate 100000 skip", "maximum recursion depth"),
-      ("constructor\nset_option maxHeartbeats 10 in repeat skip", "maximum number of heartbeats")] do
-    for (profile, linear) in [(false, false), (false, true), (true, false), (true, true)] do
+  for (text, needle, modes) in [
+      ("constructor\nset_option maxRecDepth 32 in iterate 100000 skip", "maximum recursion depth",
+        [(false, false), (false, true), (true, false), (true, true)]),
+      -- One request: Lean reads `maxHeartbeats` per command, so this burns the default limit (~7 s).
+      ("constructor\nset_option maxHeartbeats 10 in repeat skip", "maximum number of heartbeats",
+        [(false, true)])] do
+    for (profile, linear) in modes do
       let initial ← requireRunAtResponseSuccess "store resource-limit basis" <|
         ← sendRunAt doc { line, character := 2, text := "skip", storeHandle := true }
       let some handle := initial.handle?

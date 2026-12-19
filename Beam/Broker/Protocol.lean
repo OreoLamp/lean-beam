@@ -446,6 +446,16 @@ def Op.tracksActiveRequest : Op → Bool
   | .codeActionResolve | .saveOlean | .goals | .todo | .search | .runWith | .release | .initWorkspace
   | .listWorkspaces | .dropWorkspace | .stats => true
 
+/-- Whether an outcome can report a change to files or to the set of open workspaces and documents.
+A cancel cannot undo one, so these operations keep their outcome where every other answers
+`requestCancelled`. They observe the cancel themselves, up to their commit. -/
+def Op.commitsChange : Op → Bool
+  | .close | .saveOlean | .initWorkspace | .dropWorkspace => true
+  | .ensure | .openDocs | .cancel | .updateFile | .syncFile | .refreshFile | .runAt | .hover
+  | .signatureHelp | .definition | .references | .documentSymbols | .workspaceSymbols
+  | .codeActionResolve | .goals | .todo | .search | .runWith | .release | .listWorkspaces
+  | .stats | .shutdown => false
+
 /-- Whether an operation uses the workspace's Lean session. -/
 def Op.usesSession : Op → Bool
   | .ensure | .updateFile | .syncFile | .refreshFile | .close | .runAt | .hover

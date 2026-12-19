@@ -278,10 +278,11 @@ private def checkCompletedRequestResetIsolation : IO Unit := withScratchDir fun 
         require "reset fixture marks cancellation before its successful backend reply" (← handle.cancel)
         for request in requests do
           PendingRequest.resolveResponse request (Json.mkObj [])
-        for (label, task) in [("document request", documentTask), ("workspace symbols", symbolsTask)] do
+        for (label, task, code) in [("cancelled document request", documentTask, "requestCancelled"),
+            ("workspace symbols", symbolsTask, "workerExited")] do
           let response ← IO.ofExcept <| ← IO.wait task
           require s!"{label}: an old-session result should be rejected after reset"
-            (response.error?.any fun err => err.code == "workerExited")
+            (response.error?.any (·.code == code))
         let shutdownRequests ← takePendingRequests session.pending 1
         for request in shutdownRequests do
           PendingRequest.resolveResponse request Json.null

@@ -91,6 +91,20 @@ def testNamedCancel : IO Unit := checkHandleCancellation "named cancellation" (s
 @[beam_case inprocess "request-handle.anonymous-cancel"]
 def testAnonymousCancel : IO Unit := checkHandleCancellation "anonymous cancellation" none
 
+/-- A cancel accepted while the work succeeds anyway still decides the answer; only an operation that
+changed something reports it. Neither operation here checks for a cancel itself. -/
+@[beam_case inprocess "request-handle.cancelled-success"]
+def testCancelledSuccess : IO Unit := withFixture fun fixture => do
+  discard <| cancelThroughCallback fixture.server Request.listWorkspaces "cancelled query"
+  let dropped ← fixture.server.dispatchRequestWithHandle
+    { Request.dropWorkspace with workspaceId? := some fixture.workspaceId }
+    fun handle => do
+      unless ← handle.cancel do throw <| IO.userError "cancelled drop was not admitted"
+      pure true
+  checkSuccess "cancelled drop" dropped
+  let result ← IO.ofExcept <| dropped.result?.elim (.error "no drop result") (·.getObjValAs? Bool "dropped")
+  require s!"cancelled drop did not report the committed drop: {(toJson dropped).compress}" result
+
 @[beam_case inprocess "request-handle.success-cleanup"]
 def testSuccessCleanup : IO Unit := withFixture fun fixture => do
   let req : Request := {

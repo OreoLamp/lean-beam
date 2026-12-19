@@ -156,7 +156,4 @@ def mkTmpDir (stem : String) : ScenarioM System.FilePath := do
 def expectContentModified (req : ReqHandle) : ScenarioM Unit :=
   expectErrorContains req contentModifiedJson
 
-def invalidateWithWhitespacePrefixEdit (doc : DocHandle) : ScenarioM Unit := do
-  BeamTest.LSP.Requests.Interference.syncWhitespacePrefixEdit doc
-
 end BeamTest.LSP.Requests.Support

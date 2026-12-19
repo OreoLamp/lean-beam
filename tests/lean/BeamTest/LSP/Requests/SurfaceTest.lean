@@ -9,8 +9,8 @@ import BeamTest.LSP.Scenario
 
 /-!
 The plugin's whole request surface (N19). Every method the product registers
-(`Beam.LSP.registrations`, the oracle) rejects a stale document version and an out-of-range
-position, or its row here says why it takes no such input. A method registered without a row, or a
+(`Beam.LSP.registrations`, the oracle) rejects a document version that is not current and an
+out-of-range position, or its row here says why it takes no such input. A method registered without a row, or a
 row for a method that is not registered, fails `lsp.surface.coverage`.
 -/
 
@@ -18,34 +18,35 @@ open Lean BeamTest.LSP.Scenario
 
 namespace BeamTest.LSP.Requests.SurfaceTest
 
-/-- How one method meets one contract: a check that sends a request it must reject, or the reason
-the method takes no such input. -/
-abbrev Probe := Except String (DocHandle → ScenarioM Unit)
+/-- How one method meets one contract: a check that sends a request with the given input, which it
+must reject, or the reason the method takes no such input. -/
+abbrev Probe (input : Type) := Except String (input → DocHandle → ScenarioM Unit)
 
 structure Row where
   method : String
-  staleVersion : Probe
-  outOfRange : Probe
+  wrongVersion : Probe Nat
+  outOfRange : Probe Lsp.Position
 
-/-- Every probe opens the same document; version 0 precedes the version its open created. -/
+/-- The document every probe names. Its open creates version 1. -/
 private def document : System.FilePath := "tests/scenario/docs/SimpleProof.lean"
-private def stale : Nat := 0
-private def beyond : Lsp.Position := ⟨99, 0⟩
+private def wrongVersions : List Nat := [0, 7]
+/-- Past the last line, and past the end of a line. -/
+private def outOfRangePositions : List Lsp.Position := [⟨99, 0⟩, ⟨1, 200⟩]
 
-private def rejects (code : String) (send : DocHandle → ScenarioM ReqHandle) : Probe :=
-  .ok fun doc => do expectErrorContains (← send doc) (Json.mkObj [("code", toJson code)])
+private def rejects (code : String) (send : input → DocHandle → ScenarioM ReqHandle) : Probe input :=
+  .ok fun input doc => do expectErrorContains (← send input doc) (Json.mkObj [("code", toJson code)])
 
-private def handleScoped : Probe :=
+private def handleScoped : Probe input :=
   .error "handle-scoped: the handle, not a document version or position, names its state (D5 F1)"
 
-private def noPosition : Probe := .error "takes no position"
+private def noPosition : Probe input := .error "takes no position"
 
 /-- `saveArtifacts` reports a rejected save as a failed completion, which the broker reads as the
 save's outcome, rather than as a request error. -/
-private def staleSave : Probe := .ok fun doc => do
+private def wrongVersionSave : Probe Nat := .ok fun version doc => do
   let out ← scratchDir
   let req ← sendSaveArtifacts doc {
-    expectedVersionOverride? := some stale
+    expectedVersionOverride? := some version
     oleanFile := (out / "Stale.olean").toString
     ileanFile := (out / "Stale.ilean").toString
     cFile := (out / "Stale.c").toString
@@ -56,44 +57,44 @@ private def staleSave : Probe := .ok fun doc => do
 
 def rows : Array Row := #[
   { method := Beam.LSP.RunAt.method
-    staleVersion := rejects "contentModified" fun doc =>
-      sendRunAt doc { version? := some stale, line := 1, character := 2, text := "exact trivial" }
-    outOfRange := rejects "invalidParams" fun doc =>
-      sendRunAt doc { line := beyond.line, character := beyond.character, text := "exact trivial" } },
+    wrongVersion := rejects "contentModified" fun version doc =>
+      sendRunAt doc { version? := some version, line := 1, character := 2, text := "exact trivial" }
+    outOfRange := rejects "invalidParams" fun position doc =>
+      sendRunAt doc { line := position.line, character := position.character, text := "exact trivial" } },
   { method := Beam.LSP.Goals.afterMethod
-    staleVersion := rejects "contentModified" fun doc =>
-      sendGoals doc { version? := some stale, line := 1, character := 2 }
-    outOfRange := rejects "invalidParams" fun doc =>
-      sendGoals doc { line := beyond.line, character := beyond.character } },
+    wrongVersion := rejects "contentModified" fun version doc =>
+      sendGoals doc { version? := some version, line := 1, character := 2 }
+    outOfRange := rejects "invalidParams" fun position doc =>
+      sendGoals doc { line := position.line, character := position.character } },
   { method := Beam.LSP.Goals.prevMethod
-    staleVersion := rejects "contentModified" fun doc =>
-      sendGoals doc { version? := some stale, line := 1, character := 2, useAfter := false }
-    outOfRange := rejects "invalidParams" fun doc =>
-      sendGoals doc { line := beyond.line, character := beyond.character, useAfter := false } },
+    wrongVersion := rejects "contentModified" fun version doc =>
+      sendGoals doc { version? := some version, line := 1, character := 2, useAfter := false }
+    outOfRange := rejects "invalidParams" fun position doc =>
+      sendGoals doc { line := position.line, character := position.character, useAfter := false } },
   { method := Beam.LSP.Todo.method
-    staleVersion := rejects "contentModified" fun doc =>
-      sendTodo doc { version? := some stale, startLine := 0, startCharacter := 0, endLine := 1, endCharacter := 0 }
-    outOfRange := rejects "invalidParams" fun doc =>
-      sendTodo doc { startLine := 0, startCharacter := 0, endLine := beyond.line, endCharacter := 0 } },
-  { method := Beam.LSP.RunAt.runWithMethod, staleVersion := handleScoped, outOfRange := handleScoped },
-  { method := Beam.LSP.RunAt.releaseHandleMethod, staleVersion := handleScoped, outOfRange := handleScoped },
-  { method := Beam.LSP.Save.saveArtifactsMethod, staleVersion := staleSave, outOfRange := noPosition },
+    wrongVersion := rejects "contentModified" fun version doc =>
+      sendTodo doc { version? := some version, startLine := 0, startCharacter := 0, endLine := 1, endCharacter := 0 }
+    outOfRange := rejects "invalidParams" fun position doc =>
+      sendTodo doc { startLine := 0, startCharacter := 0, endLine := position.line, endCharacter := position.character } },
+  { method := Beam.LSP.RunAt.runWithMethod, wrongVersion := handleScoped, outOfRange := handleScoped },
+  { method := Beam.LSP.RunAt.releaseHandleMethod, wrongVersion := handleScoped, outOfRange := handleScoped },
+  { method := Beam.LSP.Save.saveArtifactsMethod, wrongVersion := wrongVersionSave, outOfRange := noPosition },
   { method := Beam.LSP.Save.saveReadinessMethod
-    staleVersion := rejects "contentModified" fun doc =>
-      sendSaveReadiness doc { expectedVersionOverride? := some stale }
+    wrongVersion := rejects "contentModified" fun version doc =>
+      sendSaveReadiness doc { expectedVersionOverride? := some version }
     outOfRange := noPosition },
   { method := Beam.LSP.DiagnosticsBarrier.method
-    staleVersion := .error "a barrier for at least this version: an older one answers for the current version"
+    wrongVersion := .error "a barrier for at least this version: an older one answers for the current version"
     outOfRange := noPosition },
   { method := Beam.LSP.ImportBasis.captureMethod
-    staleVersion := .error "unversioned: ordered by the broker's event sequence"
+    wrongVersion := .error "unversioned: ordered by the broker's event sequence"
     outOfRange := noPosition },
   { method := Beam.LSP.ImportBasis.checkMethod
-    staleVersion := rejects "contentModified" fun doc => sendImportBasisCheck doc (version? := some stale)
+    wrongVersion := rejects "contentModified" fun version doc => sendImportBasisCheck doc (version? := some version)
     outOfRange := noPosition },
   { method := Beam.LSP.Search.method
-    staleVersion := rejects "contentModified" fun doc =>
-      sendSearch doc { version? := some stale, query := "Nat.add_comm" }
+    wrongVersion := rejects "contentModified" fun version doc =>
+      sendSearch doc { version? := some version, query := "Nat.add_comm" }
     outOfRange := noPosition }
 ]
 
@@ -115,10 +116,14 @@ def methods : IO Unit := BeamTest.LSP.Scenario.run do
   let doc ← openDoc document
   syncDoc doc
   for row in rows do
-    for (contract, probe) in [("stale version", row.staleVersion), ("out-of-range position", row.outOfRange)] do
-      if let .ok check := probe then
-        try check doc
-        catch error => throw <| IO.userError s!"{row.method}, {contract}: {error}"
+    if let .ok check := row.wrongVersion then
+      for version in wrongVersions do
+        try check version doc
+        catch error => throw <| IO.userError s!"{row.method}, version {version}: {error}"
+    if let .ok check := row.outOfRange then
+      for position in outOfRangePositions do
+        try check position doc
+        catch error => throw <| IO.userError s!"{row.method}, position {repr position}: {error}"
   closeDoc doc
 
 end BeamTest.LSP.Requests.SurfaceTest

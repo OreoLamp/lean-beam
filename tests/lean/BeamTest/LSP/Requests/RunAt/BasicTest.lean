@@ -317,28 +317,6 @@ def checkRunAtTheoremTacticFailure : ScenarioM Unit := do
     "runAt custom tactic failure"
   closeDoc doc
 
-private def checkRunAtInvalidPosition (position : Lean.Lsp.Position) : ScenarioM Unit := do
-  let doc ← openDoc "tests/scenario/docs/CommandA.lean"
-  let req ← sendRunAt doc { line := position.line, character := position.character, text := "#check Nat" }
-  expectErrorContains req invalidParamsJson
-  closeDoc doc
-
-def checkRunAtInvalidPositionLine : ScenarioM Unit :=
-  checkRunAtInvalidPosition ⟨99, 0⟩
-
-def checkRunAtInvalidPositionCharacter : ScenarioM Unit :=
-  checkRunAtInvalidPosition ⟨0, 200⟩
-
-def checkRunAtStaleEdit : ScenarioM Unit := do
-  let doc ← openDoc "tests/scenario/docs/SimpleProof.lean"
-
-  let staleReq ← sendRunAt doc { line := 1, character := 2, text := "exact trivial" }
-  invalidateWithWhitespacePrefixEdit doc
-
-  expectContentModified staleReq
-
-  closeDoc doc
-
 def checkRunAtMissingVersion : ScenarioM Unit := do
   let path := "tests/scenario/docs/SimpleProof.lean"
   let doc ← openDoc path
@@ -357,35 +335,6 @@ def checkRunAtMissingVersion : ScenarioM Unit := do
   -- Rejected requests must leave the document usable.
   requireRunAtSolvesProof "runAt after unversioned requests" doc ⟨1, 2⟩ "exact trivial"
   closeDoc doc
-
-def checkRunAtStaleVersion : ScenarioM Unit := do
-  let doc ← openDoc "tests/scenario/docs/SimpleProof.lean"
-  syncDoc doc
-
-  let staleReq ← sendRunAt doc {
-    version? := some 0
-    line := 1
-    character := 2
-    text := "exact trivial"
-  }
-  expectContentModified staleReq
-
-  closeDoc doc
-
-def checkRunAtStaleEditConcurrentRequest : ScenarioM Unit := do
-  let staleDoc ← openDoc "tests/scenario/docs/SimpleProof.lean"
-  let survivorDoc ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-
-  let staleReq ← sendRunAt staleDoc { line := 1, character := 2, text := "exact trivial" }
-  let survivorReq ← sendRunAt survivorDoc { line := 1, character := 2, text := "exact trivial" }
-
-  invalidateWithWhitespacePrefixEdit staleDoc
-
-  expectContentModified staleReq
-  discard <| requireRunAtResponseSuccess "runAt concurrent request after stale edit" survivorReq
-
-  closeDoc staleDoc
-  closeDoc survivorDoc
 
 private def requireRunAtGoals (label : String) (doc : DocHandle) (position : Lean.Lsp.Position)
     (goals : Array String) : ScenarioM Unit := do
@@ -590,12 +539,7 @@ def run : ScenarioM Unit := do
   checkRunAtTheoremSuccessOmitsSilentMessages
   checkRunAtTheoremProofFailure
   checkRunAtTheoremTacticFailure
-  checkRunAtInvalidPositionLine
-  checkRunAtInvalidPositionCharacter
-  checkRunAtStaleEdit
   checkRunAtMissingVersion
-  checkRunAtStaleVersion
-  checkRunAtStaleEditConcurrentRequest
 
 /-- One Lean server with the Beam plugin runs this family. -/
 @[beam_case inprocess "lsp.run-at.basic" needs "lean-worker"]

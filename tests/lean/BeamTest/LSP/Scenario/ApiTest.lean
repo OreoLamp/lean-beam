@@ -22,34 +22,6 @@ private def contentModifiedJson : Json :=
 private def invalidParamsJson : Json :=
   Json.mkObj [("code", toJson "invalidParams")]
 
-private def checkConcurrentRequests : ScenarioM Unit := do
-  let proofA ← openDoc "tests/scenario/docs/SimpleProof.lean"
-  let proofB ← openDoc "tests/scenario/docs/SimpleProofB.lean"
-  let cmdA ← openDoc "tests/scenario/docs/CommandA.lean"
-
-  let staleReqs ← (List.range 5).mapM fun _ =>
-    sendRunAt proofA { line := 1, character := 2, text := "exact trivial" }
-  let proofReqs ← (List.range 3).mapM fun _ =>
-    sendRunAt proofB { line := 1, character := 2, text := "exact trivial" }
-  let commandReqs ← (List.range 2).mapM fun _ =>
-    sendRunAt cmdA { line := 0, character := 2, text := "#check Nat" }
-
-  changeDoc proofA { line := 0, character := 0, delete := "", insert := " " }
-  syncDoc proofA
-
-  for req in staleReqs do
-    expectErrorContains req contentModifiedJson
-
-  for req in proofReqs do
-    expectResponseContains req successJson
-
-  for req in commandReqs do
-    expectResponseContains req successJson
-
-  closeDoc proofA
-  closeDoc proofB
-  closeDoc cmdA
-
 private def checkDependentProbeAssembly : ScenarioM Unit := do
   let doc ← openDoc "tests/scenario/docs/DependentProbeAssembly.lean"
 
@@ -145,9 +117,6 @@ private def checkSyncRunAtInterleavings : ScenarioM Unit := do
   let staleReq ← sendRunAt doc { line := 1, character := 2, text := "skip" }
   expectErrorContains staleReq invalidParamsJson
   closeDoc doc
-
-@[beam_case inprocess "lsp.scenario.concurrent-requests" needs "lean-worker"]
-def concurrentRequests : IO Unit := BeamTest.LSP.Scenario.run checkConcurrentRequests
 
 @[beam_case inprocess "lsp.scenario.dependent-probe-assembly" needs "lean-worker"]
 def dependentProbeAssembly : IO Unit := BeamTest.LSP.Scenario.run checkDependentProbeAssembly

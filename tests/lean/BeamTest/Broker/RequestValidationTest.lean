@@ -34,7 +34,7 @@ private def sampleHandle : Handle := {
   raw := Json.mkObj [("value", toJson ("raw" : String))]
 }
 
-/-- Request and handle decoder boundary contracts formerly kept in the effectful protocol root. -/
+/-- What the handle and request decoders require and refuse. -/
 @[beam_case pure "broker.request-boundary"]
 def requestBoundary : Except String Unit := do
   let handleJson ← parse "authored handle" "{\"workspaceId\":\"handle-workspace\",\"epoch\":1,\"session\":\"session\",\"raw\":{\"value\":\"raw\"}}"
@@ -44,36 +44,11 @@ def requestBoundary : Except String Unit := do
       decodedHandle.session == "session" && decodedHandle.raw == json% {value: "raw"})
   requireJsonEq "handle encoder matches authored wire fields"
     (toJson sampleHandle) handleJson
-  for field in #["backend", "unknown"] do
-    let raw := handleJson.setObjVal! field (toJson "lean")
-    rejectHandle s!"handle rejects undeclared field {field}" raw
+  rejectHandle "handle rejects an undeclared field" (handleJson.setObjVal! "unknown" (toJson "lean"))
   for required in #["workspaceId", "epoch", "session", "raw"] do
     let .obj fields := handleJson | throw "authored handle must be an object"
     let missing := Json.mkObj (fields.toList.filter fun (field, _) => field != required)
     rejectHandle s!"handle requires {required}" missing
-
-  let goalsJson ← parse "goals request" "{\"op\":\"goals\",\"path\":\"Demo.lean\",\"version\":7,\"line\":0,\"character\":2}"
-  for (mode, key) in #[(GoalMode.before, "before"), (.after, "after")] do
-    let wire := goalsJson.setObjVal! "mode" (toJson key)
-    let decoded ← fromJson? (α := Request) wire |>.mapError fun err => s!"Lean goals mode {key}: {err}"
-    match decoded.payload with
-    | .goals goals => require s!"Lean goal mode {key} round trips" (goals.mode? == some mode)
-    | _ => throw "goals request decoded as another operation"
-  for (field, value) in #[("text", "\"split.\""), ("compact", "true"), ("ppFormat", "\"Box\"")] do
-    let base ← parse "goals request with removed Rocq field"
-      "{\"op\":\"goals\",\"path\":\"Demo.lean\",\"version\":7,\"line\":0,\"character\":2}"
-    let fieldValue ← parse s!"removed goals field value {field}" value
-    let raw := base.setObjVal! field fieldValue
-    let message ← rejectRequest s!"removed Rocq goals field '{field}'" raw
-    require s!"removed Rocq goals field error names {field}"
-      (message == s!"broker op 'goals' accepts no undeclared or unrelated fields: {field}")
-
-  let runAtWithoutVersion ← parse "run_at without version"
-    "{\"op\":\"run_at\",\"path\":\"Demo.lean\",\"line\":0,\"character\":2,\"text\":\"exact trivial\"}"
-  let runAt ← fromJson? (α := Request) runAtWithoutVersion |>.mapError fun err => s!"run_at without version: {err}"
-  match runAt.payload with
-  | .runAt request => require "run_at missing version decodes to none" request.version?.isNone
-  | _ => throw "run_at request decoded as another operation"
 
   let missingText ← parse "run_at missing text"
     "{\"op\":\"run_at\",\"path\":\"Demo.lean\",\"version\":7,\"line\":0,\"character\":2}"
@@ -85,20 +60,8 @@ def requestBoundary : Except String Unit := do
 /-- Raw requests pin request-level workspace resolution and strict field ownership. -/
 @[beam_case pure "broker.request-routing-validation"]
 def requestRoutingValidation : Except String Unit := do
-  for field in #["leanCmd", "leanPlugin"] do
-    let base ← parse "init_workspace component-selection input"
-      "{\"op\":\"init_workspace\",\"root\":\"/workspace\"}"
-    let value := if field == "leanCmd" then "lean" else "/beam/libbeam.so"
-    let raw := base.setObjVal! field (toJson value)
-    let message ← rejectRequest s!"wire workspace initialization rejects component {field}" raw
-    require s!"rejected component field error names {field}"
-      (message == s!"broker op 'init_workspace' accepts no undeclared or unrelated fields: {field}")
-
   let unscoped ← fromJson? (α := Request) (json% {op: "stats"}) |>.mapError toString
   require "missing workspace id remains unscoped" unscoped.resolvedWorkspaceId?.isNone
-  requireFieldAbsent "stats request serialization" "backend" (toJson unscoped)
-  let leanRequest ← fromJson? (α := Request) (json% {op: "ensure"}) |>.mapError toString
-  requireFieldAbsent "Lean session request serialization" "backend" (toJson leanRequest)
 
   let explicit ← fromJson? (α := Request) (json% {op: "stats", workspaceId: "fixture"}) |>.mapError toString
   require "explicit workspace id wins" (explicit.resolvedWorkspaceId? == some "fixture")
@@ -108,13 +71,6 @@ def requestRoutingValidation : Except String Unit := do
   let handleRequest ← fromJson? (α := Request) handleWire |>.mapError toString
   require "handle workspace id routes omitted request workspace"
     (handleRequest.resolvedWorkspaceId? == some "handle-workspace")
-  let releaseWire ← parse "release handle routing"
-    "{\"op\":\"release\",\"path\":\"Demo.lean\",\"handle\":{\"workspaceId\":\"handle-workspace\",\"epoch\":1,\"session\":\"session\",\"raw\":{\"value\":\"raw\"}}}"
-  for (label, wire) in [("run_with", handleWire), ("release", releaseWire)] do
-    let nestedHandle := wire.setObjVal! "handle" <|
-      (toJson sampleHandle).setObjVal! "backend" (toJson "lean")
-    discard <| rejectRequest s!"{label} rejects removed handle backend" nestedHandle
-
   let explicitHandle : Request := {
     payload := .runWith { path := "Demo.lean", text := "exact trivial", handle := sampleHandle }
     workspaceId? := some "explicit"
@@ -127,27 +83,13 @@ def requestRoutingValidation : Except String Unit := do
       require "conflicting handle workspace has the authored validation error"
         (message == "request workspace 'explicit' does not match handle workspace 'handle-workspace'")
 
-  let obsoleteRoot ← parse "stats rejects request-local root" "{\"op\":\"stats\",\"root\":\"/workspace\"}"
-  let rootError ← rejectRequest "stats rejects caller-selected workspace roots" obsoleteRoot
-  require "stats rejects caller-selected workspace roots"
-    (rootError == "broker op 'stats' accepts no undeclared or unrelated fields: root")
+  let unrelated ← rejectRequest "a field owned by another operation" (json% {op: "stats", query: "ignored"})
+  require s!"a field owned by another operation is refused by name: {unrelated}"
+    (unrelated == "broker op 'stats' accepts no undeclared or unrelated fields: query")
 
-  for (label, raw, field) in [
-      ("unknown broker field", "{\"op\":\"stats\",\"mystery\":true}", "mystery"),
-      ("known field owned by another operation", "{\"op\":\"stats\",\"query\":\"ignored-before-strict-validation\"}", "query")
-    ] do
-    let json ← parse label raw
-    let message ← rejectRequest s!"{label} rejected" json
-    require s!"{label} error names '{field}'"
-      (message == s!"broker op 'stats' accepts no undeclared or unrelated fields: {field}")
-
-  for obsolete in #["fullDiagnostics", "includeDiagnostics"] do
-    let base ← parse "sync request with obsolete field"
-      "{\"op\":\"sync_file\",\"workspaceId\":\"fixture\",\"path\":\"Demo.lean\"}"
-    let raw := base.setObjVal! obsolete (toJson true)
-    let message ← rejectRequest s!"broker rejects obsolete field {obsolete}" raw
-    require s!"obsolete broker field error names {obsolete}"
-      (message == s!"broker op 'sync_file' accepts no undeclared or unrelated fields: {obsolete}")
+  let badProfile ← rejectRequest "profile as text"
+    (json% {op: "run_at", path: "Demo.lean", line: 0, character: 2, text: "exact h", profile: "true"})
+  require s!"a field of the wrong type is refused by name: {badProfile}" (badProfile.contains "profile")
 
   let badScope ← parse "boolean diagnosticScope" "{\"op\":\"sync_file\",\"workspaceId\":\"fixture\",\"path\":\"Demo.lean\",\"diagnosticScope\":true}"
   let scopeError ← rejectRequest "broker rejects boolean diagnosticScope" badScope

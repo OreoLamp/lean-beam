@@ -319,33 +319,6 @@ private def expectNoDiagnosticLog
     throw <| IO.userError
       s!"expected no {label} {severity} diagnostic log for {path}, got {(toJson logs).compress}"
 
-private def requireDiagnosticsArray (label : String) (structured : Json) : IO (Array Json) := do
-  let diagnosticsJson ← requireObjVal label "diagnostics" structured
-  let itemsJson ← requireObjVal label "items" diagnosticsJson
-  match itemsJson with
-  | Json.arr diagnostics => pure diagnostics
-  | other =>
-      throw <| IO.userError s!"expected {label} diagnostics.items array, got {other.compress}"
-
-private def requireNoDiagnosticSeverity
-    (label : String)
-    (diagnostics : Array Json)
-    (severity : String) : IO Unit := do
-  if diagnostics.any (fun diagnostic =>
-      (diagnostic.getObjValAs? String "severity").toOption == some severity) then
-    throw <| IO.userError
-      s!"expected {label} to omit {severity} diagnostics, got {(toJson diagnostics).compress}"
-
-private def requireDiagnosticSeverityForPath
-    (label : String)
-    (diagnostics : Array Json)
-    (severity path : String) : IO Unit := do
-  unless diagnostics.any (fun diagnostic =>
-      (diagnostic.getObjValAs? String "path").toOption == some path &&
-        (diagnostic.getObjValAs? String "severity").toOption == some severity) do
-    throw <| IO.userError
-      s!"expected {label} {severity} diagnostic for {path}, got {(toJson diagnostics).compress}"
-
 private def mcpOptionsWithPlugin : IO Beam.Mcp.Server.Options := do
   let plugin ← BeamTest.Fixture.pluginPath
   let installation ← IO.currentDir

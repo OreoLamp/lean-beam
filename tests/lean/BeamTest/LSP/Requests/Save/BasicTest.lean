@@ -103,16 +103,6 @@ def checkSaveReadinessOk : ScenarioM Unit := do
 
   closeDoc doc
 
-def checkSaveReadinessStaleVersion : ScenarioM Unit := do
-  let doc ← openDoc depAFixture
-
-  let staleReadinessVersionReq ← sendSaveReadiness doc {
-    expectedVersionOverride? := some 0
-  }
-  expectErrorContains staleReadinessVersionReq (Json.mkObj [("code", toJson "contentModified")])
-
-  closeDoc doc
-
 def checkSaveReadinessStaleHash : ScenarioM Unit := do
   let doc ← openDoc depAFixture
   let depAText ← IO.FS.readFile depAFixture
@@ -122,20 +112,6 @@ def checkSaveReadinessStaleHash : ScenarioM Unit := do
     expectedTextHashOverride? := some (staleTextHash depAText)
   }
   expectErrorContains staleReadinessHashReq (Json.mkObj [("code", toJson "contentModified")])
-
-  closeDoc doc
-
-def checkSaveArtifactsStaleVersion : ScenarioM Unit := do
-  let doc ← openDoc depAFixture
-  let outDir ← mkTmpDir "beam-save-request-surface"
-
-  let staleVersionReq ← sendSaveArtifacts doc {
-    expectedVersionOverride? := some 0
-    oleanFile := (outDir / "StaleVersion.olean").toString
-    ileanFile := (outDir / "StaleVersion.ilean").toString
-    cFile := (outDir / "StaleVersion.c").toString
-  }
-  expectSaveFailure staleVersionReq .contentModified
 
   closeDoc doc
 
@@ -528,9 +504,7 @@ def checkMultilineBlockingDiagnosticPreserved : ScenarioM Unit := do
 def run : ScenarioM Unit := do
   checkSaveReadinessDecoderRequiresVerdict
   checkSaveReadinessOk
-  checkSaveReadinessStaleVersion
   checkSaveReadinessStaleHash
-  checkSaveArtifactsStaleVersion
   checkSaveArtifactsStaleHash
   checkSaveArtifactsWrite
   checkSaveArtifactsBufferedWriteFailure "ilean"

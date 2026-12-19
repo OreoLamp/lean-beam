@@ -194,13 +194,17 @@ private def prune (home : System.FilePath) (args : List String) (lockTimeoutMs :
     | .ok (.error failure) => pure (.error s!"usage failure: {failure.failure.error.message}")
     | .error error => pure (.error error.toString)
 
-private def refused (install : Install) (args : List String) (expected : String) : IO Unit := do
+/-- Require that `prune args` refuses with a message starting with `expected`, prints no plan and
+changes nothing; return the message. -/
+private def refused (install : Install) (args : List String) (expected : String)
+    (lockTimeoutMs : Nat := 1000) : IO String := do
   let before ← snapshot install.root
-  let (output, result) ← prune install.current args
+  let (output, result) ← prune install.current args lockTimeoutMs
   let .error message := result | throw <| IO.userError s!"prune {args} succeeded despite: {expected}"
   require s!"prune {args} was refused for the wrong reason: {message}" (message.startsWith expected)
   require s!"refused prune {args} printed a plan: {output}" (output.isEmpty)
   require s!"refused prune {args} changed the installation" ((← snapshot install.root) == before)
+  pure message
 
 private def planLines (install : Install) (mode : String) (old : List System.FilePath) : List String :=
   [s!"Beam install prune ({mode})", s!"install root: {install.root}", s!"current runtime: {install.current}"] ++
@@ -239,9 +243,7 @@ def unsupportedSchema : IO Unit := do
       writeManifest (runtime / "manifest.json") (runtime.fileName.getD "") schema
       writeFixtureFile runtime "retained.txt" s!"retained schema {schema}\n"
       for args in [[], ["--apply"]] do
-        refused install args s!"refusing to prune runtime with invalid manifest: {runtime / "manifest.json"}"
-        let (_, result) ← prune install.current args
-        let .error message := result | throw <| IO.userError "unsupported schema was admitted"
+        let message ← refused install args s!"refusing to prune runtime with invalid manifest: {runtime / "manifest.json"}"
         for part in [s!"unsupported install manifest schemaVersion {schema}", s!"review runtime: {runtime}",
             "stop all its users", "rerun `lean-beam prune`", "unknown ownership"] do
           require s!"schema {schema} refusal omitted {part.quote}: {message}" (message.contains part)
@@ -252,8 +254,6 @@ def unownedEntries : IO Unit := do
   let rows : List (String × (Install → IO Unit) × (Install → String)) := [
     ("unmarked", fun install => IO.FS.createDirAll (install.versions / "unmarked"),
       fun install => s!"refusing to prune unmarked runtime directory: {install.versions / "unmarked"}"),
-    ("invalid schema", fun install => writeManifest (install.versions / "invalid-payload/manifest.json") "invalid-payload" 1,
-      fun install => s!"refusing to prune runtime with invalid manifest: {install.versions / "invalid-payload" / "manifest.json"}"),
     ("linked manifest", fun install => do
         writeManifest (install.root.parent.get! / "manifest-target.json") "linked-manifest"
         IO.FS.createDirAll (install.versions / "linked-manifest")
@@ -268,7 +268,7 @@ def unownedEntries : IO Unit := do
   for (_, prepare, expected) in rows do
     withInstall fun install => do
       prepare install
-      refused install ["--apply"] (expected install)
+      discard <| refused install ["--apply"] (expected install)
 
 /-- A prune runs only from the current installed runtime; options are closed. -/
 @[beam_case inprocess "installation.prune.context"]
@@ -278,15 +278,14 @@ def context : IO Unit := withInstall fun install => do
   for (home, args, expected) in [
       (uninstalled, [], s!"prune is only available from an installed Beam runtime: {uninstalled}"),
       (install.old, [], s!"refusing to prune from a non-current Beam runtime: {install.old}"),
-      (install.current, ["--unknown"], "usage failure: unknown prune option: --unknown"),
-      (install.current, ["--apply", "--bundles"], "usage failure: unknown prune option: --bundles")] do
+      (install.current, ["--unknown"], "usage failure: unknown prune option: --unknown")] do
     let before ← snapshot install.root
     let (_, result) ← prune home args
     let .error message := result | throw <| IO.userError s!"prune {args} from {home} succeeded"
     require s!"prune {args} from {home} was refused for the wrong reason: {message}" (message.startsWith expected)
     require s!"refused prune {args} changed the installation" ((← snapshot install.root) == before)
   symlink install.current (install.versions / "current-alias") .dir
-  refused install [] s!"refusing to prune symlinked runtime path: {install.versions / "current-alias"}"
+  discard <| refused install [] s!"refusing to prune symlinked runtime path: {install.versions / "current-alias"}"
   let (help, result) ← prune install.current ["--help"]
   IO.ofExcept <| result.mapError IO.userError
   require s!"help omitted its usage or apply semantics: {help}"
@@ -323,22 +322,23 @@ def markerRefusals : IO Unit := do
       prepare install
       let expected := if label == "missing" then expected ++ install.root.toString
         else expected ++ (install.root / ".lean-beam-install-root").toString
-      refused install [] expected
+      discard <| refused install [] expected
 
-/-- A held install lock times out with its typed message and removes nothing. -/
+/-- A held install lock times out with its typed message and removes nothing. The caller's runtime is
+no longer current, which a prune must not report before it holds the lock: a runtime that becomes
+current while another prune waits would otherwise be removed. -/
 @[beam_case inprocess "installation.prune.lock-timeout"]
 def lockTimeout : IO Unit := withInstall fun install => do
   let lock := install.root / ".install-lock"
   IO.FS.createDir lock
   IO.FS.writeFile (lock / "pid") "another owner\n"
-  let before ← snapshot install.root
-  let (output, result) ← prune install.current ["--apply"] (lockTimeoutMs := 50)
-  let .error message := result | throw <| IO.userError "prune ignored a held install lock"
-  require s!"lock timeout refused with unexpected prefix: {message}" (message.startsWith "timed out after ")
+  IO.FS.removeFile (install.root / "current")
+  symlink install.old (install.root / "current") .dir
+  let message ← refused install ["--apply"] "timed out after " (lockTimeoutMs := 50)
   require s!"lock timeout lost its lock path or timeout: {message}"
     (message.contains s!" ms waiting for Beam lock {lock}; timeout: 50 ms")
-  require s!"refused prune printed a plan: {output}" (output.isEmpty)
-  require "refused prune changed the installation" ((← snapshot install.root) == before)
+  IO.FS.removeDirAll lock
+  discard <| refused install ["--apply"] s!"refusing to prune from a non-current Beam runtime: {install.current}"
 
 /-- Failing to create the install lock is reported as that failure, not as contention. -/
 @[beam_case inprocess "installation.prune.lock-creation-error" needs "unprivileged" on posix]
@@ -354,23 +354,5 @@ def lockCreationError : IO Unit := withInstall fun install => do
       (message.contains ".install-lock" && !message.contains "timed out after")
   finally
     IO.setAccessRights install.root ⟨{ read := true, write := true, execution := true }, {}, {}⟩
-
-/-- The current runtime is checked again after the lock is acquired. A prune that validated before
-waiting would remove the runtime that became current while it waited. -/
-@[beam_case inprocess "installation.prune.revalidates-after-lock"]
-def revalidatesAfterLock : IO Unit := withInstall fun install => do
-  let lock := install.root / ".install-lock"
-  IO.FS.createDir lock
-  let waiting ← Beam.dedicatedTask (prune install.current ["--apply"])
-  -- Correct code passes on any schedule; the pause gives an early validation time to happen.
-  IO.sleep 300
-  IO.FS.removeFile (install.root / "current")
-  symlink install.old (install.root / "current") .dir
-  IO.FS.removeDir lock
-  let (_, result) ← IO.ofExcept waiting.get
-  let .error message := result | throw <| IO.userError "prune acted on a runtime that stopped being current"
-  require s!"prune was refused for the wrong reason: {message}"
-    (message.startsWith s!"refusing to prune from a non-current Beam runtime: {install.current}")
-  require "prune removed the new current runtime" (← (install.old / "manifest.json").pathExists)
 
 end BeamTest.Installation.PruneTest

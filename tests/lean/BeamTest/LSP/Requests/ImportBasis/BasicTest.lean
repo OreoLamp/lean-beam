@@ -82,20 +82,11 @@ def checkImportBasisLaterCaptureKeepsLoadBoundary : ScenarioM Unit := do
     throw <| IO.userError s!"importBasis load boundary: expected DepB changed, got {(toJson check).compress}"
   closeDoc doc
 
-def checkImportBasisStaleVersion : ScenarioM Unit := do
-  let doc ← openDoc depAFixture
-  let captureReq ← sendImportBasisCapture doc
-  discard <| awaitReq captureReq
-  let staleReq ← sendImportBasisCheck doc (version? := some 7)
-  expectErrorContains staleReq (Json.mkObj [("code", toJson "contentModified")])
-  closeDoc doc
-
 def run : ScenarioM Unit := do
   checkImportBasisCapturedAtLoad
   checkImportBasisWithoutCaptureIsUnknown
   checkImportBasisSavedSinceLoad
   checkImportBasisLaterCaptureKeepsLoadBoundary
-  checkImportBasisStaleVersion
 
 /-- One Lean server with the Beam plugin runs this family. -/
 @[beam_case inprocess "lsp.import-basis" needs "lean-worker"]

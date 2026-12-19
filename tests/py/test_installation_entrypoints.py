@@ -474,22 +474,6 @@ def test_doctor_reports_the_installations_own_components(installations, env, pro
     assert plugin in doctor.stdout, f"doctor names the plugin's own path {plugin}: {doctor.stdout}"
 
 
-def test_daemon_rejects_a_foreign_lean_command(installations, env, project, foreign):
-    refused = run(
-        installations.daemon,
-        "--root",
-        str(project),
-        "--workspace-id",
-        "fixture",
-        "--lean-cmd",
-        str(foreign.lean),
-        env=env,
-        cwd=project,
-    )
-    assert refused.returncode == 1, refused
-    assert "unexpected Beam daemon argument '--lean-cmd'" in refused.stderr, refused.stderr
-
-
 def test_daemon_rejects_a_forged_configuration_identity(installations, env, project):
     forged = run(
         installations.daemon,

@@ -23,9 +23,6 @@ def complexRepoPath : System.FilePath :=
 def progressRepoPath : System.FilePath :=
   System.FilePath.mk "tests/save_olean_project/TodoProgressSmoke.lean"
 
-def brokerPath : String :=
-  "TodoSmoke.lean"
-
 def startLine : Nat := 0
 def startCharacter : Nat := 0
 def endLine : Nat := 17

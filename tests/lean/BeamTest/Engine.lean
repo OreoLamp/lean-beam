@@ -39,18 +39,12 @@ namespace BeamTest.Engine
 
 open Lean
 
-private def isIdWhitespace (char : Char) : Bool :=
-  -- Unicode White_Space, including line separators that would break records.
-  let code := char.toNat
-  (0x09 ≤ code && code ≤ 0x0d) || (0x2000 ≤ code && code ≤ 0x200a) ||
-    #[0x20, 0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000].contains code
-
 private def validateCaseIds (ids : Array String) : Except String Unit := do
   let mut seen : Std.HashSet String := {}
   for id in ids do
     if id.isEmpty then
       throw "case ID is empty"
-    if id.any isIdWhitespace then
+    if id.any Char.isWhitespace then
       throw s!"case ID contains whitespace: {id.quote}"
     let (found, next) := seen.containsThenInsert id
     if found then

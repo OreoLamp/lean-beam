@@ -13,9 +13,6 @@ open BeamTest.LSP.Requests.Support
 
 namespace BeamTest.LSP.Requests.Goals.BasicTest
 
-private def invalidParamsJson : Json :=
-  Json.mkObj [("code", toJson "invalidParams")]
-
 private def goalFixture : String :=
   "tests/save_olean_project/GoalSmoke.lean"
 
@@ -63,59 +60,6 @@ def checkGoalsPrev : ScenarioM Unit := runGoalsSuccess goalsPrevRow
 
 def checkGoalsAfter : ScenarioM Unit := runGoalsSuccess goalsAfterRow
 
-private structure InvalidRequestRow where
-  position : Lean.Lsp.Position
-  useAfter : Bool
-
-private def runInvalidRequest (row : InvalidRequestRow) : ScenarioM Unit := do
-  let doc ← openDoc goalFixture
-  let req ← sendGoals doc {
-    line := row.position.line
-    character := row.position.character
-    useAfter := row.useAfter
-  }
-  expectErrorContains req invalidParamsJson
-  closeDoc doc
-
-private def invalidPositionRow (useAfter : Bool) : InvalidRequestRow := {
-  position := ⟨99, 0⟩
-  useAfter
-}
-
-private def invalidCharacterRow (useAfter : Bool) : InvalidRequestRow := {
-  position := ⟨1, 200⟩
-  useAfter
-}
-
-def checkGoalsPrevInvalidPosition : ScenarioM Unit :=
-  runInvalidRequest (invalidPositionRow false)
-
-def checkGoalsPrevInvalidCharacter : ScenarioM Unit :=
-  runInvalidRequest (invalidCharacterRow false)
-
-def checkGoalsAfterInvalidPosition : ScenarioM Unit :=
-  runInvalidRequest (invalidPositionRow true)
-
-def checkGoalsAfterInvalidCharacter : ScenarioM Unit :=
-  runInvalidRequest (invalidCharacterRow true)
-
-private def runStaleVersion (useAfter : Bool) : ScenarioM Unit := do
-  let doc ← openDoc goalFixture
-  let req ← sendGoals doc {
-    version? := some 0
-    line := 1
-    character := 2
-    useAfter
-  }
-  expectContentModified req
-  closeDoc doc
-
-def checkGoalsPrevStaleVersion : ScenarioM Unit :=
-  runStaleVersion false
-
-def checkGoalsAfterStaleVersion : ScenarioM Unit :=
-  runStaleVersion true
-
 def checkGoalsTermPlaceholdersAndLineHint : ScenarioM Unit := do
   let doc ← openDoc "tests/scenario/docs/RunAtPlaceholders.lean"
   syncDoc doc
@@ -140,12 +84,6 @@ def checkGoalsTermPlaceholdersAndLineHint : ScenarioM Unit := do
 def run : ScenarioM Unit := do
   checkGoalsPrev
   checkGoalsAfter
-  checkGoalsPrevInvalidPosition
-  checkGoalsPrevInvalidCharacter
-  checkGoalsAfterInvalidPosition
-  checkGoalsAfterInvalidCharacter
-  checkGoalsPrevStaleVersion
-  checkGoalsAfterStaleVersion
   checkGoalsTermPlaceholdersAndLineHint
 
 /-- One Lean server with the Beam plugin runs this family. -/

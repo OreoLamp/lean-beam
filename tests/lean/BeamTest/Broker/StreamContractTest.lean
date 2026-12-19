@@ -36,91 +36,35 @@ private def startCapturedStream (source : IO.FS.Handle) :
     pure true)
   pure (capture, tail)
 
-private abbrev Capture := Beam.StderrCapture × Std.Mutex ByteArray
-
-/-- A local resource bracket for this fixture only. The child is owned as soon as it is spawned:
-a capture that fails to start becomes the primary error, and termination, draining, and evidence
-still run. Observe failure before cleanup; keep operation, stream-capture, and evidence-write
-errors independent. `startCapture` exists so a test can fail one capture start. -/
+/-- Own a spawned broker for `act`, then stop and reap it. A failure reports the broker's state
+before cleanup and the tail of its output. -/
 private def withBrokerFailureEvidence
     (spawn : IO (IO.Process.Child capturedBrokerStdio))
-    (act : Beam.Broker.BackendProcess → IO α)
-    (logs? : Option System.FilePath := none)
-    (cleanupTimeoutMs : Nat := 5000)
-    -- Children here use `setsid`; signal the group and its leader, which covers a child that has
-    -- not yet established its session.
-    (adopt : IO.Process.Child capturedBrokerStdio → BaseIO Beam.Broker.BackendProcess :=
-      adoptLeanBroker)
-    (startCapture : String → IO.FS.Handle → IO Capture := fun _ source => startCapturedStream source) :
-    IO α := do
+    (act : Beam.Broker.BackendProcess → IO α) : IO α := do
   let child ← spawn
-  let owner ← adopt child
-  let mut startupError? : Option IO.Error := none
-  let mut captures : Array (String × Option Capture) := #[]
-  for (name, source) in [("stdout", child.stdout), ("stderr", child.stderr)] do
-    if startupError?.isSome then
-      captures := captures.push (name, none)
-      continue
-    try
-      captures := captures.push (name, some (← startCapture name source))
+  let owner ← adoptLeanBroker child
+  let captures ← try
+      #[("stdout", child.stdout), ("stderr", child.stderr)].mapM fun (name, source) =>
+        return (name, ← startCapturedStream source)
     catch error =>
-      startupError? := some <| IO.userError s!"stream fixture {name} capture did not start: {error}"
-      captures := captures.push (name, none)
-  let result : Except IO.Error α ← match startupError? with
-    | some error => pure (.error error)
-    | none => try pure (.ok (← act owner)) catch error => pure (.error error)
-  let observation ← owner.observe
-  -- Retain exit/wait failures in the existing owner; never signal a reaped child again.
-  let termination ← owner.terminate cleanupTimeoutMs
-  let outcomes ← captures.mapM fun (name, capture?) => do
-    match capture? with
-    | some (capture, tail) => pure (name, some (← capture.awaitCompletion), ← tail.atomically get)
-    | none => pure (name, none, ByteArray.empty)
-  let operationError? := match result with
-    | .ok _ => none
-    | .error error => some error
-  let cleanupError? := match termination with
-    | .exited _ => none
-    | .unconfirmed .. => some <| IO.userError "stream fixture cleanup did not confirm child exit"
-  let captureErrors := outcomes.toList.filterMap fun (_, outcome?, _) => match outcome? with
-    | some .drained | none => none
-    | some (.sourceFailed error) => some error
-    | some .pipeStillOpen => some <| IO.userError "stream fixture child output pipe remained open"
-  match operationError? <|> cleanupError? <|> captureErrors.head? with
-  | none => IO.ofExcept result
-  | some error =>
-      let observation := match observation with
-        | none => "still running"
-        | some (.exited code) => s!"exited with code {code}"
-        | some (.waitFailed failure) => s!"exit observation failed: {failure}"
-      let mut details := s!"\nchild {owner.pid} before cleanup: {observation}"
-      match termination with
-      | .exited code => details := details ++ s!"\ncleanup confirmed exit code {code}"
-      | .unconfirmed waitError? signalError? =>
-          details := details ++ "\ncleanup exit unconfirmed"
-          if let some failure := waitError? then details := details ++ s!"\ncleanup wait: {failure}"
-          if let some failure := signalError? then details := details ++ s!"\ncleanup signal: {failure}"
-      if let some logs := logs? then
-        try IO.FS.createDirAll logs catch failure =>
-          details := details ++ s!"\nevidence directory {logs}: {failure}"
-      for (name, outcome?, bytes) in outcomes do
-        match outcome? with
-        | none =>
-            details := details ++ s!"\n{name} capture not started"
-            continue
-        | some .drained => pure ()
-        | some (.sourceFailed failure) => details := details ++ s!"\n{name} capture failed: {failure}"
-        | some .pipeStillOpen => details := details ++ s!"\n{name} capture incomplete: pipe still open"
-        let text := (String.fromUTF8? bytes).getD "<non-UTF-8 tail>"
-        details := details ++ s!"\n{name} tail, at most 8192 bytes:\n{text}"
-        if let some logs := logs? then
-          let path := logs / s!"daemon.{name}.log"
-          try
-            IO.FS.writeBinFile path bytes
-            details := details ++ s!"\n{name} log: {path}"
-          catch failure =>
-            details := details ++ s!"\nevidence write {path}: {failure}"
-      throw <| IO.userError s!"{error}{details}"
+      discard <| owner.terminate 5000
+      throw error
+  let outcome ← (act owner).toBaseIO
+  let mut evidence := match ← owner.observe with
+    | none => s!"child {owner.pid} before cleanup: still running"
+    | some (.exited code) => s!"child {owner.pid} before cleanup: exited with code {code}"
+    | some (.waitFailed failure) => s!"child {owner.pid} before cleanup: exit observation failed: {failure}"
+  let mut issues := #[]
+  if let .unconfirmed wait? signal? ← owner.terminate 5000 then
+    issues := issues.push s!"cleanup did not confirm the child's exit; wait: {wait?}; signal: {signal?}"
+  for (name, capture, tail) in captures do
+    match ← capture.awaitCompletion with
+    | .drained => pure ()
+    | .sourceFailed failure => issues := issues.push s!"{name} capture failed: {failure}"
+    | .pipeStillOpen => issues := issues.push s!"{name} pipe still open after cleanup"
+    let text := (String.fromUTF8? (← tail.atomically get)).getD "<non-UTF-8 tail>"
+    evidence := evidence ++ s!"\n{name} tail, at most 8192 bytes:\n{text}"
+  finishWithIssues (outcome.mapError fun error => IO.userError s!"{error}\n{evidence}") issues
 
 private def expectErrorCode (label code : String) (response : Beam.Broker.Response) : IO Unit :=
   discard <| IO.ofExcept (BeamTest.Broker.ClientUtil.Pure.requireErrorCode label code response)
@@ -310,128 +254,31 @@ private def checkOversizedResults (endpoint : Beam.Broker.Endpoint) (root : Syst
       (← backendCounters endpoint) == before do
     throw <| IO.userError "oversized results disrupted the existing Lean backend"
 
-@[beam_case inprocess "broker.fixture.startup-evidence"]
-def checkStartupFailureEvidence : IO Unit := withScratchDir fun root => do
-  for writeFailure in [false, true] do
-    let marker := root / s!"ready-{writeFailure}"
-    let logs := root / s!"logs-{writeFailure}"
-    if writeFailure then IO.FS.writeFile logs "preserve this non-directory"
-    let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
-    let spawn := do
-      BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := capturedBrokerStdio) (setsid := true)
-        #["out", "child stdout without newline", "err", "child stderr without newline",
-          "write", marker.toString, "ready", "sleep", "60000"]
-    let error? ← try
-      withBrokerFailureEvidence spawn (logs? := some logs) fun owner => do
-        ownerRef.set (some owner)
-        let mut attempts := 500
-        while !(← marker.pathExists) && attempts > 0 do
-          IO.sleep 10
-          attempts := attempts - 1
-        unless ← marker.pathExists do
-          throw <| IO.userError "startup evidence fake child was not ready"
-        discard <| waitForBoundBroker (root / "unpublished-port") owner (timeoutMs := 0)
-      pure none
-    catch error => pure (some error)
-    let some error := error?
-      | throw <| IO.userError "expected fake child readiness to fail"
-    for expected in ["timed out waiting for Beam daemon", "still running",
-        "child stdout without newline", "child stderr without newline", logs.toString] do
-      unless error.toString.contains expected do
-        throw <| IO.userError s!"startup failure omitted '{expected}': {error}"
-    if writeFailure then
-      unless error.toString.contains "evidence write" &&
-          (← IO.FS.readFile logs) == "preserve this non-directory" do
-        throw <| IO.userError "evidence failure replaced the primary error or changed its blocker"
-    else
-      unless (← IO.FS.readFile (logs / "daemon.stdout.log")) == "child stdout without newline" &&
-          (← IO.FS.readFile (logs / "daemon.stderr.log")) == "child stderr without newline" do
-        throw <| IO.userError "startup failure did not retain the original child output"
-    let some owner ← ownerRef.get
-      | throw <| IO.userError "startup evidence fake child was not spawned"
-    match ← owner.observe with
-    | some (.exited _) => pure ()
-    | _ => throw <| IO.userError "startup failure did not collect its child"
-
-/-- A capture that fails to start after the child and an earlier capture exist must still collect
-the child and drain the earlier capture, with the startup failure as the primary error. -/
-@[beam_case inprocess "broker.fixture.capture-startup-evidence"]
-def checkCaptureStartupFailureEvidence : IO Unit := withScratchDir fun root => do
-  let logs := root / "logs"
-  let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
-  try
-    let spawn := do
-      BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) #["sleep", "60000"]
-        (stdio := capturedBrokerStdio) (setsid := true)
-    let error? ← try
-      withBrokerFailureEvidence spawn (logs? := some logs)
-          (adopt := fun child => do
-            let owner ← Beam.Broker.BackendProcess.create child.pid child.tryWait
-              (Beam.ProcessJob.Internal.requestTermination child)
-            ownerRef.set (some owner)
-            pure owner)
-          (startCapture := fun name source => do
-            if name == "stderr" then throw <| IO.userError "controlled stderr capture failure"
-            startCapturedStream source) fun _ =>
-        throw <| IO.userError "the operation ran without its stderr capture"
-      pure none
-    catch error => pure (some error)
-    let some error := error?
-      | throw <| IO.userError "fixture accepted a failed capture start"
-    let some owner ← ownerRef.get
-      | throw <| IO.userError "capture startup fake child was not spawned"
-    match ← owner.observe with
-    | some (.exited _) => pure ()
-    | _ => throw <| IO.userError s!"capture startup failure left its child running: {error}"
-    for expected in ["stderr capture did not start: controlled stderr capture failure",
-        "still running", "cleanup confirmed exit code", "stderr capture not started", logs.toString] do
-      unless error.toString.contains expected do
-        throw <| IO.userError s!"capture startup failure omitted '{expected}': {error}"
-    unless ← (logs / "daemon.stdout.log").pathExists do
-      throw <| IO.userError "capture startup failure did not retain the started stdout capture"
-  finally
-    if let some owner ← ownerRef.get then discard <| owner.terminate 5000
-
-@[beam_case inprocess "broker.fixture.unconfirmed-cleanup-evidence"]
-def checkUnconfirmedCleanupEvidence : IO Unit := withScratchDir fun root => do
+/-- A failing body reports the child's state and output, and leaves no child running. -/
+@[beam_case inprocess "broker.fixture.failure-evidence"]
+def checkFailureEvidence : IO Unit := withScratchDir fun root => do
   let marker := root / "ready"
-  let release := root / "release"
-  let logs := root / "logs"
   let ownerRef ← IO.mkRef (none : Option Beam.Broker.BackendProcess)
-  try
-    let spawn := do
-      BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := capturedBrokerStdio) (setsid := true)
-        #["out", "quiet live child stdout", "err", "quiet live child stderr", "close-stdio",
-          "write", marker.toString, "ready", "await", release.toString, "60000"]
-    let error? ← try
-      -- A no-op termination operation keeps this real child alive until release.
-      -- The assertion cannot race an OS signal; EOF still does not prove child exit.
-      withBrokerFailureEvidence spawn (logs? := some logs) (cleanupTimeoutMs := 0)
-          (adopt := fun child => Beam.Broker.BackendProcess.create
-            child.pid child.tryWait (pure ())) fun owner => do
-        ownerRef.set (some owner)
-        let mut attempts := 500
-        while !(← marker.pathExists) && attempts > 0 do
-          IO.sleep 10
-          attempts := attempts - 1
-        unless ← marker.pathExists do
-          throw <| IO.userError "unconfirmed-cleanup fake child was not ready"
-      pure none
-    catch error => pure (some error)
-    let some error := error?
-      | throw <| IO.userError "fixture accepted drained output as proof of child exit"
-    for expected in ["cleanup did not confirm child exit", "cleanup exit unconfirmed",
-        "still running", "quiet live child stdout", "quiet live child stderr", logs.toString] do
-      unless error.toString.contains expected do
-        throw <| IO.userError s!"unconfirmed cleanup omitted '{expected}': {error}"
-    unless ← (logs / "daemon.stdout.log").pathExists do
-      throw <| IO.userError "cleanup-only failure did not retain its evidence"
-  finally
-    IO.FS.writeFile release "release"
-    if let some owner ← ownerRef.get then
-      match ← owner.terminate 5000 with
-      | .exited _ => pure ()
-      | .unconfirmed .. => throw <| IO.userError "unconfirmed-cleanup fake child was not collected"
+  let spawn := do
+    BeamTest.Fixture.spawn (← BeamTest.Fixture.Program.peer) (stdio := capturedBrokerStdio) (setsid := true)
+      #["out", "child stdout without newline", "err", "child stderr without newline",
+        "write", marker.toString, "ready", "sleep", "60000"]
+  let outcome ← (withBrokerFailureEvidence spawn fun owner => do
+    ownerRef.set (some owner)
+    unless ← waitForPath marker do
+      throw <| IO.userError "the child was not ready"
+    throw <| IO.userError "controlled failure" : IO Unit).toBaseIO
+  let .error error := outcome
+    | throw <| IO.userError "the body's failure was lost"
+  for expected in ["controlled failure", "before cleanup: still running", "child stdout without newline",
+      "child stderr without newline"] do
+    unless error.toString.contains expected do
+      throw <| IO.userError s!"the failure omitted '{expected}': {error}"
+  let some owner ← ownerRef.get
+    | throw <| IO.userError "the child was not spawned"
+  match ← owner.observe with
+  | some (.exited _) => pure ()
+  | _ => throw <| IO.userError "the failure left its child running"
 
 private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
     (check : System.FilePath → Beam.Broker.DaemonIdentity → Beam.Broker.Endpoint →
@@ -458,13 +305,14 @@ private def withStandaloneDaemon (stem : String) (needsWorker : Bool)
         (identity? := some identity) (stdio := capturedBrokerStdio) (extraArgs := extraArgs)
     withBrokerFailureEvidence spawn fun broker => do
       let endpoint ← waitForBoundBroker portFile broker
-      check root identity endpoint broker
-      -- A daemon the case left running stops through its own shutdown, which settles its Lean
-      -- processes. Killed instead, on Windows they end after it, still holding the scratch.
-      if (← broker.observe).isNone then
-        discard <| requireResponseResult "shutdown after the case"
-          (← runClient endpoint Beam.Broker.Request.shutdown)
-        requireGracefulExit "shutdown after the case" broker
+      -- A daemon the case left running, even by failing, stops through its own shutdown, which
+      -- settles its Lean processes. Killed instead, on Windows they end after it, still holding the
+      -- scratch.
+      withFixtureCleanup (check root identity endpoint broker) do
+        if (← broker.observe).isNone then
+          discard <| requireResponseResult "shutdown after the case"
+            (← runClient endpoint Beam.Broker.Request.shutdown)
+          requireGracefulExit "shutdown after the case" broker
 
 @[beam_case process "broker.daemon.request-rejection" needs "loopback"]
 def checkRequestRejection : IO Unit :=

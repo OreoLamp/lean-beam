@@ -281,22 +281,21 @@ private def checkArgumentErrors : Except String Unit := do
 private def checkProjectRootSelection : IO Unit := withScratchDir fun scratch => do
   let root := scratch / "cli-root-selection"
   let leanRoot := root / "lean"
-  let rocqRoot := leanRoot / "rocq"
-  let nested := rocqRoot / "src"
+  let inner := leanRoot / "inner"
+  let nested := inner / "src"
   IO.FS.createDirAll nested
   IO.FS.writeFile (leanRoot / "lean-toolchain") "leanprover/lean4:stable\n"
-  IO.FS.writeFile (rocqRoot / "_RocqProject") "\n"
   let expectedLeanRoot ← Beam.resolveExistingPath leanRoot
-  require "Rocq project markers should not affect Lean root inference"
+  require "root inference should search the enclosing directories"
     ((← cliValue <| Beam.Cli.inferInspectionRoot nested) == expectedLeanRoot)
   let explicitLean ← Beam.resolveExistingPath leanRoot
   require "an explicit root should select the requested Lean workspace"
     ((← cliValue <| Beam.Cli.inspectionRoot { explicitRoot? := some explicitLean }) == explicitLean)
 
-  IO.FS.writeFile (rocqRoot / "lean-toolchain") "leanprover/lean4:stable\n"
-  let sharedRoot ← Beam.resolveExistingPath rocqRoot
+  IO.FS.writeFile (inner / "lean-toolchain") "leanprover/lean4:stable\n"
+  let innerRoot ← Beam.resolveExistingPath inner
   require "root inference should select the nearest Lean project"
-    ((← cliValue <| Beam.Cli.inferInspectionRoot rocqRoot) == sharedRoot)
+    ((← cliValue <| Beam.Cli.inferInspectionRoot nested) == innerRoot)
   -- Session control never infers its project from the working directory.
   for action in ["stop", "recover"] do
     expectUsageContains s!"{action} without --root is a usage error"

@@ -62,8 +62,7 @@ host's real Beam locations (install root, command wrappers, home `.beam/`, insta
 and the toolchain names in the Elan store that cases reach, and fails the run if any changed, including an entry
 that left `git status`. It cannot tell a test's write from yours, so do not edit the checkout during a run. It is a backstop, not a sandbox: it does not see writes inside ignored
 directories such as `.lake/`, further edits to a file that
-was already dirty, changes inside an Elan toolchain, or the Lake cache. Each suite's pytest session
-has its own scratch, since pytest clears it first. A failed run, including one that only its
+was already dirty, changes inside an Elan toolchain, or the Lake cache. A failed run, including one that only its
 summary fails (`--forbid-host-skips`, a missing record), keeps its scratch without the shared
 installations a rerun makes again (each test's own scratch and any failed build stay), and prints
 its path and size. An interrupt
@@ -132,8 +131,7 @@ Every case produces one record (engine, ID, level, needs, outcome `pass`/`fail`/
 `known-bug`, detail, duration), and every selected case must produce exactly one: a Lean engine
 process that leaves a case of its share without a record, or records one it was not given, fails
 the run whatever its exit status, and so does a pytest session that collected a test it never
-recorded, or, for a selection with needs, did not record each test the listing found (pytest
-collects again when it runs; after `-x` stops it, the failure says so). A pytest record passes only with receipts for the test's call and teardown.
+recorded. A pytest record passes only with receipts for the test's call and teardown.
 `beam-test list` prints the facts of every case this platform runs, without running any.
 
 ### Lean cases

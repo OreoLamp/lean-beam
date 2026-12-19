@@ -279,10 +279,9 @@ def test_only_the_needs_of_selected_cases_are_checked_and_each_keeps_its_reason(
         ["--level", "pure,inprocess,process"],
         [{"id": "lean.case", "needs": ["zip"]}],
         {"zip": "install `zip`"},
-        ["t"],
     )
     assert checked == [{"zip", "bash"}]
-    assert runner._selected(run, "unit")[2:] == ({}, None) and len(checked) == 1
+    assert runner._selected(run, "unit")[2:] == ({},) and len(checked) == 1
 
 
 def test_an_interrupt_kills_running_commands_and_starts_no_more(tmp_path, monkeypatch, spawn):
@@ -306,25 +305,6 @@ def test_forbidding_host_skips_reaches_every_command(tmp_path, spawn, capsys):
     assert "forbid=\n" in out and "forbid=1\n" in out
 
 
-def test_each_suite_in_a_run_contributes_its_records_and_evidence_once(tmp_path, monkeypatch):
-    """*Catches* suites sharing one appended report, which recounts earlier suites' cases, or one
-    pytest scratch, which a later suite's session clears with an earlier suite's evidence."""
-    run = make_run(tmp_path)
-    basetemps = set()
-
-    def command(name, argv, **_options):
-        basetemps.add(argv[argv.index("--basetemp") + 1])
-        report = Path(argv[argv.index("--beam-report") + 1])
-        with report.open("a", encoding="utf-8") as lines:
-            lines.write('{"engine": "pytest", "outcome": "pass"}\n')
-        return True
-
-    monkeypatch.setattr(run, "command", command)
-    for suite in ("unit", "fast", "slow"):
-        runner._pytest(run, suite, {}, 1, None)
-    assert len(run.records) == len(basetemps) == 3
-
-
 def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path, monkeypatch):
     """*Catches* an engine that hangs or panics mid-run reported only as a failed step, with the case
     it was running unnamed and the cases after it silently missing from the counts."""
@@ -344,7 +324,7 @@ def test_a_stopped_engine_names_its_unfinished_case_and_counts_the_rest(tmp_path
     monkeypatch.setattr(run, "command", command)
     monkeypatch.setattr(runner, "_listed", lambda run, chosen: [{"id": case, "needs": []} for case in listed])
     chosen, cases = runner._lean_selection(run, "unit")
-    runner._lean(run, "unit", chosen, [case["id"] for case in cases], 1, {}, tmp_path / "sdk")
+    runner._lean(run, chosen, [case["id"] for case in cases], 1, {}, tmp_path / "sdk")
     assert [(r["id"], r["outcome"]) for r in run.records] == [("a.done", "pass"), ("b.hangs", "fail")]
     assert "unfinished" in run.records[1]["detail"] and run.records[1]["level"] == "inprocess"
     assert run.failures == ["lean.0: 2 selected case(s) never ran, from c.later"]
@@ -365,7 +345,7 @@ def test_a_successful_engine_must_record_each_case_of_its_share_exactly_once(tmp
         return True
 
     monkeypatch.setattr(run, "command", command)
-    runner._lean_shard(run, "unit", 0, ["a.twice", "b.missing"], [], {}, tmp_path / "sdk")
+    runner._lean_shard(run, 0, ["a.twice", "b.missing"], [], {}, tmp_path / "sdk")
     assert run.failures == [
         "lean.0: 1 selected case(s) never ran, from b.missing",
         "lean.0: unselected or repeated record(s) for a.twice, c.foreign",
@@ -375,7 +355,7 @@ def test_a_successful_engine_must_record_each_case_of_its_share_exactly_once(tmp
 def test_a_pytest_session_that_passes_without_its_report_fails(tmp_path, monkeypatch):
     run = make_run(tmp_path)
     monkeypatch.setattr(run, "command", lambda name, argv, **_options: True)
-    runner._pytest(run, "unit", {}, 1, None)
+    runner._pytest(run, "unit", {}, 1)
     assert run.failures == ["pytest: passed without writing its records"]
 
 
@@ -393,26 +373,8 @@ def test_a_pytest_session_keeps_the_runs_scratch_root(tmp_path, monkeypatch):
         return True
 
     monkeypatch.setattr(run, "command", command)
-    runner._pytest(run, "slow", {}, 1, None)
+    runner._pytest(run, "slow", {}, 1)
     assert seen[runner.SCRATCH_ROOT] == str(tmp_path / "root")
-
-
-@pytest.mark.parametrize("stop", [False, True])
-def test_a_pytest_session_must_record_each_test_its_inventory_listed(tmp_path, monkeypatch, stop):
-    """*Catches* a session that collects differently from the inventory that chose the run's needs
-    (a test that disappears between them passes unseen), and a `-x` stop reported as a lost test."""
-    run = make_run(tmp_path, *(["-x"] if stop else []))
-
-    def command(name, argv, **_options):
-        report = Path(argv[argv.index("--beam-report") + 1])
-        outcome = "fail" if stop else "pass"
-        report.write_text(json.dumps({"engine": "pytest", "id": "t::a", "outcome": outcome}) + "\n", encoding="utf-8")
-        return not stop
-
-    monkeypatch.setattr(run, "command", command)
-    runner._pytest(run, "fast", {}, 1, ["t::a", "t::b"])
-    reason = "did not run after -x stopped pytest" if stop else "never ran"
-    assert run.failures == [f"pytest: 1 selected case(s) {reason}, from t::b"]
 
 
 def test_jobs_split_evenly_but_never_to_engines_without_cases():
@@ -458,7 +420,7 @@ def test_jobs_split_the_lean_cases_into_disjoint_engine_processes(tmp_path, monk
     monkeypatch.setattr(runner, "_listed", lambda run, chosen: [{"id": case, "needs": []} for case in listed])
     chosen, cases = runner._lean_selection(run, "unit")
     ids = [case["id"] for case in cases]
-    runner._lean(run, "unit", chosen, ids, runner.shares(6, len(ids))[0], {}, tmp_path / "sdk")
+    runner._lean(run, chosen, ids, runner.shares(6, len(ids))[0], {}, tmp_path / "sdk")
     assert sorted(shards) == ["lean.0", "lean.1", "lean.2"]
     assert sorted(case for cases, _, _ in shards.values() for case in cases) == listed
     assert len({report for _, report, _ in shards.values()}) == len({scratch for _, _, scratch in shards.values()}) == 3

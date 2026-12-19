@@ -16,64 +16,32 @@ open BeamTest.Cli.Support
 
 namespace BeamTest.Cli.DaemonControlTest
 
-@[beam_case pure "cli.daemon-control.config-lowering"]
-private def checkLeanConfigLowering : Except String Unit := do
+/-- What names one runtime: a change of any execution or ownership field, and of nothing else,
+changes both the runtime identity and the configuration hash. -/
+@[beam_case pure "cli.daemon-control.config-identity"]
+private def checkConfigIdentity : Except String Unit := do
   let root := System.FilePath.mk "/beam-fixture/backend-config-project"
-  let daemonBin := System.FilePath.mk "/bundle/bin/beam-daemon"
   let lean : Beam.Runtime.Description := {
     command := "/toolchain/bin/lean"
     plugin := "/bundle/lib/libbeam_LSP.so"
     toolchain := "leanprover/lean4:v4.34.0"
     identity := ⟨"/bundle", "lean-bundle"⟩
-    daemonBin
+    daemonBin := "/bundle/bin/beam-daemon"
   }
-  let leanOnly :=
-    Beam.Cli.RuntimeDescription.toWorkspaceBinding lean
-      Beam.Cli.projectDaemonWorkspaceId root
-  BeamTest.Assert.Pure.require "Lean-only lowering should retain the complete Lean command"
-    (leanOnly.leanCmd == lean.command)
-  BeamTest.Assert.Pure.require "Lean-only lowering should retain the complete Lean plugin"
-    (leanOnly.plugin == lean.plugin.toString)
-  BeamTest.Assert.Pure.require "Lean-only lowering should retain the complete Lean toolchain"
-    (leanOnly.toolchain == lean.toolchain)
-  BeamTest.Assert.Pure.require "Lean-only lowering should retain its bundle identity"
-    (leanOnly.bundleId == lean.identity.generation)
-  let leanOnlyDesired : Beam.Cli.DesiredConfig := {
-    root, runtime := lean
-  }
-  let differentPlugin : Beam.Cli.DesiredConfig := {
-    leanOnlyDesired with runtime := { lean with plugin := "/other/plugin.so" }
-  }
-  BeamTest.Assert.Pure.require "configuration hashes should distinguish backend plugins"
-    (leanOnlyDesired.configHash != differentPlugin.configHash)
-  let replacement := { leanOnlyDesired with runtime := { lean with identity := { lean.identity with generation := "replacement" } } }
-  BeamTest.Assert.Pure.require "generation changes at the same execution paths must invalidate session identity"
-    (replacement.configHash != leanOnlyDesired.configHash)
-  let independent := { lean with identity := { lean.identity with installation := "/independent" } }
-  BeamTest.Assert.Pure.require "installation ownership participates in frozen configuration identity"
-    (({ leanOnlyDesired with runtime := independent }).configHash != leanOnlyDesired.configHash)
-  BeamTest.Assert.Pure.require "matching paths and generations cannot erase installation ownership"
-    (!lean.sameRuntime independent)
-  BeamTest.Assert.Pure.require "selector aliases do not change execution identity"
-    (lean.sameRuntime { lean with toolchain := "alias" })
-
-  let alias := { lean with toolchain := "different diagnostic alias" }
-  BeamTest.Assert.Pure.require "selector aliases do not change the project configuration hash"
-    (alias.configHash root == lean.configHash root)
-  for changed in [{ lean with command := "/other/lean" },
-      { lean with plugin := "/other/plugin" }, { lean with daemonBin := "/other/helper" },
-      independent, { lean with identity := { lean.identity with generation := "new-generation" } }] do
-    BeamTest.Assert.Pure.require "each execution or ownership field changes the runtime binding" (!lean.sameRuntime changed)
-    BeamTest.Assert.Pure.require "each execution or ownership field changes the project configuration"
+  for (field, changed) in [
+      ("command", { lean with command := "/other/lean" }),
+      ("plugin", { lean with plugin := "/other/plugin" }),
+      ("daemon", { lean with daemonBin := "/other/helper" }),
+      ("installation", { lean with identity := { lean.identity with installation := "/independent" } }),
+      ("generation", { lean with identity := { lean.identity with generation := "new-generation" } })] do
+    BeamTest.Assert.Pure.require s!"another {field} is another runtime" (!lean.sameRuntime changed)
+    BeamTest.Assert.Pure.require s!"another {field} is another configuration"
       (lean.configHash root != changed.configHash root)
-  BeamTest.Assert.Pure.require "project root participates in the configuration hash"
+  let alias := { lean with toolchain := "different diagnostic alias" }
+  BeamTest.Assert.Pure.require "a selector alias is the same runtime and configuration"
+    (lean.sameRuntime alias && alias.configHash root == lean.configHash root)
+  BeamTest.Assert.Pure.require "the project root participates in the configuration hash"
     (lean.configHash root != lean.configHash "/another/project")
-  BeamTest.Assert.Pure.require "CLI and daemon share the same configuration identity"
-    (leanOnlyDesired.configHash == lean.configHash root)
-  let lowered := Beam.Broker.BrokerConfig.ofRuntime root lean
-  BeamTest.Assert.Pure.require "daemon lowering retains the same execution components"
-    (lowered.lean?.any fun config => config.command == lean.command && config.plugin == lean.plugin &&
-      config.lakeHelper == lean.daemonBin)
 
 private def requireJsonNat (label field : String) (expected : Nat) (json : Json) : IO Unit := do
   let actual ← IO.ofExcept <| json.getObjValAs? Nat field

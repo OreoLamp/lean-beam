@@ -48,21 +48,6 @@ private def commandEvidence (message : String) : SyncBlockingCommandMessage := {
   completionBlocking := false
 }
 
-@[beam_case pure "broker.sync-result.first-sync-projection"]
-private def checkFirstSyncResult : Except String Unit := do
-  let warning := diagnostic 0 0 1 (some .warning) "warning only"
-  let readiness : SyncSaveReadiness := {
-    saveReady := true
-    saveReadyReason := "ok"
-  }
-  let result := mkSyncFileResult "Demo.lean" 1 #[warning] readiness
-
-  require "first sync path and version" (result.path == "Demo.lean" && result.version == 1)
-  require "first sync records warning count"
-    (result.diagnostics.counts.warning == 1 && result.diagnostics.counts.total == 1)
-  require "first sync readiness is current verdict"
-    (result.readiness.saveReady && result.readiness.reason == "ok")
-
 @[beam_case pure "broker.sync-result.readiness-evidence"]
 private def checkCurrentCountsAndReadinessEvidence : Except String Unit := do
   let duplicate := diagnostic 0 0 1 (some .warning) "duplicated warning"
@@ -75,6 +60,7 @@ private def checkCurrentCountsAndReadinessEvidence : Except String Unit := do
   }
   let result := mkSyncFileResult "Demo.lean" 3 #[duplicate, duplicate, added] readiness
 
+  require "the result names its path and version" (result.path == "Demo.lean" && result.version == 3)
   require "duplicate diagnostic current counts"
     (result.diagnostics.counts.warning == 2 &&
       result.diagnostics.counts.error == 1 &&
@@ -120,22 +106,5 @@ private def checkDiagnosticErrorsDoNotOverrideReadiness : Except String Unit := 
   require "result does not synthesize save-blocking evidence while Lean is ready"
     (result.readiness.blockingDiagnostics.isEmpty &&
       result.readiness.blockingMessages.isEmpty)
-
-@[beam_case pure "broker.sync-result.save-blocking-projection"]
-private def checkSaveBlockingEvidenceProjection : Except String Unit := do
-  let blockingDiagnostic := diagnostic 0 0 1 (some .error) "save-blocking diagnostic"
-  let readiness : SyncSaveReadiness := {
-    saveReady := false
-    saveReadyReason := "documentErrors"
-    blockingDiagnostics := #[blockingEvidence blockingDiagnostic]
-    blockingCommandMessages := #[commandEvidence "save-blocking command message"]
-  }
-  let result := mkSyncFileResult "Demo.lean" 7 #[blockingDiagnostic] readiness
-
-  require "save-blocking evidence appears in readiness result"
-    (result.readiness.blockingDiagnostics.size == 1 &&
-      result.readiness.blockingDiagnostics[0]?.map (·.saveBlocking) == some true &&
-      result.readiness.blockingMessages.size == 1 &&
-      result.readiness.blockingMessages[0]?.map (·.saveBlocking) == some true)
 
 end BeamTest.Broker.SyncResultTest

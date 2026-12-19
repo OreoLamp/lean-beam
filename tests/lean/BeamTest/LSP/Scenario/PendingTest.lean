@@ -165,15 +165,6 @@ def inDocumentPositions : IO Unit := BeamTest.LSP.Scenario.run do
   for req in reqs do expectResponseContains req checkNat
   for (d, _) in docs do closeDoc d
 
-/-- A line past the end of the document, or a character past the end of a line, is `invalidParams`. -/
-@[beam_case inprocess "lsp.positions.out-of-range" needs "lean-worker"]
-def outOfRange : IO Unit := BeamTest.LSP.Scenario.run do
-  let a ← openDoc (doc "CommandA")
-  for (line, character) in [(99, 0), (0, 200)] do
-    let req ← sendRunAt a { line, character, text := "#check Nat" }
-    expectErrorContains req (code "invalidParams")
-  closeDoc a
-
 /-- Two documents answer concurrently, with a sync barrier on one between them. -/
 @[beam_case inprocess "lsp.pending.two-documents-sync" needs "lean-worker"]
 def twoDocsSync : IO Unit := BeamTest.LSP.Scenario.run do

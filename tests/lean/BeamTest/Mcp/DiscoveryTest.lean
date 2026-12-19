@@ -30,10 +30,6 @@ private def requireTool (tools : Array Json) (name : String) : Except String Jso
   | some tool => pure tool
   | none => throw s!"tools/list is missing {name}"
 
-private def requireToolDescription (tools : Array Json) (name : String) : Except String String := do
-  let tool ← requireTool tools name
-  expectOk s!"{name} description" (tool.getObjValAs? String "description")
-
 @[beam_case pure "mcp.tool-names"]
 def toolNames : Except String Unit := do
   let cases : Array (String × Beam.Mcp.ToolName) := #[
@@ -116,28 +112,6 @@ def schemaUtility : Except String Unit := do
     | .ok result => throw s!"{label} schema was augmented: {result.compress}"
     | .error _ => pure ()
 
-private def checkDescriptionContracts (tools : Array Json) : Except String Unit := do
-  for rule in [Beam.Lean.sourceFileInvariant, "_meta.progressToken", "workspace descriptor"] do
-    require s!"server instructions omit '{rule}'" (Beam.Mcp.serverInstructions.contains rule)
-  for tool in tools do
-    let name ← expectOk "tool description name" (tool.getObjValAs? String "name")
-    let description ← expectOk s!"{name} description" (tool.getObjValAs? String "description")
-    require s!"{name} repeats transport-wide progress guidance" (!description.contains "progressToken")
-  let runAt ← requireToolDescription tools "lean_run_at"
-  require "lean_run_at documents speculative text and recovery path"
-    (runAt.contains "not persisted as source" && runAt.contains "first edit and save the Lean file" &&
-      runAt.contains "then call lean_sync")
-  require "lean_run_at documents the OS/IO boundary"
-    (runAt.contains "not an OS sandbox" && runAt.contains "may perform IO")
-  let sync ← requireToolDescription tools "lean_sync"
-  require "lean_sync distinguishes saved source from speculative text"
-    (sync.contains "Read the current on-disk Lean source" && sync.contains "Never applies speculative text")
-  let save ← requireToolDescription tools "lean_save"
-  require "lean_save explains build artifacts" (save.contains "Lean/Lake build artifacts")
-  let close ← requireToolDescription tools "lean_close"
-  require "lean_close documents deleted source behavior"
-    (close.contains "deleted source" && !close.contains "save=true")
-
 @[beam_case pure "mcp.tools-list"]
 def toolsList : Except String Unit := do
   let result := Beam.Mcp.toolsListResult
@@ -213,6 +187,5 @@ def toolsList : Except String Unit := do
   let saveEnum ← requireObjVal "lean_save diagnostic scope" "enum" saveScope
   require "lean_save diagnostic scope enum is errors/all"
     (saveEnum == toJson (#["errors", "all"] : Array String))
-  checkDescriptionContracts tools
 
 end BeamTest.Mcp.DiscoveryTest

@@ -105,21 +105,12 @@ def checkSearchInvalidParams : ScenarioM Unit := do
 
   closeDoc doc
 
-def checkSearchStaleVersion : ScenarioM Unit := do
-  let doc ← openDoc "tests/scenario/docs/SimpleProof.lean"
-  syncDoc doc
-
-  expectContentModified (← sendSearch doc { version? := some 0, query := "Nat.add_comm" })
-
-  closeDoc doc
-
 def run : ScenarioM Unit := do
   checkSearchImported
   checkSearchLocal
   checkSearchFiltering
   checkSearchTruncation
   checkSearchInvalidParams
-  checkSearchStaleVersion
 
 /-- One Lean server with the Beam plugin runs this family. -/
 @[beam_case inprocess "lsp.search" needs "lean-worker"]

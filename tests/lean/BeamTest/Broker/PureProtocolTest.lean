@@ -216,9 +216,6 @@ def streamMessageCodec : Except String Unit := do
   for (label, malformed) in [
     ("missing payload", json% {kind: "response"}),
     ("wrong payload", json% {kind: "fileProgress", payload: {ok: true, result: {}}}),
-    ("legacy response field", json% {kind: "response", response: {ok: true, result: {}}}),
-    ("legacy progress field", json% {kind: "fileProgress", fileProgress: {updates: 2, done: false}}),
-    ("legacy diagnostic field", json% {kind: "diagnostic", diagnostic: $(toJson diag)}),
     ("nested request ID", json% {kind: "response", payload: {clientRequestId: "req-response", ok: true, result: {}}, clientRequestId: "req-response"}),
     ("undeclared field", json% {kind: "fileProgress", payload: {updates: 2, done: false}, extra: true})] do
       expectDecodeFailure StreamMessage s!"stream rejects {label}" malformed

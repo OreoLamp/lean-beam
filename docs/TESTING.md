@@ -539,8 +539,8 @@ this external watchdog covers stalls beyond those individual waits, including bl
 
 ## CI Map
 
-[ci.yml](../.github/workflows/ci.yml) says which suite runs on which OS and nothing more; the
-runner owns what each suite selects. CI runs the top of the ladder, `slow`, which includes `unit` and
+[ci.yml](../.github/workflows/ci.yml) says which suite runs on which OS, and how many
+processes `slow` gets; the runner owns what each suite selects. CI runs the top of the ladder, `slow`, which includes `unit` and
 `fast`. Every job passes `--forbid-host-skips`, so whatever does not run
 on an OS is declared with `on`, for cases and steps alike.
 

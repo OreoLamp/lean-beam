@@ -151,6 +151,10 @@ private def checkLateWriteFailure (kind : LateWriteFailure) : IO Unit := withScr
         PendingRequestStore.close initial.pending failure
         discard <| IO.wait task
 
+/-- For a case that waits out a stalled shutdown step and then needs the real child's kill confirmed
+within the same bound. -/
+private def stalledShutdownTimeoutMs : Nat := 1000
+
 private inductive ShutdownReply where
   | success
   | error
@@ -165,7 +169,8 @@ private def checkShutdownReplyCleanup (reply : ShutdownReply) : IO Unit := withS
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } workspaceId
   withFixtureCleanup (cleanup := runtime.close) do
-    withShutdownObservedSession workspaceId base (base / "shutdown") .stall fun initial => do
+    withShutdownObservedSession workspaceId base (base / "shutdown") .stall
+        (shutdownTimeoutMs := stalledShutdownTimeoutMs) fun initial => do
       let releaseExit ← IO.Promise.new
       let shutdownWrites ← IO.mkRef (0 : Nat)
       let exitWrites ← IO.mkRef (0 : Nat)
@@ -240,7 +245,8 @@ private def checkReaderFailureOverlapsClose (order : CleanupOrder) : IO Unit := 
   let runtime ← ServerRuntime.create { root := base } workspaceId
   let exitConfirmed ← IO.mkRef false
   withFixtureCleanup (cleanup := runtime.close) do
-    withShutdownObservedSession workspaceId base (base / "shutdown") .stall (exitConfirmed? := some exitConfirmed) fun initial => do
+    withShutdownObservedSession workspaceId base (base / "shutdown") .stall
+        (exitConfirmed? := some exitConfirmed) (shutdownTimeoutMs := stalledShutdownTimeoutMs) fun initial => do
       let readerStarted ← IO.Promise.new
       let failReader ← IO.Promise.new
       let shutdownStarted ← IO.Promise.new
@@ -331,7 +337,7 @@ private def exitedSessionWithInheritedStdio
   let pending ← PendingRequestStore.create
   let stderrCapture ← startBackendStderrCapture child.stderr
   let proc ← BackendProcess.create (Beam.processChildPid child) child.tryWait child.kill
-  let some (.exited _) ← proc.waitForExit 1000
+  let some (.exited _) ← proc.waitForExit fixtureExitTimeoutMs
     | throw <| IO.userError "inherited-stdio fixture leader did not exit"
   pure {
     workspaceId
@@ -344,6 +350,7 @@ private def exitedSessionWithInheritedStdio
     stdout := IO.FS.Stream.ofHandle child.stdout
     stderrCapture
     pending
+    -- The leader has exited; cleanup waits out only the descendant's hold on stderr.
     shutdownTimeoutMs := 25
   }
 
@@ -386,7 +393,7 @@ private def checkWorkspaceTransitionReleasesStateMutex : IO Unit := withScratchD
     require "unrelated workspace query should retain its root" ((← IO.ofExcept queryOutcome) == some observerRoot)
     require "unrelated workspace query should finish before teardown" (!(← IO.hasFinished teardownTask))
     -- End the stall; teardown observes the exit through the same process owner.
-    let .exited _ ← session.proc.terminate 1000
+    let .exited _ ← session.proc.terminate fixtureExitTimeoutMs
       | throw <| IO.userError "the stalled backend did not exit when killed"
     match ← IO.ofExcept (← IO.wait teardownTask) with
     | .error failure => throw <| IO.userError s!"reset failed: {failure.error.message}"
@@ -455,7 +462,7 @@ private def checkUnconfirmedCleanup
   IO.FS.createDirAll base
   let runtime ← ServerRuntime.create { root := base } workspaceId
   BeamTest.Fixture.withFixtureCleanup (cleanup := closeInjected runtime) do
-    withShutdownObservedSession workspaceId base (base / "shutdown") .stall fun initial => do
+    withShutdownObservedSession workspaceId base (base / "shutdown") .stall (shutdownTimeoutMs := 25) fun initial => do
       let polls ← IO.mkRef (0 : Nat)
       let signals ← IO.mkRef (0 : Nat)
       let writes ← IO.mkRef (0 : Nat)
@@ -569,7 +576,7 @@ private def checkFailedReaderAdmission : IO Unit := withScratchDir fun scratch =
     IO.FS.writeFile path text
     let uri := sessionUri (← IO.FS.realPath path)
     let doc ← IO.ofExcept <| BeamTest.Broker.DocumentFixture.accepted (DocumentState.FileSnapshot.ofText text default)
-    withShutdownObservedSession failedId base (base / "failed-shutdown") .stall fun initial => do
+    withShutdownObservedSession failedId base (base / "failed-shutdown") .stall (shutdownTimeoutMs := 25) fun initial => do
       withShutdownObservedSession healthyId (base / "healthy") (base / "healthy-shutdown") .stall fun healthy => do
         let exitCode ← IO.mkRef (none : Option UInt32)
         let failedWrites ← IO.mkRef (0 : Nat)
@@ -940,7 +947,6 @@ private def checkExitedSessionCleanupFailure
         stdout := IO.FS.Stream.ofHandle child.stdout
         stderrCapture := capture
         pending := ← PendingRequestStore.create
-        shutdownTimeoutMs := 25
       }
       let pending : PendingRequest := {
         promise := ← IO.Promise.new

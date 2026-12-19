@@ -85,10 +85,9 @@ def startBackendStderrCapture (stderr : IO.FS.Handle) : IO BackendStderrCapture 
 def sessionShutdownReplyTimeoutMs : Nat :=
   1000
 
-/-- How a runtime starts and stops its workspaces' backends. Production uses the defaults; test cases
-shorten the bounds and substitute the launcher. -/
+/-- How a runtime starts its workspaces' backends. Production uses the defaults; test cases shorten the
+bound and substitute the launcher. -/
 structure BackendSettings where
-  shutdownTimeoutMs : Nat := sessionShutdownReplyTimeoutMs
   /-- Bound for a started backend to answer `initialize`. -/
   initializeTimeoutMs : Nat := 30000
   launch : BackendLauncher := spawnBackend
@@ -754,7 +753,8 @@ private def acquireBackendSession
     (output? : Option Beam.WorkspaceOutput.Buffer)
     (backend : BackendSettings) : IO (Except BrokerFailure Session) := do
   let root := config.root
-  let { shutdownTimeoutMs, initializeTimeoutMs, launch } := backend
+  let { initializeTimeoutMs, launch } := backend
+  let shutdownTimeoutMs := sessionShutdownReplyTimeoutMs
   let child ← match ← launch config (← requestHelperControl cancelRef? output?) with
     | .error failure => return .error failure
     | .ok child => pure child

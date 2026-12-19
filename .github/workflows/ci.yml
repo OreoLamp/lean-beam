@@ -68,8 +68,10 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-toolchain-build-${{ hashFiles('tests/save_olean_project/lean-toolchain') }}-${{ github.sha }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-toolchain-build-${{ hashFiles('tests/save_olean_project/lean-toolchain') }}-
 
+      # Four processes on every runner. The macOS one has 3 CPUs, whose default split would leave pytest
+      # a single worker that runs on alone long after the Lean engines finish.
       - name: Slow
-        run: python scripts/beam-test.py slow --forbid-host-skips
+        run: python scripts/beam-test.py slow --forbid-host-skips --jobs 4
 
       # Saved even when a test failed: the build itself is sound, and a red run should not leave the
       # next one cold. `slow` builds everything `install` restores.

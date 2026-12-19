@@ -4,8 +4,8 @@
 """Exercise real two-target standalone construction against a private home, install root, and elan home.
 
 Requires the exact targets below in the host elan home. Never writes outside its own temporary root
-except the checkout's `.lake` build output, as any installer run does. Keep two cache-disabled
-constructions for the independent rebuild check before using a fixture-owned cache in later cases."""
+except the checkout's `.lake` build output, as any installer run does. The second construction rebuilds
+independently of the first, which stores nothing in a cache, and fills the later cases' cache."""
 
 import hashlib
 import json
@@ -109,7 +109,27 @@ def qualify(validation):
     assert not (generation / "libexec/beam-install-runtime").exists()
     print("real two-target construction and installed artifact hashes passed", flush=True)
 
-    install("second independent construction (cache disabled)", *options)
+    assert not (generation / ".construction").exists(), "temporary target builds reached the publication"
+    assert not (install_root / "state").exists(), "construction persisted state outside the generation"
+    assert not list(install_root.glob(".staging-*")), "construction retained a staging tree"
+    print("construction left no build directories or persistent cache", flush=True)
+
+    # The first construction stored nothing in a cache, so the second can reuse none of it: this one holds
+    # only what the installer's build of its own tool adds first. Later cases reuse what the second
+    # stored; the host SDK caches stay untouched.
+    fixture_cache = validation / "lake-cache"
+    fixture_cache.mkdir()
+    env["LAKE_CACHE_DIR"] = str(fixture_cache)
+    env.pop("LAKE_ARTIFACT_CACHE")
+
+    # An upgraded root may still hold an earlier construction cache; the installer neither reads,
+    # removes, nor extends it.
+    legacy = install_root / "state/install-bundles/linux-x86_64/legacy-entry"
+    legacy.mkdir(parents=True)
+    (legacy / "sentinel").write_text("earlier construction cache")
+    legacy_before = sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*"))
+
+    install("second independent construction (fills the fixture cache)", *options)
     reinstalled = (install_root / "current").resolve()
     if reinstalled != generation:
         # Name the artifacts whose bytes differ, so a non-reproducible build is diagnosable.
@@ -124,28 +144,7 @@ def qualify(validation):
     assert len(list((install_root / "versions").iterdir())) == 1
     print("unchanged reinstall reused the complete immutable generation", flush=True)
 
-    assert not (generation / ".construction").exists(), "temporary target builds reached the publication"
-    assert not (install_root / "state").exists(), "construction persisted state outside the generation"
-    assert not list(install_root.glob(".staging-*")), "construction retained a staging tree"
-    print("construction left no build directories or persistent cache", flush=True)
-
-    # Both constructions above are cache-disabled. Later cases share only this owned fixture cache,
-    # leaving the independent rebuild comparison and the host SDK caches untouched.
-    fixture_cache = validation / "lake-cache"
-    fixture_cache.mkdir()
-    assert not list(fixture_cache.iterdir())
-    env["LAKE_CACHE_DIR"] = str(fixture_cache)
-    env.pop("LAKE_ARTIFACT_CACHE")
-
-    # An upgraded root may still hold an earlier construction cache; the installer neither reads,
-    # removes, nor extends it.
-    legacy = install_root / "state/install-bundles/linux-x86_64/legacy-entry"
-    legacy.mkdir(parents=True)
-    (legacy / "sentinel").write_text("earlier construction cache")
-    legacy_before = sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*"))
-    install("populate fixture cache", *options)
     assert any(path.is_file() for path in fixture_cache.rglob("*")), "fixture cache was not populated"
-    assert (install_root / "current").resolve() == generation
     assert (legacy / "sentinel").read_text() == "earlier construction cache"
     assert sorted(str(path.relative_to(install_root)) for path in (install_root / "state").rglob("*")) == legacy_before
     print("reinstall left an earlier construction cache untouched and wrote nothing new", flush=True)

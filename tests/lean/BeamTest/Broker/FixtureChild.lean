@@ -19,10 +19,14 @@ inductive ShutdownBehavior where
   | stall
   deriving BEq
 
+/-- Bound for a real fixture child to exit, on its own or when killed. No passing case waits it out, so
+it allows for a loaded host: Windows can take well over 25 ms to show even a killed process as gone. -/
+def fixtureExitTimeoutMs : Nat := 10000
+
 /-- Reap an owned fixture if it is still running, without waiting indefinitely or re-signalling it. -/
 def cleanupFixtureChild
     (process : BackendProcess) : IO Unit := do
-  match ← process.terminate 1000 with
+  match ← process.terminate fixtureExitTimeoutMs with
   | .exited _ => pure ()
   | .unconfirmed (some err) _ => throw err
   | .unconfirmed none signalError? =>
@@ -47,13 +51,15 @@ def withFixtureChild
   let process ← BackendProcess.create (Beam.processChildPid child) tryWait child.kill
   BeamTest.Fixture.withFixtureCleanup (act child process) (cleanupFixtureChild process)
 
+/-- A session whose backend is a real child. `shutdownTimeoutMs` bounds every step of its shutdown, so
+shorten it only for a case that waits a step out. -/
 def withShutdownObservedSession
     (workspaceId : WorkspaceId)
     (root sentinel : System.FilePath)
     (behavior : ShutdownBehavior)
     (act : Session → IO α)
     (exitConfirmed? : Option (IO.Ref Bool) := none)
-    (shutdownTimeoutMs : Nat := 25) : IO α :=
+    (shutdownTimeoutMs : Nat := fixtureExitTimeoutMs) : IO α :=
   -- A stalled child ignores SIGTERM, so only the owner's escalation ends it.
   let stall := match behavior with | .exit => #[] | .stall => #["ignore-sigterm"]
   let readyPath := s!"{sentinel}.\{pid}.ready"

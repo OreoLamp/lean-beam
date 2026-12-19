@@ -252,6 +252,29 @@ def _phase_two(monkeypatch, run, *, unavailable):
     return ran
 
 
+@pytest.mark.on("posix")
+def test_macos_starts_built_executables_from_files_of_their_own(tmp_path, monkeypatch, hardlinks):
+    """*Catches* an executable started through its hard link to Lake's artifact cache, where macOS may
+    look for its shared libraries beside the cached file."""
+    cached, built = tmp_path / "cached", tmp_path / "bin"
+    built.mkdir()
+    cached.write_bytes(b"engine")
+    cached.chmod(0o555)
+    os.link(cached, built / "engine")
+    (built / "engine.trace").write_text("{}")
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_ENGINE", built / "engine")
+    monkeypatch.setattr(runner, "lake", lambda sdk: "lake")
+    run = make_run(tmp_path)
+    monkeypatch.setattr(run, "command", lambda *_args, **_options: True)
+    for platform, links in (("linux", 2), ("darwin", 1)):
+        monkeypatch.setattr(runner.sys, "platform", platform)
+        assert runner._build(run, [], None)
+        assert (built / "engine").stat().st_nlink == cached.stat().st_nlink == links
+    assert (built / "engine").read_bytes() == b"engine" and os.access(built / "engine", os.X_OK)
+    assert sorted(path.name for path in built.iterdir()) == ["engine", "engine.trace"]
+
+
 def test_phase_two_depends_on_its_own_phase_one_not_on_earlier_failures(tmp_path, monkeypatch):
     """*Catches* a suite skipped because another suite, or a concurrent lint check, failed first."""
     run = make_run(tmp_path)

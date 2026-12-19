@@ -447,10 +447,11 @@ save/checkpoint regression suite uses separate fixture packages that do not enab
 Lake replay cannot masquerade as a Beam-written artifact.
 
 Lake may hard-link executables to its artifact cache. On macOS, dyld can identify that inode by its
-cache path, so a raw cached frontend may fail to find its sibling `lib/lean` libraries. Construction
-and native packaging copy executables into independent files before running them;
-`installation.construction.stage-output` checks that boundary. Do not modify a cache-linked build
-output in place.
+cache path, so a raw cached frontend may fail to find its sibling `lib/lean` libraries. Construction,
+native packaging and everything in the tests that starts a built executable (the test runner, the native
+qualification and the save-trace reader) copy executables into independent files before running them;
+`installation.construction.stage-output` checks that boundary for construction. Do not modify a
+cache-linked build output in place.
 
 The shared Lean CI setup caches the Beam build and uv dependencies (unpruned, so the wheels
 themselves). Elan downloads each job's Lean SDKs uncached: a release archive downloads and unpacks

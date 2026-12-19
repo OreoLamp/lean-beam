@@ -19,6 +19,7 @@ from beam_test.legacy import (
     require_pinned_sdk,
 )
 from beam_test.save_trace import check_target_lake_reads_trace
+from beam_test.scratch import separate_from_lake_cache
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -34,6 +35,7 @@ def main():
     suffix = ".exe" if os.name == "nt" else ""
     fixture = REPO / ".lake/build/bin" / ("beam-lake-helper-client-fixture" + suffix)
     require_executable(fixture, "Run lake build beam-lake-helper-client-fixture first.")
+    separate_from_lake_cache(fixture.parent)
     prefixes = (
         [path.resolve() for path in args.lean_prefix]
         if args.lean_prefix

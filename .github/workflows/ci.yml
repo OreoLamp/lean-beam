@@ -213,6 +213,16 @@ jobs:
           MSYS2_LOCATION: ${{ steps.native-msys2.outputs.msys2-location }}
         run: '"$env:MSYS2_LOCATION/clang64/bin" >> $env:GITHUB_PATH'
 
+      # The qualification first builds the checkout's ordinary configuration, which `slow` saves for each
+      # OS and architecture it runs on. The toolchain build it then checks starts from nothing, in
+      # directories of its own.
+      - name: Restore the Beam build
+        uses: actions/cache/restore@v5
+        with:
+          path: .lake/build
+          key: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-lake-build-${{ hashFiles('lean-toolchain') }}-
+
       - name: Build, relocate, and exercise native toolchain
         shell: bash
         run: |

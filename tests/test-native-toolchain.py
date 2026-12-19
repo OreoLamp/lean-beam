@@ -25,7 +25,7 @@ from beam_test.legacy import (
     require_loopback,
     validate_scratch_base,
 )
-from beam_test.scratch import link_or_copy
+from beam_test.scratch import link_or_copy, separate_from_lake_cache
 
 if __name__ == "__main__":
     prepare_legacy_python()
@@ -350,6 +350,7 @@ def qualify(args, lean_prefix, scratch):
             ],
             env=build_env,
         )
+        separate_from_lake_cache(REPO / ".lake/build/bin")
         run_ordinary_source_checks(lean_prefix, build_env)
         _, runtime_files = run_json(
             [lean_prefix / "bin" / f"lake{EXE}", "script", "run", "beamSharedRuntimeFiles"], env=build_env

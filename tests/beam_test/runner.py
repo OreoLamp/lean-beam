@@ -42,7 +42,7 @@ from .guards import Cleanliness
 from .installation import discard_shared_builds
 from .lint import CHECKS
 from .prerequisites import NEEDS, require_known, unavailable
-from .scratch import exclusive, remove_scratch, scratch_root
+from .scratch import exclusive, remove_scratch, scratch_root, separate_from_lake_cache
 from .sdk import REPO_TOOLCHAIN_MARKER, admit, exe, lake, lean
 
 # Every step is bounded, so a hang ends as a labelled failure with its output tail.
@@ -323,9 +323,12 @@ def _build(run, targets, sdk):
         print(f"[beam-test] waiting for another beam-test run's build on this checkout ({lock})", flush=True)
 
     with exclusive(lock, waiting):
-        return run.command(
+        built = run.command(
             "build", [lake(sdk), "build", *targets], construction=True, timeout=BUILD_TIMEOUT, quiet=True
         )
+        if built:
+            separate_from_lake_cache(_ENGINE.parent)
+        return built
 
 
 def _needs(run, cases):

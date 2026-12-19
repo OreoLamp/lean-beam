@@ -44,6 +44,21 @@ def link_or_copy(source, destination):
     return destination
 
 
+def separate_from_lake_cache(directory):
+    """On macOS, give each executable in a build's `bin` that Lake hard-linked to its artifact cache a
+    file of its own; call it before starting one. macOS may start such a file under its name in the
+    cache, where `@loader_path/../lib/lean` does not exist. A rename replaces the link, so the cached
+    file is untouched; Lake trusts the copy's recorded hash."""
+    if sys.platform != "darwin":
+        return
+    for path in Path(directory).iterdir():
+        if path.stat().st_nlink > 1:
+            copy = path.with_name(f"{path.name}.separate")
+            copy.unlink(missing_ok=True)  # an interrupted run's, read-only like its source
+            shutil.copy2(path, copy)
+            copy.replace(path)
+
+
 def sha256_file(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 

@@ -295,11 +295,12 @@ private def completionReply (description : Beam.Runtime.Description) (root : Sys
   finally
     server.close
 
-/-- Failed cleanup after an accepted preparation reply must preserve the canonical checkpoint. -/
+/-- Failed cleanup after an accepted preparation reply must preserve the canonical checkpoint. The
+fault makes the helper's own job directory unremovable, so this case removes it. -/
 private def preparationCleanupFailure (description : Beam.Runtime.Description)
     (root gate : System.FilePath) : IO Unit := do
   let server ← ServerRuntime.create (BrokerConfig.ofRuntime root description) workspaceId
-  let obstacle? ← IO.mkRef (none : Option System.FilePath)
+  let retained? ← IO.mkRef (none : Option (System.FilePath × System.FilePath))
   try
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
     let saved : SaveOleanResult ← IO.ofExcept <| fromJson?
@@ -310,27 +311,25 @@ private def preparationCleanupFailure (description : Beam.Runtime.Description)
     let before ← doc server uri
     IO.FS.writeFile (gate / "enabled") ""
     let pending ← Beam.dedicatedTask <|
-      call server (.close { path := "Main.lean", saveArtifacts? := some true })
+      call server (.saveOlean { path := "Main.lean" })
     try
       waitForGate gate
       let entered ← IO.ofExcept <| Json.parse (← Beam.readPublishedFile (gate / "entered"))
       let job : System.FilePath ← IO.ofExcept <| entered.getObjValAs? System.FilePath "job"
-      let temporaryRoot ← IO.FS.realPath (gate / "helper-temporary")
-      require "cleanup fault must stay in the fixture's temporary root"
+      let some temporaryRoot ← IO.getEnv "TMPDIR" | throw <| IO.userError "the engine has no TMPDIR"
+      let some temporary := job.parent | throw <| IO.userError s!"helper job has no parent: {job}"
+      require "cleanup fault must stay in the engine's temporary root"
         (job.fileName == some "job" &&
-         (← IO.FS.realPath (job.parent.bind (·.parent) |>.getD ".")) == temporaryRoot)
+         (← IO.FS.realPath (temporary.parent.getD ".")) == (← IO.FS.realPath temporaryRoot))
       let obstacle := job / "cleanup-denied"
-      obstacle?.set (some obstacle)
       IO.FS.createDir obstacle
+      retained?.set (some (temporary, obstacle))
       IO.FS.writeFile (obstacle / "owned") "fixture-owned cleanup obstacle\n"
       IO.setAccessRights obstacle {}
-      let conflict ← call server (.syncFile { path := "Main.lean" })
-      let some error := conflict.error? | throw <| IO.userError "preparation helper lost close reservation"
-      requireJsonString "preparation helper retains close reservation" "reason" "documentClosing"
-        (error.data?.getD Json.null)
+      if (← obstacle.readDir.toBaseIO) matches .ok _ then
+        hostSkip "unprivileged" "host privileges bypass the mode-000 directory"
       IO.FS.writeFile (gate / "release") ""
       let response ← IO.ofExcept pending.get
-      IO.FS.writeFile (gate / "response.json") (toJson response).pretty
       let some error := response.error? | throw <| IO.userError "cleanup failure committed a save"
       require "cleanup failure remains an internal error" (error.code == "internalError")
       let info := error.data?.getD Json.null
@@ -353,10 +352,10 @@ private def preparationCleanupFailure (description : Beam.Runtime.Description)
       IO.FS.writeFile (gate / "release") ""
       discard <| IO.ofExcept pending.get
   finally
-    -- Restore only the obstacle inside the Python-owned temporary root, after helper teardown.
     try
-      if let some obstacle ← obstacle?.get then
+      if let some (temporary, obstacle) ← retained?.get then
         IO.setAccessRights obstacle { user := { read := true, write := true, execution := true } }
+        IO.FS.removeDirAll temporary
     finally
       server.close
 
@@ -507,7 +506,7 @@ private def uncertainWrite (description : Beam.Runtime.Description) (root gate :
         requireCanonicalPresent saved
       else
         requireFieldAbsent "preparation write failure has no saved receipt" "saved"
-          (error.data?.getD Json.null)
+          (error.data?.getD (Json.mkObj []))
         requireCheckpointUnchanged prior
       match ← original.proc.observe with
       | some (.exited _) => pure ()
@@ -567,10 +566,10 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
       set { state with workspaces := state.workspaces.insert workspaceId {
         workspace with lean := { workspace.lean with session? := some current } } }
     let oldTask ← Beam.dedicatedTask <|
-      call server (.close { path := "Main.lean", saveArtifacts? := some true })
+      call server (.saveOlean { path := "Main.lean" })
     oldTask?.set (some oldTask)
     let some (.ok failed) ← Beam.waitTaskWithTimeout oldTask 30000
-      | throw <| IO.userError "old close-save did not unwind after the uncertain wait"
+      | throw <| IO.userError "old save did not unwind after the uncertain wait"
     require "old save request was not delivered" (← delivered.get)
     let some error := failed.error? | throw <| IO.userError "uncertain old save unexpectedly succeeded"
     require "unconfirmed old owner failure was not surfaced"
@@ -594,7 +593,7 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
       let some workspace := (← get).workspaces.get? workspaceId
         | throw <| IO.userError "retired save-owner workspace disappeared"
       require "uncertain old session remained admitted" workspace.lean.session?.isNone
-      require "old close-save retained its document scope" workspace.documents.entries.isEmpty
+      require "old save retained its document scope" workspace.documents.entries.isEmpty
 
     IO.FS.writeFile (root / "Main.lean") sourceB
     discard <| result (← call server (.syncFile { path := "Main.lean" }))
@@ -654,45 +653,39 @@ private def replyFaults : Array String := #[
   "handler-failure", "cancelled-handler-failure", "cancelled-remote-owner-loss",
   "remote-worker-crashed", "cancelled-remote-worker-crashed"]
 
-/-- Run one close-save owner case by name for `tests/py/test_save_finalization.py`, ending with
-owner replacement while the private artifact producer is paused. `gate` is the directory the
-runtime's children were configured with through `description.childEnv`. -/
-def run (description : Beam.Runtime.Description) (root : System.FilePath)
-    (case : String) (gate : System.FilePath) : IO Unit := do
-  if case == "late-private-completion" then
-    latePrivateCompletion description root gate
-    IO.println "save owner (late-private-completion): passed"
-    return
-  if case == "preparation-cleanup-failure" then
-    preparationCleanupFailure description root gate
-    IO.println s!"save owner ({case}): passed"
-    return
-  if ["cancel-prepared-close", "module-cancel-prepared-close"].contains case then
-    cancelledPreparation description root gate (closeAfter := true)
-    IO.println s!"save owner ({case}): passed"
-    return
-  if replyFaults.contains case then
-    completionReply description root case (closeAfter := true)
-    IO.println s!"save owner ({case}): passed"
-    return
-  if case == "rejected-close" then
-    rejectedClose description root
-    IO.println "save owner (rejected-close): passed"
-    return
-  if case == "delayed-admission" then
-    delayedAdmission description root gate
-    IO.println "save owner (delayed-admission): passed"
-    return
-  if ["uncertain-close", "uncertain-save", "uncertain-save-flush"].contains case then
-    uncertainWrite description root gate case (closeAfter := true)
-    IO.println s!"save owner ({case}): passed"
-    return
+/-- What replaces the accepted document a held save was admitted for. -/
+private inductive Replacement where
+  | workspace
+  | backend
+  /-- Another runtime accepts the same document, at the same address and local counters. -/
+  | otherRuntime
+  /-- The same backend accepts the document again: after a close, with changed text, or both. -/
+  | document (closeFirst rewrite : Bool)
+  deriving BEq
+
+private structure ReplacedOwner where
+  name : String
+  replacement : Replacement
+  /-- Hold the Lake helper before artifact dispatch, not the worker holding its private artifacts. -/
+  beforeDispatch : Bool := false
+  /-- The replacement's version: identical text reuses it, changed text never does. -/
+  version : Nat := 1
+  /-- The held save's public error, or none when it still owns its document. -/
+  code? : Option String
+  documentChanged : Bool := false
+
+/-- Replace the owner of a held save's document: the old save must not finalize into the
+replacement, whose state and continuation survive. -/
+private def replacedOwner (description : Beam.Runtime.Description) (root gate : System.FilePath)
+    (case : ReplacedOwner) : IO Unit := do
   let config := BrokerConfig.ofRuntime root description
+  let source := root / "Main.lean"
   let first ← ServerRuntime.create config workspaceId
-  let second? ← if case == "distinct-runtime" then
+  let second? ← if case.replacement == .otherRuntime then
       some <$> ServerRuntime.create config workspaceId
     else pure none
-  let uri := sessionUri (root / "Main.lean")
+  let target := second?.getD first
+  let uri := sessionUri source
   try
     discard <| result (← call first (.syncFile { path := "Main.lean" }))
     let saved : SaveOleanResult ← IO.ofExcept <| fromJson?
@@ -708,35 +701,43 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
          original.epoch == other.epoch &&
          DocumentState.basis (← doc first uri) == DocumentState.basis (← doc second uri))
     IO.FS.writeFile (gate / "enabled") ""
-    let pending ← Beam.dedicatedTask <|
-      call first (.close { path := "Main.lean", saveArtifacts? := some true })
+    let pending ← Beam.dedicatedTask <| call first (.saveOlean { path := "Main.lean" })
     try
       waitForGate gate
-      let target := second?.getD first
-      if case == "backend-restart" then
-        match ← original.proc.terminate 2000 with
-        | .exited _ => pure ()
-        | .unconfirmed .. => throw <| IO.userError "fixture backend termination was not confirmed"
-      else if case == "workspace-replace" then
-        discard <| result (← call first .dropWorkspace)
-        match ← first.initWorkspaceWithConfig workspaceId config (some .set) with
-        | .ok _ => pure ()
-        | .error failure => throw <| IO.userError failure.error.message
-      else
-        require "unknown owner test" (case == "distinct-runtime")
+      unless case.beforeDispatch do
+        let entered ← IO.ofExcept <| Json.parse (← Beam.readPublishedFile (gate / "entered.json"))
+        let params : Beam.LSP.Save.SaveArtifactsParams ←
+          IO.ofExcept <| fromJson? (← requireObjVal "worker gate" "params" entered)
+        for path in workerArtifactPaths params do
+          require s!"the held worker has not produced {path}" ((← path.metadata).type == .file)
+          require s!"the held worker writes to the checkpoint: {path}" (!(artifactPaths saved).contains path)
+      match case.replacement with
+      | .backend =>
+          match ← original.proc.terminate 2000 with
+          | .exited _ => pure ()
+          | .unconfirmed .. => throw <| IO.userError "fixture backend termination was not confirmed"
+      | .workspace =>
+          discard <| result (← call first .dropWorkspace)
+          match ← first.initWorkspaceWithConfig workspaceId config (some .set) with
+          | .ok _ => pure ()
+          | .error failure => throw <| IO.userError failure.error.message
+      | .otherRuntime => pure ()
+      | .document closeFirst rewrite =>
+          if closeFirst then discard <| result (← call first (.close { path := "Main.lean" }))
+          if rewrite then IO.FS.writeFile source ((← IO.FS.readFile source).replace "11" "22")
       requireCheckpointUnchanged prior
+      let sourceBytes ← IO.FS.readBinFile source
       discard <| result (← call target (.syncFile { path := "Main.lean" }))
       let replacement ← session target
-      if case == "backend-restart" then
-        require "restart must change backend within the same workspace"
-          (replacement.workspaceGeneration == original.workspaceGeneration &&
-           replacement.epoch != original.epoch)
-      if case == "workspace-replace" then
-        require "recreation must change workspace generation"
-          (replacement.workspaceGeneration != original.workspaceGeneration)
+      require "only replacing the workspace changes its generation"
+        ((replacement.workspaceGeneration != original.workspaceGeneration) == (case.replacement == .workspace))
+      if case.replacement == .backend then
+        require "restart must change the backend" (replacement.epoch != original.epoch)
+      if case.replacement matches .document .. then
+        require "replacing a document keeps its backend" (replacement.epoch == original.epoch)
       let before ← doc target uri
-      require "replacement starts uncheckpointed at reused version one"
-        (before.version == 1 && before.checkpointedVersion?.isNone)
+      requireEq "replacement version" before.version case.version
+      require "replacement starts uncheckpointed" before.checkpointedVersion?.isNone
       let seed ← result (← call target (.runAt {
         path := "Main.lean", version? := some before.version, line := 2, character := 2
         text := "skip", storeHandle? := some true
@@ -744,21 +745,21 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
       let handle : Handle ← IO.ofExcept <| seed.getObjValAs? Handle "handle"
       IO.FS.writeFile (gate / "release") ""
       let response ← IO.ofExcept pending.get
-      IO.FS.writeFile (gate / "response.json") (toJson response).pretty
-      if case == "distinct-runtime" then
-        requireJsonBool "first runtime closes its own document" "closed" true (← result response)
-        require "first document was closed" (!(← session first).docs.contains uri)
-      else
-        let some error := response.error?
-          | throw <| IO.userError "replaced owner incorrectly finalized"
-        -- Workspace closure rejects the held worker request before final publication;
-        -- terminating the backend itself reports workerExited instead.
-        let expected := if case == "workspace-replace" then "contentModified" else "workerExited"
-        require "replaced owner preserves failure" (error.code == expected)
-        let data := error.data?.getD Json.null
-        requireFieldAbsent "precommit owner loss has no saved receipt" "saved" data
-        requireFieldAbsent "owner loss does not claim closure outcome" "closed" data
-        requireCheckpointUnchanged prior
+      match case.code? with
+      | none =>
+          discard <| result response
+          let own ← doc first uri
+          require "the first runtime checkpoints its own document" (own.checkpointedVersion? == some own.version)
+      | some code =>
+          let some error := response.error?
+            | throw <| IO.userError "replaced owner incorrectly finalized"
+          requireEq "refused save" error.code code
+          let data := error.data?.getD (Json.mkObj [])
+          requireFieldAbsent "precommit owner loss has no saved receipt" "saved" data
+          if case.documentChanged then
+            requireJsonString "refused save" "reason" "documentChanged" data
+          requireCheckpointUnchanged prior
+      if case.beforeDispatch then requirePrivateRetention saved false
       let after ← doc target uri
       require "completion must preserve the other acceptance and its state"
         (DocumentState.basis after == DocumentState.basis before &&
@@ -766,13 +767,28 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
          after.fileProgress? == before.fileProgress?)
       requireJsonBool "replacement continuation survives" "success" true
         (← result (← call target (.runWith { path := "Main.lean", handle, text := "trivial" })))
+      require "the refused save changed the source" ((← IO.FS.readBinFile source) == sourceBytes)
     finally
       IO.FS.writeFile (gate / "release") ""
       discard <| IO.ofExcept pending.get
   finally
-    IO.FS.writeFile (gate / "release") ""
     first.close
     if let some second := second? then second.close
+
+/-- Run one close-save owner case by name for `tests/py/test_save_finalization.py`. `gate` is the
+directory the runtime's children were configured with through `description.childEnv`. -/
+def run (description : Beam.Runtime.Description) (root : System.FilePath)
+    (case : String) (gate : System.FilePath) : IO Unit := do
+  match case with
+  | "delayed-admission" => delayedAdmission description root gate
+  | "rejected-close" => rejectedClose description root
+  | "cancel-prepared-close" | "module-cancel-prepared-close" =>
+      cancelledPreparation description root gate (closeAfter := true)
+  | "uncertain-close" | "uncertain-save" | "uncertain-save-flush" =>
+      uncertainWrite description root gate case (closeAfter := true)
+  | _ =>
+      require s!"unknown owner case: {case}" (replyFaults.contains case)
+      completionReply description root case (closeAfter := true)
   IO.println s!"save owner ({case}): passed"
 
 /-! Registered owner cases: the `save_olean` variants. The close-save variants run through `run` from
@@ -781,8 +797,9 @@ def run (description : Beam.Runtime.Description) (root : System.FilePath)
 private inductive Gate where
   /-- The helper holds before `prepare-save`, or stands in for it (`fakePrepare`). -/
   | helper (fakePrepare : Bool := false)
-  /-- The worker's `BeamPrivateSaveGate` plugin holds its private artifacts. -/
-  | worker
+  /-- The worker's `BeamPrivateSaveGate` plugin holds at `phase`: by default while it has its
+  private artifacts, or `before-handler`. -/
+  | worker (phase : String := "after-serialization")
 
 /-- An owned project and a real-worker runtime description whose children carry `gate`. The gate
 directory is the case's scratch root, which the scenarios receive as `gate`. -/
@@ -794,7 +811,7 @@ private def withOwnerCase (gate : Gate) (moduleSource : Bool := false)
     let plugin ← BeamTest.Fixture.pluginPath
     -- With the gate plugin as the runtime's plugin, the project loads Beam's own through Lake.
     let serverArgs := match gate with
-      | .worker => s!"moreGlobalServerArgs = {(toJson #[s!"--plugin={plugin}"]).compress}\n"
+      | .worker _ => s!"moreGlobalServerArgs = {(toJson #[s!"--plugin={plugin}"]).compress}\n"
       | .helper _ => ""
     IO.FS.writeFile (project / "lakefile.toml") s!"name = \"Main\"\n{serverArgs}[[lean_lib]]\nname = \"Main\"\n"
     IO.FS.writeFile (project / "lean-toolchain")
@@ -805,14 +822,14 @@ private def withOwnerCase (gate : Gate) (moduleSource : Bool := false)
       | .helper fakePrepare =>
           #[("BEAM_TEST_SAVE_GATE_DIR", some base.toString), ("BEAM_TEST_SAVE_GATE_OP", some "prepare-save")] ++
             (if fakePrepare then #[("BEAM_TEST_FAKE_PREPARE_SAVE", some "1")] else #[])
-      | .worker =>
+      | .worker phase =>
           #[("BEAM_TEST_SAVE_GATE_DIR", some base.toString), ("BEAM_TEST_SAVE_GATE_OP", some "artifacts"),
             ("BEAM_PRIVATE_EFFECT_GATE", some base.toString),
-            ("BEAM_PRIVATE_EFFECT_PHASE", some "after-serialization")]
+            ("BEAM_PRIVATE_EFFECT_PHASE", some phase)]
     let description : Beam.Runtime.Description := {
       command := (← BeamTest.Fixture.Program.sdk "lean").path.toString
       plugin := ← match gate with
-        | .worker => BeamTest.Fixture.saveGatePluginPath
+        | .worker _ => BeamTest.Fixture.saveGatePluginPath
         | .helper _ => pure plugin
       daemonBin := ← BeamTest.Fixture.workerLauncher
       toolchain := "save owner"
@@ -827,7 +844,7 @@ def replyFaultCases : Array (Case (IO Unit)) := replyFaults.map fun fault =>
   ⟨s!"broker.save-owner.reply-{fault}", withOwnerCase (.helper (fakePrepare := true)) (scenario := fun description root _ =>
     completionReply description root fault (closeAfter := false))⟩
 
-/-- A save keeps its committed receipt when its reply write or flush is uncertain. -/
+/-- A save whose artifact request may not have been delivered commits nothing and replaces its backend. -/
 @[beam_cases inprocess needs "lean-worker"]
 def uncertainWriteCases : Array (Case (IO Unit)) := #["uncertain-save", "uncertain-save-flush"].map fun fault =>
   ⟨s!"broker.save-owner.{fault}", withOwnerCase (.helper) (scenario := fun description root gate =>
@@ -838,5 +855,36 @@ def uncertainWriteCases : Array (Case (IO Unit)) := #["uncertain-save", "uncerta
 def cancelledSaveCases : Array (Case (IO Unit)) := #[("", false), ("module-", true)].map fun (prefix_, moduleSource) =>
   ⟨s!"broker.save-owner.{prefix_}cancel-prepared-save", withOwnerCase .worker moduleSource fun description root gate =>
     cancelledPreparation description root gate (closeAfter := false)⟩
+
+/-- Closing or stopping the held worker can reject its request before the broker's own document
+check, so only a save that reaches that check names `documentChanged`. -/
+private def replacedOwners : Array ReplacedOwner := #[
+  { name := "workspace-replace", replacement := .workspace, code? := some "contentModified" },
+  { name := "backend-restart", replacement := .backend, code? := some "workerExited" },
+  { name := "distinct-runtime", replacement := .otherRuntime, code? := none },
+  { name := "document-update", replacement := .document (closeFirst := false) (rewrite := true)
+    version := 2, code? := some "contentModified", documentChanged := true },
+  { name := "document-reopen", replacement := .document (closeFirst := true) (rewrite := true)
+    version := 2, code? := some "contentModified" },
+  { name := "document-reopen-identical", replacement := .document (closeFirst := true) (rewrite := false)
+    code? := some "contentModified" },
+  { name := "document-reopen-before-dispatch", replacement := .document (closeFirst := true) (rewrite := false)
+    beforeDispatch := true, code? := some "contentModified", documentChanged := true }
+]
+
+/-- A held save cannot finalize into whatever replaced the document it was admitted for. -/
+@[beam_cases inprocess needs "lean-worker"]
+def replacedOwnerCases : Array (Case (IO Unit)) := replacedOwners.map fun case =>
+  ⟨s!"broker.save-owner.{case.name}",
+    withOwnerCase (if case.beforeDispatch then .helper else .worker) (scenario := fun description root gate =>
+      replacedOwner description root gate case)⟩
+
+@[beam_case inprocess "broker.save-owner.late-private-completion" needs "lean-worker"]
+def latePrivateCompletionCase : IO Unit :=
+  withOwnerCase (.worker "before-handler") (scenario := latePrivateCompletion)
+
+@[beam_case inprocess "broker.save-owner.preparation-cleanup-failure" needs "lean-worker" "unprivileged" on posix]
+def preparationCleanupFailureCase : IO Unit :=
+  withOwnerCase .helper (scenario := preparationCleanupFailure)
 
 end BeamTest.Broker.SaveOwnerTest

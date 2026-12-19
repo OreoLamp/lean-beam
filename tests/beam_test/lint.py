@@ -312,8 +312,13 @@ def check_markdown(*, repo: Path = REPO_ROOT, **_options) -> CheckResult:
     return CheckResult("markdown", not failures, "\n".join(failures))
 
 
+# A quote after an identifier character belongs to the name (`x'`), not to a literal.
+_LEAN_CHAR = re.compile(r"(?<![\w'!?.])'(?:[^\\'\n]|\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.))'")
+
+
 def lean_code(text: str) -> str:
-    """`text` with Lean comments and string literals blanked out, keeping every offset and newline."""
+    """`text` with Lean comments, string and character literals blanked out, keeping every offset and
+    newline."""
     out = list(text)
 
     def blank(start: int, end: int) -> None:
@@ -344,6 +349,9 @@ def lean_code(text: str) -> str:
                 index += 2 if text[index] == "\\" else 1
             index += 1
             blank(start, index)
+        elif literal := _LEAN_CHAR.match(text, index):
+            blank(index, literal.end())
+            index = literal.end()
         else:
             index += 1
     return "".join(out)

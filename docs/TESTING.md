@@ -66,7 +66,7 @@ was already dirty, changes inside an Elan toolchain, or the Lake cache. A failed
 summary fails (`--forbid-host-skips`, a missing record), keeps its scratch without the shared
 installations a rerun makes again (each test's own scratch and any failed build stay), and prints
 its path and size. An interrupt
-(Ctrl-C) interrupts every running command's process group (so pytest tears down its fixtures),
+(Ctrl-C, or SIGTERM on POSIX) interrupts every running command's process group (so pytest tears down its fixtures),
 kills what has not exited within 10 seconds, starts nothing further, prints the summary of what
 finished, and exits 130.
 

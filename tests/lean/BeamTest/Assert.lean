@@ -39,9 +39,10 @@ def requireFieldPresent (label field : String) (json : Json) : Except String Uni
   discard <| requireObjVal label field json
 
 def requireFieldAbsent (label field : String) (json : Json) : Except String Unit := do
-  match json.getObjVal? field with
-  | .ok _ => throw s!"{label}: unexpected field {field}: {json.compress}"
-  | .error _ => pure ()
+  let .obj fields := json
+    | throw s!"{label}: expected an object without {field}, got {json.compress}"
+  if fields.contains field then
+    throw s!"{label}: unexpected field {field}: {json.compress}"
 
 def requireJsonString (label field expected : String) (json : Json) : Except String Unit := do
   match json.getObjValAs? String field with

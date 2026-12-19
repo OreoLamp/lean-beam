@@ -59,6 +59,23 @@ def toolNames : Except String Unit := do
     | .ok tool => throw s!"removed or raw name {removed} decoded as {repr tool}"
     | .error _ => pure ()
 
+/-- Every MCP tool name in the installed skill is a live tool, so a removed, renamed or misspelt one
+cannot send an agent to a tool that does not exist. -/
+@[beam_case inprocess "mcp.skill-tool-names"]
+def skillToolNames : IO Unit := do
+  let files := (← System.FilePath.walkDir "skills/lean-beam").filter (·.extension == some "md")
+  let mut found := 0
+  let mut unknown := #[]
+  for file in files do
+    for (line, index) in (← IO.FS.readFile file).splitOn "\n" |>.zipIdx do
+      for name in (line.split fun c => !(c.isAlphanum || c == '_')).toStringList do
+        if name.startsWith "lean_" || name.startsWith "beam_" then
+          found := found + 1
+          if (Beam.Mcp.ToolName.fromKey? name).isNone then
+            unknown := unknown.push s!"{file}:{index + 1}: {name}"
+  BeamTest.Assert.require "the skill names no MCP tool, so this case read the wrong files" (found > 0)
+  BeamTest.Assert.requireEq "names in the skill that are not MCP tools" unknown #[]
+
 @[beam_case pure "mcp.description-budget"]
 def descriptionBudget : Except String Unit := do
   for operation in Beam.Lean.Operation.all do

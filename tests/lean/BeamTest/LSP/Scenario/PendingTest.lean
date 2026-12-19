@@ -106,18 +106,47 @@ def changePending : IO Unit := withGates 1 fun gates => do
   expectErrorContains req (code "contentModified")
   closeDoc held
 
-/-- Cancellation reaches command and tactic execution that polls for it inside `runAt`: each loop
-has started (its receipt) before the case cancels, and only cancellation ends it. -/
+/-- The `Gate.pollDocument` loops a case can start with `runAt`: at a command, in a tactic block, and
+in the proof of a new declaration, which Lean elaborates in its own task. -/
+private def pollLoops : List (Nat × String) :=
+  [(Gate.pollCommandLine, "poll_cmd"), (Gate.pollTacticLine, "poll_tac"),
+    (Gate.pollCommandLine, "example : True := by poll_tac")]
+
+/-- Cancellation reaches command and tactic execution that polls for it inside `runAt`, profiled or
+not: each loop has started (its receipt) before the case cancels, and only cancellation ends it. The
+next probe at the same place is unaffected. -/
 @[beam_case inprocess "lsp.pending.cancel-inner-polling" needs "lean-worker"]
 def cancelInnerPolling : IO Unit := withGates 1 fun gates => do
   let gate := gates[0]!
   let poll ← openDoc (← gate.pollDocument)
   syncDoc poll
-  for (started, line, text) in [(1, Gate.pollCommandLine, "poll_cmd"), (2, Gate.pollTacticLine, "poll_tac")] do
-    let req ← sendRunAt poll { line, character := 2, text }
+  let mut started := 0
+  for profile in [false, true] do
+    for (line, text) in pollLoops do
+      let req ← sendRunAt poll { line, character := 2, text, profile }
+      started := started + 1
+      gate.awaitStarted (count := started)
+      cancelReq req
+      expectErrorContains req (code "requestCancelled")
+      let next := if line == Gate.pollTacticLine then "trivial" else "example : True := by trivial"
+      expectResponseContains (← sendRunAt poll { line, character := 2, text := next, profile })
+        (json% {success: true})
+  closeDoc poll
+
+/-- An edit ends a running probe and makes it stale, profiled or not. The loop has started before the
+edit, and nothing else ends it. -/
+@[beam_case inprocess "lsp.pending.change-inner-polling" needs "lean-worker"]
+def changeInnerPolling : IO Unit := withGates 1 fun gates => do
+  let gate := gates[0]!
+  let poll ← openDoc (← gate.pollDocument)
+  syncDoc poll
+  let mut started := 0
+  for profile in [false, true] do
+    let req ← sendRunAt poll { line := Gate.pollTacticLine, character := 2, text := "poll_tac", profile }
+    started := started + 1
     gate.awaitStarted (count := started)
-    cancelReq req
-    expectErrorContains req (code "requestCancelled")
+    changeDoc poll { line := Gate.pollCommandLine, character := 0, insert := " " }
+    expectErrorContains req (code "contentModified")
   closeDoc poll
 
 /-- Many in-flight requests across documents settle independently: completed, stale after an edit

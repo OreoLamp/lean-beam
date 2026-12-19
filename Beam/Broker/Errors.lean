@@ -112,12 +112,19 @@ inductive WorkerRecovery where
   | sync (uri : String)
   deriving BEq, Repr
 
+def WorkerRecovery.kind : WorkerRecovery → String
+  | .newHelper => "newHelper"
+  | .newBackend => "newBackend"
+  | .restartWorkspace => "restartWorkspace"
+  | .sync _ => "sync"
+
+def WorkerRecovery.uri? : WorkerRecovery → Option String
+  | .sync uri => some uri
+  | .newHelper | .newBackend | .restartWorkspace => none
+
 instance : ToJson WorkerRecovery where
-  toJson
-    | .newHelper => Json.mkObj [("kind", toJson "newHelper")]
-    | .newBackend => Json.mkObj [("kind", toJson "newBackend")]
-    | .restartWorkspace => Json.mkObj [("kind", toJson "restartWorkspace")]
-    | .sync uri => Json.mkObj [("kind", toJson "sync"), ("uri", toJson uri)]
+  toJson recovery := Json.mkObj <|
+    [("kind", toJson recovery.kind)] ++ recovery.uri?.toList.map (("uri", toJson ·))
 
 /-- Each kind carries exactly its own fields; `uri` belongs to `sync` alone. -/
 instance : FromJson WorkerRecovery where

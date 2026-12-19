@@ -531,7 +531,13 @@ def test_independent_installation_cannot_attach_to_a_serving_session(
         descriptor_bytes = owner.descriptor.read_bytes()
         denied = run(installations.cli, *session, "update", "Smoke.lean", env=env, cwd=project)
         assert denied.returncode != 0, denied
-        assert "config" in denied.stderr.lower(), denied.stderr
+        # The refusal names the session it kept and both configurations.
+        error = decode_json(denied.stdout.encode())["error"]
+        descriptor = decode_json(descriptor_bytes)
+        assert error["code"] == "setupError", error
+        assert error["data"]["generation"] == descriptor["daemonId"], error
+        assert error["data"]["recorded_config_hash"] == descriptor["configHash"], error
+        assert error["data"]["requested_config_hash"] != descriptor["configHash"], error
         assert owner.process.poll() is None, owner.evidence()
         assert owner.descriptor.read_bytes() == descriptor_bytes
 

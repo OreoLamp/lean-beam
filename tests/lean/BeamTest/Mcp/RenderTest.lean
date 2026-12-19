@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
+import Lean.Elab.Term
 import BeamTest.Case
 import Beam.Mcp.Render
 import BeamTest.Assert
@@ -377,101 +378,120 @@ private def checkHoverSearchLocationsGoalsCloseDrop : Except String Unit := do
     (Beam.Mcp.renderDropWorkspace false (some "notFound"))
     "dropped: false\nreason: notFound"
 
-private def checkErrors : Except String Unit := do
-  let root := some repo
+private def errorSync : Beam.Broker.SyncFileResult := {
+  path := "SaveSmoke/B.lean", version := 3
+  diagnostics := { counts := {} }, readiness := { saveReady := true, reason := "ok" }
+}
 
-  -- 1. contentModified / documentVersionMismatch normalizes file:// URI to workspace-relative path
-  let versionErr : Beam.Output.OutputError := {
-    code := "contentModified", message := "document version mismatch",
-    typedData? := some (.versionMismatch 1 2 (some 2) (some (repoUri "CommandA.lean")))
-  }
-  requireEq "version mismatch normalizes uri to path"
-    (Beam.Mcp.renderToolError versionErr root)
-    "error: contentModified\nmessage: document version mismatch\nreason: documentVersionMismatch\nexpected_version: 1\naccepted_version: 2\ncurrent_version: 2\npath: CommandA.lean"
+private def errorSaved : Beam.Broker.SaveOleanResult := {
+  module := "SaveSmoke.B"
+  sourceHash := "cafebabe"
+  olean := buildOutput ["lib", "lean"] "B" "olean"
+  ilean := buildOutput ["lib", "lean"] "B" "ilean"
+  c := buildOutput ["ir"] "B" "c"
+  trace := buildOutput ["lib", "lean"] "B" "trace"
+  sync := errorSync
+}
 
-  -- 2. syncBarrierIncomplete renders stale_direct_deps as TSV and completion_blocking_diagnostics as diagnostic items
-  let blockingDiag : Beam.Broker.SyncBlockingDiagnostic := {
-    range := mkRange 0 0 0 12
-    severity? := some .error
-    message := "unknown module prefix `Dep`"
-    saveBlocking := false
-    completionBlocking := true
-  }
-  let staleErr : Beam.Output.OutputError := {
-    code := "syncBarrierIncomplete", message := "sync barrier incomplete"
-    typedData? := some (.staleSync "App/Main.lean"
-      #[{module := "App.Dep", path := "App/Dep.lean", needsSave := true}]
-      #["App/Dep.lean"] #[blockingDiag] #[.save "App/Dep.lean", .refresh "App/Main.lean"])
-  }
-  requireEq "syncBarrierIncomplete renders stale_direct_deps and completion_blocking_diagnostics"
-    (Beam.Mcp.renderToolError staleErr root)
-    "error: syncBarrierIncomplete\nmessage: sync barrier incomplete\ntarget_path: App/Main.lean\n\n[stale_direct_deps]\nmodule\tpath\tneeds_save\nApp.Dep\tApp/Dep.lean\ttrue\n\n[save_deps]\nApp/Dep.lean\n\n[completion_blocking_diagnostics]\n1:0-1:12: error (completion_blocking)\n  unknown module prefix `Dep`\n\n[recovery_plan]\nlean_save {\"path\":\"App/Dep.lean\"}\nlean_sync {\"path\":\"App/Main.lean\",\"refresh\":true}"
+/-- A completion-blocking error at the file's first line, as Lake's setup failures are reported. -/
+private def setupBlocker (message : String) : Beam.Broker.SyncBlockingDiagnostic :=
+  { range := mkRange 0 0 0 12, severity? := some .error, message, saveBlocking := false, completionBlocking := true }
 
-  -- 2b. Noisy lake setup-file / LEAN_PATH output in staleSync is condensed cleanly
-  let noisyDiag : Beam.Broker.SyncBlockingDiagnostic := {
-    range := mkRange 0 0 0 12
-    severity? := some .error
-    message := "lake setup-file failed:\ninfo: building App.Dep\ntrace: .> LEAN_PATH=/very/long/path lean App/Dep.lean\nerror: App/Dep.lean:3:0: type mismatch"
-    saveBlocking := false
-    completionBlocking := true
-  }
-  let noisyStaleErr := {staleErr with
-    typedData? := some (.staleSync "App/Main.lean" #[] #[] #[noisyDiag] #[])
-  }
-  let noisyText := Beam.Mcp.renderToolError noisyStaleErr root
-  require "noisy lake setup-file strips LEAN_PATH and info lines"
-    (!noisyText.contains "LEAN_PATH=" && !noisyText.contains "info: building" &&
-      noisyText.contains "error: App/Dep.lean:3:0: type mismatch")
+private structure ErrorRow where
+  name : String
+  data : Beam.Output.ErrorData
+  /-- The lines after `error:` and `message:`. -/
+  rendered : String
+  root? : Option System.FilePath := some repo
 
-  -- 3. saveImportsChanged renders nested [sync] + list sections
-  let sync : Beam.Broker.SyncFileResult := {
-    path := "App/Main.lean"
-    version := 3
-    diagnostics := { counts := {} }
-    readiness := { saveReady := true, reason := "ok" }
-  }
-  let importsErr : Beam.Output.OutputError := {
-    code := "saveImportsChanged", message := "imports changed",
-    typedData? := some (.saveImportsChanged sync "App/Main.lean" #["App.Dep"] #[] #[.refresh "App/Main.lean"])
-  }
-  requireEq "saveImportsChanged renders nested [sync]"
-    (Beam.Mcp.renderToolError importsErr root)
-    "error: saveImportsChanged\nmessage: imports changed\npath: App/Main.lean\n\n[changed_imports]\nApp.Dep\n\n[recovery_plan]\nlean_sync {\"path\":\"App/Main.lean\",\"refresh\":true}\n\n[sync]\nv3\nsave_ready: true"
+/-- What an agent reads for each kind of error data: at least one row for every `ErrorData`
+constructor (`mcp.render.error.coverage`). File URIs under the workspace root become relative. -/
+private def errorRows : Array ErrorRow := #[
+  { name := "worker-recovery-sync"
+    data := .workerRecovery (.sync (repoUri "Main.lean")) (some (json% {cause: "crash"}))
+    rendered := "recovery: sync\npath: Main.lean\n\n[original_data]\n{\"cause\":\"crash\"}" },
+  { name := "worker-recovery-backend", data := .workerRecovery .newBackend none, rendered := "recovery: newBackend" },
+  { name := "version-mismatch"
+    data := .versionMismatch 1 2 (some 2) (some (repoUri "Main.lean"))
+    rendered := "reason: documentVersionMismatch\nexpected_version: 1\naccepted_version: 2\ncurrent_version: 2\npath: Main.lean" },
+  { name := "document-state"
+    data := .documentState "documentClosing" (repoUri "Main.lean") (some 4)
+    rendered := "reason: documentClosing\npath: Main.lean\ncurrent_version: 4" },
+  { name := "text-hash-mismatch"
+    data := .textHashMismatch 11 22 (repoUri "Main.lean")
+    rendered := "expected_hash: 11\nactual_hash: 22\npath: Main.lean" },
+  -- A sync error's reason refers to its own receipt, so the shown path is the receipt's path.
+  { name := "sync-error"
+    data := .syncError errorSync (some "lakeSetupRefused")
+    rendered := "reason: lakeSetupRefused\npath: SaveSmoke/B.lean\n\n[sync]\nv3\nsave_ready: true" },
+  { name := "save-setup"
+    data := .saveSetup "dynamicLibraries" "Main.lean", rendered := "reason: dynamicLibraries\npath: Main.lean" },
+  { name := "save-imports-changed"
+    data := .saveImportsChanged errorSync "SaveSmoke/B.lean" #["App.Dep"] #["App.Gone"] #[.refresh "SaveSmoke/B.lean"]
+    rendered := "path: SaveSmoke/B.lean\n\n[changed_imports]\nApp.Dep\n\n[unresolved_imports]\nApp.Gone\n\n[recovery_plan]\nlean_sync {\"path\":\"SaveSmoke/B.lean\",\"refresh\":true}\n\n[sync]\nv3\nsave_ready: true" },
+  -- Without a workspace root the receipt keeps its absolute trace.
+  { name := "saved-failure", root? := none
+    data := .savedFailure errorSaved (some (json% {cause: "close"}))
+    rendered := s!"\n[saved]\nv3\nmodule: SaveSmoke.B\nsource_hash: cafebabe\ntrace: {errorSaved.trace}\nsave_ready: true\n\n[original_data]\n\{\"cause\":\"close\"}" },
+  { name := "stale-sync"
+    data := .staleSync "App/Main.lean" #[{module := "App.Dep", path := "App/Dep.lean", needsSave := true}]
+      #["App/Dep.lean"] #[setupBlocker "unknown module prefix `Dep`"] #[.save "App/Dep.lean", .refresh "App/Main.lean"]
+    rendered := "target_path: App/Main.lean\n\n[stale_direct_deps]\nmodule\tpath\tneeds_save\nApp.Dep\tApp/Dep.lean\ttrue\n\n[save_deps]\nApp/Dep.lean\n\n[completion_blocking_diagnostics]\n1:0-1:12: error (completion_blocking)\n  unknown module prefix `Dep`\n\n[recovery_plan]\nlean_save {\"path\":\"App/Dep.lean\"}\nlean_sync {\"path\":\"App/Main.lean\",\"refresh\":true}" },
+  -- A `lake setup-file` log loses its info and trace lines, then keeps six lines and counts the rest.
+  { name := "stale-sync-setup-log"
+    data := .staleSync "App/Main.lean" #[] #[] #[setupBlocker <| "\n".intercalate <|
+      ["lake setup-file failed:", "info: building App.Dep", "trace: .> LEAN_PATH=/very/long/path lean App/Dep.lean"] ++
+        (List.range 7).map fun index => s!"error: App/Dep.lean:{index + 1}:0: type mismatch"] #[]
+    rendered := "target_path: App/Main.lean\n\n[completion_blocking_diagnostics]\n1:0-1:12: error (completion_blocking)\n  lake setup-file failed:\n  error: App/Dep.lean:1:0: type mismatch\n  error: App/Dep.lean:2:0: type mismatch\n  error: App/Dep.lean:3:0: type mismatch\n  error: App/Dep.lean:4:0: type mismatch\n  error: App/Dep.lean:5:0: type mismatch\n  ... (4 more lines omitted)" },
+  { name := "cleanup-failure"
+    data := .cleanupFailure "prepare-save" "failed" (some (json% {code: "timeout"})) (some "job 7") (some "/tmp/helper")
+      (some "pipe") (some (json% {ok: false}))
+    rendered := "reason: helperCleanupFailed\noperation: prepare-save\noperation_status: failed\nprocess_job: job 7\ntemporary_directory: /tmp/helper\noutput_capture: pipe\n\n[operation_error]\n{\"code\":\"timeout\"}\n\n[operation_response]\n{\"ok\":false}" },
+  { name := "unconfirmed-operation"
+    data := .unconfirmedOperation true, rendered := "operation_may_have_completed: true" },
+  { name := "helper-error"
+    data := .helperError (json% {kind: "exit", status: 3}), rendered := "\n[helper_error]\n{\"kind\":\"exit\",\"status\":3}" },
+  { name := "observed-response"
+    data := .observedResponse (.success (json% {module: "Main"}))
+    rendered := "\n[observed_response]\n{\"ok\":true,\"result\":{\"module\":\"Main\"}}" },
+  { name := "projection-failure"
+    data := .projectionFailure "missing field uri" (json% {reason: "stale"})
+    rendered := "projection_error: missing field uri\n\n[original_data]\n{\"reason\":\"stale\"}" },
+  { name := "control", data := .control (json% {limit: 8}), rendered := "\n[data]\n{\"limit\":8}" },
+  { name := "opaque", data := .opaque (json% {x: 1}), rendered := "\n[original_data]\n{\"x\":1}" },
+  -- Explicit null is supplied data, distinct from none.
+  { name := "opaque-null", data := .opaque .null, rendered := "original_data: null" }
+]
 
-  let malformed : Beam.Output.OutputError := {
-    code := "invalidResult", message := "malformed save receipt",
-    typedData? := some (.observedResponse (.success (json% {module: "Main"})))
-  }
-  requireEq "invalidResult includes observed response as compact JSON"
-    (Beam.Mcp.renderToolError malformed root)
-    "error: invalidResult\nmessage: malformed save receipt\n\n[observed_response]\n{\"ok\":true,\"result\":{\"module\":\"Main\"}}"
+@[beam_cases pure]
+def errorCases : Array (Case (Except String Unit)) := errorRows.map fun row =>
+  ⟨s!"mcp.render.error.{row.name}", requireEq row.name
+    (Beam.Mcp.renderToolError { code := "someCode", message := "what failed", typedData? := some row.data } row.root?)
+    s!"error: someCode\nmessage: what failed\n{row.rendered}"⟩
+
+private def savedChanged : Beam.Output.ErrorData := .savedDocumentChanged errorSaved (some 4)
 
 /-- A saved receipt nested in an error relativizes its trace like the save receipt itself. -/
 @[beam_case pure "mcp.render.saved-document-changed"
     bug "T1-5 N3" "savedDocumentChanged renders compact nested [saved]" in windows]
-def checkSavedDocumentChanged : Except String Unit := do
-  let sync : Beam.Broker.SyncFileResult := {
-    path := "SaveSmoke/B.lean"
-    version := 3
-    diagnostics := { counts := {} }
-    readiness := { saveReady := true, reason := "ok" }
-  }
-  let saved : Beam.Broker.SaveOleanResult := {
-    module := "SaveSmoke.B"
-    sourceHash := "cafebabe"
-    olean := buildOutput ["lib", "lean"] "B" "olean"
-    ilean := buildOutput ["lib", "lean"] "B" "ilean"
-    c := buildOutput ["ir"] "B" "c"
-    trace := buildOutput ["lib", "lean"] "B" "trace"
-    sync
-  }
-  let savedChangedErr : Beam.Output.OutputError := {
-    code := "contentModified", message := "saved document changed",
-    typedData? := some (.savedDocumentChanged saved (some 4))
-  }
+def checkSavedDocumentChanged : Except String Unit :=
   requireEq "savedDocumentChanged renders compact nested [saved]"
-    (Beam.Mcp.renderToolError savedChangedErr (some repo))
+    (Beam.Mcp.renderToolError
+      { code := "contentModified", message := "saved document changed", typedData? := some savedChanged } (some repo))
     "error: contentModified\nmessage: saved document changed\nreason: savedDocumentChanged\nclosed: false\ncurrent_version: 4\n\n[saved]\nv3\nmodule: SaveSmoke.B\nsource_hash: cafebabe\ntrace: .lake/build/lib/lean/SaveSmoke/B.trace\nsave_ready: true"
+
+/-- The names of `ErrorData`'s constructors, in order. -/
+elab "error_data_constructors%" : term => do
+  let .inductInfo info ← getConstInfo ``Beam.Output.ErrorData | throwError "ErrorData is not an inductive type"
+  return toExpr (info.ctors.map (·.getString!))
+
+/-- A new kind of error data needs a row, or an agent meets a text nobody has read. -/
+@[beam_case pure "mcp.render.error.coverage"]
+def errorCoverage : Except String Unit := do
+  let covered := (errorRows.map (·.data)).push savedChanged |>.map (·.ctorIdx)
+  let missing := error_data_constructors%.zipIdx.filterMap fun (name, index) =>
+    if covered.contains index then none else some name
+  require s!"error data without a rendering row: {missing}" missing.isEmpty
 
 /-- MCP recovery steps are tool calls with JSON arguments; only JSON escaping applies to the path. -/
 private def checkRecoveryCommands : Except String Unit := do
@@ -521,21 +541,6 @@ private def checkResourceOpOptions : Except String Unit := do
   expectOp "delete recursive, ignore missing" "delete Gen (recursive, ignore_if_not_exists)"
     (.delete delete)
 
-/-- A sync error's reason refers to its own receipt, so the shown path is the receipt's path. -/
-private def checkSyncErrorReason : Except String Unit := do
-  let sync : Beam.Broker.SyncFileResult := {
-    path := "Main.lean"
-    version := 2
-    diagnostics := { counts := {} }
-    readiness := { saveReady := true, reason := "ok" }
-  }
-  let error : Beam.Output.OutputError := {
-    code := "saveUnsupportedSetup", message := "Lake refused",
-    typedData? := some (.syncError sync (some "lakeSetupRefused"))
-  }
-  requireEq "sync error with reason" (Beam.Mcp.renderToolError error)
-    "error: saveUnsupportedSetup\nmessage: Lake refused\nreason: lakeSetupRefused\npath: Main.lean\n\n[sync]\nv2\nsave_ready: true"
-
 /-- One case per renderer, so a failure in one does not hide another. -/
 @[beam_cases pure]
 def renderCases : Array (Case (Except String Unit)) := #[
@@ -546,8 +551,6 @@ def renderCases : Array (Case (Except String Unit)) := #[
   ⟨"mcp.render.todo", checkTodo⟩,
   ⟨"mcp.render.hover-search-locations-goals-close-drop", checkHoverSearchLocationsGoalsCloseDrop⟩,
   ⟨"mcp.render.resource-op-options", checkResourceOpOptions⟩,
-  ⟨"mcp.render.sync-error-reason", checkSyncErrorReason⟩,
-  ⟨"mcp.render.errors", checkErrors⟩,
   ⟨"mcp.render.recovery-commands", checkRecoveryCommands⟩
 ]
 

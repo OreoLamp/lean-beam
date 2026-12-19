@@ -5,7 +5,7 @@ Author: Emilio J. Gallego Arias
 -/
 
 import BeamTest.Case
-import Beam.Mcp.Server
+import BeamTest.Mcp.Client
 import BeamTest.Fixture
 import BeamTest.Assert
 
@@ -21,31 +21,12 @@ private def cachedWorkspaces (state : Beam.Mcp.Server.ServerState) (label : Stri
     (← Beam.Mcp.Server.Internal.ServerState.runtimeSnapshot state).owned?
   pure runtime.workspaces
 
-private def callTool
-    (state : Beam.Mcp.Server.ServerState)
-    (opts : Beam.Mcp.Server.Options)
-    (id : Nat)
-    (name : String)
-    (root : System.FilePath) : IO Json := do
+private def callTool (client : Client) (id : Nat) (name : String) (root : System.FilePath) : IO Json := do
   let arguments := Json.mkObj <| [
     ("workspace", toJson (Beam.Workspace.Descriptor.ofRoot root))
   ] ++ if name == "lean_close" then [("path", toJson "Missing.lean")] else []
-  let request := Json.mkObj [
-    ("jsonrpc", toJson "2.0"), ("id", toJson id), ("method", toJson "tools/call"),
-    ("params", Json.mkObj [
-      ("name", toJson name), ("arguments", arguments),
-      ("_meta", Json.mkObj [
-        ("io.modelcontextprotocol/protocolVersion", toJson Beam.Mcp.protocolVersion),
-        ("io.modelcontextprotocol/clientCapabilities", Json.mkObj []),
-        ("io.modelcontextprotocol/clientInfo", Json.mkObj [
-          ("name", toJson "drop-failure-test"), ("version", toJson "0")
-        ])
-      ])
-    ])
-  ]
-  let some response ← Beam.Mcp.Server.handleJson state opts request
-    | throw <| IO.userError "MCP drop-failure fixture received no response"
-  pure response
+  client.request name id "tools/call" <| some <|
+    Client.toolParams name arguments (some Client.modernMeta)
 
 private def successfulResult (label : String) (response : Json) : IO String := do
   let result ← requireObjVal label "result" response
@@ -58,8 +39,19 @@ private def successfulResult (label : String) (response : Json) : IO String := d
 
 @[beam_case inprocess "mcp.lifetime.drop-failure"]
 def run : IO Unit := withScratchDir fun base => do
-  let state ← Beam.Mcp.Server.ServerState.create
-  try
+  let description : Beam.Runtime.Description := {
+    command := "unused", plugin := base / "unused-plugin", daemonBin := base / "unused-daemon"
+    toolchain := "drop-failure-fixture", identity := ⟨base, "drop-failure-fixture"⟩
+  }
+  let resolutions ← IO.mkRef (0 : Nat)
+  let opts : Beam.Mcp.Server.Options := {
+    resolveRuntime := fun _ _ => do
+      resolutions.modify (· + 1)
+      pure (.ok description)
+    admitRuntime := fun _ _ _ => pure (.ok ())
+  }
+  withClient opts fun client => do
+    let state := client.state
     for name in ["failed", "healthy"] do
       IO.FS.createDirAll (base / name)
       IO.FS.writeFile (base / name / "lakefile.lean") "import Lake\nopen Lake DSL\npackage fixture\n"
@@ -98,57 +90,39 @@ def run : IO Unit := withScratchDir fun base => do
         | throw <| IO.userError "MCP cleanup fixture lost its broker workspace"
       let workspace := { workspace with lean := { nextEpoch := 2, session? := some session } }
       set { current with workspaces := current.workspaces.insert failedId workspace }
-    let description : Beam.Runtime.Description := {
-      command := "unused", plugin := base / "unused-plugin", daemonBin := base / "unused-daemon"
-      toolchain := "drop-failure-fixture", identity := ⟨base, "drop-failure-fixture"⟩
-    }
     let cached := Beam.Mcp.Server.Internal.OwnedRuntime.mk broker <|
       ({} : Std.HashMap _ _)
         |>.insert failedId (Beam.Mcp.Server.Internal.OwnedWorkspace.mk failedRoot description 0 0 0 none)
         |>.insert healthyId (Beam.Mcp.Server.Internal.OwnedWorkspace.mk healthyRoot description 1 0 0 none)
     Beam.Mcp.Server.Internal.ServerState.install state (.active (some cached)) (nextWorkspaceInstance? := some 2)
-    let resolutions ← IO.mkRef (0 : Nat)
-    let opts : Beam.Mcp.Server.Options := {
-      resolveRuntime := fun _ _ => do
-        resolutions.modify (· + 1)
-        pure (.ok description)
-      admitRuntime := fun _ _ _ => pure (.ok ())
-    }
-    let dropOutcome : Except IO.Error Json ←
-      try pure (.ok (← callTool state opts 1 "lean_drop_workspace" failedRoot))
-      catch error => pure (.error error)
-    match dropOutcome with
-    | .error (.userError message) =>
-        require "failed drop retains the original typed cleanup error"
-          (message == s!"backend stderr source failed while draining: {sourceError}")
-    | .error error => throw error
-    | .ok _ => throw <| IO.userError "failed drop hid its cleanup error"
+    let failed ← requireObjVal "failed drop" "error" (← callTool client 1 "lean_drop_workspace" failedRoot)
+    requireJsonInt "failed drop" "code" (-32603) failed
+    requireJsonString "failed drop reports the original cleanup error" "message"
+      s!"backend stderr source failed while draining: {sourceError}" failed
     require "failed drop keeps the committed broker removal"
       ((← broker.workspaceRoot? failedId).isNone)
     let workspaces ← cachedWorkspaces state "failed drop"
     require "failed drop removes stale MCP membership" (!workspaces.contains failedId)
     require "failed drop retains unrelated MCP membership" (workspaces.contains healthyId)
     discard <| successfulResult "unrelated workspace after failed drop" <|
-      ← callTool state opts 2 "lean_close" healthyRoot
+      ← callTool client 2 "lean_close" healthyRoot
     require "unrelated cached workspace does not resolve again" ((← resolutions.get) == 0)
     discard <| successfulResult "ordinary request after failed drop" <|
-      ← callTool state opts 3 "lean_close" failedRoot
+      ← callTool client 3 "lean_close" failedRoot
     require "ordinary request recreates the dropped broker workspace"
       ((← broker.workspaceRoot? failedId) == some failedRoot && (← resolutions.get) == 1)
     let workspaces ← cachedWorkspaces state "recreated workspace"
     require "recreated workspace has a new MCP instance"
       (workspaces[failedId]?.any fun workspace => workspace.serial == 2)
     let dropped ← successfulResult "drop recreated workspace" <|
-      ← callTool state opts 4 "lean_drop_workspace" failedRoot
+      ← callTool client 4 "lean_drop_workspace" failedRoot
     require s!"drop recreated workspace: {dropped}" (dropped == "dropped: true")
     let repeated ← successfulResult "repeat drop after cleanup failure" <|
-      ← callTool state opts 5 "lean_drop_workspace" failedRoot
+      ← callTool client 5 "lean_drop_workspace" failedRoot
     require s!"repeat drop after cleanup failure: {repeated}"
       (repeated == "dropped: false\nreason: notFound")
     require "drop and repeated drop do not resolve runtimes" ((← resolutions.get) == 1)
     require "observed exit prevents graceful writes and signalling"
       ((← writes.get) == 0 && (← signals.get) == 0)
-  finally
-    state.closeRuntime
 
 end BeamTest.Mcp.DropFailureTest

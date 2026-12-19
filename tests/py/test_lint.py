@@ -167,6 +167,8 @@ def test_daemon_safety_rejects_exits_and_lake_configs_outside_their_owner(tmp_pa
             "Beam/Broker/C.lean": "def cfg := { updateToolchain := true }\n",
             # A comment or string can neither satisfy nor trip a rule.
             "Beam/Broker/D.lean": '/- IO.Process.exit 1, LoadConfig -/ def doc := "updateToolchain := true"\n',
+            # A quote character opens no string, so the code after it stays visible.
+            "Beam/Broker/E.lean": "def x' := ['\"', '\\'', x' ]\ndef stop := IO.Process.exit 1\n",
         },
     )
     result = lint.check_daemon_safety(repo=repo)
@@ -178,6 +180,8 @@ def test_daemon_safety_rejects_exits_and_lake_configs_outside_their_owner(tmp_pa
         " toolchain",
         "Beam/Broker/C.lean:1: daemon/importable broker code must not enable Lake toolchain updates: "
         "def cfg := { updateToolchain := true }",
+        "Beam/Broker/E.lean:2: daemon/importable broker code must not call process-wide exit APIs: "
+        "def stop := IO.Process.exit 1",
     ]
 
 

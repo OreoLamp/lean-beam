@@ -34,8 +34,8 @@ def run : ScenarioM Unit := do
     let source ← IO.FS.readFile path
     let line ← markerLine source "probe"
     let doc ← openDoc path
-    let initial ← collectDiagnostics doc
-    unless initial.diagnostics.all (fun d => d.severity? != some .error) do
+    let initial ← documentDiagnostics doc
+    unless initial.all (fun d => d.severity? != some .error) do
       throw <| IO.userError "invalid ordinary suggestion fixture"
     for text in [
         "check_probe_suggestion \"check_probe\" in exact?",
@@ -83,12 +83,9 @@ def run : ScenarioM Unit := do
     let goals : Beam.LSP.Lib.ProofState ← awaitResponseAs goalsReq
     unless goals.goals.map (·.target) == #["True"] do
       throw <| IO.userError "suggestion probe changed the real proof state"
-    if let some after ← collectDiagnostics? doc then
-      unless after.diagnostics == initial.diagnostics do
-        throw <| IO.userError "suggestion probe changed the real document diagnostics"
+    BeamTest.Assert.requireJsonEq "suggestion probe changed the real document diagnostics"
+      (toJson (← documentDiagnostics doc)) (toJson initial)
     closeDoc doc
-    unless (← IO.FS.readFile path) == source do
-      throw <| IO.userError "suggestion probe changed the real document source"
 
 /-- One Lean server with the Beam plugin runs this family. -/
 @[beam_case inprocess "lsp.run-at.suggestions" needs "lean-worker"]

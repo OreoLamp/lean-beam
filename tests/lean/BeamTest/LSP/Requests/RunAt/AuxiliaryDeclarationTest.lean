@@ -374,8 +374,8 @@ def checkRejectedProofs (doc : DocHandle) (source : String) : ScenarioM Unit := 
 def run : ScenarioM Unit := do
   let source ← IO.FS.readFile fixturePath
   let doc ← openDoc fixturePath
-  let ordinaryDiagnostics ← collectDiagnostics doc
-  requireNoErrors "ordinary auxiliary-declaration fixture" ordinaryDiagnostics
+  requireNoErrors "ordinary auxiliary-declaration fixture" (← collectDiagnostics doc)
+  let initial ← documentDiagnostics doc
   checkDocumentIsolation doc source
   checkAuxiliaryHandles doc source
   checkAuxiliaryFailureIsolation doc source
@@ -385,9 +385,8 @@ def run : ScenarioM Unit := do
   checkLocalRecursionBoundary doc source
   checkRejectedProofs doc source
   checkDocumentIsolation doc source
-  if let some finalDiagnostics ← collectDiagnostics? doc then
-    unless finalDiagnostics.diagnostics == ordinaryDiagnostics.diagnostics do
-      throw <| IO.userError "auxiliary probes changed document diagnostics"
+  BeamTest.Assert.requireJsonEq "auxiliary probes changed document diagnostics"
+    (toJson (← documentDiagnostics doc)) (toJson initial)
   checkAuxiliaryConformance doc source
   closeDoc doc
 

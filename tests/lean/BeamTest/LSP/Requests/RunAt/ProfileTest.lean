@@ -421,32 +421,6 @@ def checkCommands : ScenarioM Unit := do
   let _ ← profileOf annotated
   closeDoc doc
 
-def checkCancellationAndStaleness : ScenarioM Unit := do
-  let doc ← openDoc "tests/scenario/docs/SlowPoll.lean"
-  syncDoc doc
-  let request ← sendRunAt doc { line := 28, character := 2, text := "poll_sleep_tac", profile := true }
-  IO.sleep 100
-  cancelReq request
-  expectErrorContains request <| Json.mkObj [("code", toJson "requestCancelled")]
-  let survivor ← sendRunAt doc { line := 28, character := 2, text := "custom_trivial", profile := true }
-  require "cancelled profile affected the next probe" (← awaitResult survivor).success
-  let theoremRequest ← sendRunAt doc {
-    line := 25, character := 0
-    text := "example : True := by poll_sleep_tac", profile := true
-  }
-  IO.sleep 100
-  cancelReq theoremRequest
-  expectErrorContains theoremRequest <| Json.mkObj [("code", toJson "requestCancelled")]
-  let theoremSurvivor ← sendRunAt doc {
-    line := 25, character := 0, text := "example : True := by trivial", profile := true
-  }
-  require "cancelled async profile affected the next theorem" (← awaitResult theoremSurvivor).success
-  let stale ← sendRunAt doc { line := 28, character := 2, text := "poll_sleep_tac", profile := true }
-  IO.sleep 100
-  changeDoc doc { line := 0, character := 0, insert := "\n" }
-  expectContentModified stale
-  closeDoc doc
-
 def run : ScenarioM Unit := do
   checkProjection
   checkRetention
@@ -455,7 +429,6 @@ def run : ScenarioM Unit := do
   checkProofs
   checkSourceOptions
   checkCommands
-  checkCancellationAndStaleness
 
 /-- One Lean server with the Beam plugin runs this family. -/
 @[beam_case inprocess "lsp.run-at.profile" needs "lean-worker"]

@@ -23,8 +23,8 @@ private def payload : ByteArray := ⟨#[0, 10, 13, 10, 26, 128, 255]⟩
 private def payloadDigest := "9964ecaf94ca6ab1624d2c09efcabc5f9751f1453a01a6b14cc49f35979042ab"
 private def revision := String.ofList (List.replicate 40 'a')
 
-private def rejected (label : String) (action : IO α) : IO Unit :=
-  discard <| failureMessage label action
+private def refused (label expected : String) (action : IO α) : IO Unit := do
+  requireEq s!"{label}: reason" (← failureMessage label action) expected
 
 private def unpublished (label : String) (root : System.FilePath) : IO Unit := do
   require s!"{label} published a manifest" (!(← (root / "manifest.json").pathExists))
@@ -251,18 +251,16 @@ def finalizeVerifyRelocate : IO Unit := withScratchDir fun directory => do
   discard <| Construction.verify one
   discard <| Construction.verify two
   let prior ← IO.FS.readBinFile (two / "manifest.json")
-  let message ← failureMessage "manifest rewrite" (Construction.finalize two (some "other-source") members)
-  require s!"manifest rewrite was refused for the wrong reason: {message}"
-    (message == "refusing to rewrite an existing installation manifest")
+  refused "manifest rewrite" "refusing to rewrite an existing installation manifest"
+    (Construction.finalize two (some "other-source") members)
   require "rejected construction changed a published record" ((← IO.FS.readBinFile (two / "manifest.json")) == prior)
   let relocated := directory / "relocated installation with spaces"
   IO.FS.rename two relocated
   require "relocation changed the installation generation"
     ((← Construction.verify relocated).payloadHash == twoManifest.payloadHash)
   writeFixtureFile relocated "runtimes/0/plugin" "changed bytes"
-  let message ← failureMessage "modified artifact" (Construction.verify relocated)
-  require s!"modified artifact was refused for the wrong reason: {message}"
-    (message == "installation files differ from the published inventory")
+  refused "modified artifact" "installation files differ from the published inventory"
+    (Construction.verify relocated)
   require "failed artifact verification rewrote metadata"
     ((← IO.FS.readBinFile (relocated / "manifest.json")) == prior)
 
@@ -271,29 +269,33 @@ def finalizeVerifyRelocate : IO Unit := withScratchDir fun directory => do
 def invalidMembership : IO Unit := withScratchDir fun directory => do
   let members ← members directory
   let some first := members.targets[0]? | throw <| IO.userError "fixture has no first target"
-  let invalids : Array (String × Components) := #[
-    ("empty", { members with targets := #[] }),
-    ("duplicate", { members with targets := #[first, first] }),
-    ("foreign", { members with frontends := { members.frontends with cli := "/foreign/beam-cli" } }),
-    ("missing", { members with frontends := { members.frontends with mcp := "libexec/not-installed" } }),
-    ("shared", { members with frontends := { members.frontends with mcp := members.frontends.cli } })]
-  for (name, components) in invalids do
+  let invalids : Array (String × Components × String) := #[
+    ("empty", { members with targets := #[] }, "installation has no constructed targets"),
+    ("duplicate", { members with targets := #[first, first] },
+      s!"duplicate target Lean installation: {first.lean}"),
+    ("foreign", { members with frontends := { members.frontends with cli := "/foreign/beam-cli" } },
+      "component is outside its installation: /foreign/beam-cli"),
+    ("missing", { members with frontends := { members.frontends with mcp := "libexec/not-installed" } },
+      "component is absent from artifact inventory: libexec/not-installed"),
+    ("shared", { members with frontends := { members.frontends with mcp := members.frontends.cli } },
+      s!"component path has multiple roles: {members.frontends.cli}")]
+  for (name, components, reason) in invalids do
     let root := directory / name
     stage root
-    rejected name (Construction.finalize root none components)
+    refused name reason (Construction.finalize root none components)
     unpublished name root
   let missing := directory / "missing-target-artifact"
   stage missing
   IO.FS.removeFile (missing / "runtimes/1/daemon")
-  rejected "incomplete second target" (Construction.finalize missing none members)
+  refused "incomplete second target" "component is absent from artifact inventory: runtimes/1/daemon"
+    (Construction.finalize missing none members)
   unpublished "incomplete second target" missing
   let linked := directory / "linked-inventory"
   stage linked
   IO.FS.createDirAll (directory / "empty-link-target")
   symlink (directory / "empty-link-target") (linked / "extra") .dir
-  let message ← failureMessage "linked inventory" (Construction.finalize linked none members)
-  require s!"linked inventory was refused for the wrong reason: {message}"
-    (message == s!"installation contains a symlink or special file: {linked / "extra"}")
+  refused "linked inventory" s!"installation contains a symlink or special file: {linked / "extra"}"
+    (Construction.finalize linked none members)
   unpublished "linked inventory" linked
 
 /-- A POSIX name may hold a backslash, which is a separator on Windows: the inventory refuses it. -/
@@ -303,7 +305,8 @@ def backslashMembership : IO Unit := withScratchDir fun directory => do
   let nonportable := directory / "nonportable-inventory"
   stage nonportable
   writeFixtureFile nonportable "literal\\backslash" "not a directory separator on POSIX"
-  rejected "literal backslash filename" (Construction.finalize nonportable none members)
+  refused "literal backslash filename" "artifact paths must be normalized relative paths"
+    (Construction.finalize nonportable none members)
   unpublished "literal backslash filename" nonportable
 
 end BeamTest.Installation.ConstructionTest

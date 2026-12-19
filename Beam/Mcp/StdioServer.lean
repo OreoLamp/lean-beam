@@ -533,7 +533,7 @@ private def Coordinator.executeToolRequest
       parsedParams
       notifications
       initialProgress
-      (isCancelled := do return !(← request.isActive)) with
+      (do return !(← request.isActive)) with
   | .ok result => pure <| successResponseForEra admitted.era req.id result
   | .error err => pure <| errorResponse req.id err
 
@@ -717,9 +717,7 @@ def Coordinator.handleIncoming
       | none =>
         let response ←
           try
-            Internal.handleRequestForProtocol coordinator.state opts req evidence {
-              send := request.notify
-            }
+            Internal.handleRequestForProtocol coordinator.state req evidence
           catch e =>
             pure <| errorResponse req.id (RpcError.internalError e.toString)
         coordinator.finishRequest request response

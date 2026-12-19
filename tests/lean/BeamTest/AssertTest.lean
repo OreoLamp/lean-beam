@@ -40,7 +40,11 @@ def valueHelpers : IO Unit := do
     ("unequal values", requireEq "unequal" [1] [2], "unequal: expected [2], got [1]"),
     ("a missing value", discard <| requireSome "missing" (none : Option Nat),
       "missing: expected a value, got none"),
-    ("a success", discard <| requireErr "succeeded" succeeded, "succeeded: expected an error, got a success")]
+    ("a success", discard <| requireErr "succeeded" succeeded, "succeeded: expected an error, got a success"),
+    ("a present field", requireFieldAbsent "present" "a" (json% {a: null}), "present: unexpected field a: {\"a\":null}"),
+    ("a value without fields", requireFieldAbsent "no object" "a" (json% [1]),
+      "no object: expected an object without a, got [1]")]
+  requireFieldAbsent "absent field" "a" (json% {b: 1})
   for (input, check, reason) in rejections do
     let message ← failureMessage s!"{input} passed its helper" check
     requireEq s!"{input} was rejected for the stated reason" message reason

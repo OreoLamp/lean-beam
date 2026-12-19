@@ -120,7 +120,7 @@ inductive NotificationDelivery where
   | replaceableProgress
 
 structure NotificationSink where
-  send : NotificationDelivery → Json → IO Unit := fun _ _ => pure ()
+  send : NotificationDelivery → Json → IO Unit
   attachWorkspaceOutput? :
     Option (WorkspaceTextContext → IO (Except RpcError Beam.WorkspaceOutput.Buffer)) := none
 
@@ -264,14 +264,6 @@ private def ProgressEmitter.emitSetupProgress
         progressNotification emitter.progressToken next (some message)
     else
       set { current with setupUpdates }
-
-private def emitProgress?
-    (progress? : Option ProgressEmitter)
-    (message : String)
-    (total? : Option Nat := none) : IO Unit := do
-  match progress? with
-  | some progress => progress.emit message total?
-  | none => pure ()
 
 private def diagnosticLogLevel : Option Lean.Lsp.DiagnosticSeverity → LogLevel
   | some .error => .error
@@ -670,8 +662,8 @@ partial def Internal.ensureRuntimeForWorkspace
     | .error error => return .error error
     | .ok () => pure ()
   if ← isCancelled then return .error cancelledBeforeDispatch
-  -- A direct server caller may drop/recreate while local admission is in progress.
-  -- Stdio additionally orders control operations using its existing stream fences.
+  -- The idle sweeper or another workspace's cap may evict this one while local admission is in
+  -- progress, and a later call may recreate it. The coordinator fences explicit drops.
   let now ← IO.monoNanosNow
   let committed : Except RpcError (Sum (IO.Promise Unit) (Beam.Broker.ServerRuntime × System.FilePath × Nat)) ←
       state.runtime.atomically do
@@ -816,8 +808,8 @@ def Internal.handleToolCall
     (admitted : AdmittedRequestContext)
     (parsedParams : Except String CallToolParams)
     (notifications : NotificationSink)
-    (initialProgress : Nat := 0)
-    (isCancelled : IO Bool := pure false) : IO (Except RpcError Json) := do
+    (initialProgress : Nat)
+    (isCancelled : IO Bool) : IO (Except RpcError Json) := do
   let notifier := notifierFor state admitted notifications
   let params ←
     match parsedParams with
@@ -835,8 +827,6 @@ def Internal.handleToolCall
       match ← resolveWorkspaceForDrop params.arguments with
       | .ok workspace => pure workspace
       | .error err => return .ok <| callToolErrorResult err
-    if initialProgress == 0 then
-      emitProgress? progress? s!"{params.name.key}: preparing workspace eviction"
     let result ← Internal.handleDropWorkspace state workspace
     Internal.traceMcp
       s!"tools/call workspace drop complete id={req.id.label} tool={params.name.key}"
@@ -912,38 +902,13 @@ def Internal.handleToolCall
     finally
       if let some output := output? then output.seal
 
-private def handleReadyOperationRequest
-    (state : ServerState)
-    (opts : Options)
-    (brokerClientRequestId : String)
-    (req : Request)
-    (admitted : AdmittedRequestContext)
-    (notifications : NotificationSink) : IO Json := do
-  let era := admitted.era
-  match req.method with
-  | "tools/list" =>
-      match admitted with
-      | .modern _ =>
-          match validateToolsListParams req.params? with
-          | .error err => return errorResponse req.id (RpcError.invalidParams err)
-          | .ok () => pure ()
-      | .legacy =>
-          match validateLegacyToolsListParams req.params? with
-          | .error err => return errorResponse req.id (RpcError.invalidParams err)
-          | .ok () => pure ()
-      let result :=
-        match admitted with
-        | .legacy => toolsListResult
-        | .modern _ => modernToolsListResult
-      pure <| successResponseForEra era req.id result
-  | "tools/call" =>
-      let parsedParams := parseCallToolParams req.params?
-      match ← Internal.handleToolCall state opts brokerClientRequestId
-          (fun _ => pure true) req admitted parsedParams notifications with
-      | .ok result => pure <| successResponseForEra era req.id result
-      | .error err => pure <| errorResponse req.id err
-  | method =>
-      pure <| errorResponse req.id (RpcError.methodNotFound method)
+private def handleToolsList (req : Request) (admitted : AdmittedRequestContext) : Json :=
+  let (validated, result) := match admitted with
+    | .modern _ => (validateToolsListParams req.params?, modernToolsListResult)
+    | .legacy => (validateLegacyToolsListParams req.params?, toolsListResult)
+  match validated with
+  | .error err => errorResponse req.id (RpcError.invalidParams err)
+  | .ok () => successResponseForEra admitted.era req.id result
 
 private def protocolFamilyConflict (active requested : String) : RpcError :=
   RpcError.invalidRequest
@@ -1047,13 +1012,11 @@ private def handleSetLogLevel
   | .error err =>
       pure <| errorResponse req.id (RpcError.invalidParams err)
 
+/-- Answer every method except `tools/call`, which the coordinator runs as owned work. -/
 def Internal.handleRequestForProtocol
     (state : ServerState)
-    (opts : Options)
     (req : Request)
-    (evidence : RequestProtocolEvidence)
-    (notifications : NotificationSink := {}) : IO Json := do
-  let brokerClientRequestId := s!"mcp:sync:{req.id.label}"
+    (evidence : RequestProtocolEvidence) : IO Json := do
   let era ←
     match ← Internal.admitCompatibleRequest state evidence with
     | .error err => return errorResponse req.id err
@@ -1091,12 +1054,10 @@ def Internal.handleRequestForProtocol
           pure <| errorResponse req.id (RpcError.methodNotFound req.method)
       | .legacy =>
           handleSetLogLevel state req
-  | "tools/list" | "tools/call" =>
+  | "tools/list" =>
       match ← Internal.admitOperationRequest state evidence with
       | .error err => pure <| errorResponse req.id err
-      | .ok admitted =>
-          handleReadyOperationRequest
-            state opts brokerClientRequestId req admitted notifications
+      | .ok admitted => pure <| handleToolsList req admitted
   | method =>
       match era with
       | .modern _ =>
@@ -1108,15 +1069,6 @@ def Internal.handleRequestForProtocol
           else
             pure <| errorResponse req.id (RpcError.methodNotFound method)
 
-def handleRequest
-    (state : ServerState)
-    (opts : Options)
-    (req : Request)
-    (notifications : NotificationSink := {}) : IO Json := do
-  match req.protocolEvidence with
-  | .ok evidence => Internal.handleRequestForProtocol state opts req evidence notifications
-  | .error err => pure <| errorResponse req.id err
-
 def handleNotification
     (state : ServerState)
     (notification : Notification) : IO Unit := do
@@ -1127,23 +1079,5 @@ def handleNotification
       | .ok () =>
           state.protocol.atomically (modify Internal.markLegacyInitialized)
   | _ => pure ()
-
-def handleJson
-    (state : ServerState)
-    (opts : Options)
-    (json : Json)
-    (notifications : NotificationSink := {}) : IO (Option Json) := do
-  match Incoming.fromJson? json with
-  | .ok (.request req) =>
-      pure <| some <| ← handleRequest state opts req notifications
-  | .ok (.notification notification) =>
-      handleNotification state notification
-      pure none
-  | .error err =>
-      let id :=
-        match RequestId.fromEnvelope? json with
-        | some id => id.json
-        | none => Json.null
-      pure <| some <| errorResponse id (RpcError.invalidRequest err)
 
 end Beam.Mcp.Server

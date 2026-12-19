@@ -24,6 +24,7 @@ import contextlib
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -286,6 +287,16 @@ def _show(name, stdout, stderr):
     for stream, text in ((sys.stdout, stdout), (sys.stderr, stderr)):
         if text:
             print(f"--- {name} ---\n{text.rstrip()}", file=stream, flush=True)
+
+
+@contextlib.contextmanager
+def _sigterm_interrupts():
+    """Stop on `SIGTERM` as on Ctrl-C: its default ends this process and leaves its commands running."""
+    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 @contextlib.contextmanager
@@ -644,7 +655,7 @@ def main(argv=None):
     listed = None
     try:
         # A listing's stdout is its JSON lines only; its progress goes to stderr.
-        with contextlib.redirect_stdout(sys.stderr) if listing else contextlib.nullcontext():
+        with _sigterm_interrupts(), contextlib.redirect_stdout(sys.stderr) if listing else contextlib.nullcontext():
             listed = _execute(run, args.suites)
     except SystemExit as error:
         run.failures.append(str(error))

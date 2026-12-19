@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import shlex
+import signal
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -317,6 +318,16 @@ def test_an_interrupt_kills_running_commands_and_starts_no_more(tmp_path, monkey
     assert killed == [True]
     assert not run.command("later", [sys.executable, "-c", "raise SystemExit(5)"])
     assert run.failures == []
+
+
+def test_termination_is_an_interrupt(tmp_path, monkeypatch):
+    """*Catches* a terminated run, as `timeout` or a supervisor ends one, leaving its commands running."""
+    monkeypatch.setenv(runner.SCRATCH_ROOT, str(tmp_path))
+    monkeypatch.setattr(runner, "_execute", lambda _run, _suites: signal.raise_signal(signal.SIGTERM))
+    monkeypatch.setattr(runner, "Cleanliness", lambda: SimpleNamespace(changes=list))
+    before = signal.getsignal(signal.SIGTERM)
+    assert runner.main(["lint"]) == 130
+    assert signal.getsignal(signal.SIGTERM) == before
 
 
 def test_forbidding_host_skips_reaches_every_command(tmp_path, spawn, capsys):

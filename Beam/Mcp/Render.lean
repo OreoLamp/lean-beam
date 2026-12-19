@@ -532,12 +532,6 @@ def renderProjectedResponse
       let header := version?.toList.map (s!"v{·}") ++ formatOptionalProgress progress?
       joinSections header [Beam.orderedJsonCompact json]
 
-private def workerRecoveryKind : Beam.Broker.WorkerRecovery → String × Option String
-  | .newHelper => ("newHelper", none)
-  | .newBackend => ("newBackend", none)
-  | .restartWorkspace => ("restartWorkspace", none)
-  | .sync uri => ("sync", some uri)
-
 private def renderStringListSection (name : String) (items : Array String) : List String :=
   if items.isEmpty then [] else [renderSection name (String.intercalate "\n" items.toList)]
 
@@ -599,9 +593,8 @@ def renderToolError
             s!"path: {Beam.Output.normalizeLspUri workspaceRoot? uri}"
           ]
       | .workerRecovery recovery originalData? =>
-          let (kind, uri?) := workerRecoveryKind recovery
-          header := header ++ [s!"recovery: {kind}"]
-          if let some uri := uri? then
+          header := header ++ [s!"recovery: {recovery.kind}"]
+          if let some uri := recovery.uri? then
             header := header ++ [s!"path: {Beam.Output.normalizeLspUri workspaceRoot? uri}"]
           if let some orig := originalData? then
             sections := sections ++ [renderSection "original_data" (Beam.orderedJsonCompact orig)]

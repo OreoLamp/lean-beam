@@ -65,12 +65,18 @@ private def checkSdkRuntimeAdmission : Except String Unit := do
   }
   let validate := Beam.Installation.Bundled.validateProvenance (layout.home / "provenance.json") compiled Lean.githash
   discard <| (validate p).mapError (·.message)
-  for invalid in [{ p with schemaVersion := 0 }, { p with payloadHash := "" },
-      { p with buildId := "replacement-build" }] do
-    BeamTest.Assert.Pure.require "invalid native construction record must fail" (!(validate invalid).isOk)
+  let refused (label reason : String) (result : Except Beam.Installation.Bundled.ResolutionError Unit) := do
+    let error ← BeamTest.Assert.Pure.requireErr label result
+    BeamTest.Assert.Pure.require s!"{label} was refused for the wrong reason: {error.message}"
+      (error.message.contains reason)
+  for (label, invalid) in [("unknown schema", { p with schemaVersion := 0 }),
+      ("missing payload digest", { p with payloadHash := "" }),
+      ("replaced build", { p with buildId := "replacement-build" })] do
+    refused label "schema or Beam build generation does not match this executable" (validate invalid)
   for revision in ["stale-compiler", ""] do
-    BeamTest.Assert.Pure.require "compiled compiler identity must be independently checked"
-      (!(Beam.Installation.Bundled.validateProvenance (layout.home / "provenance.json")
-        { compiled with compilerRevision := revision } Lean.githash p).isOk)
+    refused s!"compiled compiler revision {revision.quote}"
+      "compiled-against and loaded Lean compiler revisions do not match"
+      (Beam.Installation.Bundled.validateProvenance (layout.home / "provenance.json")
+        { compiled with compilerRevision := revision } Lean.githash p)
 
 end BeamTest.Installation.SdkRuntimeTest

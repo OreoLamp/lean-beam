@@ -9,7 +9,7 @@ Lake must rebuild it, so a replay verdict cannot pass on a Lake that never rebui
 
 Not owned here: save verdicts and refusals (`broker.save-verdict.*`), publication over obstructed or
 linked outputs (`broker.publication.*`), output-hash invalidation and the CLI edit loop
-(`test_installed_save.py`), and changed-source and cancelled saves (`test_save_finalization.py`).
+(`test_installed_save.py`), and changed-source and cancelled saves (`broker.save-owner.*`).
 """
 
 import json

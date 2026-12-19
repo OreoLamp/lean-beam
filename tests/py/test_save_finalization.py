@@ -30,7 +30,6 @@ from pathlib import Path
 import pytest
 from beam_test import REPO_ROOT, processes
 from beam_test.cleanup import cleanup_on_exit
-from beam_test.env import apply_overrides
 from beam_test.installation import PLUGIN
 from beam_test.pid_receipts import read_pid_receipt
 from beam_test.polling import wait_until
@@ -44,8 +43,8 @@ SOURCE = "def bVal : Nat := 11\nexample : True := by\n  trivial\n"
 GATE_WAIT_SECONDS = 35
 ARTIFACT_FIELDS = ("olean", "ilean", "c", "trace", "oleanServer", "oleanPrivate", "ir", "irSig", "bc")
 
-# Owner cases, each held at the gate named by `gate_operation`, ordered by what their fault perturbs.
-REPLY_FAULTS = [
+# Owner cases, ordered by what their fault perturbs. Each runs under close-save.
+REPLY_CASES = [
     "remote-invalid-params",
     "remote-owner-loss",
     "remote-cancelled",
@@ -56,16 +55,10 @@ REPLY_FAULTS = [
     "remote-worker-crashed",
     "cancelled-remote-worker-crashed",
 ]
-# Each runs under close-save; the `save_olean` variants are engine cases.
-REPLY_CASES = REPLY_FAULTS
 WRITE_CASES = ["uncertain-save", "uncertain-save-flush"]
 CANCEL_CASES = ["cancel-prepared-close", "module-cancel-prepared-close"]
-OWNER_LIFECYCLE_CASES = ["workspace-replace", "backend-restart", "distinct-runtime"]
-OWNER_ADMISSION_CASES = ["delayed-admission", "uncertain-close", "late-private-completion", "rejected-close"]
 # These owner cases need the worker gate; the rest are held at the helper's prepare-save gate or ungated.
-WORKER_GATED = {*CANCEL_CASES, *OWNER_LIFECYCLE_CASES, "uncertain-close", "late-private-completion"}
-HELPER_GATED = {*WRITE_CASES, "preparation-cleanup-failure"}
-SYNTHETIC_REPLY = set(REPLY_CASES)
+WORKER_GATED = {*CANCEL_CASES, "uncertain-close"}
 
 
 @dataclass(frozen=True)
@@ -108,11 +101,11 @@ def write_project(project, tools, *, worker_gate, source, toolchain):
     (project / "Main.lean").write_bytes(source.encode())
 
 
-def gate_arguments(base, *, operation, worker_gate, phase="after-serialization", fake_prepare=False):
+def gate_arguments(base, *, operation, worker_gate, fake_prepare=False):
     """The fixture runtime's child environment: the helper gate, plus the worker gate when loaded."""
     entries = {"BEAM_TEST_SAVE_GATE_DIR": base, "BEAM_TEST_SAVE_GATE_OP": operation}
     if worker_gate:
-        entries |= {"BEAM_PRIVATE_EFFECT_GATE": base, "BEAM_PRIVATE_EFFECT_PHASE": phase}
+        entries |= {"BEAM_PRIVATE_EFFECT_GATE": base, "BEAM_PRIVATE_EFFECT_PHASE": "after-serialization"}
     if fake_prepare:
         entries["BEAM_TEST_FAKE_PREPARE_SAVE"] = "1"
     return [arg for name, value in entries.items() for arg in ("--child-env", f"{name}={value}")]
@@ -396,59 +389,6 @@ def test_precommit_failure_keeps_the_checkpoint_and_releases_the_document(save_t
         assert_reopens_at_version_one(broker)
 
 
-@dataclass(frozen=True)
-class Replacement:
-    gate: str
-    close_first: bool
-    rewrite: bool
-    version: int
-    reason: bool  # whether the refusal names `documentChanged`
-
-
-# Identical text keeps its version across close and reopen; changed text never reuses an earlier one.
-REPLACEMENTS = {
-    "save-update": Replacement("artifacts", close_first=False, rewrite=True, version=2, reason=True),
-    "save-reopen": Replacement("artifacts", close_first=True, rewrite=True, version=2, reason=False),
-    "save-reopen-identical": Replacement("artifacts", close_first=True, rewrite=False, version=1, reason=False),
-    "before-dispatch": Replacement("prepare-save", close_first=True, rewrite=False, version=1, reason=True),
-}
-
-
-@pytest.mark.known_bug("T1-5 N2", "open_docs tracks Main.lean", on="windows")
-@pytest.mark.parametrize("case", REPLACEMENTS.values(), ids=REPLACEMENTS)
-def test_replaced_document_refuses_the_old_save_and_keeps_its_state(save_tools, tmp_path, loopback, case):
-    with running_broker(save_tools, tmp_path, case.gate) as broker:
-        with held_save(broker, "save_olean") as held:
-            if held.spec:
-                assert all(path.is_file() for path in private_paths(held.spec)), held.spec
-                assert all(path not in held.prior for path in private_paths(held.spec)), held.spec
-            assert_checkpoint_unchanged(held.prior)
-            if case.close_first:
-                ok(broker.call("close", path="Main.lean"))
-            if case.rewrite:
-                broker.source.write_bytes(SOURCE.replace("11", "22").encode())
-            update = ok(broker.call("update_file", path="Main.lean"))
-            assert update["version"] == case.version, update
-            # A fresh replacement context must survive refused old finalization.
-            handle = store_handle(broker, update["version"])["handle"]
-            assert broker.tracked()["checkpointed"] is False
-            response = held.finish()
-        assert not response["ok"] and response["error"]["code"] == "contentModified", response
-        if case.reason:
-            assert response["error"]["data"]["reason"] == "documentChanged", response
-        # Closing a worker while its real artifact request is held can reject that request before it
-        # reaches the broker's final document-basis check. The replacement state and checkpoint
-        # assertions below cover either acceptance boundary.
-        assert_no_error_receipts(response, "saved")
-        assert_checkpoint_unchanged(held.prior)
-        if case.gate == "prepare-save":
-            assert not list(broker.project.rglob(".beam-publication-*")), "stale basis reached artifact preparation"
-        current = broker.tracked()
-        assert current and current["version"] == case.version and not current["checkpointed"], current
-        assert ok(broker.call("run_with", path="Main.lean", handle=handle, text="trivial"))["success"]
-        assert broker.source.read_bytes() == (SOURCE.replace("11", "22") if case.rewrite else SOURCE).encode()
-
-
 def test_workspace_drop_refuses_the_held_closing_save(save_tools, tmp_path, loopback):
     with running_broker(save_tools, tmp_path, "artifacts") as broker:
         with held_save(broker, "close", saveArtifacts=True) as held:
@@ -461,21 +401,16 @@ def test_workspace_drop_refuses_the_held_closing_save(save_tools, tmp_path, loop
         assert_checkpoint_unchanged(held.prior)
 
 
-def run_owner_case(tools, base, case, *, extra_env=None):
+def run_owner_case(tools, base, case):
     """Run one `save-owner-test` case; its exit status is the verdict, so keep its output as evidence."""
     worker_gate = case in WORKER_GATED
-    operation = "prepare-save" if case in HELPER_GATED else "artifacts"
-    phase = "before-handler" if case == "late-private-completion" else "after-serialization"
+    operation = "prepare-save" if case in WRITE_CASES else "artifacts"
     project = base / "project"
     source = ("module\npublic " if case.startswith("module-") else "") + SOURCE
     write_project(
         project, tools, worker_gate=worker_gate, source=source, toolchain=(tools.cwd / "lean-toolchain").read_text()
     )
-    # `extra_env` is the fixture's own environment (its broker's temporary directory), not its children's.
-    env = apply_overrides(dict(tools.env), extra_env or {})
-    child_env = gate_arguments(
-        base, operation=operation, worker_gate=worker_gate, phase=phase, fake_prepare=case in SYNTHETIC_REPLY
-    )
+    child_env = gate_arguments(base, operation=operation, worker_gate=worker_gate, fake_prepare=case in REPLY_CASES)
     result = run(
         [
             str(tools.daemon),
@@ -491,7 +426,7 @@ def run_owner_case(tools, base, case, *, extra_env=None):
         ],
         timeout=60,
         cwd=tools.cwd,
-        env=env,
+        env=tools.env,
         scratch=base,
     )
     (base / "owner.log").write_text(f"{result.stdout}\n--- stderr ---\n{result.stderr}")
@@ -505,9 +440,13 @@ def test_owner_keeps_checkpoint_under_completion_reply_faults(save_tools, tmp_pa
     run_owner_case(save_tools, tmp_path, case)
 
 
-@pytest.mark.parametrize("case", [*WRITE_CASES, "uncertain-close"])
-def test_owner_keeps_committed_receipt_under_uncertain_writes(save_tools, tmp_path, case):
+@pytest.mark.parametrize("case", WRITE_CASES)
+def test_owner_commits_nothing_when_the_artifact_request_is_uncertain(save_tools, tmp_path, case):
     run_owner_case(save_tools, tmp_path, case)
+
+
+def test_owner_keeps_the_committed_receipt_when_the_close_is_uncertain(save_tools, tmp_path):
+    run_owner_case(save_tools, tmp_path, "uncertain-close")
 
 
 @pytest.mark.parametrize("case", CANCEL_CASES)
@@ -515,24 +454,9 @@ def test_owner_settles_a_cancelled_prepared_save(save_tools, tmp_path, case):
     run_owner_case(save_tools, tmp_path, case)
 
 
-@pytest.mark.parametrize("case", OWNER_LIFECYCLE_CASES)
-def test_replaced_owner_cannot_finalize_into_its_replacement(save_tools, tmp_path, case):
-    run_owner_case(save_tools, tmp_path, case)
+def test_stale_admission_cannot_reopen_the_closed_document(save_tools, tmp_path):
+    run_owner_case(save_tools, tmp_path, "delayed-admission")
 
 
-@pytest.mark.parametrize("case", ["delayed-admission", "late-private-completion", "rejected-close"])
-def test_owner_guards_closure_against_stale_admission_and_late_completion(save_tools, tmp_path, case):
-    run_owner_case(save_tools, tmp_path, case)
-
-
-@pytest.mark.on("posix")
-def test_preparation_cleanup_failure_is_reported_without_losing_the_checkpoint(save_tools, tmp_path, unprivileged):
-    # A real chmod-based removal failure needs an unprivileged account; root ignores the permission.
-    helper_temporary = tmp_path / "helper-temporary"
-    helper_temporary.mkdir()
-    run_owner_case(
-        save_tools,
-        tmp_path,
-        "preparation-cleanup-failure",
-        extra_env={"TMPDIR": helper_temporary, "TMP": helper_temporary, "TEMP": helper_temporary},
-    )
+def test_rejected_closing_save_keeps_the_document_and_can_be_retried(save_tools, tmp_path):
+    run_owner_case(save_tools, tmp_path, "rejected-close")

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Emilio J. Gallego Arias
 -/
 
+import BeamTest.Assert
 import BeamTest.LSP.Requests.Interference
 import BeamTest.LSP.Scenario
 
@@ -152,6 +153,12 @@ def mkTmpDir (stem : String) : ScenarioM System.FilePath := do
   let dir := (← scratchDir) / stem
   IO.FS.createDir dir
   pure dir
+
+/-- The document's own diagnostics, as the barrier reads them from its snapshots. Lean publishes
+nothing when nothing was re-elaborated, so a published notification cannot show "unchanged". -/
+def documentDiagnostics (doc : DocHandle) : ScenarioM (Array Lean.Lsp.Diagnostic) := do
+  let barrier : Beam.LSP.DiagnosticsBarrier.Result ← awaitResponseAs (← sendDiagnosticsBarrier doc)
+  pure barrier.saveReadiness.currentDiagnostics
 
 def expectContentModified (req : ReqHandle) : ScenarioM Unit :=
   expectErrorContains req contentModifiedJson

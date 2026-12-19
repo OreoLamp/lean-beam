@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 import BeamTest.Case
+import Beam.Broker.LakeHelper
+import Beam.Daemon.Registry
 import Beam.System
 import BeamTest.Assert
 import BeamTest.Fixture
@@ -219,6 +221,36 @@ def checkExactLeaf : IO Unit := withScratchDir fun root => do
 @[beam_case inprocess "system.exact-leaf.create-race"]
 def checkConcurrentCreation : IO Unit := withScratchDir fun root => do
   concurrentCreation root
+
+/-- `readPublishedFile` returns the file's exact text, whatever its size, and reports a missing file
+and text that is not UTF-8. -/
+@[beam_case inprocess "system.published-file.read"]
+def readsPublishedFile : IO Unit := withScratchDir fun root => do
+  let file := root / "published.json"
+  rejectedAs missingEntry (Beam.readPublishedFile file) "a missing file was read"
+  -- Windows reads in 64 KiB chunks.
+  for text in ["", "{\"a\":\r\n\"α\"}", "".pushn 'x' 65536, "".pushn 'y' 200001] do
+    IO.FS.writeFile file text
+    require s!"a {text.utf8ByteSize}-byte file changed on the way" ((← Beam.readPublishedFile file) == text)
+  IO.FS.writeBinFile file ⟨#[0xff, 0xfe]⟩
+  rejectedAs userError (Beam.readPublishedFile file) "bytes that are not UTF-8 were read as text"
+
+/-- A Windows rename publishes a name before it closes its `DELETE` handle. Both files Beam waits for
+this way, the Lake helper's reply and the session descriptor, are readable in that window, where an
+ordinary read is refused. A holder that shares nothing is still refused. -/
+@[beam_case inprocess "system.published-file.rename-in-progress" on windows]
+def readsDuringRename : IO Unit := withScratchDir fun root => do
+  let file := root / "published.json"
+  IO.FS.writeFile file "{}"
+  let (delete, genericWrite) : UInt32 × UInt32 := (0x10000, 0x40000000)
+  let shareAll : UInt32 := 7
+  BeamTest.Fixture.withHeldFile file delete shareAll do
+    rejectedAs permissionDenied (IO.FS.readFile file) "an ordinary read does not meet the rename"
+    require "the helper reply was not read" ((← Beam.Broker.LakeHelperJob.readJson file).compress == "{}")
+    require "the session descriptor was not read"
+      ((← Beam.Daemon.readRegistryAt file) matches .invalid .missingSchema)
+  BeamTest.Fixture.withHeldFile file genericWrite 0 do
+    rejectedAs otherSystemError (Beam.readPublishedFile file) "a file held without sharing was read"
 
 def checkForeignOwner : IO Unit := do
   let euid ← BeamTest.Fixture.effectiveUid

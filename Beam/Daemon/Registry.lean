@@ -92,7 +92,7 @@ def readRegistryAt (path : System.FilePath) : IO RegistryRead := do
         s!"unsafe session descriptor {path}: expected a regular file"
   | .file => pure ()
   try
-    let text ← IO.FS.readFile path
+    let text ← Beam.readPublishedFile path
     let json ←
       match Json.parse text with
       | .ok json => pure json

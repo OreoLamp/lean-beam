@@ -61,7 +61,7 @@ def waitForBoundBroker (portFile : System.FilePath) (broker : Beam.Broker.Backen
   let deadline := (← IO.monoMsNow) + timeoutMs
   let rec awaitPort : Nat → IO Beam.Broker.Endpoint := fun attempts => do
     if ← portFile.pathExists then
-      let text ← IO.FS.readFile portFile
+      let text ← Beam.readPublishedFile portFile
       let port := text.trimAscii.toString.toNat?.getD 0
       unless port > 0 && port < UInt16.size do
         throw <| IO.userError s!"invalid bound port from Beam daemon {broker.pid}: {repr text}"

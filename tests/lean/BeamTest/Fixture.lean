@@ -278,6 +278,18 @@ def junction (target link : System.FilePath) : IO Unit := do
       throw <| IO.userError s!"refusing a junction path with `cmd` metacharacters: {path}"
   discard <| run (← Program.windows "cmd") #["/d", "/c", "mklink", "/J", link.toString, target.toString]
 
+@[extern "lean_beam_test_hold_file"]
+private opaque holdFileNative (path : @& String) (access sharing : UInt32) : IO USize
+
+@[extern "lean_beam_test_release_file"]
+private opaque releaseFileNative (handle : USize) : IO Unit
+
+/-- Run `act` while another handle holds `path` open with exactly this `CreateFileW` access and
+sharing. Windows only: declare the case `on windows`. -/
+def withHeldFile (path : System.FilePath) (access sharing : UInt32) (act : IO α) : IO α := do
+  let handle ← holdFileNative path.toString access sharing
+  try act finally releaseFileNative handle
+
 @[extern "lean_beam_test_fifo"]
 private opaque fifoNative (path : @& String) : IO Unit
 

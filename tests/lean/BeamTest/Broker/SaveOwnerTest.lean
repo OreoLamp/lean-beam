@@ -313,7 +313,7 @@ private def preparationCleanupFailure (description : Beam.Runtime.Description)
       call server (.close { path := "Main.lean", saveArtifacts? := some true })
     try
       waitForGate gate
-      let entered ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "entered"))
+      let entered ← IO.ofExcept <| Json.parse (← Beam.readPublishedFile (gate / "entered"))
       let job : System.FilePath ← IO.ofExcept <| entered.getObjValAs? System.FilePath "job"
       let temporaryRoot ← IO.FS.realPath (gate / "helper-temporary")
       require "cleanup fault must stay in the fixture's temporary root"
@@ -407,7 +407,7 @@ private def cancelledPreparation (description : Beam.Runtime.Description)
         if ← (gate / "entered.json").pathExists then break
         require "worker did not reach the post-serialization gate" ((← IO.monoMsNow) < deadline)
         IO.sleep 10
-      let entered ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "entered.json"))
+      let entered ← IO.ofExcept <| Json.parse (← Beam.readPublishedFile (gate / "entered.json"))
       requireJsonString "worker gate phase" "phase" "after-serialization" entered
       let params : Beam.LSP.Save.SaveArtifactsParams ←
         IO.ofExcept <| fromJson? (← requireObjVal "worker gate" "params" entered)
@@ -576,7 +576,7 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
     require "unconfirmed old owner failure was not surfaced"
       (error.message.contains "backend process exit was not confirmed" &&
        error.message.contains "controlled save-owner process wait failure")
-    let entered ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "entered.json"))
+    let entered ← IO.ofExcept <| Json.parse (← Beam.readPublishedFile (gate / "entered.json"))
     requireJsonString "old save gate" "phase" "before-handler" entered
     let oldWorker ← IO.ofExcept <| (← requireObjVal "old save gate" "workerPid" entered).getInt?
     let params : Beam.LSP.Save.SaveArtifactsParams ←
@@ -602,7 +602,7 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
     require "replacement backend reused the old epoch" (replacement.epoch != original.epoch)
     let saved : SaveOleanResult ← IO.ofExcept <| fromJson? <|
       ← result (← call server (.saveOlean { path := "Main.lean" }))
-    let nextEntry ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "replacement-entry.json"))
+    let nextEntry ← IO.ofExcept <| Json.parse (← Beam.readPublishedFile (gate / "replacement-entry.json"))
     let nextParams : Beam.LSP.Save.SaveArtifactsParams ←
       IO.ofExcept <| fromJson? (← requireObjVal "replacement save" "params" nextEntry)
     require "replacement reused abandoned private output paths"
@@ -617,7 +617,7 @@ private def latePrivateCompletion (description : Beam.Runtime.Description)
     IO.FS.writeFile (gate / "release") "release after replacement save"
     require "old producer did not reach its terminal result"
       (← waitForPath (gate / "terminal.json"))
-    let terminal ← IO.ofExcept <| Json.parse (← IO.FS.readFile (gate / "terminal.json"))
+    let terminal ← IO.ofExcept <| Json.parse (← Beam.readPublishedFile (gate / "terminal.json"))
     requireJsonInt "late completion worker" "workerPid" oldWorker terminal
     let outcome ← IO.ofExcept <| terminal.getObjVal? "outcome"
     let completion : Beam.LSP.Save.SaveArtifactsCompletion ←

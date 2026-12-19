@@ -32,6 +32,7 @@ from beam_test import REPO_ROOT, processes
 from beam_test.cleanup import cleanup_on_exit
 from beam_test.env import apply_overrides
 from beam_test.installation import PLUGIN
+from beam_test.pid_receipts import read_pid_receipt
 from beam_test.polling import wait_until
 from beam_test.processes import run
 from beam_test.sdk import exe
@@ -241,7 +242,7 @@ def running_broker(tools, base, gate_operation):
                 return False
 
             wait_until(bound, "broker listener", timeout=15, interval=0.01)
-            port = int(bound_port.read_text(encoding="utf-8"))
+            port = int(read_pid_receipt(bound_port))
             assert 0 < port < 65536, port
             yield Broker(base, port, proc, gate_operation)
 
@@ -291,7 +292,7 @@ def held_save(broker, op, *, seed=False, **fields):
 
         try:
             wait_until(entered, f"{broker.gate_operation} gate receipt", timeout=GATE_WAIT_SECONDS, interval=0.01)
-            spec = json.loads(receipt.read_text())["params"] if receipt.name == "entered.json" else None
+            spec = json.loads(read_pid_receipt(receipt))["params"] if receipt.name == "entered.json" else None
             yield HeldSave(initial, seeded, prior, spec, broker, pending)
         finally:
             (broker.base / "release").touch()

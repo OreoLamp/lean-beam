@@ -31,6 +31,8 @@ static lean_obj_res path_error(int error, b_lean_obj_arg path) {
 #include <windef.h>
 #include <winbase.h>
 #include <errhandlingapi.h>
+#include <fileapi.h>
+#include <handleapi.h>
 #include <stringapiset.h>
 #include <winnls.h>
 
@@ -76,6 +78,39 @@ LEAN_EXPORT lean_obj_res lean_beam_test_symlink(
   if (symlink(lean_string_cstr(target), lean_string_cstr(link)) != 0) return path_error(errno, link);
 #endif
   return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* Open an existing file with exactly this access and sharing, and return its handle. Windows only. */
+LEAN_EXPORT lean_obj_res lean_beam_test_hold_file(
+    b_lean_obj_arg path, uint32_t access, uint32_t sharing, lean_obj_arg world) {
+  (void)world;
+  if (!valid_path(path)) return path_error(EINVAL, path);
+#if defined(_WIN32)
+  WCHAR *wide = wide_path(path);
+  HANDLE handle = wide
+    ? CreateFileW(wide, access, sharing, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
+    : INVALID_HANDLE_VALUE;
+  DWORD error = handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+  free(wide);
+  if (error != ERROR_SUCCESS) return windows_error(error, "cannot hold the fixture file open");
+  return lean_io_result_mk_ok(lean_box_usize((size_t)handle));
+#else
+  (void)access;
+  (void)sharing;
+  return path_error(ENOSYS, path);
+#endif
+}
+
+/* Close a handle `lean_beam_test_hold_file` returned. Windows only. */
+LEAN_EXPORT lean_obj_res lean_beam_test_release_file(size_t handle, lean_obj_arg world) {
+  (void)world;
+#if defined(_WIN32)
+  if (!CloseHandle((HANDLE)handle)) return windows_error(GetLastError(), "cannot close the held fixture file");
+  return lean_io_result_mk_ok(lean_box(0));
+#else
+  (void)handle;
+  return lean_io_result_mk_error(lean_decode_io_error(ENOSYS, NULL));
+#endif
 }
 
 /* A FIFO. POSIX only: Windows has no named pipe in the filesystem namespace. */

@@ -201,6 +201,46 @@ LEAN_EXPORT lean_obj_res lean_beam_observe_entry(b_lean_obj_arg path, lean_obj_a
   return observation(kind, tag);
 }
 
+/* A Windows rename publishes the new name before it closes its DELETE-access handle, and an open that
+does not share DELETE access, like the C runtime's, is refused until then. Read through one that does. */
+LEAN_EXPORT lean_obj_res lean_beam_read_published_file(b_lean_obj_arg path, lean_obj_arg world) {
+  (void)world;
+  if (!valid_path(path)) return path_error(EINVAL, path);
+#if defined(_WIN32)
+  HANDLE handle;
+  DWORD error = open_path_no_follow(path, GENERIC_READ, &handle);
+  if (error != ERROR_SUCCESS) return windows_error(error, path);
+  const DWORD chunk = 1 << 16;
+  size_t size = 0, capacity = 0;
+  uint8_t *bytes = NULL;
+  while (error == ERROR_SUCCESS) {
+    if (capacity - size < chunk) {
+      size_t larger = 2 * capacity + chunk;
+      uint8_t *grown = realloc(bytes, larger);
+      if (!grown) { error = ERROR_NOT_ENOUGH_MEMORY; break; }
+      bytes = grown;
+      capacity = larger;
+    }
+    DWORD count = 0;
+    if (!ReadFile(handle, bytes + size, chunk, &count, NULL)) error = GetLastError();
+    else if (!count) break;
+    else size += count;
+  }
+  CloseHandle(handle);
+  lean_obj_res result;
+  if (error != ERROR_SUCCESS) result = windows_error(error, path);
+  else {
+    lean_object *contents = lean_alloc_sarray(1, size, size);
+    memcpy(lean_sarray_cptr(contents), bytes, size);
+    result = lean_io_result_mk_ok(contents);
+  }
+  free(bytes);
+  return result;
+#else
+  return path_error(ENOSYS, path);
+#endif
+}
+
 /* Observation only: Windows ACLs are deliberately not approximated by POSIX execute bits. */
 LEAN_EXPORT lean_obj_res lean_beam_file_execute_bits(b_lean_obj_arg path, lean_obj_arg world) {
   (void)world;

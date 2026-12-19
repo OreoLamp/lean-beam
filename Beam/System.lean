@@ -55,6 +55,18 @@ def pathIsLink (path : System.FilePath) : IO Bool := do
   | .symlink | .junction => pure true
   | _ => pure false
 
+@[extern "lean_beam_read_published_file"]
+private opaque readPublishedFileNative (path : @& String) : IO ByteArray
+
+/-- Read a regular file that another process publishes by renaming it into place. On Windows the new
+name is visible before the rename closes its handle, and `IO.FS.readFile` is refused until it does.
+A reader that waits for the name must use this; a genuine refusal still fails. -/
+def readPublishedFile (path : System.FilePath) : IO String := do
+  unless System.Platform.isWindows do return ← IO.FS.readFile path
+  let some text := String.fromUTF8? (← readPublishedFileNative path.toString)
+    | throw <| IO.userError s!"file '{path}' is not valid UTF-8"
+  pure text
+
 @[extern "lean_beam_hard_link_no_follow"]
 private opaque hardLinkNoFollowNative (source target : @& String) : IO Unit
 

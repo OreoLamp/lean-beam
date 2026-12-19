@@ -102,7 +102,7 @@ def readJson (path : System.FilePath) : IO Json := do
   let metadata ← path.metadata
   if metadata.byteSize > 16 * 1024 * 1024 then
     throw <| IO.userError "target Lake helper message exceeds 16 MiB"
-  IO.ofExcept <| Json.parse (← IO.FS.readFile path)
+  IO.ofExcept <| Json.parse (← Beam.readPublishedFile path)
 
 /-- Publishing this file commits a completed response; the owner still terminates/reaps the job. -/
 def publish [ToJson α] (directory : System.FilePath) (response : Except BrokerFailure α) : IO Unit := do
